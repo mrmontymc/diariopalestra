@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { MuscleGroup } from '../types/workout';
 import { estimate1RM } from '../utils/progression';
+import { EditableNumberInput } from './EditableNumberInput';
 import {
   Trophy,
   History,
@@ -128,6 +129,7 @@ export const WeightTrackingView: React.FC = () => {
             type="text"
             placeholder="Cerca esercizio (es. Squat, Panca, Trazioni, Affondi)..."
             value={searchQuery}
+            onFocus={e => e.currentTarget.select()}
             onChange={e => setSearchQuery(e.target.value)}
             className="w-full bg-zinc-800/90 border border-zinc-700/70 rounded-2xl pl-9 pr-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
           />
@@ -330,14 +332,17 @@ export const WeightTrackingView: React.FC = () => {
                   >
                     -
                   </button>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
+                  <EditableNumberInput
+                    min={0}
+                    max={500}
+                    allowDecimal={true}
+                    allowEmptyZero={true}
+                    autoFocus={true}
                     value={manualLogModal.weight}
-                    onChange={e =>
-                      setManualLogModal(prev => (prev ? { ...prev, weight: parseFloat(e.target.value) || 0 } : null))
+                    onChange={val =>
+                      setManualLogModal(prev => (prev ? { ...prev, weight: val } : null))
                     }
+                    ariaLabel="Carico sollevato in kg"
                     className="flex-1 bg-zinc-800 border border-zinc-700 rounded-xl py-2 px-3 text-center text-lg font-bold font-mono text-white focus:outline-none focus:border-emerald-500"
                   />
                   <button
@@ -356,14 +361,15 @@ export const WeightTrackingView: React.FC = () => {
                 <label className="block text-xs font-semibold text-zinc-400 mb-1">
                   Ripetizioni eseguite
                 </label>
-                <input
-                  type="number"
-                  min="1"
-                  max="50"
+                <EditableNumberInput
+                  min={1}
+                  max={200}
+                  fallbackValue={5}
                   value={manualLogModal.reps}
-                  onChange={e =>
-                    setManualLogModal(prev => (prev ? { ...prev, reps: parseInt(e.target.value) || 5 } : null))
+                  onChange={val =>
+                    setManualLogModal(prev => (prev ? { ...prev, reps: val } : null))
                   }
+                  ariaLabel="Ripetizioni eseguite"
                   className="w-full bg-zinc-800 border border-zinc-700 rounded-xl py-2 px-3 text-center text-sm font-bold font-mono text-white focus:outline-none focus:border-emerald-500"
                 />
               </div>

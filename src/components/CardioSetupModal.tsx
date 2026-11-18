@@ -4,6 +4,7 @@ import { useHeartRate } from '../context/HeartRateContext';
 import { CardioMode, CardioSessionConfig, CardioIntervalConfig, CardioUserProfile } from '../types/workout';
 import { getSavedUserProfile, saveUserProfile } from '../utils/calorieCalculator';
 import { HeartRateModal } from './HeartRateModal';
+import { EditableNumberInput } from './EditableNumberInput';
 import {
   X,
   Heart,
@@ -323,13 +324,14 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
                   <label className="block text-[10px] font-semibold text-zinc-400 mb-1">
                     Peso (kg)
                   </label>
-                  <input
-                    type="number"
-                    min="35"
-                    max="220"
-                    step="0.5"
+                  <EditableNumberInput
+                    min={35}
+                    max={220}
+                    allowDecimal={true}
+                    fallbackValue={70}
                     value={userProfile.weightKg}
-                    onChange={e => handleUpdateProfile({ weightKg: parseFloat(e.target.value) || 70 })}
+                    onChange={val => handleUpdateProfile({ weightKg: val })}
+                    ariaLabel="Peso in kg"
                     className="w-full bg-zinc-900 border border-zinc-700/80 rounded-xl px-2 py-1 text-xs font-mono font-bold text-white text-center focus:outline-none focus:border-rose-500"
                   />
                 </div>
@@ -339,12 +341,13 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
                   <label className="block text-[10px] font-semibold text-zinc-400 mb-1">
                     Altezza (cm)
                   </label>
-                  <input
-                    type="number"
-                    min="120"
-                    max="230"
+                  <EditableNumberInput
+                    min={120}
+                    max={230}
+                    fallbackValue={175}
                     value={userProfile.heightCm}
-                    onChange={e => handleUpdateProfile({ heightCm: parseInt(e.target.value) || 175 })}
+                    onChange={val => handleUpdateProfile({ heightCm: val })}
+                    ariaLabel="Altezza in cm"
                     className="w-full bg-zinc-900 border border-zinc-700/80 rounded-xl px-2 py-1 text-xs font-mono font-bold text-white text-center focus:outline-none focus:border-rose-500"
                   />
                 </div>
@@ -354,12 +357,13 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
                   <label className="block text-[10px] font-semibold text-zinc-400 mb-1">
                     Età (anni)
                   </label>
-                  <input
-                    type="number"
-                    min="14"
-                    max="99"
+                  <EditableNumberInput
+                    min={14}
+                    max={99}
+                    fallbackValue={30}
                     value={userProfile.age}
-                    onChange={e => handleUpdateProfile({ age: parseInt(e.target.value) || 30 })}
+                    onChange={val => handleUpdateProfile({ age: val })}
+                    ariaLabel="Età in anni"
                     className="w-full bg-zinc-900 border border-zinc-700/80 rounded-xl px-2 py-1 text-xs font-mono font-bold text-white text-center focus:outline-none focus:border-rose-500"
                   />
                 </div>
@@ -439,9 +443,18 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
                     <Timer className="w-3.5 h-3.5 text-emerald-400" />
                     Durata Target Seduta
                   </span>
-                  <span className="text-xs font-mono font-bold text-emerald-400">
-                    {steadyDurationMin} minuti
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <EditableNumberInput
+                      min={1}
+                      max={180}
+                      fallbackValue={20}
+                      value={steadyDurationMin}
+                      onChange={val => setSteadyDurationMin(val)}
+                      ariaLabel="Durata seduta in minuti"
+                      className="w-14 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-0.5 text-xs font-mono font-bold text-emerald-400 text-center focus:outline-none focus:border-emerald-500"
+                    />
+                    <span className="text-xs font-mono font-bold text-emerald-400">min</span>
+                  </div>
                 </div>
 
                 {/* Duration Pills */}
@@ -500,15 +513,15 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
                     </span>
                   </div>
                   <div className="flex items-center gap-1">
-                    <input
-                      type="number"
-                      step="25"
-                      min="0"
-                      max="1500"
+                    <EditableNumberInput
+                      min={0}
+                      max={2500}
+                      allowEmptyZero={true}
                       placeholder="0"
-                      value={targetCalories || ''}
-                      onChange={e => setTargetCalories(parseInt(e.target.value) || 0)}
-                      className="w-20 bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1 text-xs text-right font-mono font-bold text-white"
+                      value={targetCalories}
+                      onChange={val => setTargetCalories(val)}
+                      ariaLabel="Target calorie"
+                      className="w-20 bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1 text-xs text-right font-mono font-bold text-white focus:outline-none focus:border-rose-500"
                     />
                     <span className="text-xs text-zinc-400 font-bold">kcal</span>
                   </div>
@@ -554,25 +567,31 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
 
                   <div className="grid grid-cols-3 gap-2">
                     {/* Rounds */}
-                    <div className="bg-zinc-900/90 p-2.5 rounded-xl border border-zinc-700/80 text-center">
+                    <div className="bg-zinc-900/90 p-2 rounded-xl border border-zinc-700/80 text-center">
                       <span className="text-[10px] text-zinc-400 font-semibold block mb-1">
                         Giri / Round
                       </span>
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-1">
                         <button
                           type="button"
-                          onClick={() => setIntervalRounds(r => Math.max(2, r - 1))}
-                          className="w-6 h-6 rounded bg-zinc-800 text-zinc-300 font-bold text-xs"
+                          onClick={() => setIntervalRounds(r => Math.max(1, r - 1))}
+                          className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold text-xs shrink-0"
                         >
                           -
                         </button>
-                        <span className="text-sm font-bold font-mono text-white">
-                          {intervalRounds}
-                        </span>
+                        <EditableNumberInput
+                          min={1}
+                          max={40}
+                          fallbackValue={8}
+                          value={intervalRounds}
+                          onChange={val => setIntervalRounds(val)}
+                          ariaLabel="Giri intervalli"
+                          className="w-full min-w-0 bg-zinc-950 border border-zinc-700/80 rounded-lg py-0.5 text-xs font-bold font-mono text-white text-center focus:outline-none focus:border-orange-500"
+                        />
                         <button
                           type="button"
-                          onClick={() => setIntervalRounds(r => Math.min(30, r + 1))}
-                          className="w-6 h-6 rounded bg-zinc-800 text-zinc-300 font-bold text-xs"
+                          onClick={() => setIntervalRounds(r => Math.min(40, r + 1))}
+                          className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold text-xs shrink-0"
                         >
                           +
                         </button>
@@ -580,25 +599,31 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
                     </div>
 
                     {/* Work Sec */}
-                    <div className="bg-zinc-900/90 p-2.5 rounded-xl border border-zinc-700/80 text-center">
+                    <div className="bg-zinc-900/90 p-2 rounded-xl border border-zinc-700/80 text-center">
                       <span className="text-[10px] text-amber-400 font-semibold block mb-1">
-                        Lavoro (sprint)
+                        Lavoro (sec)
                       </span>
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-1">
                         <button
                           type="button"
                           onClick={() => setWorkSec(s => Math.max(5, s - 5))}
-                          className="w-6 h-6 rounded bg-zinc-800 text-zinc-300 font-bold text-xs"
+                          className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold text-xs shrink-0"
                         >
                           -
                         </button>
-                        <span className="text-sm font-bold font-mono text-amber-400">
-                          {workSec}"
-                        </span>
+                        <EditableNumberInput
+                          min={5}
+                          max={600}
+                          fallbackValue={20}
+                          value={workSec}
+                          onChange={val => setWorkSec(val)}
+                          ariaLabel="Secondi lavoro"
+                          className="w-full min-w-0 bg-zinc-950 border border-zinc-700/80 rounded-lg py-0.5 text-xs font-bold font-mono text-amber-400 text-center focus:outline-none focus:border-amber-500"
+                        />
                         <button
                           type="button"
-                          onClick={() => setWorkSec(s => Math.min(300, s + 5))}
-                          className="w-6 h-6 rounded bg-zinc-800 text-zinc-300 font-bold text-xs"
+                          onClick={() => setWorkSec(s => Math.min(600, s + 5))}
+                          className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold text-xs shrink-0"
                         >
                           +
                         </button>
@@ -606,25 +631,31 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
                     </div>
 
                     {/* Rest Sec */}
-                    <div className="bg-zinc-900/90 p-2.5 rounded-xl border border-zinc-700/80 text-center">
+                    <div className="bg-zinc-900/90 p-2 rounded-xl border border-zinc-700/80 text-center">
                       <span className="text-[10px] text-cyan-400 font-semibold block mb-1">
-                        Recupero (rest)
+                        Recupero (sec)
                       </span>
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-1">
                         <button
                           type="button"
-                          onClick={() => setRestSec(s => Math.max(5, s - 5))}
-                          className="w-6 h-6 rounded bg-zinc-800 text-zinc-300 font-bold text-xs"
+                          onClick={() => setRestSec(s => Math.max(0, s - 5))}
+                          className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold text-xs shrink-0"
                         >
                           -
                         </button>
-                        <span className="text-sm font-bold font-mono text-cyan-400">
-                          {restSec}"
-                        </span>
+                        <EditableNumberInput
+                          min={0}
+                          max={600}
+                          fallbackValue={10}
+                          value={restSec}
+                          onChange={val => setRestSec(val)}
+                          ariaLabel="Secondi recupero"
+                          className="w-full min-w-0 bg-zinc-950 border border-zinc-700/80 rounded-lg py-0.5 text-xs font-bold font-mono text-cyan-400 text-center focus:outline-none focus:border-cyan-500"
+                        />
                         <button
                           type="button"
-                          onClick={() => setRestSec(s => Math.min(300, s + 5))}
-                          className="w-6 h-6 rounded bg-zinc-800 text-zinc-300 font-bold text-xs"
+                          onClick={() => setRestSec(s => Math.min(600, s + 5))}
+                          className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold text-xs shrink-0"
                         >
                           +
                         </button>

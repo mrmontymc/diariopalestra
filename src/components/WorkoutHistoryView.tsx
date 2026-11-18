@@ -3,31 +3,20 @@ import { useWorkout } from '../context/WorkoutContext';
 import { ExerciseCategory, ExerciseLogItem, WorkoutSessionLog } from '../types/workout';
 import { generateWorkoutStatisticsPdf } from '../utils/pdfExport';
 import {
-  History,
-  Calendar,
-  Clock,
   Dumbbell,
   Flame,
   Download,
   Upload,
   Trash2,
   ChevronDown,
-  ChevronUp,
-  CheckCircle2,
-  AlertCircle,
-  Timer,
   Activity,
-  BarChart3,
-  Trophy,
-  Zap,
-  Filter,
   RotateCcw,
-  Layers,
-  TrendingUp,
   FileText,
   Loader2,
   AlertTriangle,
-  Heart
+  Heart,
+  SlidersHorizontal,
+  X
 } from 'lucide-react';
 
 type TimeFilterOption = 'all' | '7d' | '30d' | '90d' | 'year';
@@ -40,6 +29,66 @@ type ExerciseTypeFilterOption =
   | 'funzionale'
   | 'cardio';
 
+const TIME_OPTIONS: { id: TimeFilterOption; label: string; longLabel: string }[] = [
+  { id: 'all', label: 'Tutto', longLabel: 'Tutto lo storico' },
+  { id: '7d', label: '7g', longLabel: 'Ultimi 7 giorni' },
+  { id: '30d', label: '30g', longLabel: 'Ultimi 30 giorni' },
+  { id: '90d', label: '90g', longLabel: 'Ultimi 90 giorni' },
+  { id: 'year', label: '1A', longLabel: 'Ultimo anno' }
+];
+
+const TYPE_OPTIONS: { id: ExerciseTypeFilterOption; label: string }[] = [
+  { id: 'all', label: 'Tutti' },
+  { id: 'fondamentale', label: 'Fondamentali' },
+  { id: 'metabolico', label: 'Metabolici' },
+  { id: 'braccia', label: 'Braccia' },
+  { id: 'core', label: 'Core' },
+  { id: 'funzionale', label: 'Funzionali' },
+  { id: 'cardio', label: 'Cardio' }
+];
+
+const CATEGORY_LABELS: Record<ExerciseCategory, string> = {
+  fondamentale: 'Fondamentale',
+  metabolico: 'Metabolico',
+  braccia: 'Braccia',
+  core: 'Core',
+  funzionale: 'Funzionale',
+  cardio: 'Cardio',
+  accessorio: 'Accessorio'
+};
+
+const CARDIO_EQUIPMENT_LABELS: Record<string, string> = {
+  vogatore: 'Vogatore Concept2',
+  air_bike: 'Air Bike',
+  skierg: 'SkiErg Concept2',
+  tapis_roulant: 'Tapis Roulant / Corsa',
+  cyclette: 'Cyclette / Spin Bike',
+  corda: 'Salto con la Corda',
+  ellittica: 'Ellittica',
+  cardio_libero: 'Cardio Libero'
+};
+
+const formatSecsToDuration = (seconds: number): string => {
+  if (!seconds || seconds <= 0) return '0m';
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  if (mins >= 60) {
+    const hours = Math.floor(mins / 60);
+    const remainingMins = mins % 60;
+    return `${hours}h ${remainingMins}m`;
+  }
+  if (mins === 0) return `${secs}s`;
+  return secs > 0 ? `${mins}m ${secs < 10 ? '0' : ''}${secs}s` : `${mins}m`;
+};
+
+const formatCompactZoneTime = (seconds: number): string => {
+  if (!seconds || seconds <= 0) return '0s';
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  if (mins === 0) return `${secs}s`;
+  return secs > 0 ? `${mins}m${secs < 10 ? '0' : ''}${secs}s` : `${mins}m`;
+};
+
 export const WorkoutHistoryView: React.FC = () => {
   const {
     sessionLogs,
@@ -50,33 +99,24 @@ export const WorkoutHistoryView: React.FC = () => {
     importUserData,
     resetAllPRs
   } = useWorkout();
-  const [activeSubTab, setActiveSubTab] = useState<'sedute' | 'statistiche'>('statistiche');
+
+  const [activeSubTab, setActiveSubTab] = useState<'sedute' | 'statistiche'>('sedute');
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+  const [showFiltersPanel, setShowFiltersPanel] = useState(false);
+  const [showAllRanked, setShowAllRanked] = useState(false);
+
+  // Modals state
   const [showExportModal, setShowExportModal] = useState(false);
   const [importJsonText, setImportJsonText] = useState('');
-  const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [importStatus, setImportStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [showResetPRsConfirm, setShowResetPRsConfirm] = useState(false);
   const [resetPRsSuccessMsg, setResetPRsSuccessMsg] = useState<string | null>(null);
-
-  // Deletion confirmation state (bypasses window.confirm which is blocked in iframes)
   const [sessionToDelete, setSessionToDelete] = useState<WorkoutSessionLog | null>(null);
 
-  // --- FILTERS STATE ---
+  // Filters state
   const [timeFilter, setTimeFilter] = useState<TimeFilterOption>('all');
   const [exerciseTypeFilter, setExerciseTypeFilter] = useState<ExerciseTypeFilterOption>('all');
-
-  const formatSecsToDuration = (seconds: number) => {
-    if (!seconds) return '0m';
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    if (mins >= 60) {
-      const hours = Math.floor(mins / 60);
-      const remainingMins = mins % 60;
-      return `${hours}h ${remainingMins}m`;
-    }
-    return `${mins}m ${secs < 10 ? '0' : ''}${secs}s`;
-  };
 
   const handleExport = () => {
     const dataStr = exportUserData();
@@ -93,18 +133,17 @@ export const WorkoutHistoryView: React.FC = () => {
     if (!importJsonText.trim()) return;
     const ok = importUserData(importJsonText);
     if (ok) {
-      setImportStatus('Dati ripristinati con successo!');
+      setImportStatus({ ok: true, text: 'Dati ripristinati con successo.' });
       setTimeout(() => {
         setImportStatus(null);
         setShowExportModal(false);
         setImportJsonText('');
       }, 1500);
     } else {
-      setImportStatus('Errore: formato JSON non valido.');
+      setImportStatus({ ok: false, text: 'Formato JSON non valido.' });
     }
   };
 
-  // Helper to determine the exercise category
   const getCategoryForExercise = (ex: ExerciseLogItem): ExerciseCategory => {
     const v = variants.find(
       item => item.id === ex.variantId || item.name.toLowerCase() === ex.variantName.toLowerCase()
@@ -154,8 +193,8 @@ export const WorkoutHistoryView: React.FC = () => {
     return ex.isFondamentale ? 'fondamentale' : 'metabolico';
   };
 
-  // --- FILTERED COMPUTATIONS ---
-  const filteredSessions = useMemo(() => {
+  // Sessions filtered by time
+  const timeFilteredSessions = useMemo(() => {
     const now = Date.now();
     return sessionLogs.filter(s => {
       const sessionTime = new Date(s.date).getTime() || s.startTime;
@@ -167,7 +206,42 @@ export const WorkoutHistoryView: React.FC = () => {
     });
   }, [sessionLogs, timeFilter]);
 
-  // Totals calculated from filtered sessions and category
+  // Sessions filtered by both time and activity type for the Diary view
+  const displayedSessions = useMemo(() => {
+    if (exerciseTypeFilter === 'all') return timeFilteredSessions;
+    return timeFilteredSessions.filter(s => {
+      if (exerciseTypeFilter === 'cardio' && s.cardioLog) return true;
+      if (exerciseTypeFilter === 'funzionale' && s.metconLog) return true;
+      return s.exerciseLogs.some(ex => getCategoryForExercise(ex) === exerciseTypeFilter);
+    });
+  }, [timeFilteredSessions, exerciseTypeFilter, variants]);
+
+  // Group displayed sessions by Month & Year
+  const groupedSessions = useMemo(() => {
+    const groups: { key: string; label: string; sessions: WorkoutSessionLog[] }[] = [];
+    const groupMap = new Map<string, { key: string; label: string; sessions: WorkoutSessionLog[] }>();
+
+    displayedSessions.forEach(log => {
+      const d = new Date(log.date);
+      const valid = !Number.isNaN(d.getTime());
+      const key = valid ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` : 'altre';
+      const label = valid
+        ? d.toLocaleDateString('it-IT', { month: 'long', year: 'numeric' })
+        : 'Altre sedute';
+
+      let group = groupMap.get(key);
+      if (!group) {
+        group = { key, label, sessions: [] };
+        groupMap.set(key, group);
+        groups.push(group);
+      }
+      group.sessions.push(log);
+    });
+
+    return groups;
+  }, [displayedSessions]);
+
+  // Aggregated statistics
   const filteredStats = useMemo(() => {
     let totalVolumeKg = 0;
     let totalSetsCompleted = 0;
@@ -184,7 +258,6 @@ export const WorkoutHistoryView: React.FC = () => {
     let totalHrSum = 0;
     let overallMaxBpm = 0;
 
-    // Exercise breakdown ranking
     const exerciseAggregates: Record<
       string,
       {
@@ -198,7 +271,7 @@ export const WorkoutHistoryView: React.FC = () => {
       }
     > = {};
 
-    filteredSessions.forEach(s => {
+    timeFilteredSessions.forEach(s => {
       totalDurationSec += s.durationSec || 0;
       totalActualRestSec += s.totalActualRestSec || 0;
       totalRestPeriodsCount += s.restPeriods?.length || 0;
@@ -223,12 +296,7 @@ export const WorkoutHistoryView: React.FC = () => {
 
       s.exerciseLogs.forEach(ex => {
         const cat = getCategoryForExercise(ex);
-        const matchesCategory =
-          exerciseTypeFilter === 'all' ||
-          exerciseTypeFilter === cat ||
-          (exerciseTypeFilter === 'funzionale' && cat === 'funzionale') ||
-          (exerciseTypeFilter === 'cardio' && cat === 'cardio');
-
+        const matchesCategory = exerciseTypeFilter === 'all' || exerciseTypeFilter === cat;
         if (!matchesCategory) return;
 
         ex.sets.forEach(set => {
@@ -263,19 +331,24 @@ export const WorkoutHistoryView: React.FC = () => {
     const avgRestSec =
       totalRestPeriodsCount > 0 ? Math.round(totalActualRestSec / totalRestPeriodsCount) : 0;
     const avgHrOverall = hrSessionsCount > 0 ? Math.round(totalHrSum / hrSessionsCount) : 0;
+    const avgDurationMin =
+      timeFilteredSessions.length > 0
+        ? Math.round(totalDurationSec / timeFilteredSessions.length / 60)
+        : 0;
 
     const rankedExercises = Object.values(exerciseAggregates).sort(
       (a, b) => b.totalVolumeKg - a.totalVolumeKg || b.completedSets - a.completedSets
     );
 
     return {
-      sessionsCount: filteredSessions.length,
+      sessionsCount: timeFilteredSessions.length,
       totalVolumeKg,
       totalSetsCompleted,
       totalActualRestSec,
       avgRestSec,
       totalRestPeriodsCount,
       totalDurationSec,
+      avgDurationMin,
       totalCardioMin,
       totalCardioKcal,
       totalCardioMeters,
@@ -287,9 +360,12 @@ export const WorkoutHistoryView: React.FC = () => {
       overallMaxBpm,
       rankedExercises
     };
-  }, [filteredSessions, exerciseTypeFilter, variants]);
+  }, [timeFilteredSessions, exerciseTypeFilter, variants]);
 
   const hasActiveFilters = timeFilter !== 'all' || exerciseTypeFilter !== 'all';
+  const activeTimeLabel =
+    TIME_OPTIONS.find(t => t.id === timeFilter)?.longLabel || 'Tutto lo storico';
+  const activeTypeLabel = TYPE_OPTIONS.find(t => t.id === exerciseTypeFilter)?.label || 'Tutti';
 
   const resetFilters = () => {
     setTimeFilter('all');
@@ -299,28 +375,13 @@ export const WorkoutHistoryView: React.FC = () => {
   const handleExportPdf = async () => {
     try {
       setIsExportingPdf(true);
-      const timeLabel =
-        timeFilter === 'all'
-          ? 'Tutto lo storico'
-          : timeFilter === '7d'
-          ? 'Ultimi 7 giorni'
-          : timeFilter === '30d'
-          ? 'Ultimi 30 giorni'
-          : timeFilter === '90d'
-          ? 'Ultimi 90 giorni'
-          : 'Ultimo anno';
-
-      const typeLabel =
-        exerciseTypeFilter === 'all'
-          ? 'Tutti gli esercizi'
-          : exerciseTypeFilter.toUpperCase();
-
       await generateWorkoutStatisticsPdf({
-        sessionLogs: filteredSessions.length > 0 ? filteredSessions : sessionLogs,
+        sessionLogs: displayedSessions.length > 0 ? displayedSessions : sessionLogs,
         variants,
         variantWeights,
-        timeFilterLabel: timeLabel,
-        exerciseTypeFilterLabel: typeLabel,
+        timeFilterLabel: activeTimeLabel,
+        exerciseTypeFilterLabel:
+          exerciseTypeFilter === 'all' ? 'Tutti gli esercizi' : activeTypeLabel.toUpperCase(),
         athleteName: 'Atleta IronTrack'
       });
     } catch (e) {
@@ -330,999 +391,952 @@ export const WorkoutHistoryView: React.FC = () => {
     }
   };
 
+  const visibleRankedExercises = showAllRanked
+    ? filteredStats.rankedExercises
+    : filteredStats.rankedExercises.slice(0, 10);
+
   return (
-    <div className="space-y-4 pb-28 pt-3 px-3 sm:px-4 max-w-lg mx-auto">
-      {/* Header */}
-      <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 shadow-xl">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
-              <History className="w-4 h-4" />
-            </div>
-            <div>
-              <h1 className="text-base font-bold text-white">Storico & Statistiche</h1>
-              <p className="text-[11px] text-zinc-400">
-                {sessionLogs.length} sedute salvate • Analisi pesi, riposi, Metcon e cardio
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            {/* PDF Export Button */}
-            <button
-              type="button"
-              onClick={handleExportPdf}
-              disabled={isExportingPdf || sessionLogs.length === 0}
-              className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 text-xs font-bold text-emerald-400 flex items-center gap-1.5 border border-emerald-500/30 transition-all"
-              title="Esporta statistiche ed evoluzione in PDF"
-            >
-              {isExportingPdf ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-              ) : (
-                <FileText className="w-3.5 h-3.5 text-emerald-400" />
-              )}
-              <span>{isExportingPdf ? 'Export...' : 'PDF'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowExportModal(true)}
-              className="px-2.5 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-300 flex items-center gap-1 border border-zinc-700/60"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Backup</span>
-            </button>
-          </div>
+    <div className="space-y-5 pb-28 pt-4 px-4 max-w-lg mx-auto">
+      {/* Editorial Unboxed Page Header */}
+      <header className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold tracking-tight text-white">Storico Sedute</h1>
+          <p className="text-xs text-zinc-500 mt-0.5 tabular-nums">
+            {sessionLogs.length === 0
+              ? 'Nessuna seduta registrata'
+              : sessionLogs.length === 1
+              ? '1 seduta salvata'
+              : `${sessionLogs.length} sedute salvate`}
+          </p>
         </div>
 
-        {/* Sub-tab switcher */}
-        <div className="flex bg-zinc-800/80 p-1 rounded-2xl border border-zinc-700/60 mb-3">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setActiveSubTab('statistiche')}
-            className={`flex-1 py-1.5 text-xs font-bold rounded-xl transition-all ${
-              activeSubTab === 'statistiche'
-                ? 'bg-emerald-500 text-zinc-950 shadow-md'
-                : 'text-zinc-400 hover:text-white'
-            }`}
+            onClick={handleExportPdf}
+            disabled={isExportingPdf || sessionLogs.length === 0}
+            className="h-9 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-xs font-medium text-zinc-200 flex items-center gap-1.5 border border-zinc-800 transition-colors"
+            title="Esporta report PDF"
           >
-            Statistiche & Analisi
+            {isExportingPdf ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+            ) : (
+              <FileText className="w-3.5 h-3.5 text-emerald-400" />
+            )}
+            <span>PDF</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setShowExportModal(true)}
+            className="h-9 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-xs font-medium text-zinc-300 flex items-center gap-1.5 border border-zinc-800 transition-colors"
+            title="Backup e ripristino dati"
+          >
+            <Download className="w-3.5 h-3.5 text-zinc-400" />
+            <span>Backup</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Primary View Switcher + Compact Filter Toolbar */}
+      <div className="space-y-3">
+        <div className="grid grid-cols-2 bg-zinc-900/90 p-1 rounded-2xl border border-zinc-800/80">
           <button
             type="button"
             onClick={() => setActiveSubTab('sedute')}
-            className={`flex-1 py-1.5 text-xs font-bold rounded-xl transition-all ${
+            className={`py-2 text-xs font-semibold rounded-xl transition-all tabular-nums ${
               activeSubTab === 'sedute'
-                ? 'bg-emerald-500 text-zinc-950 shadow-md'
-                : 'text-zinc-400 hover:text-white'
+                ? 'bg-emerald-500 text-zinc-950 shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            Diario Sedute ({filteredSessions.length})
+            Diario ({displayedSessions.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('statistiche')}
+            className={`py-2 text-xs font-semibold rounded-xl transition-all ${
+              activeSubTab === 'statistiche'
+                ? 'bg-emerald-500 text-zinc-950 shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            Statistiche
           </button>
         </div>
 
-        {/* ======================================================== */}
-        {/* INTERACTIVE FILTERS: TEMPO & TIPO ESERCIZIO */}
-        {/* ======================================================== */}
-        <div className="space-y-2 pt-2 border-t border-zinc-800">
-          {/* Time Filter Pills */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1">
-                <Calendar className="w-3 h-3 text-emerald-400" />
-                Periodo Temporale
-              </span>
-              {timeFilter !== 'all' && (
-                <span className="text-[10px] font-mono text-emerald-400 font-semibold">
-                  {filteredSessions.length} sedute nel periodo
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {[
-                { id: 'all', label: 'Tutto' },
-                { id: '7d', label: '7 gg' },
-                { id: '30d', label: '30 gg' },
-                { id: '90d', label: '90 gg' },
-                { id: 'year', label: '1 Anno' }
-              ].map(opt => (
+        {/* Single-line Time Bar + Collapsible Activity Filter Trigger */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5">
+            {TIME_OPTIONS.map(opt => {
+              const active = timeFilter === opt.id;
+              return (
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => setTimeFilter(opt.id as TimeFilterOption)}
-                  className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all whitespace-nowrap ${
-                    timeFilter === opt.id
-                      ? 'bg-emerald-500 text-zinc-950 shadow-sm'
-                      : 'bg-zinc-800/90 text-zinc-400 hover:text-white border border-zinc-700/60'
+                  onClick={() => setTimeFilter(opt.id)}
+                  className={`px-2.5 h-8 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-zinc-800 text-white'
+                      : 'text-zinc-500 hover:text-zinc-300'
                   }`}
                 >
                   {opt.label}
                 </button>
-              ))}
-            </div>
+              );
+            })}
           </div>
 
-          {/* Exercise Type Filter Pills */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1">
-                <Dumbbell className="w-3 h-3 text-orange-400" />
-                Tipo Attività
-              </span>
+          <button
+            type="button"
+            onClick={() => setShowFiltersPanel(prev => !prev)}
+            className={`h-8 px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 border transition-colors shrink-0 ${
+              showFiltersPanel || exerciseTypeFilter !== 'all'
+                ? 'bg-zinc-800 border-zinc-700 text-white'
+                : 'bg-transparent border-zinc-800/80 text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>{exerciseTypeFilter === 'all' ? 'Tipo' : activeTypeLabel}</span>
+            {exerciseTypeFilter !== 'all' && (
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+            )}
+          </button>
+        </div>
+
+        {/* Collapsible Activity Type Drawer */}
+        {showFiltersPanel && (
+          <div className="bg-zinc-900/80 border border-zinc-800/80 rounded-2xl p-3 space-y-2.5 animate-in fade-in duration-150">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-zinc-400">Filtra per categoria</span>
               {hasActiveFilters && (
                 <button
                   type="button"
                   onClick={resetFilters}
-                  className="text-[10px] font-semibold text-zinc-400 hover:text-white flex items-center gap-1"
+                  className="text-xs text-emerald-400 hover:text-emerald-300 font-medium flex items-center gap-1"
                 >
-                  <RotateCcw className="w-2.5 h-2.5" />
+                  <RotateCcw className="w-3 h-3" />
                   Azzera
                 </button>
               )}
             </div>
-
             <div className="flex flex-wrap gap-1.5">
-              {[
-                { id: 'all', label: 'Tutti' },
-                { id: 'fondamentale', label: 'Fondamentali' },
-                { id: 'metabolico', label: 'Metabolici' },
-                { id: 'braccia', label: 'Braccia' },
-                { id: 'core', label: 'Core' },
-                { id: 'funzionale', label: 'Funzionali' },
-                { id: 'cardio', label: 'Cardio' }
-              ].map(opt => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setExerciseTypeFilter(opt.id as ExerciseTypeFilterOption)}
-                  className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all whitespace-nowrap ${
-                    exerciseTypeFilter === opt.id
-                      ? 'bg-orange-500 text-zinc-950 shadow-sm'
-                      : 'bg-zinc-800/90 text-zinc-400 hover:text-white border border-zinc-700/60'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+              {TYPE_OPTIONS.map(opt => {
+                const active = exerciseTypeFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setExerciseTypeFilter(opt.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-emerald-500 text-zinc-950 font-semibold'
+                        : 'bg-zinc-950/70 text-zinc-400 hover:text-zinc-200 border border-zinc-800/80'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
-        </div>
-      </div>
+        )}
 
-      {/* VIEW: STATISTICHE & ANALISI */}
-      {activeSubTab === 'statistiche' && (
-        <div className="space-y-3 animate-in fade-in duration-200">
-          {/* Active filter summary & PDF Export Banner */}
-          <div className="bg-gradient-to-r from-emerald-950/40 via-zinc-900 to-zinc-900 border border-emerald-500/30 p-3.5 rounded-3xl flex items-center justify-between gap-3 shadow-lg">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-white">
-                <FileText className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>Report PDF Statistiche & Grafici</span>
-              </div>
-              <p className="text-[11px] text-zinc-400 mt-0.5">
-                Scarica PDF impaginato con KPI, tabella tonnellaggio e grafici di evoluzione per ogni esercizio.
-              </p>
-            </div>
-
+        {/* Quiet Active Filter Indicator when panel is closed */}
+        {hasActiveFilters && !showFiltersPanel && (
+          <div className="flex items-center justify-between text-xs text-zinc-500 px-0.5">
+            <span className="truncate">
+              {activeTimeLabel}
+              {exerciseTypeFilter !== 'all' ? ` · ${activeTypeLabel}` : ''}
+            </span>
             <button
               type="button"
-              onClick={handleExportPdf}
-              disabled={isExportingPdf || sessionLogs.length === 0}
-              className="px-3.5 py-2.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-zinc-950 font-black text-xs flex items-center gap-1.5 shadow-lg shadow-emerald-500/20 shrink-0 transition-all active:scale-95"
+              onClick={resetFilters}
+              className="text-zinc-400 hover:text-white font-medium shrink-0 ml-2"
             >
-              {isExportingPdf ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Download className="w-4 h-4 stroke-[3]" />
-              )}
-              <span>{isExportingPdf ? 'Generazione...' : 'Scarica PDF'}</span>
+              Azzera
             </button>
           </div>
+        )}
+      </div>
 
-          {hasActiveFilters && (
-            <div className="bg-zinc-900/90 border border-zinc-800 px-3.5 py-2 rounded-2xl flex items-center justify-between text-xs">
-              <span className="text-zinc-300">
-                Filtro:{' '}
-                <strong className="text-emerald-400 capitalize">
-                  {timeFilter === 'all'
-                    ? 'Tutto'
-                    : timeFilter === '7d'
-                    ? 'Ultimi 7 gg'
-                    : timeFilter === '30d'
-                    ? 'Ultimi 30 gg'
-                    : timeFilter === '90d'
-                    ? 'Ultimi 90 gg'
-                    : '1 Anno'}
-                </strong>{' '}
-                •{' '}
-                <strong className="text-orange-400 capitalize">
-                  {exerciseTypeFilter === 'all' ? 'Tutti gli esercizi' : exerciseTypeFilter}
-                </strong>
-              </span>
-              <span className="text-zinc-400 font-mono text-[11px]">
-                {filteredStats.sessionsCount} sedute analizzate
-              </span>
-            </div>
-          )}
-
-          {/* CARD 1: VOLUME E TONNELLAGGIO FILTRATO */}
-          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 shadow-lg">
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-zinc-300 uppercase tracking-wider">
-                <Dumbbell className="w-4 h-4 text-emerald-400" />
-                <span>
-                  Volume Pesi & Tonnellaggio{' '}
-                  {exerciseTypeFilter !== 'all' ? `(${exerciseTypeFilter})` : 'Totale'}
-                </span>
-              </div>
-              <span className="text-[10px] font-mono text-zinc-500">
-                {filteredStats.totalSetsCompleted} serie completate
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-center">
-              <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-2.5">
-                <span className="text-[10px] text-zinc-400 uppercase font-bold block">
-                  Volume Sollevato
-                </span>
-                <span className="text-lg font-black font-mono text-emerald-400">
-                  {(filteredStats.totalVolumeKg / 1000).toFixed(1)} ton
-                </span>
-                <span className="text-[10px] text-zinc-500 font-mono block">
-                  {filteredStats.totalVolumeKg.toLocaleString()} kg
-                </span>
-              </div>
-
-              <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-2.5">
-                <span className="text-[10px] text-zinc-400 uppercase font-bold block">
-                  Tempo Palestra
-                </span>
-                <span className="text-lg font-black font-mono text-white">
-                  {formatSecsToDuration(filteredStats.totalDurationSec)}
-                </span>
-                <span className="text-[10px] text-zinc-500 block">
-                  Ø{' '}
-                  {filteredStats.sessionsCount > 0
-                    ? Math.round(filteredStats.totalDurationSec / filteredStats.sessionsCount / 60)
-                    : 0}{' '}
-                  min / seduta
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* CARD 2: RIPOSO EFFETTIVO GLOBALE E MEDIO */}
-          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 shadow-lg">
-            <div className="flex items-center gap-2 text-xs font-bold text-emerald-400 uppercase tracking-wider mb-2">
-              <Timer className="w-4 h-4" />
-              Monitoraggio Riposo Effettivo
-            </div>
-            <p className="text-xs text-zinc-400 mb-3">
-              Tempo totale reale trascorso tra le serie (in base ai timer completati o manuali).
-            </p>
-
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-2.5">
-                <span className="text-[10px] text-zinc-400 uppercase font-bold block">
-                  Riposo Totale
-                </span>
-                <span className="text-base font-black font-mono text-emerald-400">
-                  {formatSecsToDuration(filteredStats.totalActualRestSec)}
-                </span>
-              </div>
-              <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-2.5">
-                <span className="text-[10px] text-zinc-400 uppercase font-bold block">
-                  Media / Pausa
-                </span>
-                <span className="text-base font-black font-mono text-white">
-                  {filteredStats.avgRestSec}s
-                </span>
-              </div>
-              <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-2.5">
-                <span className="text-[10px] text-zinc-400 uppercase font-bold block">
-                  N° Pause Totali
-                </span>
-                <span className="text-base font-black font-mono text-zinc-300">
-                  {filteredStats.totalRestPeriodsCount}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* CARD 3: METCON TOTALI & CIRCUITI */}
-          <div className="bg-zinc-900 border border-orange-500/30 rounded-3xl p-4 shadow-lg">
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-orange-400 uppercase tracking-wider">
-                <Flame className="w-4 h-4" />
-                Attività Metcon & Circuiti
-              </div>
-              <span className="text-[10px] font-mono text-orange-300">
-                {filteredStats.metconSessionsCount} sessioni
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-center">
-              <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-2.5">
-                <span className="text-[10px] text-zinc-400 uppercase font-bold block">
-                  Giri Totali Chiusi
-                </span>
-                <span className="text-lg font-black font-mono text-orange-300">
-                  {filteredStats.totalMetconRounds} round
-                </span>
-              </div>
-              <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-2.5">
-                <span className="text-[10px] text-zinc-400 uppercase font-bold block">
-                  Frequenza Circuiti
-                </span>
-                <span className="text-lg font-black font-mono text-white">
-                  {filteredStats.metconSessionsCount} Metcon
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* CARD 4: CARDIO PARAMETRI TOTALI (Air Bike, SkiErg, Row, Tapis) */}
-          <div className="bg-zinc-900 border border-cyan-500/30 rounded-3xl p-4 shadow-lg">
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-cyan-400 uppercase tracking-wider">
-                <Activity className="w-4 h-4" />
-                Cardio Totale (Air Bike, SkiErg, Row, Tapis)
-              </div>
-              <span className="text-[10px] font-mono text-cyan-300">
-                {filteredStats.cardioSessionsCount} sessioni
-              </span>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-2.5">
-                <span className="text-[10px] text-zinc-400 uppercase font-bold block">
-                  Tempo Cardio
-                </span>
-                <span className="text-base font-black font-mono text-cyan-300">
-                  {filteredStats.totalCardioMin} min
-                </span>
-              </div>
-              <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-2.5">
-                <span className="text-[10px] text-zinc-400 uppercase font-bold block">
-                  Calorie Totali
-                </span>
-                <span className="text-base font-black font-mono text-amber-300">
-                  {filteredStats.totalCardioKcal.toLocaleString()} kcal
-                </span>
-              </div>
-              <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-2.5">
-                <span className="text-[10px] text-zinc-400 uppercase font-bold block">
-                  Distanza Totale
-                </span>
-                <span className="text-base font-black font-mono text-emerald-300">
-                  {(filteredStats.totalCardioMeters / 1000).toFixed(1)} km
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* CARD 4B: TELEMETRIA FASCIA CARDIO & BATTITI CARDIACI */}
-          {filteredStats.hrSessionsCount > 0 && (
-            <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 shadow-lg space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs font-bold text-rose-400 uppercase tracking-wider">
-                  <Heart className="w-4 h-4 fill-current text-rose-500" />
-                  <span>Telemetria Fascia Cardio (BPM)</span>
-                </div>
-                <span className="text-[10px] font-mono text-zinc-400">
-                  {filteredStats.hrSessionsCount} sedute monitorate
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-center">
-                <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-2.5">
-                  <span className="text-[10px] text-zinc-400 uppercase font-bold block">
-                    BPM Medio Allenamenti
-                  </span>
-                  <span className="text-xl font-black font-mono text-emerald-300">
-                    {filteredStats.avgHrOverall} <span className="text-xs font-sans text-rose-400 font-bold">BPM</span>
-                  </span>
-                </div>
-                <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-2.5">
-                  <span className="text-[10px] text-zinc-400 uppercase font-bold block">
-                    Picco Massimo Registrato
-                  </span>
-                  <span className="text-xl font-black font-mono text-rose-400">
-                    {filteredStats.overallMaxBpm} <span className="text-xs font-sans text-rose-400 font-bold">BPM</span>
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* CARD 5: DETTAGLIO CARICHI & ESERCIZI NEL PERIODO (FILTRATO) */}
-          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 shadow-lg space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-bold text-zinc-300 uppercase tracking-wider">
-                <Trophy className="w-4 h-4 text-amber-400" />
-                <span>Classifica Esercizi & Carichi Raggiunti</span>
-              </div>
-              <span className="text-[10px] font-mono text-zinc-400">
-                {filteredStats.rankedExercises.length} esercizi
-              </span>
-            </div>
-
-            {filteredStats.rankedExercises.length === 0 ? (
-              <p className="text-xs text-zinc-500 py-3 text-center">
-                Nessun esercizio corrisponde ai filtri selezionati nel periodo.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {filteredStats.rankedExercises.map((ex, idx) => (
-                  <div
-                    key={idx}
-                    className="bg-zinc-950/70 border border-zinc-800/80 rounded-2xl p-3 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-bold text-xs text-white truncate max-w-[170px] sm:max-w-xs">
-                          {ex.variantName}
-                        </span>
-                        <span className="text-[9px] px-1.5 py-0.2 bg-zinc-800 text-zinc-400 rounded uppercase font-semibold">
-                          {ex.category}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-zinc-400 mt-0.5">
-                        {ex.completedSets} serie • {ex.totalReps} ripetizioni
-                      </div>
-                    </div>
-
-                    <div className="text-right shrink-0">
-                      <div className="text-xs font-mono font-black text-emerald-400">
-                        Max {ex.maxWeightKg} kg
-                      </div>
-                      <div className="text-[10px] font-mono text-zinc-400">
-                        Vol: {ex.totalVolumeKg.toLocaleString()} kg
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* VIEW: DIARIO SEDUTE */}
+      {/* ==================================================================== */}
+      {/* VIEW 1: DIARIO SEDUTE                                                */}
+      {/* ==================================================================== */}
       {activeSubTab === 'sedute' && (
-        <div className="space-y-3">
-          {filteredSessions.length === 0 ? (
-            <div className="bg-zinc-900/60 border border-zinc-800 rounded-3xl p-8 text-center">
-              <Dumbbell className="w-10 h-10 text-zinc-600 mx-auto mb-2" />
-              <h3 className="text-sm font-bold text-zinc-300 mb-1">
-                Nessuna seduta trovata
-              </h3>
-              <p className="text-xs text-zinc-500 max-w-xs mx-auto">
+        <div className="space-y-6 animate-in fade-in duration-200">
+          {displayedSessions.length === 0 ? (
+            <div className="bg-zinc-900/50 border border-zinc-800/70 rounded-2xl py-12 px-6 text-center">
+              <Dumbbell className="w-8 h-8 text-zinc-700 mx-auto mb-3 stroke-[1.5]" />
+              <h3 className="text-sm font-semibold text-zinc-200">Nessuna seduta trovata</h3>
+              <p className="text-xs text-zinc-500 max-w-xs mx-auto mt-1 leading-relaxed">
                 {hasActiveFilters
-                  ? 'Nessun allenamento corrisponde ai filtri temporali selezionati.'
-                  : 'Avvia una seduta dalla scheda settimanale per registrare serie, carichi, riposo effettivo, metcon e cardio.'}
+                  ? 'Nessun allenamento corrisponde ai filtri attivi.'
+                  : 'Completa la tua prima seduta dalla schermata Allenati per visualizzarla qui.'}
               </p>
               {hasActiveFilters && (
                 <button
                   type="button"
                   onClick={resetFilters}
-                  className="mt-3 px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-emerald-400 rounded-xl"
+                  className="mt-4 px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-white rounded-xl transition-colors"
                 >
-                  Mostra tutte le sedute
+                  Mostra tutto lo storico
                 </button>
               )}
             </div>
           ) : (
-            filteredSessions.map(log => {
-              const isExpanded = expandedLogId === log.id;
-              const totalKgVolume = log.exerciseLogs.reduce((acc, ex) => {
-                return (
-                  acc +
-                  ex.sets
-                    .filter(s => s.completed)
-                    .reduce((sSum, s) => sSum + (s.actualWeight || 0) * (s.actualReps || 0), 0)
-                );
-              }, 0);
+            groupedSessions.map(group => (
+              <section key={group.key} className="space-y-2.5">
+                {/* Subtle Month Section Header */}
+                <div className="flex items-baseline justify-between px-1">
+                  <h2 className="text-xs font-semibold text-zinc-400 capitalize tracking-wide">
+                    {group.label}
+                  </h2>
+                  <span className="text-[11px] text-zinc-600 tabular-nums">
+                    {group.sessions.length === 1 ? '1 seduta' : `${group.sessions.length} sedute`}
+                  </span>
+                </div>
 
-              const totalSetsCompleted = log.exerciseLogs.reduce(
-                (acc, ex) => acc + ex.sets.filter(s => s.completed).length,
-                0
-              );
+                {/* Session Cards */}
+                <div className="space-y-2.5">
+                  {group.sessions.map(log => {
+                    const isExpanded = expandedLogId === log.id;
 
-              const actualRestSec = log.totalActualRestSec || 0;
-              const avgRestSec =
-                log.averageRestSec ||
-                (log.restPeriods?.length ? Math.round(actualRestSec / log.restPeriods.length) : 0);
+                    const totalKgVolume = log.exerciseLogs.reduce((acc, ex) => {
+                      return (
+                        acc +
+                        ex.sets
+                          .filter(s => s.completed)
+                          .reduce((sSum, s) => sSum + (s.actualWeight || 0) * (s.actualReps || 0), 0)
+                      );
+                    }, 0);
 
-              const isPureCardio =
-                log.routineId === 'cardio_standalone' ||
-                (log.exerciseLogs.length === 0 && Boolean(log.cardioLog) && !log.metconLog);
-              const isPureMetcon =
-                log.routineId === 'metcon_standalone' ||
-                (log.exerciseLogs.length === 0 && Boolean(log.metconLog));
+                    const totalSetsCompleted = log.exerciseLogs.reduce(
+                      (acc, ex) => acc + ex.sets.filter(s => s.completed).length,
+                      0
+                    );
 
-              const cardioEquipmentLabel = (eq: string) => {
-                const map: Record<string, string> = {
-                  vogatore: 'Vogatore Concept2',
-                  air_bike: 'Air Bike (Echo / Assault)',
-                  skierg: 'SkiErg Concept2',
-                  tapis_roulant: 'Tapis Roulant / Corsa',
-                  cyclette: 'Cyclette / Spin Bike',
-                  corda: 'Salto con la Corda',
-                  ellittica: 'Ellittica',
-                  cardio_libero: 'Cardio Libero'
-                };
-                return map[eq] || eq;
-              };
+                    const actualRestSec = log.totalActualRestSec || 0;
+                    const avgRestSec =
+                      log.averageRestSec ||
+                      (log.restPeriods?.length ? Math.round(actualRestSec / log.restPeriods.length) : 0);
 
-              // Zone breakdown total seconds if stored
-              const hrZones = log.heartRateData?.zones;
-              const totalHrZoneSec = hrZones
-                ? hrZones.zone1RecoverySec +
-                  hrZones.zone2AerobicSec +
-                  hrZones.zone3TempoSec +
-                  hrZones.zone4ThresholdSec +
-                  hrZones.zone5AnaerobicSec
-                : 0;
+                    const isPureCardio =
+                      log.routineId === 'cardio_standalone' ||
+                      (log.exerciseLogs.length === 0 && Boolean(log.cardioLog) && !log.metconLog);
+                    const isPureMetcon =
+                      (log.routineId === 'metcon_standalone' && log.exerciseLogs.length === 0) ||
+                      (log.exerciseLogs.length === 0 && Boolean(log.metconLog));
 
-              return (
-                <div
-                  key={log.id}
-                  className="bg-zinc-900 border border-zinc-800/90 rounded-3xl p-4 shadow-lg transition-all overflow-hidden"
-                >
-                  {/* Card Header */}
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <div
-                        className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 border ${
-                          isPureCardio
-                            ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
-                            : isPureMetcon
-                            ? 'bg-orange-500/15 text-orange-400 border-orange-500/30'
-                            : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                        }`}
+                    const hrZones = log.heartRateData?.zones;
+                    const totalHrZoneSec = hrZones
+                      ? hrZones.zone1RecoverySec +
+                        hrZones.zone2AerobicSec +
+                        hrZones.zone3TempoSec +
+                        hrZones.zone4ThresholdSec +
+                        hrZones.zone5AnaerobicSec
+                      : 0;
+
+                    const hasExpandableDetails =
+                      log.exerciseLogs.length > 0 ||
+                      Boolean(log.metconLog) ||
+                      Boolean(log.cardioLog) ||
+                      Boolean(log.generalNotes) ||
+                      (Boolean(log.heartRateData) &&
+                        (totalHrZoneSec > 0 || Boolean(log.heartRateData?.connectedDeviceName)));
+
+                    const dateText = new Date(log.date).toLocaleDateString('it-IT', {
+                      weekday: 'short',
+                      day: 'numeric',
+                      month: 'short'
+                    });
+
+                    const cardioEquipmentName = log.cardioLog
+                      ? CARDIO_EQUIPMENT_LABELS[log.cardioLog.equipment] || log.cardioLog.equipment
+                      : '';
+
+                    return (
+                      <article
+                        key={log.id}
+                        className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl overflow-hidden transition-colors"
                       >
-                        {isPureCardio ? (
-                          <Activity className="w-4 h-4" />
-                        ) : isPureMetcon ? (
-                          <Flame className="w-4 h-4" />
-                        ) : (
-                          <Dumbbell className="w-4 h-4" />
-                        )}
-                      </div>
+                        {/* Top Row: Session Identity & Actions */}
+                        <div className="flex items-center gap-3 px-4 py-3.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              hasExpandableDetails &&
+                              setExpandedLogId(isExpanded ? null : log.id)
+                            }
+                            className={`flex items-center gap-3 min-w-0 flex-1 text-left ${
+                              hasExpandableDetails ? 'cursor-pointer' : 'cursor-default'
+                            }`}
+                          >
+                            <div
+                              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                                isPureCardio
+                                  ? 'bg-rose-500/10 text-rose-400'
+                                  : isPureMetcon
+                                  ? 'bg-amber-500/10 text-amber-400'
+                                  : 'bg-emerald-500/10 text-emerald-400'
+                              }`}
+                            >
+                              {isPureCardio ? (
+                                <Activity className="w-4 h-4" />
+                              ) : isPureMetcon ? (
+                                <Flame className="w-4 h-4" />
+                              ) : (
+                                <Dumbbell className="w-4 h-4" />
+                              )}
+                            </div>
 
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 mb-0.5 flex-wrap">
-                          <span className="text-[11px] font-mono text-zinc-400 flex items-center gap-1">
-                            <Calendar className="w-3 h-3 text-zinc-500" />
-                            {new Date(log.date).toLocaleDateString('it-IT', {
-                              weekday: 'short',
-                              day: 'numeric',
-                              month: 'short'
-                            })}
-                          </span>
-                          <span className="text-[11px] font-mono text-emerald-400 font-semibold flex items-center gap-1">
-                            <Clock className="w-3 h-3" />
-                            {formatSecsToDuration(log.durationSec)}
-                          </span>
+                            <div className="min-w-0 flex-1">
+                              <h3 className="text-[15px] font-semibold text-white truncate leading-snug">
+                                {log.routineTitle}
+                              </h3>
+                              <p className="text-xs text-zinc-400 mt-0.5 truncate tabular-nums">
+                                <span className="capitalize">{dateText}</span>
+                                <span className="text-zinc-600 mx-1.5">·</span>
+                                <span className="text-zinc-300">
+                                  {formatSecsToDuration(log.durationSec)}
+                                </span>
+                                {!isPureCardio && !isPureMetcon && log.exerciseLogs.length > 0 && (
+                                  <>
+                                    <span className="text-zinc-600 mx-1.5">·</span>
+                                    <span>{log.exerciseLogs.length} esercizi</span>
+                                  </>
+                                )}
+                                {isPureCardio && cardioEquipmentName && (
+                                  <>
+                                    <span className="text-zinc-600 mx-1.5">·</span>
+                                    <span>{cardioEquipmentName}</span>
+                                  </>
+                                )}
+                              </p>
+                            </div>
+                          </button>
+
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            {hasExpandableDetails && (
+                              <button
+                                type="button"
+                                onClick={() => setExpandedLogId(isExpanded ? null : log.id)}
+                                className="w-9 h-9 rounded-xl flex items-center justify-center text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/70 transition-colors"
+                                aria-label={isExpanded ? 'Chiudi dettagli' : 'Mostra dettagli'}
+                              >
+                                <ChevronDown
+                                  className={`w-4 h-4 transition-transform duration-200 ${
+                                    isExpanded ? 'rotate-180 text-zinc-200' : ''
+                                  }`}
+                                />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setSessionToDelete(log)}
+                              className="w-9 h-9 rounded-xl flex items-center justify-center text-zinc-600 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                              title="Elimina seduta"
+                              aria-label="Elimina seduta"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
 
-                        <h2 className="text-sm sm:text-base font-bold text-white truncate">
-                          {log.routineTitle}
-                        </h2>
-                      </div>
-                    </div>
-
-                    {/* Delete Button */}
-                    <button
-                      type="button"
-                      onClick={() => setSessionToDelete(log)}
-                      className="p-2 text-zinc-500 hover:text-red-400 rounded-xl hover:bg-red-500/10 active:scale-95 transition-all shrink-0"
-                      title="Elimina seduta"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {/* Summary KPI Grid (Adapts smoothly to Cardio vs Metcon vs Strength) */}
-                  {isPureCardio && log.cardioLog ? (
-                    <div className="grid grid-cols-3 gap-2 mt-3">
-                      <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-2xl p-2 text-center">
-                        <span className="text-[9px] text-zinc-400 font-bold uppercase block tracking-wider">
-                          Durata
-                        </span>
-                        <span className="text-xs font-mono font-black text-cyan-300">
-                          {formatSecsToDuration(log.durationSec)}
-                        </span>
-                      </div>
-
-                      <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-2xl p-2 text-center">
-                        <span className="text-[9px] text-zinc-400 font-bold uppercase block tracking-wider">
-                          Calorie
-                        </span>
-                        <span className="text-xs font-mono font-black text-amber-300">
-                          {log.cardioLog.caloriesKcal ? `${log.cardioLog.caloriesKcal} kcal` : '--'}
-                        </span>
-                      </div>
-
-                      <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-2xl p-2 text-center">
-                        <span className="text-[9px] text-zinc-400 font-bold uppercase block tracking-wider">
-                          Modalità
-                        </span>
-                        <span className="text-xs font-bold text-white truncate block">
-                          {log.cardioLog.mode === 'intervals' ? 'Intervalli' : 'A Tempo'}
-                        </span>
-                        {log.cardioLog.totalIntervals ? (
-                          <span className="text-[9px] text-orange-400 font-mono block">
-                            {log.cardioLog.intervalsCompleted || log.cardioLog.totalIntervals}/{log.cardioLog.totalIntervals} giri
-                          </span>
-                        ) : null}
-                      </div>
-                    </div>
-                  ) : isPureMetcon && log.metconLog ? (
-                    <div className="grid grid-cols-3 gap-2 mt-3">
-                      <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-2xl p-2 text-center">
-                        <span className="text-[9px] text-zinc-400 font-bold uppercase block tracking-wider">
-                          Durata
-                        </span>
-                        <span className="text-xs font-mono font-black text-white">
-                          {formatSecsToDuration(log.durationSec)}
-                        </span>
-                      </div>
-                      <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-2xl p-2 text-center">
-                        <span className="text-[9px] text-zinc-400 font-bold uppercase block tracking-wider">
-                          Giri Chiusi
-                        </span>
-                        <span className="text-xs font-mono font-black text-orange-400">
-                          {log.metconLog.roundsCompleted}
-                          {log.metconLog.partialReps > 0 ? `+${log.metconLog.partialReps}` : ''}
-                        </span>
-                      </div>
-                      <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-2xl p-2 text-center">
-                        <span className="text-[9px] text-zinc-400 font-bold uppercase block tracking-wider">
-                          Formato
-                        </span>
-                        <span className="text-xs font-mono font-bold text-zinc-200 uppercase">
-                          {log.metconLog.type.replace('_', ' ')}
-                        </span>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-3 gap-2 mt-3">
-                      <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-2xl p-2 text-center">
-                        <span className="text-[9px] text-zinc-400 font-bold uppercase block tracking-wider">
-                          Serie Chiuse
-                        </span>
-                        <span className="text-xs font-mono font-black text-white">
-                          {totalSetsCompleted}
-                        </span>
-                      </div>
-
-                      <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-2xl p-2 text-center">
-                        <span className="text-[9px] text-zinc-400 font-bold uppercase block tracking-wider">
-                          Volume
-                        </span>
-                        <span className="text-xs font-mono font-black text-emerald-400">
-                          {totalKgVolume.toLocaleString()} kg
-                        </span>
-                      </div>
-
-                      <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-2xl p-2 text-center">
-                        <span className="text-[9px] text-emerald-400 font-bold uppercase block tracking-wider">
-                          Riposo Effettivo
-                        </span>
-                        <span className="text-xs font-mono font-black text-emerald-300">
-                          {formatSecsToDuration(actualRestSec)}
-                        </span>
-                        <span className="text-[9px] text-zinc-400 block">Ø {avgRestSec}s</span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Heart Rate Telemetry Card (Clean, Zero Overflow) */}
-                  {log.heartRateData && (
-                    <div className="mt-3 p-3 bg-gradient-to-br from-rose-950/35 via-zinc-950 to-zinc-950 rounded-2xl border border-rose-500/30 space-y-2">
-                      {/* Header row: properly bounded & never wraps awkwardly */}
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <Heart className="w-3.5 h-3.5 fill-current text-rose-500 shrink-0" />
-                          <span className="text-xs font-bold text-rose-400 whitespace-nowrap">
-                            Telemetria FC
-                          </span>
-                          {log.heartRateData.isSimulated && (
-                            <span className="text-[9px] px-1.5 py-0.5 bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded font-mono uppercase font-bold shrink-0">
-                              Demo
-                            </span>
+                        {/* Hairline-Divided Key Metrics Row (Zero Nested Boxes) */}
+                        <div className="border-t border-zinc-800/70 grid grid-cols-3 divide-x divide-zinc-800/70">
+                          {isPureCardio && log.cardioLog ? (
+                            <>
+                              <div className="px-3 py-2.5 text-center">
+                                <div className="text-[11px] text-zinc-500">Durata</div>
+                                <div className="text-sm font-semibold text-white tabular-nums mt-0.5">
+                                  {formatSecsToDuration(log.durationSec)}
+                                </div>
+                              </div>
+                              <div className="px-3 py-2.5 text-center">
+                                <div className="text-[11px] text-zinc-500">Calorie</div>
+                                <div className="text-sm font-semibold text-white tabular-nums mt-0.5">
+                                  {log.cardioLog.caloriesKcal ? `${log.cardioLog.caloriesKcal} kcal` : '—'}
+                                </div>
+                              </div>
+                              <div className="px-3 py-2.5 text-center">
+                                <div className="text-[11px] text-zinc-500">Modalità</div>
+                                <div className="text-sm font-semibold text-zinc-200 truncate mt-0.5">
+                                  {log.cardioLog.mode === 'intervals' ? 'Intervalli' : 'A tempo'}
+                                </div>
+                                {log.cardioLog.totalIntervals ? (
+                                  <div className="text-[10px] text-zinc-500 tabular-nums">
+                                    {log.cardioLog.intervalsCompleted || log.cardioLog.totalIntervals}/
+                                    {log.cardioLog.totalIntervals} giri
+                                  </div>
+                                ) : null}
+                              </div>
+                            </>
+                          ) : isPureMetcon && log.metconLog ? (
+                            <>
+                              <div className="px-3 py-2.5 text-center">
+                                <div className="text-[11px] text-zinc-500">Durata</div>
+                                <div className="text-sm font-semibold text-white tabular-nums mt-0.5">
+                                  {formatSecsToDuration(log.durationSec)}
+                                </div>
+                              </div>
+                              <div className="px-3 py-2.5 text-center">
+                                <div className="text-[11px] text-zinc-500">Giri chiusi</div>
+                                <div className="text-sm font-semibold text-amber-400 tabular-nums mt-0.5">
+                                  {log.metconLog.roundsCompleted}
+                                  {log.metconLog.partialReps > 0 ? ` +${log.metconLog.partialReps}` : ''}
+                                </div>
+                              </div>
+                              <div className="px-3 py-2.5 text-center">
+                                <div className="text-[11px] text-zinc-500">Formato</div>
+                                <div className="text-sm font-semibold text-zinc-200 uppercase truncate mt-0.5">
+                                  {log.metconLog.type.replace('_', ' ')}
+                                </div>
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="px-3 py-2.5 text-center">
+                                <div className="text-[11px] text-zinc-500">Volume</div>
+                                <div className="text-sm font-semibold text-emerald-400 tabular-nums mt-0.5">
+                                  {totalKgVolume.toLocaleString()} kg
+                                </div>
+                              </div>
+                              <div className="px-3 py-2.5 text-center">
+                                <div className="text-[11px] text-zinc-500">Serie</div>
+                                <div className="text-sm font-semibold text-white tabular-nums mt-0.5">
+                                  {totalSetsCompleted}
+                                </div>
+                              </div>
+                              <div className="px-3 py-2.5 text-center">
+                                <div className="text-[11px] text-zinc-500">Riposo</div>
+                                <div className="text-sm font-semibold text-zinc-200 tabular-nums mt-0.5">
+                                  {formatSecsToDuration(actualRestSec)}
+                                </div>
+                                {avgRestSec > 0 && (
+                                  <div className="text-[10px] text-zinc-500 tabular-nums">
+                                    Ø {avgRestSec}s
+                                  </div>
+                                )}
+                              </div>
+                            </>
                           )}
                         </div>
-                        <span className="font-mono text-[11px] font-semibold text-zinc-400 whitespace-nowrap shrink-0">
-                          {log.heartRateData.samples.length} campioni
-                        </span>
-                      </div>
 
-                      {/* Device subtitle if present */}
-                      {log.heartRateData.connectedDeviceName && (
-                        <div className="text-[11px] text-zinc-400 truncate -mt-1">
-                          Sensore: {log.heartRateData.connectedDeviceName}
-                        </div>
-                      )}
-
-                      {/* 3 BPM Metric Boxes */}
-                      <div className="grid grid-cols-3 gap-2 text-center">
-                        <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-xl p-2">
-                          <span className="text-[9px] text-zinc-400 uppercase font-bold block tracking-wider">
-                            BPM Min
-                          </span>
-                          <span className="text-sm font-mono font-bold text-cyan-300">
-                            {log.heartRateData.minBpm || '--'}
-                          </span>
-                        </div>
-                        <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-xl p-2">
-                          <span className="text-[9px] text-zinc-400 uppercase font-bold block tracking-wider">
-                            BPM Medio
-                          </span>
-                          <span className="text-sm font-mono font-black text-emerald-400">
-                            {log.heartRateData.avgBpm || '--'}
-                          </span>
-                        </div>
-                        <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-xl p-2">
-                          <span className="text-[9px] text-zinc-400 uppercase font-bold block tracking-wider">
-                            BPM Max
-                          </span>
-                          <span className="text-sm font-mono font-black text-rose-400">
-                            {log.heartRateData.maxBpm || '--'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Mini 5-Zone Distribution Bar if zone timing exists */}
-                      {hrZones && totalHrZoneSec > 0 && (
-                        <div className="pt-1 space-y-1">
-                          <div className="flex h-1.5 w-full rounded-full overflow-hidden bg-zinc-900 gap-0.5">
-                            {hrZones.zone1RecoverySec > 0 && (
-                              <div
-                                className="bg-blue-500 h-full"
-                                style={{ width: `${(hrZones.zone1RecoverySec / totalHrZoneSec) * 100}%` }}
-                                title={`Z1: ${formatSecsToDuration(hrZones.zone1RecoverySec)}`}
-                              />
-                            )}
-                            {hrZones.zone2AerobicSec > 0 && (
-                              <div
-                                className="bg-cyan-500 h-full"
-                                style={{ width: `${(hrZones.zone2AerobicSec / totalHrZoneSec) * 100}%` }}
-                                title={`Z2: ${formatSecsToDuration(hrZones.zone2AerobicSec)}`}
-                              />
-                            )}
-                            {hrZones.zone3TempoSec > 0 && (
-                              <div
-                                className="bg-emerald-500 h-full"
-                                style={{ width: `${(hrZones.zone3TempoSec / totalHrZoneSec) * 100}%` }}
-                                title={`Z3: ${formatSecsToDuration(hrZones.zone3TempoSec)}`}
-                              />
-                            )}
-                            {hrZones.zone4ThresholdSec > 0 && (
-                              <div
-                                className="bg-amber-500 h-full"
-                                style={{ width: `${(hrZones.zone4ThresholdSec / totalHrZoneSec) * 100}%` }}
-                                title={`Z4: ${formatSecsToDuration(hrZones.zone4ThresholdSec)}`}
-                              />
-                            )}
-                            {hrZones.zone5AnaerobicSec > 0 && (
-                              <div
-                                className="bg-red-500 h-full"
-                                style={{ width: `${(hrZones.zone5AnaerobicSec / totalHrZoneSec) * 100}%` }}
-                                title={`Z5: ${formatSecsToDuration(hrZones.zone5AnaerobicSec)}`}
-                              />
-                            )}
-                          </div>
-                          <div className="flex justify-between text-[9px] font-mono text-zinc-500">
-                            <span className="text-blue-400">Z1 {formatSecsToDuration(hrZones.zone1RecoverySec)}</span>
-                            <span className="text-cyan-400">Z2 {formatSecsToDuration(hrZones.zone2AerobicSec)}</span>
-                            <span className="text-emerald-400">Z3 {formatSecsToDuration(hrZones.zone3TempoSec)}</span>
-                            <span className="text-amber-400">Z4 {formatSecsToDuration(hrZones.zone4ThresholdSec)}</span>
-                            <span className="text-red-400">Z5 {formatSecsToDuration(hrZones.zone5AnaerobicSec)}</span>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Metcon Result Card with Movements & Weights */}
-                  {log.metconLog && (
-                    <div className="mt-3 p-3 bg-gradient-to-r from-orange-950/30 to-zinc-950 rounded-2xl border border-orange-500/30">
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <div className="flex items-center gap-1.5 text-xs font-bold text-orange-400 min-w-0">
-                          <Flame className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">{log.metconLog.title}</span>
-                          <span className="text-[10px] px-1.5 py-0.5 bg-orange-500/20 rounded font-mono uppercase shrink-0">
-                            {log.metconLog.type}
-                          </span>
-                        </div>
-                        <div className="font-mono text-xs font-bold text-orange-300 shrink-0 whitespace-nowrap">
-                          {log.metconLog.roundsCompleted} giri{' '}
-                          {log.metconLog.partialReps > 0 ? `+${log.metconLog.partialReps}` : ''}
-                        </div>
-                      </div>
-
-                      {log.metconLog.movements && log.metconLog.movements.length > 0 && (
-                        <div className="space-y-1 mb-2 pt-1.5 border-t border-orange-500/20">
-                          {log.metconLog.movements.map((m, mi) => (
-                            <div
-                              key={mi}
-                              className="text-[11px] text-zinc-300 flex items-center justify-between gap-2"
-                            >
-                              <span className="truncate">• {m.name}</span>
-                              <span className="font-mono text-orange-300 text-[10px] shrink-0 font-semibold">
-                                {m.repsOrDist}
-                                {m.weightKg ? ` (${m.weightKg}kg)` : ''}
-                                {m.caloriesKcal ? ` (${m.caloriesKcal}cal)` : ''}
-                                {m.distanceMeters ? ` (${m.distanceMeters}m)` : ''}
-                              </span>
+                        {/* Compact Inline Heart Rate Strip (Zero Overflow) */}
+                        {log.heartRateData && (
+                          <div className="border-t border-zinc-800/70 px-4 py-2.5 space-y-2">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center gap-1.5 min-w-0 tabular-nums">
+                                <Heart className="w-3.5 h-3.5 fill-current text-rose-400 shrink-0" />
+                                <span className="font-semibold text-zinc-100 whitespace-nowrap">
+                                  {log.heartRateData.avgBpm || '—'} BPM
+                                </span>
+                                <span className="text-zinc-500 truncate">
+                                  · Min {log.heartRateData.minBpm || '—'} · Max{' '}
+                                  {log.heartRateData.maxBpm || '—'}
+                                </span>
+                              </div>
+                              {log.heartRateData.isSimulated && (
+                                <span className="text-[10px] font-medium text-amber-400/90 shrink-0">
+                                  Demo
+                                </span>
+                              )}
                             </div>
-                          ))}
-                        </div>
-                      )}
 
-                      {log.metconLog.sensations && (
-                        <div className="text-[11px] text-orange-200/90 italic bg-zinc-950/40 p-2 rounded-xl border border-orange-500/20">
-                          "{log.metconLog.sensations}"
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Cardio Result Details Card (Shown cleanly for routine cardio or when extra details/sensations exist) */}
-                  {log.cardioLog && (!isPureCardio || (log.cardioLog.distanceMeters && log.cardioLog.distanceMeters > 0) || log.cardioLog.sensations) && (
-                    <div className="mt-2.5 p-3 bg-gradient-to-r from-cyan-950/25 to-zinc-950 rounded-2xl border border-cyan-500/30 space-y-2">
-                      {!isPureCardio && (
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-400 min-w-0">
-                            <Activity className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">{cardioEquipmentLabel(log.cardioLog.equipment)}</span>
+                            {hrZones && totalHrZoneSec > 0 && (
+                              <div className="flex h-1.5 w-full rounded-full overflow-hidden bg-zinc-800/90 gap-px">
+                                {hrZones.zone1RecoverySec > 0 && (
+                                  <div
+                                    className="bg-blue-500 h-full"
+                                    style={{
+                                      width: `${(hrZones.zone1RecoverySec / totalHrZoneSec) * 100}%`
+                                    }}
+                                  />
+                                )}
+                                {hrZones.zone2AerobicSec > 0 && (
+                                  <div
+                                    className="bg-cyan-500 h-full"
+                                    style={{
+                                      width: `${(hrZones.zone2AerobicSec / totalHrZoneSec) * 100}%`
+                                    }}
+                                  />
+                                )}
+                                {hrZones.zone3TempoSec > 0 && (
+                                  <div
+                                    className="bg-emerald-500 h-full"
+                                    style={{
+                                      width: `${(hrZones.zone3TempoSec / totalHrZoneSec) * 100}%`
+                                    }}
+                                  />
+                                )}
+                                {hrZones.zone4ThresholdSec > 0 && (
+                                  <div
+                                    className="bg-amber-500 h-full"
+                                    style={{
+                                      width: `${(hrZones.zone4ThresholdSec / totalHrZoneSec) * 100}%`
+                                    }}
+                                  />
+                                )}
+                                {hrZones.zone5AnaerobicSec > 0 && (
+                                  <div
+                                    className="bg-rose-500 h-full"
+                                    style={{
+                                      width: `${(hrZones.zone5AnaerobicSec / totalHrZoneSec) * 100}%`
+                                    }}
+                                  />
+                                )}
+                              </div>
+                            )}
                           </div>
-                          <span className="text-xs font-mono font-bold text-cyan-300 shrink-0 whitespace-nowrap">
-                            {log.cardioLog.durationMin} min
-                          </span>
-                        </div>
-                      )}
-
-                      {((!isPureCardio && log.cardioLog.caloriesKcal && log.cardioLog.caloriesKcal > 0) ||
-                        (log.cardioLog.distanceMeters && log.cardioLog.distanceMeters > 0)) && (
-                        <div className="grid grid-cols-2 gap-2 text-center text-xs">
-                          {!isPureCardio && log.cardioLog.caloriesKcal !== undefined &&
-                            log.cardioLog.caloriesKcal > 0 && (
-                              <div className="bg-zinc-900/80 p-1.5 rounded-xl border border-zinc-800">
-                                <span className="text-[10px] text-zinc-400 block">
-                                  Calorie Bruciate
-                                </span>
-                                <span className="font-mono font-bold text-amber-300">
-                                  {log.cardioLog.caloriesKcal} kcal
-                                </span>
-                              </div>
-                            )}
-                          {log.cardioLog.distanceMeters !== undefined &&
-                            log.cardioLog.distanceMeters > 0 && (
-                              <div className="bg-zinc-900/80 p-1.5 rounded-xl border border-zinc-800">
-                                <span className="text-[10px] text-zinc-400 block">Distanza</span>
-                                <span className="font-mono font-bold text-emerald-300">
-                                  {log.cardioLog.distanceMeters} m
-                                </span>
-                              </div>
-                            )}
-                        </div>
-                      )}
-
-                      {log.cardioLog.sensations && (
-                        <div className="text-[11px] text-cyan-200/90 italic bg-zinc-950/40 p-2 rounded-xl border border-cyan-500/20">
-                          "{log.cardioLog.sensations}"
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* General notes */}
-                  {log.generalNotes && (
-                    <div className="mt-2.5 text-xs text-zinc-400 bg-zinc-950/40 p-2.5 rounded-xl border border-zinc-800">
-                      <span className="font-semibold text-zinc-300">Note: </span>
-                      {log.generalNotes}
-                    </div>
-                  )}
-
-                  {/* Details toggler (Only shown when exercises exist) */}
-                  {log.exerciseLogs.length > 0 && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setExpandedLogId(isExpanded ? null : log.id)}
-                        className="w-full mt-3 pt-2.5 border-t border-zinc-800/80 flex items-center justify-between text-xs text-zinc-400 hover:text-white transition-colors"
-                      >
-                        <span className="font-medium">
-                          Dettaglio carichi serie per serie ({log.exerciseLogs.length} esercizi)
-                        </span>
-                        {isExpanded ? (
-                          <ChevronUp className="w-4 h-4" />
-                        ) : (
-                          <ChevronDown className="w-4 h-4" />
                         )}
-                      </button>
 
-                      {/* Expanded exercise details */}
-                      {isExpanded && (
-                        <div className="mt-2.5 space-y-2 pt-2 border-t border-zinc-800/60">
-                          {log.exerciseLogs.map((ex, i) => (
-                            <div
-                              key={i}
-                              className="bg-zinc-950/70 p-2.5 rounded-xl border border-zinc-800/80"
-                            >
-                              <div className="font-bold text-xs text-zinc-200 mb-1.5 flex items-center justify-between gap-2">
-                                <span className="truncate">{ex.variantName}</span>
-                                <span className="text-[10px] text-zinc-500 shrink-0">
-                                  {ex.isFondamentale ? 'Fondamentale' : 'Metabolico/Braccia'}
-                                </span>
+                        {/* Expanded Details Drawer */}
+                        {isExpanded && hasExpandableDetails && (
+                          <div className="border-t border-zinc-800/80 bg-zinc-950/50 divide-y divide-zinc-800/60 animate-in fade-in duration-150">
+                            {/* Exercise Sets Breakdown */}
+                            {log.exerciseLogs.length > 0 && (
+                              <div className="px-4 py-3 space-y-3">
+                                <div className="text-[11px] font-medium text-zinc-500">
+                                  Esercizi e carichi
+                                </div>
+                                <div className="divide-y divide-zinc-800/50">
+                                  {log.exerciseLogs.map((ex, i) => (
+                                    <div key={i} className="py-2.5 first:pt-0 last:pb-0 space-y-1.5">
+                                      <div className="flex items-baseline justify-between gap-2">
+                                        <span className="text-xs font-semibold text-zinc-100 truncate">
+                                          {ex.variantName}
+                                        </span>
+                                        <span className="text-[11px] text-zinc-500 shrink-0">
+                                          {ex.isStandalone
+                                            ? 'Extra singolo'
+                                            : ex.isFondamentale
+                                            ? 'Fondamentale'
+                                            : 'Complementare'}
+                                        </span>
+                                      </div>
+
+                                      <div className="flex flex-wrap gap-x-2 gap-y-1 text-xs font-mono tabular-nums">
+                                        {ex.sets.map((s, si) => (
+                                          <span
+                                            key={si}
+                                            className={
+                                              s.completed
+                                                ? 'text-emerald-400/95'
+                                                : 'text-zinc-600 line-through'
+                                            }
+                                          >
+                                            {s.actualWeight}kg×{s.actualReps}
+                                            {si < ex.sets.length - 1 && (
+                                              <span className="text-zinc-700 ml-2">·</span>
+                                            )}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
                               </div>
-                              <div className="flex flex-wrap gap-1.5">
-                                {ex.sets.map((s, si) => (
-                                  <span
-                                    key={si}
-                                    className={`text-[11px] font-mono px-2 py-0.5 rounded-md ${
-                                      s.completed
-                                        ? 'bg-zinc-800 text-emerald-400 border border-emerald-500/30'
-                                        : 'bg-zinc-900 text-zinc-500'
-                                    }`}
-                                  >
-                                    S{s.setNumber}: {s.actualWeight}kg × {s.actualReps}
+                            )}
+
+                            {/* Metcon Details */}
+                            {log.metconLog && (
+                              <div className="px-4 py-3 space-y-2">
+                                <div className="flex items-baseline justify-between gap-2">
+                                  <span className="text-xs font-semibold text-amber-400 truncate">
+                                    Metcon · {log.metconLog.title}
                                   </span>
-                                ))}
+                                  <span className="text-xs font-mono text-zinc-300 shrink-0 tabular-nums">
+                                    {log.metconLog.roundsCompleted} giri
+                                    {log.metconLog.partialReps > 0
+                                      ? ` +${log.metconLog.partialReps}`
+                                      : ''}
+                                  </span>
+                                </div>
+
+                                {log.metconLog.movements && log.metconLog.movements.length > 0 && (
+                                  <div className="space-y-1">
+                                    {log.metconLog.movements.map((m, mi) => (
+                                      <div
+                                        key={mi}
+                                        className="flex items-baseline justify-between gap-2 text-xs"
+                                      >
+                                        <span className="text-zinc-300 truncate">{m.name}</span>
+                                        <span className="font-mono text-zinc-400 shrink-0 tabular-nums">
+                                          {m.repsOrDist}
+                                          {m.weightKg ? ` · ${m.weightKg}kg` : ''}
+                                          {m.caloriesKcal ? ` · ${m.caloriesKcal} kcal` : ''}
+                                          {m.distanceMeters ? ` · ${m.distanceMeters}m` : ''}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {log.metconLog.sensations && (
+                                  <p className="text-xs text-zinc-400 italic pt-1">
+                                    "{log.metconLog.sensations}"
+                                  </p>
+                                )}
                               </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </>
-                  )}
+                            )}
+
+                            {/* Cardio Details */}
+                            {log.cardioLog && (
+                              <div className="px-4 py-3 space-y-1.5">
+                                <div className="flex items-baseline justify-between gap-2 text-xs">
+                                  <span className="font-semibold text-zinc-200 truncate">
+                                    {cardioEquipmentName}
+                                  </span>
+                                  <span className="text-zinc-400 tabular-nums shrink-0">
+                                    {log.cardioLog.durationMin} min
+                                    {log.cardioLog.distanceMeters && log.cardioLog.distanceMeters > 0
+                                      ? ` · ${log.cardioLog.distanceMeters} m`
+                                      : ''}
+                                    {!isPureCardio &&
+                                    log.cardioLog.caloriesKcal &&
+                                    log.cardioLog.caloriesKcal > 0
+                                      ? ` · ${log.cardioLog.caloriesKcal} kcal`
+                                      : ''}
+                                  </span>
+                                </div>
+                                {log.cardioLog.sensations && (
+                                  <p className="text-xs text-zinc-400 italic">
+                                    "{log.cardioLog.sensations}"
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Detailed HR Zones & Sensor Info */}
+                            {log.heartRateData &&
+                              (totalHrZoneSec > 0 || log.heartRateData.connectedDeviceName) && (
+                                <div className="px-4 py-3 space-y-2.5">
+                                  <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
+                                    <span className="truncate">
+                                      {log.heartRateData.connectedDeviceName || 'Fascia Cardio'}
+                                    </span>
+                                    <span className="tabular-nums shrink-0">
+                                      {log.heartRateData.samples.length} campioni
+                                    </span>
+                                  </div>
+
+                                  {hrZones && totalHrZoneSec > 0 && (
+                                    <div className="grid grid-cols-5 gap-1 text-center tabular-nums">
+                                      {[
+                                        {
+                                          label: 'Z1',
+                                          sec: hrZones.zone1RecoverySec,
+                                          dot: 'bg-blue-500'
+                                        },
+                                        {
+                                          label: 'Z2',
+                                          sec: hrZones.zone2AerobicSec,
+                                          dot: 'bg-cyan-500'
+                                        },
+                                        {
+                                          label: 'Z3',
+                                          sec: hrZones.zone3TempoSec,
+                                          dot: 'bg-emerald-500'
+                                        },
+                                        {
+                                          label: 'Z4',
+                                          sec: hrZones.zone4ThresholdSec,
+                                          dot: 'bg-amber-500'
+                                        },
+                                        {
+                                          label: 'Z5',
+                                          sec: hrZones.zone5AnaerobicSec,
+                                          dot: 'bg-rose-500'
+                                        }
+                                      ].map(z => (
+                                        <div key={z.label} className="space-y-0.5">
+                                          <div className="flex items-center justify-center gap-1 text-[10px] text-zinc-400">
+                                            <span className={`w-1.5 h-1.5 rounded-full ${z.dot}`} />
+                                            <span>{z.label}</span>
+                                          </div>
+                                          <div className="text-[11px] font-mono text-zinc-300">
+                                            {formatCompactZoneTime(z.sec)}
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                            {/* General Session Notes */}
+                            {log.generalNotes && (
+                              <div className="px-4 py-3 text-xs text-zinc-400">
+                                <span className="text-zinc-500">Note · </span>
+                                {log.generalNotes}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
                 </div>
-              );
-            })
+              </section>
+            ))
           )}
         </div>
       )}
 
-      {/* ======================================================== */}
-      {/* IN-APP DELETE SESSION CONFIRMATION MODAL */}
-      {/* ======================================================== */}
+      {/* ==================================================================== */}
+      {/* VIEW 2: STATISTICHE & ANALISI                                        */}
+      {/* ==================================================================== */}
+      {activeSubTab === 'statistiche' && (
+        <div className="space-y-5 animate-in fade-in duration-200">
+          {/* Primary KPI Matrix (Single Surface, Clean 2x2 Hairlines) */}
+          <section className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl overflow-hidden">
+            <div className="grid grid-cols-2 divide-x divide-zinc-800/70 border-b border-zinc-800/70">
+              <div className="p-4">
+                <div className="text-xs text-zinc-500">Volume sollevato</div>
+                <div className="text-2xl font-semibold text-emerald-400 tabular-nums tracking-tight mt-1">
+                  {filteredStats.totalVolumeKg >= 1000
+                    ? `${(filteredStats.totalVolumeKg / 1000).toFixed(1)} t`
+                    : `${filteredStats.totalVolumeKg.toLocaleString()} kg`}
+                </div>
+                <div className="text-[11px] text-zinc-500 tabular-nums mt-0.5">
+                  {filteredStats.totalVolumeKg.toLocaleString()} kg · {filteredStats.totalSetsCompleted} serie
+                </div>
+              </div>
+
+              <div className="p-4">
+                <div className="text-xs text-zinc-500">Tempo totale</div>
+                <div className="text-2xl font-semibold text-white tabular-nums tracking-tight mt-1">
+                  {formatSecsToDuration(filteredStats.totalDurationSec)}
+                </div>
+                <div className="text-[11px] text-zinc-500 tabular-nums mt-0.5">
+                  Ø {filteredStats.avgDurationMin} min / seduta
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 divide-x divide-zinc-800/70">
+              <div className="p-4">
+                <div className="text-xs text-zinc-500">Riposo medio</div>
+                <div className="text-xl font-semibold text-zinc-100 tabular-nums mt-1">
+                  {filteredStats.avgRestSec > 0 ? `${filteredStats.avgRestSec}s` : '—'}
+                </div>
+                <div className="text-[11px] text-zinc-500 tabular-nums mt-0.5">
+                  {formatSecsToDuration(filteredStats.totalActualRestSec)} ·{' '}
+                  {filteredStats.totalRestPeriodsCount} pause
+                </div>
+              </div>
+
+              <div className="p-4">
+                <div className="text-xs text-zinc-500">Sedute analizzate</div>
+                <div className="text-xl font-semibold text-zinc-100 tabular-nums mt-1">
+                  {filteredStats.sessionsCount}
+                </div>
+                <div className="text-[11px] text-zinc-500 truncate mt-0.5">{activeTimeLabel}</div>
+              </div>
+            </div>
+          </section>
+
+          {/* Unified Conditioning & Telemetry Section */}
+          {(filteredStats.cardioSessionsCount > 0 ||
+            filteredStats.metconSessionsCount > 0 ||
+            filteredStats.hrSessionsCount > 0) && (
+            <section className="space-y-2">
+              <h2 className="text-xs font-semibold text-zinc-400 px-1">
+                Conditioning & Telemetria
+              </h2>
+              <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl divide-y divide-zinc-800/70">
+                {filteredStats.cardioSessionsCount > 0 && (
+                  <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-cyan-500/10 text-cyan-400 flex items-center justify-center shrink-0">
+                        <Activity className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-white">Cardio</div>
+                        <div className="text-xs text-zinc-500 tabular-nums">
+                          {filteredStats.cardioSessionsCount}{' '}
+                          {filteredStats.cardioSessionsCount === 1 ? 'seduta' : 'sedute'}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right tabular-nums shrink-0">
+                      <div className="text-sm font-semibold text-zinc-100">
+                        {filteredStats.totalCardioMin} min
+                      </div>
+                      <div className="text-[11px] text-zinc-500">
+                        {filteredStats.totalCardioKcal.toLocaleString()} kcal
+                        {filteredStats.totalCardioMeters > 0
+                          ? ` · ${(filteredStats.totalCardioMeters / 1000).toFixed(1)} km`
+                          : ''}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {filteredStats.metconSessionsCount > 0 && (
+                  <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-amber-500/10 text-amber-400 flex items-center justify-center shrink-0">
+                        <Flame className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-white">Metcon & Circuiti</div>
+                        <div className="text-xs text-zinc-500 tabular-nums">
+                          {filteredStats.metconSessionsCount}{' '}
+                          {filteredStats.metconSessionsCount === 1 ? 'sessione' : 'sessioni'}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right tabular-nums shrink-0">
+                      <div className="text-sm font-semibold text-zinc-100">
+                        {filteredStats.totalMetconRounds} round
+                      </div>
+                      <div className="text-[11px] text-zinc-500">Giri completati</div>
+                    </div>
+                  </div>
+                )}
+
+                {filteredStats.hrSessionsCount > 0 && (
+                  <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-rose-500/10 text-rose-400 flex items-center justify-center shrink-0">
+                        <Heart className="w-4 h-4 fill-current" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-white">Frequenza Cardiaca</div>
+                        <div className="text-xs text-zinc-500 tabular-nums">
+                          {filteredStats.hrSessionsCount}{' '}
+                          {filteredStats.hrSessionsCount === 1 ? 'seduta' : 'sedute'} monitorate
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right tabular-nums shrink-0">
+                      <div className="text-sm font-semibold text-zinc-100">
+                        Ø {filteredStats.avgHrOverall} BPM
+                      </div>
+                      <div className="text-[11px] text-zinc-500">
+                        Picco {filteredStats.overallMaxBpm} BPM
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* Exercise Leaderboard (Clean Tabular Hairline Rows) */}
+          <section className="space-y-2">
+            <div className="flex items-baseline justify-between px-1">
+              <h2 className="text-xs font-semibold text-zinc-400">
+                Carichi & Volume per Esercizio
+              </h2>
+              <span className="text-[11px] text-zinc-600 tabular-nums">
+                {filteredStats.rankedExercises.length} esercizi
+              </span>
+            </div>
+
+            <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl overflow-hidden">
+              {filteredStats.rankedExercises.length === 0 ? (
+                <p className="text-xs text-zinc-500 py-8 px-4 text-center">
+                  Nessun esercizio registrato con i filtri selezionati.
+                </p>
+              ) : (
+                <>
+                  <div className="divide-y divide-zinc-800/60">
+                    {visibleRankedExercises.map((ex, idx) => (
+                      <div
+                        key={ex.variantName}
+                        className="px-4 py-3 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-baseline gap-2.5 min-w-0">
+                          <span className="text-[11px] font-mono text-zinc-600 w-5 shrink-0 tabular-nums">
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-zinc-100 truncate">
+                              {ex.variantName}
+                            </div>
+                            <div className="text-[11px] text-zinc-500 truncate mt-0.5 tabular-nums">
+                              {ex.completedSets} serie · {ex.totalReps} rip ·{' '}
+                              {CATEGORY_LABELS[ex.category]}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0 tabular-nums">
+                          <div className="text-sm font-semibold text-emerald-400">
+                            {ex.maxWeightKg} kg
+                          </div>
+                          <div className="text-[11px] text-zinc-500">
+                            {ex.totalVolumeKg.toLocaleString()} kg vol
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {filteredStats.rankedExercises.length > 10 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllRanked(prev => !prev)}
+                      className="w-full py-3 border-t border-zinc-800/70 text-xs font-medium text-zinc-400 hover:text-white transition-colors"
+                    >
+                      {showAllRanked
+                        ? 'Mostra meno'
+                        : `Mostra tutti (${filteredStats.rankedExercises.length})`}
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* MODAL: CONFERMA ELIMINAZIONE SEDUTA                                  */}
+      {/* ==================================================================== */}
       {sessionToDelete && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-150">
-          <div className="bg-zinc-900 border border-red-500/40 rounded-3xl p-5 w-full max-w-sm shadow-2xl space-y-3">
-            <div className="flex items-center gap-2.5 text-red-400 font-bold text-sm">
-              <div className="p-2 bg-red-500/20 rounded-xl">
-                <AlertTriangle className="w-5 h-5 text-red-400" />
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
+          onClick={() => setSessionToDelete(null)}
+        >
+          <div
+            className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 w-full max-w-sm shadow-2xl space-y-4"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-500/10 text-red-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
               </div>
-              <div>
-                <h3 className="text-white text-base font-bold">Eliminare Seduta?</h3>
-                <span className="text-[11px] text-zinc-400 font-normal">Azione non reversibile</span>
-              </div>
-            </div>
-
-            <div className="p-3 bg-zinc-950 rounded-2xl border border-zinc-800 text-xs space-y-1">
-              <div className="font-bold text-zinc-200">{sessionToDelete.routineTitle}</div>
-              <div className="text-[11px] text-zinc-400">
-                Data: {new Date(sessionToDelete.date).toLocaleDateString('it-IT', { day: 'numeric', month: 'long', year: 'numeric' })}
-              </div>
-              <div className="text-[11px] text-zinc-500">
-                {sessionToDelete.exerciseLogs.length} esercizi registrati • Durata {formatSecsToDuration(sessionToDelete.durationSec)}
+              <div className="min-w-0">
+                <h3 className="text-base font-semibold text-white">Eliminare seduta?</h3>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  L'operazione è definitiva e aggiornerà le statistiche.
+                </p>
               </div>
             </div>
 
-            <p className="text-xs text-zinc-400">
-              Rimuovendo questa seduta, lo storico dei pesi, il volume e le statistiche verranno ricalcolati automaticamente.
-            </p>
+            <div className="px-3.5 py-3 bg-zinc-950/80 rounded-xl border border-zinc-800/80 space-y-0.5">
+              <div className="text-sm font-medium text-zinc-100 truncate">
+                {sessionToDelete.routineTitle}
+              </div>
+              <div className="text-xs text-zinc-500 tabular-nums">
+                {new Date(sessionToDelete.date).toLocaleDateString('it-IT', {
+                  day: 'numeric',
+                  month: 'long',
+                  year: 'numeric'
+                })}{' '}
+                · {formatSecsToDuration(sessionToDelete.durationSec)}
+              </div>
+            </div>
 
-            <div className="flex gap-2 pt-1">
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => setSessionToDelete(null)}
-                className="flex-1 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold text-xs"
+                className="h-11 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-medium text-xs transition-colors"
               >
                 Annulla
               </button>
@@ -1332,115 +1346,137 @@ export const WorkoutHistoryView: React.FC = () => {
                   deleteSessionLog(sessionToDelete.id);
                   setSessionToDelete(null);
                 }}
-                className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-red-600/30"
+                className="h-11 rounded-xl bg-red-600 hover:bg-red-500 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                Elimina Seduta
+                Elimina
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Backup / Export / Import Modal */}
+      {/* ==================================================================== */}
+      {/* MODAL: BACKUP & RIPRISTINO                                           */}
+      {/* ==================================================================== */}
       {showExportModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm shadow-2xl">
-            <h3 className="text-base font-bold text-white mb-1">Backup & Ripristino Dati</h3>
-            <p className="text-xs text-zinc-400 mb-4">
-              Esporta il tuo storico pesi, riposi e schede per non perdere i progressi, o ripristina da file.
-            </p>
-
-            <div className="space-y-3">
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
+          onClick={() => setShowExportModal(false)}
+        >
+          <div
+            className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 w-full max-w-sm shadow-2xl space-y-4"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-semibold text-white">Backup e ripristino</h3>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Esporta o importa il tuo storico in formato JSON.
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={handleExport}
-                className="w-full py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-2xl text-xs font-bold flex items-center justify-center gap-2 border border-zinc-700"
+                onClick={() => setShowExportModal(false)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-500 hover:text-white hover:bg-zinc-800 transition-colors"
+                aria-label="Chiudi"
               >
-                <Download className="w-4 h-4 text-emerald-400" />
-                Scarica File di Backup (.json)
+                <X className="w-4 h-4" />
               </button>
+            </div>
 
-              <div className="pt-2 border-t border-zinc-800">
-                <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                  Oppure incolla JSON di ripristino:
-                </label>
-                <textarea
-                  rows={3}
-                  placeholder="Incolla qui il contenuto del backup..."
-                  value={importJsonText}
-                  onChange={e => setImportJsonText(e.target.value)}
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-2 text-xs font-mono text-zinc-300 resize-none focus:outline-none focus:border-emerald-500"
-                />
+            <button
+              type="button"
+              onClick={handleExport}
+              className="w-full h-11 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 rounded-xl text-xs font-medium flex items-center justify-center gap-2 border border-zinc-700/60 transition-colors"
+            >
+              <Download className="w-4 h-4 text-emerald-400" />
+              Scarica backup (.json)
+            </button>
 
-                {importStatus && (
-                  <div className="text-xs text-emerald-400 font-semibold mt-1">
-                    {importStatus}
-                  </div>
-                )}
+            <div className="pt-3 border-t border-zinc-800 space-y-2">
+              <label className="block text-xs font-medium text-zinc-300">
+                Ripristina da testo JSON
+              </label>
+              <textarea
+                rows={3}
+                placeholder="Incolla qui il contenuto del backup..."
+                value={importJsonText}
+                onChange={e => setImportJsonText(e.target.value)}
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-2.5 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 resize-none focus:outline-none focus:border-emerald-500"
+              />
 
-                <button
-                  type="button"
-                  onClick={handleImport}
-                  className="w-full mt-2 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 rounded-xl text-xs font-bold flex items-center justify-center gap-2"
+              {importStatus && (
+                <div
+                  className={`text-xs font-medium ${
+                    importStatus.ok ? 'text-emerald-400' : 'text-red-400'
+                  }`}
                 >
-                  <Upload className="w-4 h-4" />
-                  Ripristina Dati
-                </button>
-              </div>
-
-              {/* Reset all PRs option */}
-              <div className="pt-2 border-t border-zinc-800">
-                <button
-                  type="button"
-                  onClick={() => setShowResetPRsConfirm(true)}
-                  className="w-full py-2.5 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  Azzera Tutti i Record (PR) a Zero
-                </button>
-              </div>
-
-              {resetPRsSuccessMsg && (
-                <div className="text-xs text-emerald-400 font-semibold text-center">
-                  {resetPRsSuccessMsg}
+                  {importStatus.text}
                 </div>
               )}
 
               <button
                 type="button"
-                onClick={() => setShowExportModal(false)}
-                className="w-full py-2.5 bg-zinc-800 text-zinc-400 hover:text-white rounded-xl text-xs font-bold"
+                onClick={handleImport}
+                disabled={!importJsonText.trim()}
+                className="w-full h-11 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-zinc-950 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
               >
-                Chiudi
+                <Upload className="w-4 h-4" />
+                Ripristina dati
               </button>
+            </div>
+
+            <div className="pt-3 border-t border-zinc-800 space-y-2">
+              <button
+                type="button"
+                onClick={() => setShowResetPRsConfirm(true)}
+                className="w-full h-10 bg-red-500/10 hover:bg-red-500/15 border border-red-500/20 text-red-400 rounded-xl text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Azzera tutti i record (PR)
+              </button>
+
+              {resetPRsSuccessMsg && (
+                <div className="text-xs text-emerald-400 font-medium text-center">
+                  {resetPRsSuccessMsg}
+                </div>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* Confirmation modal for Reset All PRs */}
+      {/* ==================================================================== */}
+      {/* MODAL: CONFERMA AZZERAMENTO PR                                       */}
+      {/* ==================================================================== */}
       {showResetPRsConfirm && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-zinc-900 border border-red-500/40 rounded-3xl p-5 w-full max-w-sm shadow-2xl space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-red-500/20 text-red-400 flex items-center justify-center mx-auto">
-              <RotateCcw className="w-6 h-6" />
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
+          onClick={() => setShowResetPRsConfirm(false)}
+        >
+          <div
+            className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 w-full max-w-sm shadow-2xl space-y-4"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-500/10 text-red-400 flex items-center justify-center shrink-0">
+                <RotateCcw className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-semibold text-white">Azzerare tutti i PR?</h3>
+                <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                  Tutti i record personali e i carichi massimi verranno reimpostati a{' '}
+                  <span className="text-red-400 font-medium">0 kg</span>.
+                </p>
+              </div>
             </div>
 
-            <div className="text-center">
-              <h3 className="text-base font-bold text-white">
-                Azzera Tutti i Record Personali (PR)?
-              </h3>
-              <p className="text-xs text-zinc-400 mt-1.5 leading-relaxed">
-                Tutti i record personali memorizzati e i carichi massimi di ogni esercizio verranno reimpostati a <strong className="text-red-400">0 kg</strong>. Le nuove sedute partiranno da zero o bilanciere vuoto.
-              </p>
-            </div>
-
-            <div className="flex gap-2 pt-1">
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => setShowResetPRsConfirm(false)}
-                className="flex-1 py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-2xl text-xs font-bold"
+                className="h-11 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-xl text-xs font-medium transition-colors"
               >
                 Annulla
               </button>
@@ -1449,12 +1485,12 @@ export const WorkoutHistoryView: React.FC = () => {
                 onClick={() => {
                   resetAllPRs();
                   setShowResetPRsConfirm(false);
-                  setResetPRsSuccessMsg('Tutti i PR sono stati azzerati a 0 kg!');
+                  setResetPRsSuccessMsg('Tutti i record sono stati azzerati a 0 kg.');
                   setTimeout(() => setResetPRsSuccessMsg(null), 3500);
                 }}
-                className="flex-1 py-3 bg-red-600 hover:bg-red-500 text-white font-bold rounded-2xl text-xs shadow-lg shadow-red-600/30"
+                className="h-11 bg-red-600 hover:bg-red-500 text-white font-semibold rounded-xl text-xs transition-colors"
               >
-                Sì, Azzera PR
+                Azzera PR
               </button>
             </div>
           </div>

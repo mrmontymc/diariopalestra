@@ -10,6 +10,11 @@ import { WorkoutHistoryView } from './components/WorkoutHistoryView';
 import { PdfGuideView } from './components/PdfGuideView';
 import { RestTimerOverlay } from './components/RestTimerOverlay';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { NavySealWodsModal } from './components/NavySealWodsModal';
+import { MetconCustomizerModal } from './components/MetconCustomizerModal';
+import { MetconResultLog, WorkoutRoutine } from './types/workout';
+import { ALL_CROSSFIT_WODS } from './data/navySealWorkouts';
+import { DEFAULT_WEEKLY_ROUTINES } from './data/defaultProgram';
 import {
   Dumbbell,
   Calendar,
@@ -20,40 +25,58 @@ import {
   Play,
   Heart,
   Activity,
-  Zap,
-  ArrowRight
+  Shield,
+  Coffee
 } from 'lucide-react';
 
 type TabType = 'allenati' | 'schede' | 'pesi' | 'storico' | 'guida';
 
+const WEEKDAY_MAP: Record<number, { key: WorkoutRoutine['dayKey']; label: string }> = {
+  0: { key: 'dom', label: 'Domenica' },
+  1: { key: 'lun', label: 'Lunedì' },
+  2: { key: 'mar', label: 'Martedì' },
+  3: { key: 'mer', label: 'Mercoledì' },
+  4: { key: 'gio', label: 'Giovedì' },
+  5: { key: 'ven', label: 'Venerdì' },
+  6: { key: 'sab', label: 'Sabato' }
+};
+
 const MainNavigation: React.FC = () => {
-  const { activeSession, startWorkout, routines } = useWorkout();
+  const { activeSession, startWorkout, startMetconWorkout, routines } = useWorkout();
   const [activeTab, setActiveTab] = useState<TabType>('allenati');
   const [showCardioSetupModal, setShowCardioSetupModal] = useState<boolean>(false);
+  const [showNavySealModal, setShowNavySealModal] = useState<boolean>(false);
+  const [customizingMetcon, setCustomizingMetcon] = useState<MetconResultLog | null>(null);
 
-  // If there is an active session in progress, we can show the active workout view when user taps 'allenati'
-  // Or automatically switch to 'allenati' if user begins a session.
   const handleStartSessionFromRoutines = () => {
     setActiveTab('allenati');
   };
 
-  // Find today's recommended workout based on current weekday
-  const getTodayRoutine = () => {
-    const dayIndex = new Date().getDay(); // 0 is Sun, 1 is Mon, 2 is Tue...
-    const map: Record<number, string> = {
-      1: 'lun',
-      2: 'mar',
-      3: 'mer',
-      4: 'gio',
-      5: 'ven',
-      6: 'sab',
-      0: 'dom'
-    };
-    const key = map[dayIndex] || 'lun';
-    return routines.find(r => r.dayKey === key) || routines[0];
-  };
+  // All routines from "Schede" assigned to today's weekday (active workouts first, rest days after)
+  const now = new Date();
+  const todayInfo = WEEKDAY_MAP[now.getDay()] || WEEKDAY_MAP[1];
+  const todayDateFormatted = now.toLocaleDateString('it-IT', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long'
+  });
 
-  const todayRoutine = getTodayRoutine();
+  const todayRoutines = routines
+    .filter(r => r.dayKey === todayInfo.key)
+    .sort((a, b) => Number(Boolean(a.isRestDay)) - Number(Boolean(b.isRestDay)));
+
+  const buildRoutineSummary = (routine: WorkoutRoutine): string => {
+    const parts: string[] = [];
+    const ssCount = routine.superSets.length;
+    const standaloneCount = routine.standaloneExercises?.length || 0;
+    if (ssCount > 0) parts.push(`${ssCount} super serie`);
+    if (standaloneCount > 0) {
+      parts.push(standaloneCount === 1 ? '1 esercizio singolo' : `${standaloneCount} esercizi singoli`);
+    }
+    if (routine.metcon) parts.push('Metcon');
+    if (routine.cardio) parts.push(`Cardio ${routine.cardio.durationMin}'`);
+    return parts.join(' · ');
+  };
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans selection:bg-emerald-500 selection:text-zinc-950">
@@ -107,105 +130,209 @@ const MainNavigation: React.FC = () => {
               <ActiveWorkoutView />
             )
           ) : (
-            <div className="p-4 space-y-4 pt-4 text-center">
-              <div className="w-14 h-14 rounded-3xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto mb-1">
-                <Dumbbell className="w-7 h-7" />
-              </div>
-              <h2 className="text-lg font-bold text-white">
-                Pronto per l'allenamento?
-              </h2>
-              <p className="text-xs text-zinc-400 max-w-xs mx-auto">
-                Oggi è {todayRoutine.dayLabel}: {todayRoutine.title} ({todayRoutine.subtitle}).
-              </p>
-
-              {/* Card 1: Today's Recommended Routine */}
-              <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 sm:p-5 text-left shadow-xl">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="px-2.5 py-0.5 rounded-lg text-xs font-black bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 uppercase">
-                    {todayRoutine.dayLabel} Consigliato
-                  </span>
-                  <span className="text-xs text-zinc-400 font-semibold">
-                    {todayRoutine.orderCode}
-                  </span>
+            <div className="px-4 pt-4 pb-28 space-y-5">
+              {/* Clean Day Header */}
+              <div className="flex items-baseline justify-between gap-3">
+                <div className="min-w-0">
+                  <h1 className="text-xl font-semibold tracking-tight text-white">
+                    Allenati
+                  </h1>
+                  <p className="text-xs text-zinc-400 capitalize mt-0.5">
+                    {todayDateFormatted}
+                  </p>
                 </div>
-                <h3 className="text-base font-bold text-white">
-                  {todayRoutine.title}
-                </h3>
-                <p className="text-xs text-zinc-400 mt-1 mb-4">
-                  {todayRoutine.description}
-                </p>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    startWorkout(todayRoutine.id);
-                  }}
-                  className="w-full py-3.5 bg-emerald-500 hover:bg-emerald-400 active:scale-98 text-zinc-950 font-bold rounded-2xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition-all"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  Avvia {todayRoutine.title}
-                </button>
-              </div>
-
-              {/* Card 2: Direct Cardio Session (NEW) */}
-              <div className="bg-gradient-to-br from-zinc-900 via-zinc-900 to-rose-950/30 border border-rose-500/30 rounded-3xl p-4 sm:p-5 text-left shadow-xl space-y-3 relative overflow-hidden">
-                <div className="absolute top-0 right-0 w-32 h-32 bg-rose-500/5 rounded-full blur-2xl pointer-events-none" />
-
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-rose-500 to-orange-500 flex items-center justify-center text-white shadow-md shadow-rose-500/20">
-                      <Heart className="w-4 h-4 fill-current animate-pulse" />
-                    </div>
-                    <div>
-                      <span className="text-[10px] font-bold text-rose-400 uppercase tracking-wider">
-                        Attività Cardio Dedicata
-                      </span>
-                      <h3 className="text-sm sm:text-base font-bold text-white">
-                        Avvia Seduta Cardio
-                      </h3>
-                    </div>
-                  </div>
-
-                  <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/30">
-                    FC Live
-                  </span>
-                </div>
-
-                <p className="text-xs text-zinc-300">
-                  Vogatore, Air Bike, Corsa, SkiErg o Corda. Scegli tra allenamento a tempo o intervalli personalizzabili (HIIT/Tabata), connette la fascia cardio e visualizza le 5 zone FC colorate in tempo reale.
-                </p>
-
-                <div className="flex flex-wrap gap-1.5 text-[10px]">
-                  <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-300 border border-zinc-700">
-                    🚣 Vogatore & Bike
-                  </span>
-                  <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-300 border border-zinc-700">
-                    ⏱️ Tempo o Intervalli
-                  </span>
-                  <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-300 border border-zinc-700">
-                    ♡ Zone Cardio Z1-Z5
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setShowCardioSetupModal(true)}
-                  className="w-full py-3 bg-gradient-to-r from-rose-500 to-orange-500 hover:from-rose-400 hover:to-orange-400 active:scale-98 text-white font-bold rounded-2xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-rose-500/25 transition-all"
-                >
-                  <Activity className="w-4 h-4" />
-                  Configura & Avvia Cardio
-                </button>
-              </div>
-
-              <div className="pt-1">
                 <button
                   type="button"
                   onClick={() => setActiveTab('schede')}
-                  className="text-xs font-semibold text-zinc-400 hover:text-emerald-400 transition-colors"
+                  className="text-xs font-medium text-emerald-400 hover:text-emerald-300 transition-colors shrink-0"
                 >
-                  Oppure scegli un altro giorno dalla Scheda Settimanale →
+                  Tutte le schede →
                 </button>
               </div>
+
+              {/* Section 1: All Routines Scheduled for Today */}
+              <section className="space-y-2.5">
+                <div className="flex items-baseline justify-between px-0.5">
+                  <h2 className="text-xs font-semibold text-zinc-400">
+                    Schede di {todayInfo.label}
+                  </h2>
+                  <span className="text-[11px] text-zinc-500 tabular-nums">
+                    {todayRoutines.length === 1
+                      ? '1 scheda'
+                      : `${todayRoutines.length} schede`}
+                  </span>
+                </div>
+
+                {todayRoutines.length === 0 ? (
+                  <div className="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl p-5 text-center space-y-2.5">
+                    <p className="text-sm font-medium text-zinc-200">
+                      Nessuna scheda abbinata a {todayInfo.label}
+                    </p>
+                    <p className="text-xs text-zinc-500">
+                      Puoi creare una nuova scheda o assegnarne una esistente a {todayInfo.label} nella sezione Schede.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('schede')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-emerald-400 transition-colors"
+                    >
+                      Vai alle Schede
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {todayRoutines.map(routine => {
+                      const isCustom = !DEFAULT_WEEKLY_ROUTINES.some(d => d.id === routine.id);
+                      const summaryText = buildRoutineSummary(routine);
+
+                      if (routine.isRestDay) {
+                        return (
+                          <div
+                            key={routine.id}
+                            className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl p-4 flex items-start gap-3"
+                          >
+                            <div className="w-9 h-9 rounded-xl bg-zinc-800 text-zinc-400 flex items-center justify-center shrink-0 mt-0.5">
+                              <Coffee className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <h3 className="text-sm font-semibold text-zinc-200">
+                                  {routine.title}
+                                </h3>
+                                <span className="text-[11px] text-zinc-500">
+                                  · {routine.subtitle}
+                                </span>
+                              </div>
+                              <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                                {routine.description}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={routine.id}
+                          className="bg-zinc-900 border border-zinc-800/90 rounded-2xl p-4 space-y-3 shadow-lg"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0 text-[11px] font-medium text-emerald-400">
+                                <span>{routine.dayLabel}</span>
+                                {isCustom && (
+                                  <span className="text-cyan-400">· Personale</span>
+                                )}
+                              </div>
+                              {routine.orderCode && (
+                                <span className="text-[11px] text-zinc-500 font-medium truncate">
+                                  {routine.orderCode}
+                                </span>
+                              )}
+                            </div>
+
+                            <h3 className="text-base font-bold text-white leading-snug">
+                              {routine.title}
+                            </h3>
+
+                            {summaryText && (
+                              <p className="text-xs text-zinc-400 tabular-nums">
+                                {summaryText}
+                              </p>
+                            )}
+
+                            {(routine.subtitle || routine.description) && (
+                              <p className="text-xs text-zinc-500 line-clamp-2 pt-0.5 leading-relaxed">
+                                {routine.description || routine.subtitle}
+                              </p>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => startWorkout(routine.id)}
+                            className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-bold rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-emerald-500/15 transition-all"
+                          >
+                            <Play className="w-4 h-4 fill-current" />
+                            <span className="truncate">Avvia {routine.title}</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* Section 2: Cardio & CrossFit WODs */}
+              <section className="space-y-3">
+                <h2 className="text-xs font-semibold text-zinc-400 px-0.5">
+                  Cardio & WOD
+                </h2>
+
+                {/* Direct Cardio Session */}
+                <div className="bg-gradient-to-br from-zinc-900 via-zinc-900 to-rose-950/30 border border-rose-500/30 rounded-2xl p-4 text-left shadow-lg space-y-3 relative overflow-hidden">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-rose-500 to-orange-500 flex items-center justify-center text-white shrink-0">
+                        <Heart className="w-4 h-4 fill-current" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-sm sm:text-base font-bold text-white truncate">
+                          Seduta Cardio Live
+                        </h3>
+                        <p className="text-[11px] text-rose-300/90 truncate">
+                          Tempo o intervalli · Zone FC Z1-Z5
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    Vogatore, Air Bike, Corsa, SkiErg o Corda con fascia cardio Bluetooth e zone di allenamento colorate in tempo reale.
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowCardioSetupModal(true)}
+                    className="w-full py-3 bg-gradient-to-r from-rose-500 to-orange-500 hover:from-rose-400 hover:to-orange-400 active:scale-[0.99] text-white font-bold rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-rose-500/20 transition-all"
+                  >
+                    <Activity className="w-4 h-4" />
+                    Configura & Avvia Cardio
+                  </button>
+                </div>
+
+                {/* CrossFit & Navy SEAL Hero WODs */}
+                <div className="bg-gradient-to-br from-zinc-900 via-zinc-900 to-amber-950/30 border border-amber-500/35 rounded-2xl p-4 text-left shadow-lg space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/35 flex items-center justify-center text-amber-400 shrink-0">
+                        <Shield className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-sm sm:text-base font-bold text-white truncate">
+                          WOD CrossFit & Navy SEAL ({ALL_CROSSFIT_WODS.length})
+                        </h3>
+                        <p className="text-[11px] text-amber-300/90 truncate">
+                          The Girls · Hero WOD · RX & Scaled
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    Fran, Cindy, Helen, Grace, Murph, DT, Kalsu, Filthy Fifty, Fight Gone Bad e Test BUD/S.
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowNavySealModal(true)}
+                    className="w-full py-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 active:scale-[0.99] text-zinc-950 font-black rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 transition-all"
+                  >
+                    <Shield className="w-4 h-4" />
+                    Scegli & Avvia WOD CrossFit
+                  </button>
+                </div>
+              </section>
             </div>
           )
         )}
@@ -235,6 +362,28 @@ const MainNavigation: React.FC = () => {
         isOpen={showCardioSetupModal}
         onClose={() => setShowCardioSetupModal(false)}
       />
+
+      {/* Navy SEAL Hero WODs Modal */}
+      <NavySealWodsModal
+        isOpen={showNavySealModal}
+        onClose={() => setShowNavySealModal(false)}
+        onStartSession={() => setActiveTab('allenati')}
+        onCustomize={metconLog => setCustomizingMetcon(metconLog)}
+      />
+
+      {/* Metcon Customizer Modal */}
+      {customizingMetcon && (
+        <MetconCustomizerModal
+          isOpen={true}
+          currentMetcon={customizingMetcon}
+          onClose={() => setCustomizingMetcon(null)}
+          onApply={finalMetcon => {
+            startMetconWorkout(finalMetcon);
+            setCustomizingMetcon(null);
+            setActiveTab('allenati');
+          }}
+        />
+      )}
 
       {/* Mobile-First Bottom Navigation Bar */}
       <nav className="fixed bottom-0 left-0 right-0 z-30 bg-zinc-950/95 backdrop-blur-xl border-t border-zinc-800/80 pb-safe">

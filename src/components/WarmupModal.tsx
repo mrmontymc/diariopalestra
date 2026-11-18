@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { WARMUP_PROTOCOLS, WarmupProtocol } from '../data/warmupData';
+import { EditableNumberInput } from './EditableNumberInput';
 import {
   Flame,
   X,
@@ -365,13 +366,14 @@ export const WarmupModal: React.FC<WarmupModalProps> = ({
 
                   <div className="flex items-center gap-1.5">
                     <span className="text-[10px] text-zinc-400 font-semibold">Carico target:</span>
-                    <input
-                      type="number"
-                      step="2.5"
-                      min="20"
-                      max="300"
+                    <EditableNumberInput
+                      min={10}
+                      max={400}
+                      allowDecimal={true}
+                      fallbackValue={currentRamp.defaultKg}
                       value={targetWeightInput}
-                      onChange={e => setTargetWeightInput(parseFloat(e.target.value) || 0)}
+                      onChange={val => setTargetWeightInput(val)}
+                      ariaLabel="Carico target rampa"
                       className="w-16 bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-0.5 text-xs font-mono font-bold text-center text-white focus:outline-none focus:border-emerald-500"
                     />
                     <span className="text-xs font-bold text-emerald-400">kg</span>

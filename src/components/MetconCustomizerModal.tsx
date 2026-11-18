@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { MetconResultLog, MetconMovementItem } from '../types/workout';
 import { generateRandomMetcon } from '../utils/metconGenerator';
+import { ALL_CROSSFIT_WODS, NAVY_SEAL_WORKOUTS, toNavySealMetconResultLog } from '../data/navySealWorkouts';
+import { EditableNumberInput } from './EditableNumberInput';
 import {
   X,
   Plus,
@@ -13,7 +15,8 @@ import {
   Check,
   Zap,
   RotateCcw,
-  Dices
+  Dices,
+  Shield
 } from 'lucide-react';
 
 interface MetconCustomizerModalProps {
@@ -59,9 +62,10 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   // Adding single movement state
   const [selectedVariantId, setSelectedVariantId] = useState<string>(variants[0]?.id || '');
   const [repsOrDistInput, setRepsOrDistInput] = useState('10 ripetizioni');
-  const [weightKgInput, setWeightKgInput] = useState<number | ''>('');
-  const [caloriesInput, setCaloriesInput] = useState<number | ''>('');
-  const [distanceInput, setDistanceInput] = useState<number | ''>('');
+  const [weightKgInput, setWeightKgInput] = useState<number>(0);
+  const [caloriesInput, setCaloriesInput] = useState<number>(0);
+  const [distanceInput, setDistanceInput] = useState<number>(0);
+  const [selectedSealId, setSelectedSealId] = useState<string>(ALL_CROSSFIT_WODS[0]?.id || '');
 
   if (!isOpen) return null;
 
@@ -71,9 +75,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
 
     let formattedRepsOrDist = repsOrDistInput.trim();
     if (!formattedRepsOrDist) {
-      if (caloriesInput) formattedRepsOrDist = `${caloriesInput} cal`;
-      else if (distanceInput) formattedRepsOrDist = `${distanceInput} m`;
-      else if (weightKgInput) formattedRepsOrDist = `10 reps (${weightKgInput}kg)`;
+      if (caloriesInput > 0) formattedRepsOrDist = `${caloriesInput} cal`;
+      else if (distanceInput > 0) formattedRepsOrDist = `${distanceInput} m`;
+      else if (weightKgInput > 0) formattedRepsOrDist = `10 reps (${weightKgInput}kg)`;
       else formattedRepsOrDist = '10 reps';
     }
 
@@ -81,17 +85,23 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       variantId: selectedVariantId,
       name,
       repsOrDist: formattedRepsOrDist,
-      weightKg: weightKgInput !== '' ? Number(weightKgInput) : undefined,
-      caloriesKcal: caloriesInput !== '' ? Number(caloriesInput) : undefined,
-      distanceMeters: distanceInput !== '' ? Number(distanceInput) : undefined
+      weightKg: weightKgInput > 0 ? weightKgInput : undefined,
+      caloriesKcal: caloriesInput > 0 ? caloriesInput : undefined,
+      distanceMeters: distanceInput > 0 ? distanceInput : undefined
     };
 
     setMovements(prev => [...prev, newMov]);
     // Reset inputs
     setRepsOrDistInput('10 ripetizioni');
-    setWeightKgInput('');
-    setCaloriesInput('');
-    setDistanceInput('');
+    setWeightKgInput(0);
+    setCaloriesInput(0);
+    setDistanceInput(0);
+  };
+
+  const handleUpdateMovement = (index: number, patch: Partial<MetconMovementItem>) => {
+    setMovements(prev =>
+      prev.map((m, i) => (i === index ? { ...m, ...patch } : m))
+    );
   };
 
   const handleRemoveMovement = (index: number) => {
@@ -173,6 +183,19 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     setInstructions(gen.instructions);
   };
 
+  const handleApplyNavySeal = (wodId: string) => {
+    const wod = ALL_CROSSFIT_WODS.find(w => w.id === wodId);
+    if (!wod) return;
+    const log = toNavySealMetconResultLog(wod);
+    setTitle(log.title);
+    setType(log.type);
+    setTimeCapMin(log.timeCapSec ? Math.round(log.timeCapSec / 60) : 30);
+    setTargetRounds(log.targetRounds || 1);
+    setEmomIntervalSec(log.emomIntervalSec || 60);
+    setMovements(log.movements);
+    setInstructions(log.sensations);
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200">
       <div className="bg-zinc-900 border-t sm:border border-zinc-800 rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
@@ -249,6 +272,45 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 ⏱️ EMOM 10 Min
               </button>
             </div>
+
+            {/* CrossFit & Navy SEAL WOD Loader */}
+            <div className="mt-2 p-2 bg-sky-950/25 border border-sky-500/30 rounded-xl flex items-center gap-2">
+              <Shield className="w-4 h-4 text-sky-400 shrink-0" />
+              <select
+                value={selectedSealId}
+                onChange={e => setSelectedSealId(e.target.value)}
+                aria-label="Seleziona WOD CrossFit o Navy SEAL"
+                className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs text-white truncate focus:outline-none focus:border-sky-500"
+              >
+                <optgroup label="The Girls (CrossFit Benchmark)">
+                  {ALL_CROSSFIT_WODS.filter(w => w.category === 'the_girls').map(w => (
+                    <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
+                  ))}
+                </optgroup>
+                <optgroup label="Navy SEAL & Special Ops">
+                  {NAVY_SEAL_WORKOUTS.map(w => (
+                    <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
+                  ))}
+                </optgroup>
+                <optgroup label="Hero WOD CrossFit">
+                  {ALL_CROSSFIT_WODS.filter(w => w.category === 'cf_hero').map(w => (
+                    <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
+                  ))}
+                </optgroup>
+                <optgroup label="Benchmark & Chipper">
+                  {ALL_CROSSFIT_WODS.filter(w => w.category === 'benchmark_chipper').map(w => (
+                    <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
+                  ))}
+                </optgroup>
+              </select>
+              <button
+                type="button"
+                onClick={() => handleApplyNavySeal(selectedSealId)}
+                className="px-2.5 py-1 bg-sky-500 hover:bg-sky-400 text-zinc-950 rounded-lg text-[11px] font-black shrink-0"
+              >
+                Carica WOD
+              </button>
+            </div>
           </div>
 
           {/* Form details */}
@@ -260,6 +322,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
               <input
                 type="text"
                 value={title}
+                onFocus={e => e.currentTarget.select()}
                 onChange={e => setTitle(e.target.value)}
                 placeholder="Es. AMRAP 8', 3 giri a tempo, EMOM..."
                 className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-orange-500"
@@ -289,13 +352,14 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 <label className="block text-xs font-semibold text-zinc-400 mb-1">
                   {type === 'amrap' ? 'Durata (Minuti)' : 'Time Cap (Minuti)'}
                 </label>
-                <input
-                  type="number"
-                  min="1"
-                  max="60"
+                <EditableNumberInput
+                  min={1}
+                  max={120}
+                  fallbackValue={10}
                   value={timeCapMin}
-                  onChange={e => setTimeCapMin(parseInt(e.target.value) || 8)}
-                  className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold"
+                  onChange={val => setTimeCapMin(val)}
+                  ariaLabel="Durata o Time Cap in minuti"
+                  className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold focus:outline-none focus:border-orange-500"
                 />
               </div>
             ) : (
@@ -329,26 +393,27 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                     </span>
                   )}
                 </div>
-                <input
-                  type="number"
-                  min="1"
-                  max="20"
+                <EditableNumberInput
+                  min={1}
+                  max={50}
+                  fallbackValue={3}
                   value={targetRounds}
-                  onChange={e => setTargetRounds(parseInt(e.target.value) || 3)}
-                  className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold"
+                  onChange={val => setTargetRounds(val)}
+                  ariaLabel="Numero giri target"
+                  className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold focus:outline-none focus:border-orange-500"
                 />
               </div>
             )}
           </div>
 
-          {/* List of current movements in metcon */}
+          {/* List of current movements in metcon (Inline editable) */}
           <div>
             <div className="flex items-center justify-between mb-2">
               <span className="text-xs font-bold text-zinc-300 uppercase tracking-wider">
                 Movimenti nel Circuito ({movements.length})
               </span>
               <span className="text-[11px] text-zinc-500">
-                Esegui a rotazione continua
+                Tocca qualsiasi campo per modificare
               </span>
             </div>
 
@@ -356,45 +421,74 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
               {movements.map((mov, idx) => (
                 <div
                   key={idx}
-                  className="p-3 bg-zinc-800/80 border border-zinc-700 rounded-2xl flex items-center justify-between gap-2"
+                  className="p-2.5 bg-zinc-800/80 border border-zinc-700 rounded-2xl space-y-1.5"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex items-center gap-2">
                     <span className="w-5 h-5 rounded-lg bg-orange-500/20 text-orange-400 font-bold text-[11px] flex items-center justify-center shrink-0">
                       {idx + 1}
                     </span>
-                    <div className="min-w-0">
-                      <div className="font-bold text-xs text-white truncate">
-                        {mov.name}
-                      </div>
-                      <div className="text-[11px] text-orange-300 flex items-center gap-2 flex-wrap">
-                        <span>{mov.repsOrDist}</span>
-                        {mov.weightKg && (
-                          <span className="px-1.5 py-0.2 bg-zinc-700 rounded text-[10px] text-zinc-300">
-                            {mov.weightKg} kg
-                          </span>
-                        )}
-                        {mov.caloriesKcal && (
-                          <span className="px-1.5 py-0.2 bg-orange-950/80 border border-orange-500/30 rounded text-[10px] text-orange-300">
-                            {mov.caloriesKcal} cal
-                          </span>
-                        )}
-                        {mov.distanceMeters && (
-                          <span className="px-1.5 py-0.2 bg-cyan-950/80 border border-cyan-500/30 rounded text-[10px] text-cyan-300">
-                            {mov.distanceMeters} m
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                    <input
+                      type="text"
+                      value={mov.name}
+                      onFocus={e => e.currentTarget.select()}
+                      onChange={e => handleUpdateMovement(idx, { name: e.target.value })}
+                      className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-xs font-bold text-white focus:outline-none focus:border-orange-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveMovement(idx)}
+                      className="p-1.5 text-zinc-500 hover:text-red-400 rounded-lg hover:bg-zinc-700 shrink-0"
+                      title="Rimuovi"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveMovement(idx)}
-                    className="p-1.5 text-zinc-500 hover:text-red-400 rounded-lg hover:bg-zinc-700"
-                    title="Rimuovi"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="grid grid-cols-3 gap-1.5 pl-7">
+                    <div>
+                      <span className="block text-[9px] text-zinc-400 mb-0.5">Rip. / Target</span>
+                      <input
+                        type="text"
+                        value={mov.repsOrDist}
+                        onFocus={e => e.currentTarget.select()}
+                        onChange={e => handleUpdateMovement(idx, { repsOrDist: e.target.value })}
+                        className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-[11px] text-orange-300 font-semibold focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+                    <div>
+                      <span className="block text-[9px] text-zinc-400 mb-0.5">Carico (kg)</span>
+                      <EditableNumberInput
+                        min={0}
+                        max={400}
+                        allowDecimal={true}
+                        allowEmptyZero={true}
+                        placeholder="-"
+                        value={mov.weightKg || 0}
+                        onChange={val => handleUpdateMovement(idx, { weightKg: val > 0 ? val : undefined })}
+                        ariaLabel={`Carico movimento ${idx + 1}`}
+                        className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-[11px] font-mono text-white text-center focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+                    <div>
+                      <span className="block text-[9px] text-zinc-400 mb-0.5">Cal / Metri</span>
+                      <EditableNumberInput
+                        min={0}
+                        max={20000}
+                        allowEmptyZero={true}
+                        placeholder="-"
+                        value={mov.caloriesKcal || mov.distanceMeters || 0}
+                        onChange={val => {
+                          if (mov.distanceMeters !== undefined && !mov.caloriesKcal) {
+                            handleUpdateMovement(idx, { distanceMeters: val > 0 ? val : undefined });
+                          } else {
+                            handleUpdateMovement(idx, { caloriesKcal: val > 0 ? val : undefined });
+                          }
+                        }}
+                        ariaLabel={`Calorie o metri movimento ${idx + 1}`}
+                        className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-[11px] font-mono text-cyan-300 text-center focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+                  </div>
                 </div>
               ))}
             </div>
@@ -433,8 +527,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                   type="text"
                   placeholder="Es. 10 reps"
                   value={repsOrDistInput}
+                  onFocus={e => e.currentTarget.select()}
                   onChange={e => setRepsOrDistInput(e.target.value)}
-                  className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs text-white"
+                  className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs text-white focus:outline-none focus:border-orange-500"
                 />
               </div>
 
@@ -442,13 +537,16 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 <label className="block text-[10px] text-zinc-400 mb-0.5">
                   Carico (kg)
                 </label>
-                <input
-                  type="number"
-                  step="0.5"
+                <EditableNumberInput
+                  min={0}
+                  max={400}
+                  allowDecimal={true}
+                  allowEmptyZero={true}
                   placeholder="Opzionale"
                   value={weightKgInput}
-                  onChange={e => setWeightKgInput(e.target.value ? parseFloat(e.target.value) : '')}
-                  className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs text-white"
+                  onChange={val => setWeightKgInput(val)}
+                  ariaLabel="Carico nuovo movimento"
+                  className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs font-mono text-white focus:outline-none focus:border-orange-500"
                 />
               </div>
 
@@ -456,12 +554,15 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 <label className="block text-[10px] text-zinc-400 mb-0.5">
                   Calorie (kcal)
                 </label>
-                <input
-                  type="number"
+                <EditableNumberInput
+                  min={0}
+                  max={1000}
+                  allowEmptyZero={true}
                   placeholder="Per bike/row"
                   value={caloriesInput}
-                  onChange={e => setCaloriesInput(e.target.value ? parseInt(e.target.value) : '')}
-                  className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs text-white"
+                  onChange={val => setCaloriesInput(val)}
+                  ariaLabel="Calorie nuovo movimento"
+                  className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs font-mono text-white focus:outline-none focus:border-orange-500"
                 />
               </div>
 
@@ -469,13 +570,15 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 <label className="block text-[10px] text-zinc-400 mb-0.5">
                   Distanza (m)
                 </label>
-                <input
-                  type="number"
-                  step="50"
+                <EditableNumberInput
+                  min={0}
+                  max={20000}
+                  allowEmptyZero={true}
                   placeholder="Es. 250m"
                   value={distanceInput}
-                  onChange={e => setDistanceInput(e.target.value ? parseInt(e.target.value) : '')}
-                  className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs text-white"
+                  onChange={val => setDistanceInput(val)}
+                  ariaLabel="Distanza nuovo movimento"
+                  className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs font-mono text-white focus:outline-none focus:border-orange-500"
                 />
               </div>
             </div>

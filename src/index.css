@@ -36,9 +36,21 @@
     overflow-x: clip;
   }
 
-  /* Inputs and editable areas should allow selection */
-  input, textarea, [contenteditable="true"] {
+  /* Inputs and editable areas should always allow effortless selection & touch editing */
+  input, textarea, select, [contenteditable="true"] {
     user-select: text;
+    -webkit-user-select: text;
+    touch-action: manipulation;
+  }
+
+  /* Hide native number spinners that clutter compact mobile fields */
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type="number"] {
+    -moz-appearance: textfield;
   }
 }
 

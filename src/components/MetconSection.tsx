@@ -710,6 +710,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
           type="text"
           placeholder="Es. 4 giri unbroken con 30kg sui thruster, fiato ok..."
           value={metconLog.sensations || ''}
+          onFocus={e => e.currentTarget.select()}
           onChange={e => onUpdate(prev => ({ ...prev, sensations: e.target.value }))}
           className="w-full bg-zinc-800 border border-zinc-700/80 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-orange-500"
         />

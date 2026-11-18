@@ -267,6 +267,8 @@ interface RestTimerState {
   secondsRemaining: number;
   isRunning: boolean;
   label: string;
+  nextUp?: string;
+  startedAt?: number;
 }
 
 interface WorkoutContextType {
@@ -280,6 +282,9 @@ interface WorkoutContextType {
   
   // Routine actions
   updateRoutine: (updated: WorkoutRoutine) => void;
+  addRoutine: (newRoutine: WorkoutRoutine) => void;
+  deleteRoutine: (routineId: string) => void;
+  duplicateRoutine: (routineId: string) => WorkoutRoutine | null;
   resetRoutinesToDefault: () => void;
   swapExerciseInRoutine: (routineId: string, pairId: string, role: 'primary' | 'secondary', newVariantId: string) => void;
   
@@ -306,7 +311,7 @@ interface WorkoutContextType {
   deleteSessionLog: (id: string) => void;
   
   // Rest Timer & Real Rest Tracking
-  startRestTimer: (seconds: number, label?: string) => void;
+  startRestTimer: (seconds: number, label?: string, nextUp?: string) => void;
   pauseRestTimer: () => void;
   resumeRestTimer: () => void;
   addTimeRestTimer: (extraSeconds: number) => void;
@@ -505,7 +510,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     });
   };
 
-  const startRestTimer = (seconds: number, label = 'Recupero') => {
+  const startRestTimer = (seconds: number, label = 'Recupero', nextUp?: string) => {
     playShortBeep(700, 0.08);
     currentRestRef.current = {
       startTime: Date.now(),
@@ -516,7 +521,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       totalSeconds: seconds,
       secondsRemaining: seconds,
       isRunning: true,
-      label
+      label,
+      nextUp,
+      startedAt: Date.now()
     });
   };
 
@@ -560,6 +567,48 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   // Routine management
   const updateRoutine = (updated: WorkoutRoutine) => {
     setRoutines(prev => prev.map(r => (r.id === updated.id ? updated : r)));
+  };
+
+  const addRoutine = (newRoutine: WorkoutRoutine) => {
+    setRoutines(prev => [...prev, newRoutine]);
+  };
+
+  const deleteRoutine = (routineId: string) => {
+    setRoutines(prev => prev.filter(r => r.id !== routineId));
+  };
+
+  const duplicateRoutine = (routineId: string): WorkoutRoutine | null => {
+    const source = routines.find(r => r.id === routineId);
+    if (!source) return null;
+    const uid = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const copy: WorkoutRoutine = {
+      ...source,
+      id: `routine_copy_${uid}`,
+      title: `${source.title} (Copia)`,
+      superSets: source.superSets.map((p, idx) => ({
+        ...p,
+        id: `pair_${uid}_${idx}`,
+        primary: { ...p.primary },
+        secondary: { ...p.secondary }
+      })),
+      standaloneExercises: source.standaloneExercises
+        ? source.standaloneExercises.map((ex, idx) => ({
+            ...ex,
+            id: `standalone_${uid}_${idx}`
+          }))
+        : undefined,
+      metcon: source.metcon
+        ? {
+            ...source.metcon,
+            id: `metcon_${uid}`,
+            movements: source.metcon.movements.map(m => ({ ...m }))
+          }
+        : undefined,
+      cardio: source.cardio ? { ...source.cardio } : undefined,
+      rulesNotes: source.rulesNotes ? [...source.rulesNotes] : undefined
+    };
+    setRoutines(prev => [...prev, copy]);
+    return copy;
   };
 
   const resetRoutinesToDefault = () => {
@@ -779,17 +828,14 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     // Check if Friday volleyball is true and this is Saturday routine (Full body 3)
     const isSaturdayVolleyballReduction = routine.dayKey === 'sab' && playedVolleyballFriday;
 
-    // Construct fresh exercise logs
-    const exerciseLogs = routine.superSets.flatMap(pair => {
-      const pVariant = variants.find(v => v.id === pair.primary.variantId);
-      const sVariant = variants.find(v => v.id === pair.secondary.variantId);
-
+    // Construct fresh exercise logs from superSets AND standaloneExercises
+    const pairedLogs = routine.superSets.flatMap(pair => {
       // Default load starts strictly from the last recorded weight!
       let pTargetWeight = getLastRecordedWeightForVariant(pair.primary.variantId, pair.primary.label);
       let sTargetWeight = getLastRecordedWeightForVariant(pair.secondary.variantId, pair.secondary.label);
 
       // Apply volleyball Saturday reduction if enabled (from PDF: carichi più leggeri su hip thrust e goblet squat -20-25%)
-      let pRounds = pair.targetRounds;
+      const pRounds = pair.targetRounds;
       if (isSaturdayVolleyballReduction) {
         if (pair.primary.variantId === 'hip_thrust' || pair.code === 'B1') {
           pTargetWeight = Math.round((pTargetWeight * 0.75) * 2) / 2;
@@ -833,6 +879,28 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
       ];
     });
+
+    const standaloneLogs = (routine.standaloneExercises || []).map(block => {
+      const targetWeight = getLastRecordedWeightForVariant(block.variantId, block.label);
+      const sets: SetEntry[] = Array.from({ length: Math.max(1, block.targetSets) }, (_, i) => ({
+        setNumber: i + 1,
+        targetWeight,
+        actualWeight: targetWeight,
+        targetReps: block.targetRepsNum,
+        actualReps: block.targetRepsNum,
+        completed: false
+      }));
+      return {
+        variantId: block.variantId,
+        variantName: block.label,
+        isFondamentale: block.category === 'fondamentale',
+        isStandalone: true,
+        sets,
+        notes: block.notes
+      };
+    });
+
+    const exerciseLogs = [...pairedLogs, ...standaloneLogs];
 
     const newSession: WorkoutSessionLog = {
       id: `session_${Date.now()}`,
@@ -1056,6 +1124,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         restTimer,
         playedVolleyballFriday,
         updateRoutine,
+        addRoutine,
+        deleteRoutine,
+        duplicateRoutine,
         resetRoutinesToDefault,
         swapExerciseInRoutine,
         addVariant,

@@ -134,6 +134,18 @@ export interface CardioConfig {
   description: string;
 }
 
+export interface RoutineStandaloneBlock {
+  id: string;
+  variantId: string;
+  label: string;
+  targetSets: number;
+  targetReps: string; // e.g. "5", "8-12", "10"
+  targetRepsNum: number;
+  restBetweenSetsSec: number;
+  category: ExerciseCategory;
+  notes?: string;
+}
+
 export interface WorkoutRoutine {
   id: string;
   title: string; // "Full body 1", "Braccia + cardio", etc.
@@ -144,6 +156,7 @@ export interface WorkoutRoutine {
   description: string;
   isRestDay?: boolean;
   superSets: SuperSetPair[];
+  standaloneExercises?: RoutineStandaloneBlock[];
   metcon?: MetconConfig;
   cardio?: CardioConfig;
   rulesNotes?: string[];
@@ -153,6 +166,7 @@ export interface ExerciseLogItem {
   variantId: string;
   variantName: string;
   isFondamentale: boolean;
+  isStandalone?: boolean;
   sets: SetEntry[];
   notes?: string;
 }
