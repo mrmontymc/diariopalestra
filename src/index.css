@@ -43,6 +43,10 @@
     touch-action: manipulation;
   }
 
+  button, a {
+    touch-action: manipulation;
+  }
+
   /* Hide native number spinners that clutter compact mobile fields */
   input[type="number"]::-webkit-inner-spin-button,
   input[type="number"]::-webkit-outer-spin-button {
@@ -72,18 +76,36 @@
 
 /* Safe area utilities for iPhone notch / dynamic island / home bar */
 .pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 1rem);
+  padding-bottom: env(safe-area-inset-bottom, 0.75rem);
 }
 .pt-safe {
   padding-top: env(safe-area-inset-top, 0.75rem);
 }
 
-/* Utility to hide scrollbars while allowing touch/scroll interaction */
-.no-scrollbar::-webkit-scrollbar {
+/* Utility to hide scrollbars while allowing smooth touch/scroll interaction */
+.no-scrollbar::-webkit-scrollbar,
+.scrollbar-none::-webkit-scrollbar {
   display: none;
 }
-.no-scrollbar {
+.no-scrollbar,
+.scrollbar-none {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+@keyframes tabEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tab-enter {
+  animation: tabEnter 160ms ease-out;
+}
+
 

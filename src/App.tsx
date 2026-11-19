@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { WorkoutProvider, useWorkout } from './context/WorkoutContext';
 import { HeartRateProvider } from './context/HeartRateContext';
 import { ActiveWorkoutView } from './components/ActiveWorkoutView';
@@ -12,21 +12,31 @@ import { RestTimerOverlay } from './components/RestTimerOverlay';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { NavySealWodsModal } from './components/NavySealWodsModal';
 import { MetconCustomizerModal } from './components/MetconCustomizerModal';
+import { ProgressionModal } from './components/ProgressionModal';
 import { MetconResultLog, WorkoutRoutine } from './types/workout';
 import { ALL_CROSSFIT_WODS } from './data/navySealWorkouts';
 import { DEFAULT_WEEKLY_ROUTINES } from './data/defaultProgram';
+import {
+  getProgressionProgramById,
+  getWeekPrescription,
+  getDayPrescription,
+  formatBlocksCompact,
+  formatBlocksWithKg
+} from './data/progressionPrograms';
 import {
   Dumbbell,
   Calendar,
   Trophy,
   History,
   FileText,
-  Flame,
   Play,
   Heart,
   Activity,
   Shield,
-  Coffee
+  Coffee,
+  TrendingUp,
+  Target,
+  StopCircle
 } from 'lucide-react';
 
 type TabType = 'allenati' | 'schede' | 'pesi' | 'storico' | 'guida';
@@ -42,15 +52,36 @@ const WEEKDAY_MAP: Record<number, { key: WorkoutRoutine['dayKey']; label: string
 };
 
 const MainNavigation: React.FC = () => {
-  const { activeSession, startWorkout, startMetconWorkout, routines } = useWorkout();
+  const {
+    activeSession,
+    startWorkout,
+    startMetconWorkout,
+    routines,
+    activeProgression,
+    startProgressionSession,
+    stopProgressionPlan
+  } = useWorkout();
   const [activeTab, setActiveTab] = useState<TabType>('allenati');
   const [showCardioSetupModal, setShowCardioSetupModal] = useState<boolean>(false);
   const [showNavySealModal, setShowNavySealModal] = useState<boolean>(false);
   const [customizingMetcon, setCustomizingMetcon] = useState<MetconResultLog | null>(null);
+  const [progressionModalState, setProgressionModalState] = useState<{
+    isOpen: boolean;
+    mode: 'setup' | 'overview';
+  }>({ isOpen: false, mode: 'setup' });
+  const [confirmStopProgressionInline, setConfirmStopProgressionInline] = useState<boolean>(false);
 
   const handleStartSessionFromRoutines = () => {
     setActiveTab('allenati');
   };
+
+  // Smoothly reset scroll to top when switching tabs
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, [activeTab]);
+
+  // Hide global brand header while an active workout is on screen to avoid double sticky headers
+  const isFullScreenWorkout = Boolean(activeSession) && activeTab === 'allenati';
 
   // All routines from "Schede" assigned to today's weekday (active workouts first, rest days after)
   const now = new Date();
@@ -80,48 +111,44 @@ const MainNavigation: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans selection:bg-emerald-500 selection:text-zinc-950">
-      {/* Top Brand Bar */}
-      <header className="sticky top-0 z-20 bg-zinc-950/80 backdrop-blur-md border-b border-zinc-800/80 px-4 py-2.5">
-        <div className="max-w-lg mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-400 to-emerald-600 flex items-center justify-center shadow-lg shadow-emerald-500/20 text-zinc-950 font-black">
-              <Dumbbell className="w-4 h-4 stroke-[2.5]" />
-            </div>
-            <div>
-              <div className="flex items-center gap-1.5">
-                <span className="font-extrabold text-sm tracking-tight text-white">
+      {/* Slim Brand Bar (hidden during active workout to maximize viewport focus) */}
+      {!isFullScreenWorkout && (
+        <header className="sticky top-0 z-20 bg-zinc-950/85 backdrop-blur-md border-b border-zinc-800/70 px-4 py-2">
+          <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-emerald-400 to-emerald-600 flex items-center justify-center text-zinc-950 shrink-0">
+                <Dumbbell className="w-4 h-4 stroke-[2.5]" />
+              </div>
+              <div className="min-w-0">
+                <span className="font-bold text-sm tracking-tight text-white block leading-tight">
                   IronTrack
                 </span>
-                <span className="px-1.5 py-0.2 text-[9px] font-black uppercase tracking-wider rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  Super Serie 4×5
-                </span>
+                <p className="text-[10px] text-zinc-500 leading-none truncate">
+                  Workout & Progression Tracker
+                </p>
               </div>
-              <p className="text-[10px] text-zinc-400 leading-none">
-                Gym Workout & Progression Tracker
-              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <PWAInstallButton />
+
+              {activeSession && activeTab !== 'allenati' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('allenati')}
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-bold flex items-center gap-1.5 transition-colors"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-950" />
+                  In Corso
+                </button>
+              )}
             </div>
           </div>
-
-          <div className="flex items-center gap-2">
-            <PWAInstallButton />
-
-            {/* Quick Active Workout Pill in header if running */}
-            {activeSession && activeTab !== 'allenati' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('allenati')}
-                className="px-2.5 py-1 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-bold flex items-center gap-1.5 animate-pulse shadow-md shadow-emerald-500/30"
-              >
-                <Flame className="w-3.5 h-3.5 fill-current" />
-                In Corso
-              </button>
-            )}
-          </div>
-        </div>
-      </header>
+        </header>
+      )}
 
       {/* Main View Area */}
-      <main className="flex-1 max-w-lg w-full mx-auto">
+      <main key={activeTab} className="flex-1 max-w-lg w-full mx-auto tab-enter">
         {activeTab === 'allenati' && (
           activeSession ? (
             activeSession.routineId === 'cardio_standalone' ? (
@@ -149,6 +176,209 @@ const MainNavigation: React.FC = () => {
                   Tutte le schede →
                 </button>
               </div>
+
+              {/* Section 0: Interactive Guided Progression (Start / Continue / Stop) */}
+              <section className="space-y-2.5">
+                <div className="flex items-baseline justify-between px-0.5">
+                  <h2 className="text-xs font-semibold text-zinc-400">
+                    Progressione Guidata
+                  </h2>
+                  {activeProgression && (
+                    <span className="text-[11px] text-emerald-400 font-medium tabular-nums">
+                      {activeProgression.status === 'completed'
+                        ? 'Ciclo completato'
+                        : `Sett. ${activeProgression.currentWeek}/${activeProgression.totalWeeks} · G${activeProgression.currentDayInWeek}`}
+                    </span>
+                  )}
+                </div>
+
+                {activeProgression ? (() => {
+                  const prog = getProgressionProgramById(activeProgression.approachId);
+                  const curWeek = getWeekPrescription(prog, activeProgression.currentWeek);
+                  const curDay = getDayPrescription(curWeek, activeProgression.currentDayInWeek);
+                  const totalSlots = activeProgression.totalWeeks * activeProgression.daysPerWeek;
+                  const doneSlots = activeProgression.completedSessions.length;
+                  const pct = Math.min(100, Math.round((doneSlots / Math.max(1, totalSlots)) * 100));
+
+                  return (
+                    <div className="bg-zinc-900 border border-emerald-500/35 rounded-2xl p-4 space-y-3 shadow-lg">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
+                            <TrendingUp className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <h3 className="text-sm sm:text-base font-bold text-white truncate">
+                              {activeProgression.approachName}
+                            </h3>
+                            <p className="text-[11px] text-zinc-400 truncate">
+                              {curWeek.phase} · {curWeek.methodTag}
+                            </p>
+                          </div>
+                        </div>
+
+                        <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
+                          {doneSlots}/{totalSlots}
+                        </span>
+                      </div>
+
+                      {/* Slim Progress Bar */}
+                      <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-500 rounded-full transition-all duration-300"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+
+                      {/* Next Session Prescription & Quantitative Targets */}
+                      <div className="bg-zinc-950/75 border border-zinc-800/80 rounded-xl p-3 space-y-2">
+                        <div className="flex items-baseline justify-between gap-2 text-[11px]">
+                          <span className="text-zinc-400 font-medium">
+                            Prossima: {curWeek.title} · {curDay.label}
+                          </span>
+                          <span className="font-mono text-emerald-400 tabular-nums shrink-0">
+                            {formatBlocksCompact(curDay.blocks)}
+                          </span>
+                        </div>
+
+                        <div className="divide-y divide-zinc-800/60">
+                          {activeProgression.lifts.map(lift => (
+                            <div
+                              key={lift.variantId}
+                              className="py-1.5 first:pt-0 last:pb-0 flex items-baseline justify-between gap-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-medium text-zinc-200 truncate block">
+                                  {lift.variantName}
+                                </span>
+                                <span className="text-[10px] font-mono text-zinc-500 tabular-nums">
+                                  {formatBlocksWithKg(
+                                    curDay.blocks,
+                                    lift,
+                                    activeProgression.currentWeek,
+                                    activeProgression.totalWeeks
+                                  )}
+                                </span>
+                              </div>
+                              <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
+                                {lift.current1RM} →{' '}
+                                <strong className="text-emerald-400">{lift.target1RM} kg</strong>
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Last Session Interactive Coaching Note */}
+                      {activeProgression.lastFeedback && (
+                        <p
+                          className={`text-[11px] leading-snug ${
+                            activeProgression.lastFeedback.tone === 'caution'
+                              ? 'text-amber-300'
+                              : 'text-zinc-400'
+                          }`}
+                        >
+                          {activeProgression.lastFeedback.message}
+                        </p>
+                      )}
+
+                      {/* Primary Continue Action */}
+                      <button
+                        type="button"
+                        onClick={() => startProgressionSession()}
+                        className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-bold rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-emerald-500/15 transition-all"
+                      >
+                        <Play className="w-4 h-4 fill-current" />
+                        <span>
+                          {activeProgression.status === 'completed'
+                            ? 'Ripeti Test Finale'
+                            : `Continua Progressione (Sett. ${activeProgression.currentWeek} · G${activeProgression.currentDayInWeek})`}
+                        </span>
+                      </button>
+
+                      {/* Secondary Controls: Plan/Goals & Stop */}
+                      {!confirmStopProgressionInline ? (
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setProgressionModalState({ isOpen: true, mode: 'overview' })
+                            }
+                            className="py-2 rounded-xl bg-zinc-800/90 hover:bg-zinc-800 text-zinc-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            <Target className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>Piano & Obiettivi</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmStopProgressionInline(true)}
+                            className="py-2 rounded-xl bg-zinc-800/60 hover:bg-red-500/15 text-zinc-400 hover:text-red-400 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            <StopCircle className="w-3.5 h-3.5" />
+                            <span>Interrompi</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="p-2.5 rounded-xl bg-red-950/30 border border-red-500/35 flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-red-200">
+                            Interrompere la progressione?
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmStopProgressionInline(false)}
+                              className="px-2.5 py-1 rounded-lg bg-zinc-800 text-zinc-300 text-[11px] font-medium"
+                            >
+                              No
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                stopProgressionPlan();
+                                setConfirmStopProgressionInline(false);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold"
+                            >
+                              Interrompi
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })() : (
+                  <div className="bg-zinc-900 border border-zinc-800/90 rounded-2xl p-4 space-y-3 shadow-lg">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
+                        <TrendingUp className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-sm sm:text-base font-bold text-white truncate">
+                          Avvia una Progressione
+                        </h3>
+                        <p className="text-[11px] text-emerald-400/90 truncate">
+                          Metodo Distribuito (Tidow) · Obiettivi di carico
+                        </p>
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-zinc-400 leading-relaxed">
+                      Fissa i tuoi obiettivi quantitativi sulle alzate di interesse e segui carichi e ripetizioni guidati giorno per giorno compilando ciò che esegui realmente.
+                    </p>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setProgressionModalState({ isOpen: true, mode: 'setup' })
+                      }
+                      className="w-full py-3 bg-zinc-800 hover:bg-zinc-700 border border-emerald-500/40 active:scale-[0.99] text-emerald-400 font-bold rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all"
+                    >
+                      <Target className="w-4 h-4" />
+                      <span>Configura & Inizia Progressione</span>
+                    </button>
+                  </div>
+                )}
+              </section>
 
               {/* Section 1: All Routines Scheduled for Today */}
               <section className="space-y-2.5">
@@ -371,6 +601,14 @@ const MainNavigation: React.FC = () => {
         onCustomize={metconLog => setCustomizingMetcon(metconLog)}
       />
 
+      {/* Progression Setup / Roadmap Modal */}
+      <ProgressionModal
+        isOpen={progressionModalState.isOpen}
+        mode={progressionModalState.mode}
+        onClose={() => setProgressionModalState(prev => ({ ...prev, isOpen: false }))}
+        onStartSession={() => setActiveTab('allenati')}
+      />
+
       {/* Metcon Customizer Modal */}
       {customizingMetcon && (
         <MetconCustomizerModal
@@ -386,75 +624,44 @@ const MainNavigation: React.FC = () => {
       )}
 
       {/* Mobile-First Bottom Navigation Bar */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 bg-zinc-950/95 backdrop-blur-xl border-t border-zinc-800/80 pb-safe">
-        <div className="max-w-lg mx-auto flex items-center justify-around px-2 py-1.5">
-          <button
-            type="button"
-            onClick={() => setActiveTab('allenati')}
-            className={`flex flex-col items-center py-1 px-3 rounded-2xl transition-all relative ${
-              activeTab === 'allenati'
-                ? 'text-emerald-400 font-bold'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            {activeSession && (
-              <span className="w-2 h-2 rounded-full bg-emerald-400 absolute top-1 right-3 animate-ping" />
-            )}
-            <Dumbbell className="w-5 h-5 mb-0.5" />
-            <span className="text-[10px] tracking-tight">Allenati</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('schede')}
-            className={`flex flex-col items-center py-1 px-3 rounded-2xl transition-all ${
-              activeTab === 'schede'
-                ? 'text-emerald-400 font-bold'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <Calendar className="w-5 h-5 mb-0.5" />
-            <span className="text-[10px] tracking-tight">Schede</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('pesi')}
-            className={`flex flex-col items-center py-1 px-3 rounded-2xl transition-all ${
-              activeTab === 'pesi'
-                ? 'text-emerald-400 font-bold'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <Trophy className="w-5 h-5 mb-0.5" />
-            <span className="text-[10px] tracking-tight">Pesi & PR</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('storico')}
-            className={`flex flex-col items-center py-1 px-3 rounded-2xl transition-all ${
-              activeTab === 'storico'
-                ? 'text-emerald-400 font-bold'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <History className="w-5 h-5 mb-0.5" />
-            <span className="text-[10px] tracking-tight">Storico</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('guida')}
-            className={`flex flex-col items-center py-1 px-3 rounded-2xl transition-all ${
-              activeTab === 'guida'
-                ? 'text-emerald-400 font-bold'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <FileText className="w-5 h-5 mb-0.5" />
-            <span className="text-[10px] tracking-tight">Guida PDF</span>
-          </button>
+      <nav
+        aria-label="Navigazione principale"
+        className="fixed bottom-0 left-0 right-0 z-30 bg-zinc-950/95 backdrop-blur-xl border-t border-zinc-800/80 pb-safe"
+      >
+        <div className="max-w-lg mx-auto grid grid-cols-5 px-1.5 py-1">
+          {[
+            { id: 'allenati' as TabType, label: 'Allenati', icon: Dumbbell },
+            { id: 'schede' as TabType, label: 'Schede', icon: Calendar },
+            { id: 'pesi' as TabType, label: 'Pesi & PR', icon: Trophy },
+            { id: 'storico' as TabType, label: 'Storico', icon: History },
+            { id: 'guida' as TabType, label: 'Guida', icon: FileText }
+          ].map(item => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`flex flex-col items-center justify-center py-1.5 rounded-xl transition-colors relative ${
+                  isActive
+                    ? 'text-emerald-400 font-semibold'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                {isActive && (
+                  <span className="w-5 h-0.5 rounded-full bg-emerald-400 absolute top-0" />
+                )}
+                <div className="relative">
+                  <Icon className={`w-5 h-5 mb-0.5 ${isActive ? 'stroke-[2.25]' : ''}`} />
+                  {item.id === 'allenati' && activeSession && (
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-zinc-950 absolute -top-0.5 -right-1" />
+                  )}
+                </div>
+                <span className="text-[10px] tracking-tight leading-none">{item.label}</span>
+              </button>
+            );
+          })}
         </div>
       </nav>
     </div>

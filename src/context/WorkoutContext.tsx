@@ -9,10 +9,21 @@ import {
   MetconConfig,
   MetconResultLog,
   HeartRateSessionData,
-  CardioSessionConfig
+  CardioSessionConfig,
+  ActiveProgressionPlan,
+  ProgressionApproachId,
+  ProgressionLiftGoal,
+  ProgressionLiftSessionSummary
 } from '../types/workout';
 import { DEFAULT_WEEKLY_ROUTINES } from '../data/defaultProgram';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
+import {
+  getProgressionProgramById,
+  getWeekPrescription,
+  getDayPrescription,
+  expandDayPrescriptionToSets,
+  estimate1RM
+} from '../data/progressionPrograms';
 import { playTimerFinishBeep, playShortBeep, playCountdownWarningBeep } from '../utils/audio';
 
 const STORAGE_KEYS = {
@@ -24,6 +35,7 @@ const STORAGE_KEYS = {
   REST_TIMER: 'irontrack_rest_timer_v1',
   VOLLEYBALL_FRIDAY: 'irontrack_volleyball_friday_v1',
   PRS_RESET_AT: 'irontrack_prs_reset_at_v1',
+  ACTIVE_PROGRESSION: 'irontrack_active_progression_v1',
 };
 
 // Initial default weights for common exercises to provide a great out-of-the-box experience
@@ -318,6 +330,21 @@ interface WorkoutContextType {
   stopRestTimer: () => void;
   recordActualRestPeriod: (durationSec: number, targetSec: number, label: string) => void;
 
+  // Guided Progression
+  activeProgression: ActiveProgressionPlan | null;
+  startProgressionPlan: (params: {
+    approachId: ProgressionApproachId;
+    daysPerWeek: number;
+    lifts: ProgressionLiftGoal[];
+  }) => ActiveProgressionPlan;
+  updateProgressionPlan: (updater: (prev: ActiveProgressionPlan) => ActiveProgressionPlan) => void;
+  stopProgressionPlan: () => void;
+  startProgressionSession: (
+    overrideWeek?: number,
+    overrideDay?: number,
+    planOverride?: ActiveProgressionPlan
+  ) => void;
+
   // Volleyball toggle for Saturday fatigue management
   setPlayedVolleyballFriday: (played: boolean) => void;
 
@@ -429,6 +456,17 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
   });
 
+  // 9. Active Guided Progression Plan
+  const [activeProgression, setActiveProgression] = useState<ActiveProgressionPlan | null>(() => {
+    try {
+      const stored = localStorage.getItem(STORAGE_KEYS.ACTIVE_PROGRESSION);
+      if (stored) return JSON.parse(stored);
+    } catch (e) {
+      console.error('Failed to load active progression:', e);
+    }
+    return null;
+  });
+
   // Sync to localStorage
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.ROUTINES, JSON.stringify(routines));
@@ -453,6 +491,14 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       localStorage.removeItem(STORAGE_KEYS.ACTIVE_SESSION);
     }
   }, [activeSession]);
+
+  useEffect(() => {
+    if (activeProgression) {
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_PROGRESSION, JSON.stringify(activeProgression));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.ACTIVE_PROGRESSION);
+    }
+  }, [activeProgression]);
 
   // Reference to track rest period start time and target
   const currentRestRef = React.useRef<{ startTime: number; targetSec: number; label: string } | null>(null);
@@ -993,6 +1039,122 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     setActiveSession(newSession);
   };
 
+  // --- GUIDED PROGRESSION PLAN ACTIONS ---
+  const startProgressionPlan = ({
+    approachId,
+    daysPerWeek,
+    lifts
+  }: {
+    approachId: ProgressionApproachId;
+    daysPerWeek: number;
+    lifts: ProgressionLiftGoal[];
+  }): ActiveProgressionPlan => {
+    const program = getProgressionProgramById(approachId);
+    const cleanDays = Math.min(3, Math.max(1, Math.round(daysPerWeek)));
+    const sanitizedLifts: ProgressionLiftGoal[] = lifts.map(l => {
+      const rawCurrent = Number.isFinite(l.current1RM) ? Math.max(0, l.current1RM) : 0;
+      const rawTarget = Number.isFinite(l.target1RM) ? Math.max(0, l.target1RM) : 0;
+      const safeCurrent =
+        rawCurrent > 0
+          ? rawCurrent
+          : rawTarget > 0
+          ? Math.max(5, Math.round(rawTarget * 0.9 * 2) / 2)
+          : 20;
+      const safeTarget = Math.max(safeCurrent, rawTarget);
+      return {
+        ...l,
+        current1RM: safeCurrent,
+        target1RM: safeTarget,
+        stepKg: l.stepKg > 0 ? l.stepKg : 2.5,
+        roundingMode: l.roundingMode || 'auto'
+      };
+    });
+
+    const newPlan: ActiveProgressionPlan = {
+      id: `prog_${Date.now()}`,
+      approachId: program.id,
+      approachName: program.name,
+      startedAt: new Date().toISOString(),
+      totalWeeks: program.totalWeeks,
+      daysPerWeek: cleanDays,
+      currentWeek: 1,
+      currentDayInWeek: 1,
+      status: 'active',
+      lifts: sanitizedLifts,
+      completedSessions: []
+    };
+    setActiveProgression(newPlan);
+    return newPlan;
+  };
+
+  const updateProgressionPlan = (
+    updater: (prev: ActiveProgressionPlan) => ActiveProgressionPlan
+  ) => {
+    setActiveProgression(prev => (prev ? updater(prev) : null));
+  };
+
+  const stopProgressionPlan = () => {
+    setActiveProgression(null);
+  };
+
+  const startProgressionSession = (
+    overrideWeek?: number,
+    overrideDay?: number,
+    planOverride?: ActiveProgressionPlan
+  ) => {
+    const plan = planOverride || activeProgression;
+    if (!plan || plan.lifts.length === 0) return;
+
+    const program = getProgressionProgramById(plan.approachId);
+    const weekNumber = Math.min(plan.totalWeeks, Math.max(1, overrideWeek ?? plan.currentWeek));
+    const dayInWeek = Math.min(plan.daysPerWeek, Math.max(1, overrideDay ?? plan.currentDayInWeek));
+    const week = getWeekPrescription(program, weekNumber);
+    const day = getDayPrescription(week, dayInWeek);
+
+    const exerciseLogs = plan.lifts.map(lift => {
+      const sets = expandDayPrescriptionToSets(day, lift, week.weekNumber, plan.totalWeeks);
+      return {
+        variantId: lift.variantId,
+        variantName: lift.variantName,
+        isFondamentale: true,
+        isStandalone: true,
+        sets,
+        notes: `${week.title} · ${day.label} (${week.methodTag}) — ${week.coachingNote}`
+      };
+    });
+
+    const newSession: WorkoutSessionLog = {
+      id: `session_${Date.now()}`,
+      routineId: 'progression_session',
+      routineTitle: `${program.shortName} · Sett. ${week.weekNumber} G${dayInWeek}`,
+      date: new Date().toISOString(),
+      startTime: Date.now(),
+      durationSec: 0,
+      completed: false,
+      exerciseLogs,
+      totalActualRestSec: 0,
+      averageRestSec: 0,
+      restPeriods: [],
+      progressionMeta: {
+        planId: plan.id,
+        approachId: program.id,
+        programName: program.name,
+        weekNumber: week.weekNumber,
+        totalWeeks: plan.totalWeeks,
+        dayInWeek,
+        daysPerWeek: plan.daysPerWeek,
+        weekTitle: week.title,
+        phase: week.phase,
+        methodTag: week.methodTag,
+        dayLabel: day.label,
+        coachingNote: week.coachingNote,
+        restSec: day.restSec
+      }
+    };
+
+    setActiveSession(newSession);
+  };
+
   const applyMetconToRoutine = (routineId: string, metconConfig: MetconConfig) => {
     setRoutines(prev =>
       prev.map(r => (r.id === routineId ? { ...r, metcon: metconConfig } : r))
@@ -1074,6 +1236,143 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     });
 
     setVariantWeights(updatedWeights);
+
+    // If this was a guided progression session, record adherence, update estimated 1RMs, and advance cursor
+    if (
+      completedSession.progressionMeta &&
+      activeProgression &&
+      activeProgression.id === completedSession.progressionMeta.planId
+    ) {
+      const meta = completedSession.progressionMeta;
+      const liftsSummary: ProgressionLiftSessionSummary[] = completedSession.exerciseLogs.map(log => {
+        const targetVol = log.sets.reduce(
+          (sum, s) => sum + (s.targetWeight || 0) * (s.targetReps || 0),
+          0
+        );
+        const completedSets = log.sets.filter(s => s.completed);
+        const actualVol = completedSets.reduce(
+          (sum, s) => sum + (s.actualWeight || 0) * (s.actualReps || 0),
+          0
+        );
+        const targetRepsTotal = log.sets.reduce((sum, s) => sum + (s.targetReps || 0), 0);
+        const actualRepsTotal = completedSets.reduce((sum, s) => sum + (s.actualReps || 0), 0);
+
+        const adherencePct =
+          targetVol > 0
+            ? Math.round((actualVol / targetVol) * 100)
+            : targetRepsTotal > 0
+            ? Math.round((actualRepsTotal / targetRepsTotal) * 100)
+            : 0;
+
+        const bestEstimated1RM = completedSets.reduce((best, s) => {
+          const est = estimate1RM(s.actualWeight || 0, s.actualReps || 0);
+          return Math.max(best, est);
+        }, 0);
+
+        return {
+          variantId: log.variantId,
+          variantName: log.variantName,
+          targetVolumeKg: Math.round(targetVol),
+          actualVolumeKg: Math.round(actualVol),
+          completedSets: completedSets.length,
+          totalSets: log.sets.length,
+          adherencePct,
+          bestEstimated1RM
+        };
+      });
+
+      const overallAdherence =
+        liftsSummary.length > 0
+          ? Math.round(
+              liftsSummary.reduce((sum, l) => sum + l.adherencePct, 0) / liftsSummary.length
+            )
+          : 100;
+
+      const feedback =
+        overallAdherence >= 103
+          ? {
+              date: completedSession.date,
+              adherencePct: overallAdherence,
+              tone: 'positive' as const,
+              message: `Ottima risposta: hai chiuso al ${overallAdherence}% del volume previsto.`,
+              suggestion: 'Puoi proseguire regolarmente o alzare il riferimento di +2,5 kg.'
+            }
+          : overallAdherence >= 90
+          ? {
+              date: completedSession.date,
+              adherencePct: overallAdherence,
+              tone: 'on_track' as const,
+              message: `Seduta centrata in pieno target (${overallAdherence}% del previsto).`,
+              suggestion: 'Adattamento coerente: passa alla prossima seduta del ciclo.'
+            }
+          : {
+              date: completedSession.date,
+              adherencePct: overallAdherence,
+              tone: 'caution' as const,
+              message: `Volume eseguito al ${overallAdherence}% del previsto.`,
+              suggestion:
+                'Possibile fatica accumulata: valuta di ripetere la seduta o ridurre il riferimento di -2,5 kg.'
+            };
+
+      setActiveProgression(prev => {
+        if (!prev || prev.id !== meta.planId) return prev;
+
+        const updatedLifts = prev.lifts.map(lift => {
+          const match = liftsSummary.find(s => s.variantId === lift.variantId);
+          if (match && match.bestEstimated1RM > 0) {
+            return {
+              ...lift,
+              latestEstimated1RM: Math.max(lift.latestEstimated1RM || 0, match.bestEstimated1RM)
+            };
+          }
+          return lift;
+        });
+
+        let nextWeek = prev.currentWeek;
+        let nextDay = prev.currentDayInWeek;
+        let nextStatus: 'active' | 'completed' = prev.status;
+
+        // Advance cursor if user completed the current (or a further) scheduled slot
+        const isCurrentOrAhead =
+          meta.weekNumber > prev.currentWeek ||
+          (meta.weekNumber === prev.currentWeek && meta.dayInWeek >= prev.currentDayInWeek);
+
+        if (isCurrentOrAhead) {
+          if (meta.dayInWeek < prev.daysPerWeek) {
+            nextWeek = meta.weekNumber;
+            nextDay = meta.dayInWeek + 1;
+          } else if (meta.weekNumber < prev.totalWeeks) {
+            nextWeek = meta.weekNumber + 1;
+            nextDay = 1;
+          } else {
+            nextWeek = prev.totalWeeks;
+            nextDay = prev.daysPerWeek;
+            nextStatus = 'completed';
+          }
+        }
+
+        return {
+          ...prev,
+          lifts: updatedLifts,
+          currentWeek: nextWeek,
+          currentDayInWeek: nextDay,
+          status: nextStatus,
+          lastFeedback: feedback,
+          completedSessions: [
+            {
+              sessionId: completedSession.id,
+              date: completedSession.date,
+              weekNumber: meta.weekNumber,
+              dayInWeek: meta.dayInWeek,
+              adherencePct: overallAdherence,
+              liftsSummary
+            },
+            ...prev.completedSessions
+          ]
+        };
+      });
+    }
+
     setSessionLogs(prev => [completedSession, ...prev]);
     setActiveSession(null);
     stopRestTimer();
@@ -1094,6 +1393,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       variants,
       variantWeights,
       sessionLogs,
+      activeProgression,
       exportedAt: new Date().toISOString()
     };
     return JSON.stringify(data, null, 2);
@@ -1106,6 +1406,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       if (parsed.variants) setVariants(parsed.variants);
       if (parsed.variantWeights) setVariantWeights(parsed.variantWeights);
       if (parsed.sessionLogs) setSessionLogs(parsed.sessionLogs);
+      if (parsed.activeProgression !== undefined) setActiveProgression(parsed.activeProgression);
       return true;
     } catch (e) {
       console.error('Import failed:', e);
@@ -1123,6 +1424,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         activeSession,
         restTimer,
         playedVolleyballFriday,
+        activeProgression,
         updateRoutine,
         addRoutine,
         deleteRoutine,
@@ -1151,6 +1453,10 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         addTimeRestTimer,
         stopRestTimer,
         recordActualRestPeriod,
+        startProgressionPlan,
+        updateProgressionPlan,
+        stopProgressionPlan,
+        startProgressionSession,
         setPlayedVolleyballFriday,
         exportUserData,
         importUserData

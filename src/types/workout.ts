@@ -48,6 +48,8 @@ export interface SetEntry {
   actualReps: number;
   completed: boolean;
   rpe?: number;
+  targetPercent?: number;
+  setLabel?: string;
 }
 
 export interface SuperSetPair {
@@ -255,6 +257,115 @@ export interface WorkoutSessionLog {
 
   // Heart rate monitor & cardio telemetry
   heartRateData?: HeartRateSessionData;
+
+  // Guided Progression session metadata (optional)
+  progressionMeta?: ActiveSessionProgressionMeta;
+}
+
+export type ProgressionApproachId = 'tidow_distribuito' | 'dup_ondulata' | 'lineare_forza';
+
+export interface ProgressionSetPrescription {
+  percent: number; // % of reference 1RM (e.g., 63, 75, 87)
+  reps: number;
+  sets: number;
+  label?: string;
+}
+
+export interface ProgressionDayPrescription {
+  dayNumber: number; // 1, 2, 3
+  label: string; // e.g. "Seduta Principale", "Richiamo Tecnico"
+  focus: string;
+  restSec: number;
+  blocks: ProgressionSetPrescription[];
+}
+
+export interface ProgressionWeekPrescription {
+  weekNumber: number;
+  title: string;
+  phase: string;
+  methodTag: string; // e.g. "Carico Fisso", "Piramidale", "Falso Piramidale"
+  coachingNote: string;
+  days: ProgressionDayPrescription[];
+}
+
+export interface ProgressionProgramDefinition {
+  id: ProgressionApproachId;
+  name: string;
+  shortName: string;
+  authorTag: string;
+  recommended?: boolean;
+  totalWeeks: number;
+  defaultDaysPerWeek: number;
+  summary: string;
+  methodologyNote: string;
+  weeks: ProgressionWeekPrescription[];
+}
+
+export interface ProgressionLiftGoal {
+  variantId: string;
+  variantName: string;
+  current1RM: number;
+  target1RM: number;
+  stepKg: number;
+  roundingMode?: 'auto' | 'manual';
+  latestEstimated1RM?: number;
+}
+
+export interface ProgressionLiftSessionSummary {
+  variantId: string;
+  variantName: string;
+  targetVolumeKg: number;
+  actualVolumeKg: number;
+  completedSets: number;
+  totalSets: number;
+  adherencePct: number;
+  bestEstimated1RM: number;
+}
+
+export interface ProgressionCompletedEntry {
+  sessionId: string;
+  date: string;
+  weekNumber: number;
+  dayInWeek: number;
+  adherencePct: number;
+  liftsSummary: ProgressionLiftSessionSummary[];
+}
+
+export interface ActiveProgressionPlan {
+  id: string;
+  approachId: ProgressionApproachId;
+  approachName: string;
+  startedAt: string;
+  totalWeeks: number;
+  daysPerWeek: number;
+  currentWeek: number; // 1-based
+  currentDayInWeek: number; // 1-based
+  status: 'active' | 'completed';
+  lifts: ProgressionLiftGoal[];
+  completedSessions: ProgressionCompletedEntry[];
+  lastFeedback?: {
+    date: string;
+    adherencePct: number;
+    tone: 'positive' | 'on_track' | 'caution';
+    message: string;
+    suggestion: string;
+  };
+}
+
+export interface ActiveSessionProgressionMeta {
+  planId: string;
+  approachId: ProgressionApproachId;
+  programName: string;
+  weekNumber: number;
+  totalWeeks: number;
+  dayInWeek: number;
+  daysPerWeek: number;
+  weekTitle: string;
+  phase: string;
+  methodTag: string;
+  dayLabel: string;
+  coachingNote: string;
+  restSec: number;
 }
 
 export interface ExerciseVariantStats {

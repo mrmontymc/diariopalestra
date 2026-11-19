@@ -7,6 +7,12 @@ import { MetconSection } from './MetconSection';
 import { WarmupModal } from './WarmupModal';
 import { HeartRateModal } from './HeartRateModal';
 import { evaluateProgression } from '../utils/progression';
+import {
+  estimate1RM,
+  getEffectiveRoundingStep,
+  roundToGymIncrement,
+  computeWorkingReferenceMax
+} from '../data/progressionPrograms';
 import { MetconResultLog } from '../types/workout';
 import { MUSCLE_GROUPS } from '../utils/muscleGroups';
 import { EditableNumberInput } from './EditableNumberInput';
@@ -33,13 +39,16 @@ import {
   LayoutGrid,
   Dumbbell,
   Trash2,
-  Trophy
+  Trophy,
+  TrendingUp,
+  Target
 } from 'lucide-react';
 import { playShortBeep, playTimerFinishBeep } from '../utils/audio';
 
 export const ActiveWorkoutView: React.FC = () => {
   const {
     activeSession,
+    activeProgression,
     updateActiveSession,
     finishWorkout,
     discardActiveWorkout,
@@ -54,24 +63,6 @@ export const ActiveWorkoutView: React.FC = () => {
 
   // All Hooks MUST be at the top of the component unconditionally
   const [showWarmupModal, setShowWarmupModal] = useState(false);
-  const [directWeightModal, setDirectWeightModal] = useState<{
-    exerciseIdx: number;
-    setIdx: number;
-    currentWeight: number;
-    exerciseName: string;
-    isStandalone?: boolean;
-  } | null>(null);
-  const [directWeightValue, setDirectWeightValue] = useState<number>(0);
-  const [propagateToAllSets, setPropagateToAllSets] = useState<boolean>(true);
-
-  const [directRepsModal, setDirectRepsModal] = useState<{
-    exerciseIdx: number;
-    setIdx: number;
-    currentReps: number;
-    exerciseName: string;
-  } | null>(null);
-  const [directRepsValue, setDirectRepsValue] = useState<number>(0);
-  const [propagateRepsToAllSets, setPropagateRepsToAllSets] = useState<boolean>(false);
 
   const [selectedVariantModal, setSelectedVariantModal] = useState<{
     isOpen: boolean;
@@ -124,9 +115,13 @@ export const ActiveWorkoutView: React.FC = () => {
   const [standaloneActiveSet, setStandaloneActiveSet] = useState<Record<number, number>>({});
   const [viewMode, setViewMode] = useState<'focus' | 'matrix'>('focus');
   const [showSecondaryDetails, setShowSecondaryDetails] = useState(false);
+  const [showProgressionNote, setShowProgressionNote] = useState(false);
 
   // Early return if no session
   if (!activeSession) return null;
+
+  const progressionMeta = activeSession.progressionMeta;
+  const isProgressionSession = Boolean(progressionMeta);
 
   const workoutDurationSec = Math.max(0, Math.floor((now - activeSession.startTime) / 1000));
   const formatSecs = (totalSec: number) => {
@@ -214,15 +209,16 @@ export const ActiveWorkoutView: React.FC = () => {
     const targetLog = activeSession.exerciseLogs[exerciseIdx];
     if (!targetLog) return;
     const oldWeight = targetLog.sets[setIdx]?.actualWeight || 0;
-    const newWeight = Math.max(0, Math.round((oldWeight + delta) * 10) / 10);
+    const newWeight = Math.max(0, Math.round((oldWeight + delta) * 100) / 100);
     const reps = targetLog.sets[setIdx]?.actualReps || 0;
 
     updateActiveSession(prev => {
       const logs = [...prev.exerciseLogs];
       const tLog = { ...logs[exerciseIdx] };
+      const isProg = Boolean(prev.progressionMeta);
       const updatedSets = tLog.sets.map((s, idx) => {
         if (idx === setIdx) return { ...s, actualWeight: newWeight };
-        if (setIdx === 0 && !s.completed && s.actualWeight === oldWeight) {
+        if (!isProg && setIdx === 0 && !s.completed && s.actualWeight === oldWeight) {
           return { ...s, actualWeight: newWeight };
         }
         return s;
@@ -235,26 +231,31 @@ export const ActiveWorkoutView: React.FC = () => {
     recordExerciseSetWeight(targetLog.variantId, newWeight, reps);
   };
 
-  const handleConfirmDirectWeight = (exerciseIdx: number, setIdx: number, newWeight: number, applyAll: boolean) => {
+  const handleSetInlineWeight = (exerciseIdx: number, setIdx: number, newWeight: number) => {
     const targetLog = activeSession.exerciseLogs[exerciseIdx];
     if (!targetLog) return;
+    const cleanWeight = Math.max(0, Math.round(newWeight * 100) / 100);
+    const oldWeight = targetLog.sets[setIdx]?.actualWeight ?? 0;
     const reps = targetLog.sets[setIdx]?.actualReps || 0;
 
     updateActiveSession(prev => {
       const logs = [...prev.exerciseLogs];
       const tLog = { ...logs[exerciseIdx] };
-      const sets = tLog.sets.map((s, idx) => {
-        if (idx === setIdx || (applyAll && !s.completed)) {
-          return { ...s, actualWeight: newWeight };
+      const isProg = Boolean(prev.progressionMeta);
+      tLog.sets = tLog.sets.map((s, idx) => {
+        if (idx === setIdx) return { ...s, actualWeight: cleanWeight };
+        if (!isProg && setIdx === 0 && !s.completed && s.actualWeight === oldWeight) {
+          return { ...s, actualWeight: cleanWeight };
         }
         return s;
       });
-      tLog.sets = sets;
       logs[exerciseIdx] = tLog;
       return { ...prev, exerciseLogs: logs };
     });
 
-    recordExerciseSetWeight(targetLog.variantId, newWeight, reps);
+    if (cleanWeight > 0) {
+      recordExerciseSetWeight(targetLog.variantId, cleanWeight, reps);
+    }
   };
 
   const handleRepsChange = (exerciseIdx: number, setIdx: number, delta: number) => {
@@ -271,17 +272,31 @@ export const ActiveWorkoutView: React.FC = () => {
     });
   };
 
-  const handleConfirmDirectReps = (exerciseIdx: number, setIdx: number, newReps: number, applyAll: boolean) => {
+  const handleSetInlineReps = (exerciseIdx: number, setIdx: number, newReps: number) => {
     const cleanReps = Math.max(0, Math.round(newReps));
     updateActiveSession(prev => {
       const logs = [...prev.exerciseLogs];
       const tLog = { ...logs[exerciseIdx] };
-      tLog.sets = tLog.sets.map((s, idx) => {
-        if (idx === setIdx || (applyAll && !s.completed)) {
-          return { ...s, actualReps: cleanReps, targetReps: s.completed ? s.targetReps : cleanReps };
-        }
-        return s;
-      });
+      if (!tLog) return prev;
+      tLog.sets = tLog.sets.map((s, idx) =>
+        idx === setIdx ? { ...s, actualReps: cleanReps } : s
+      );
+      logs[exerciseIdx] = tLog;
+      return { ...prev, exerciseLogs: logs };
+    });
+  };
+
+  const handleResetSetToPrescribed = (exerciseIdx: number, setIdx: number) => {
+    playShortBeep(650, 0.04);
+    updateActiveSession(prev => {
+      const logs = [...prev.exerciseLogs];
+      const tLog = { ...logs[exerciseIdx] };
+      if (!tLog) return prev;
+      tLog.sets = tLog.sets.map((s, idx) =>
+        idx === setIdx
+          ? { ...s, actualWeight: s.targetWeight, actualReps: s.targetReps }
+          : s
+      );
       logs[exerciseIdx] = tLog;
       return { ...prev, exerciseLogs: logs };
     });
@@ -349,7 +364,9 @@ export const ActiveWorkoutView: React.FC = () => {
 
       const nextSet = targetLog.sets[setIdx + 1];
       const nextUp = nextSet
-        ? `Serie ${setIdx + 2} • ${targetLog.variantName} (${nextSet.actualWeight}kg × ${nextSet.actualReps}r)`
+        ? `Serie ${setIdx + 2} • ${targetLog.variantName} (${
+            nextSet.targetPercent ? `${nextSet.targetPercent}% · ` : ''
+          }${nextSet.actualWeight}kg × ${nextSet.actualReps}r)`
         : nextStandaloneItem
         ? `Prossimo Esercizio • ${nextStandaloneItem.log.variantName}`
         : `Aggiungi Serie ${targetLog.sets.length + 1} o passa al blocco successivo`;
@@ -360,7 +377,7 @@ export const ActiveWorkoutView: React.FC = () => {
         setActiveTab(`single-${nextStandaloneItem.logIndex}`);
       }
 
-      const restTime = targetLog.isFondamentale ? 120 : 90;
+      const restTime = progressionMeta?.restSec || (targetLog.isFondamentale ? 120 : 90);
       startRestTimer(restTime, `Recupero ${targetLog.variantName} (S${setIdx + 1})`, nextUp);
     }
   };
@@ -628,11 +645,30 @@ export const ActiveWorkoutView: React.FC = () => {
       const logs = [...prev.exerciseLogs];
       const existing = logs[exerciseIndex];
       if (!existing) return prev;
-      const updatedSets = existing.sets.map(s => ({
-        ...s,
-        targetWeight: defaultWeight,
-        actualWeight: defaultWeight
-      }));
+
+      const hasPercentageTargets = existing.sets.some(s => s.targetPercent !== undefined);
+      const swapRef1RM = defaultWeight > 0 ? estimate1RM(defaultWeight, 5) : 0;
+      const swapStep = getEffectiveRoundingStep(
+        swapRef1RM,
+        newVariant.suggestedStepKg || 2.5,
+        'auto'
+      );
+
+      const updatedSets = existing.sets.map(s => {
+        if (hasPercentageTargets && s.targetPercent !== undefined && swapRef1RM > 0) {
+          const pctWeight = roundToGymIncrement((swapRef1RM * s.targetPercent) / 100, swapStep);
+          return {
+            ...s,
+            targetWeight: pctWeight,
+            actualWeight: pctWeight
+          };
+        }
+        return {
+          ...s,
+          targetWeight: defaultWeight,
+          actualWeight: defaultWeight
+        };
+      });
 
       logs[exerciseIndex] = {
         ...existing,
@@ -673,31 +709,34 @@ export const ActiveWorkoutView: React.FC = () => {
   const workoutProgressPercent = totalSets > 0 ? Math.round((completedSets / totalSets) * 100) : 0;
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 pb-28 pt-2 px-2 sm:px-4 max-w-lg mx-auto w-full box-border">
-      {/* Ultra-Compact Sticky Session Bar (leaves maximum screen space for the active round) */}
-      <header className="sticky top-1 z-20 bg-zinc-900/95 backdrop-blur-md border border-zinc-800 rounded-2xl p-2 mb-2 shadow-xl w-full">
-        {/* Row 1: Live Timer + Routine Title + Quick Session Actions */}
-        <div className="flex items-center justify-between gap-1.5 mb-1.5 w-full">
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-            <span className="text-xs font-mono font-black text-emerald-400 shrink-0 tabular-nums">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 pb-24 pt-1.5 px-3 sm:px-4 max-w-lg mx-auto w-full box-border">
+      {/* Slim Single-Row Sticky Session Bar (maximizes vertical space for active set) */}
+      <header className="sticky top-0 z-20 -mx-3 sm:-mx-4 px-3 sm:px-4 pt-1.5 pb-1.5 mb-2 bg-zinc-950/95 backdrop-blur-xl border-b border-zinc-800/80">
+        <div className="flex items-center justify-between gap-2 w-full">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+            <span className="text-xs font-mono font-bold text-emerald-400 shrink-0 tabular-nums">
               {formatSecs(workoutDurationSec)}
             </span>
-            <span className="text-zinc-600 text-[10px] shrink-0">•</span>
-            <h1 className="text-xs font-bold text-white truncate min-w-0">
+            <span className="text-zinc-700 text-xs shrink-0">·</span>
+            <h1 className="text-xs font-semibold text-zinc-200 truncate min-w-0">
               {activeSession.routineTitle}
             </h1>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {/* Compact HR Live Pill */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="text-[11px] font-mono text-zinc-500 tabular-nums hidden xs:inline">
+              {completedSets}/{totalSets}
+            </span>
+
+            {/* Compact HR Live Button */}
             <button
               type="button"
               onClick={() => setShowHeartRateModal(true)}
-              className={`px-1.5 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 transition-all shrink-0 ${
+              className={`h-7 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition-colors shrink-0 ${
                 isHrConnected
                   ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
-                  : 'bg-zinc-800/80 hover:bg-zinc-800 border-zinc-700/60 text-zinc-400 hover:text-rose-400'
+                  : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-400 hover:text-rose-400'
               }`}
               title={
                 isHrConnected
@@ -707,20 +746,18 @@ export const ActiveWorkoutView: React.FC = () => {
             >
               <Heart
                 className={`w-3 h-3 ${
-                  isHrConnected && currentBpm ? 'fill-rose-500 text-rose-500 animate-pulse' : ''
+                  isHrConnected && currentBpm ? 'fill-rose-500 text-rose-500' : ''
                 }`}
               />
-              {isHrConnected ? (
-                <span className="font-mono font-black text-white">{currentBpm ?? '--'}</span>
-              ) : (
-                <span>FC</span>
-              )}
+              <span className="font-mono tabular-nums">
+                {isHrConnected ? (currentBpm ?? '--') : 'FC'}
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => setShowWarmupModal(true)}
-              className="p-1.5 bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 rounded-lg text-orange-400 transition-colors shrink-0"
+              className="w-7 h-7 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-lg text-orange-400 flex items-center justify-center transition-colors shrink-0"
               title="Riscaldamento"
             >
               <Flame className="w-3.5 h-3.5 fill-current" />
@@ -729,17 +766,17 @@ export const ActiveWorkoutView: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowFinishConfirm(true)}
-              className="px-2 py-1 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-zinc-950 font-black text-[10px] rounded-lg flex items-center gap-1 shadow-sm transition-all shrink-0"
+              className="h-7 px-2.5 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-zinc-950 font-bold text-[11px] rounded-lg flex items-center gap-1 transition-all shrink-0"
               title="Termina e salva allenamento"
             >
-              <CheckCircle2 className="w-3 h-3 stroke-[2.5]" />
+              <CheckCircle2 className="w-3.5 h-3.5 stroke-[2.5]" />
               <span>Termina</span>
             </button>
 
             <button
               type="button"
               onClick={() => setShowDiscardConfirm(true)}
-              className="p-1 text-zinc-500 hover:text-red-400 rounded-lg hover:bg-zinc-800 transition-colors shrink-0"
+              className="w-7 h-7 text-zinc-500 hover:text-red-400 rounded-lg hover:bg-zinc-900 flex items-center justify-center transition-colors shrink-0"
               title="Abbandona allenamento"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -747,34 +784,61 @@ export const ActiveWorkoutView: React.FC = () => {
           </div>
         </div>
 
-        {/* Row 2: Slim Progress Bar + Compact Counters */}
-        <div className="flex items-center gap-2">
-          <div className="flex-1 bg-zinc-800 rounded-full h-1.5 overflow-hidden">
+        {/* Hairline 2px Progress Bar + Subtle Meta */}
+        <div className="mt-1.5 flex items-center gap-2">
+          <div className="flex-1 bg-zinc-800/90 rounded-full h-1 overflow-hidden">
             <div
               className="bg-emerald-500 h-full transition-all duration-300 rounded-full"
               style={{ width: `${workoutProgressPercent}%` }}
             />
           </div>
-          <span className="text-[10px] font-mono font-bold text-zinc-300 shrink-0 tabular-nums">
-            {completedSets}/{totalSets} • Rip. {formatSecs(totalActualRestSec)}
+          <span className="text-[10px] font-mono text-zinc-500 shrink-0 tabular-nums">
+            {completedSets}/{totalSets} · Rip. {formatSecs(totalActualRestSec)}
           </span>
         </div>
 
         {activeSession.fatigueAdjustmentsApplied && (
-          <div className="mt-1.5 p-1 px-2 bg-amber-500/10 border border-amber-500/30 rounded-lg text-[10px] text-amber-300 flex items-center gap-1.5">
+          <div className="mt-1.5 px-2 py-1 bg-amber-500/10 border border-amber-500/25 rounded-lg text-[10px] text-amber-300 flex items-center gap-1.5">
             <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
-            <span className="truncate">Adattamento Pallavolo attivo (-20-25%).</span>
+            <span className="truncate">Adattamento Pallavolo attivo (-20-25%)</span>
+          </div>
+        )}
+
+        {progressionMeta && (
+          <div className="mt-1.5 pt-1.5 border-t border-zinc-800/70">
+            <button
+              type="button"
+              onClick={() => setShowProgressionNote(prev => !prev)}
+              className="w-full flex items-center justify-between gap-2 text-left"
+            >
+              <div className="flex items-center gap-1.5 min-w-0 text-[11px]">
+                <TrendingUp className="w-3 h-3 text-emerald-400 shrink-0" />
+                <span className="font-semibold text-emerald-400 shrink-0 tabular-nums">
+                  Sett. {progressionMeta.weekNumber}/{progressionMeta.totalWeeks} · G{progressionMeta.dayInWeek}
+                </span>
+                <span className="text-zinc-400 truncate">
+                  · {progressionMeta.methodTag}
+                </span>
+              </div>
+              <span className="text-[10px] text-zinc-500 shrink-0">
+                {showProgressionNote ? 'Chiudi' : 'Guida'}
+              </span>
+            </button>
+            {showProgressionNote && (
+              <p className="mt-1.5 text-[11px] text-zinc-300 leading-relaxed bg-zinc-900 rounded-xl p-2.5 border border-zinc-800">
+                <strong className="text-white">{progressionMeta.phase}</strong> — {progressionMeta.coachingNote}
+              </p>
+            )}
           </div>
         )}
       </header>
 
-      {/* Primary Section Segmented Bar (Mobile Tabs: Coppia A, B, C, Metcon, Cardio) */}
-      <nav aria-label="Sezioni Allenamento" className="mb-2.5 w-full">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none w-full">
+      {/* Compact Single-Line Section Switcher */}
+      <nav aria-label="Sezioni Allenamento" className="mb-2 w-full">
+        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none w-full py-0.5">
           {pairGroups.map((pg, idx) => {
             const pLog = activeSession.exerciseLogs[pg.primaryLogIndex];
             const sLog = pg.secondaryLogIndex !== undefined ? activeSession.exerciseLogs[pg.secondaryLogIndex] : null;
-
             const totalPairSets = (pLog?.sets.length || 0) + (sLog?.sets.length || 0);
             const donePairSets = (pLog?.sets.filter(s => s.completed).length || 0) +
                                  (sLog?.sets.filter(s => s.completed).length || 0);
@@ -786,26 +850,23 @@ export const ActiveWorkoutView: React.FC = () => {
                 key={pg.pairIndex}
                 type="button"
                 onClick={() => setActiveTab(`pair-${idx}`)}
-                className={`py-1.5 px-2 rounded-xl text-center border transition-all flex flex-col items-center justify-center shrink-0 min-w-[70px] ${
+                className={`h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
                   isPairActive
-                    ? 'bg-emerald-500/20 border-emerald-500 text-white shadow-md shadow-emerald-500/10'
+                    ? 'bg-emerald-500/15 border-emerald-500/70 text-white'
                     : isPairFinished
-                    ? 'bg-zinc-900 border-emerald-500/40 text-emerald-400'
-                    : 'bg-zinc-900/80 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+                    ? 'bg-zinc-900 border-emerald-500/30 text-emerald-400'
+                    : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <div className="flex items-center gap-1">
-                  <span className="text-[11px] font-black">Coppia {pg.pairCode}</span>
-                  {isPairFinished && <Check className="w-3 h-3 text-emerald-400 stroke-[3]" />}
-                </div>
-                <span className={`text-[9px] font-mono font-medium ${isPairFinished ? 'text-emerald-400' : 'text-zinc-500'}`}>
+                <span>Coppia {pg.pairCode}</span>
+                <span className="text-[10px] font-mono tabular-nums opacity-75">
                   {donePairSets}/{totalPairSets}
                 </span>
+                {isPairFinished && <Check className="w-3 h-3 text-emerald-400 stroke-[3]" />}
               </button>
             );
           })}
 
-          {/* Standalone Single Exercise Tabs */}
           {standaloneItems.map(({ log, logIndex }) => {
             const totalS = log.sets.length;
             const doneS = log.sets.filter(s => s.completed).length;
@@ -817,114 +878,90 @@ export const ActiveWorkoutView: React.FC = () => {
                 key={`single-${logIndex}`}
                 type="button"
                 onClick={() => setActiveTab(`single-${logIndex}`)}
-                className={`py-1.5 px-2.5 rounded-xl text-center border transition-all flex flex-col items-center justify-center shrink-0 min-w-[78px] max-w-[116px] ${
+                className={`h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors flex items-center gap-1.5 shrink-0 max-w-[160px] ${
                   isSingleActive
-                    ? 'bg-violet-500/20 border-violet-500 text-white shadow-md shadow-violet-500/10'
+                    ? isProgressionSession
+                      ? 'bg-emerald-500/15 border-emerald-500/70 text-white'
+                      : 'bg-violet-500/15 border-violet-500/70 text-white'
                     : isFinished
-                    ? 'bg-zinc-900 border-violet-500/40 text-violet-300'
-                    : 'bg-zinc-900/80 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+                    ? 'bg-zinc-900 border-emerald-500/30 text-emerald-400'
+                    : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <div className="flex items-center gap-1 max-w-full">
-                  <Dumbbell className="w-2.5 h-2.5 text-violet-400 shrink-0" />
-                  <span className="text-[11px] font-bold truncate">{log.variantName}</span>
-                  {isFinished && <Check className="w-3 h-3 text-emerald-400 stroke-[3] shrink-0" />}
-                </div>
-                <span className={`text-[9px] font-mono font-medium ${isFinished ? 'text-emerald-400' : 'text-zinc-500'}`}>
-                  {doneS}/{totalS} serie
+                <span className="truncate">{log.variantName}</span>
+                <span className="text-[10px] font-mono tabular-nums opacity-75 shrink-0">
+                  {doneS}/{totalS}
                 </span>
+                {isFinished && <Check className="w-3 h-3 text-emerald-400 stroke-[3] shrink-0" />}
               </button>
             );
           })}
 
-          {/* Quick Add Standalone Exercise Tab Button */}
           <button
             type="button"
             onClick={openAddStandaloneModal}
-            className="py-1.5 px-2.5 rounded-xl border border-dashed border-violet-500/50 bg-violet-500/10 hover:bg-violet-500/20 text-violet-300 hover:text-white text-center transition-all flex flex-col items-center justify-center shrink-0 min-w-[74px]"
+            className="h-8 px-2.5 rounded-lg border border-dashed border-zinc-700 bg-zinc-900/50 hover:border-violet-500/60 text-zinc-300 hover:text-violet-300 text-xs font-medium flex items-center gap-1 shrink-0 whitespace-nowrap transition-colors"
             title="Aggiungi un esercizio singolo fuori dalla super serie"
           >
-            <div className="flex items-center gap-1">
-              <Plus className="w-3 h-3 text-violet-400 stroke-[3]" />
-              <span className="text-[11px] font-black">Singolo</span>
-            </div>
-            <span className="text-[9px] text-violet-400/80 font-medium">Fuori SS</span>
+            <Plus className="w-3.5 h-3.5 text-violet-400" />
+            <span>Singolo</span>
           </button>
 
-          {/* Metcon tab */}
           <button
             type="button"
             onClick={() => setActiveTab('metcon')}
-            className={`py-1.5 px-2.5 rounded-xl border text-center transition-all flex flex-col items-center justify-center shrink-0 min-w-[70px] ${
+            className={`h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
               activeTab === 'metcon'
-                ? 'bg-orange-500/20 border-orange-500 text-white shadow-md shadow-orange-500/10'
+                ? 'bg-orange-500/15 border-orange-500/70 text-white'
                 : activeSession.metconLog?.roundsCompleted
-                ? 'bg-zinc-900 border-orange-500/40 text-orange-400'
-                : 'bg-zinc-900/80 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+                ? 'bg-zinc-900 border-orange-500/30 text-orange-400'
+                : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            <div className="flex items-center gap-1">
-              <Flame className="w-3 h-3 text-orange-400 fill-current" />
-              <span className="text-[11px] font-bold">Metcon</span>
-            </div>
-            <span className="text-[9px] text-zinc-500 font-mono">
-              {activeSession.metconLog ? `${activeSession.metconLog.roundsCompleted || 0} giri` : 'Opzionale'}
-            </span>
+            <Flame className="w-3 h-3 text-orange-400" />
+            <span>Metcon</span>
           </button>
 
-          {/* Cardio tab */}
           <button
             type="button"
             onClick={() => setActiveTab('cardio')}
-            className={`py-1.5 px-2.5 rounded-xl border text-center transition-all flex flex-col items-center justify-center shrink-0 min-w-[65px] ${
+            className={`h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
               activeTab === 'cardio'
-                ? 'bg-cyan-500/20 border-cyan-500 text-white shadow-md shadow-cyan-500/10'
+                ? 'bg-cyan-500/15 border-cyan-500/70 text-white'
                 : activeSession.cardioLog?.durationMin
-                ? 'bg-zinc-900 border-cyan-500/40 text-cyan-400'
-                : 'bg-zinc-900/80 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+                ? 'bg-zinc-900 border-cyan-500/30 text-cyan-400'
+                : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            <div className="flex items-center gap-1">
-              <Activity className="w-3 h-3 text-cyan-400" />
-              <span className="text-[11px] font-bold">Cardio</span>
-            </div>
-            <span className="text-[9px] text-zinc-500 font-mono">
-              {activeSession.cardioLog?.durationMin ? `${activeSession.cardioLog.durationMin}'` : 'Opz.'}
-            </span>
+            <Activity className="w-3 h-3 text-cyan-400" />
+            <span>Cardio</span>
           </button>
         </div>
       </nav>
 
       {/* Main Content Area: Super Set Pair View */}
       {activeTab.startsWith('pair-') && currentPairGroup && primaryLog && (
-        <div className="space-y-2.5 w-full">
-          {/* Pair Banner & Mode Toggle */}
-          <div className="bg-zinc-900 border border-zinc-800/90 rounded-2xl p-2.5 sm:p-3 flex items-center justify-between gap-2 shadow-sm w-full">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="w-5 h-5 rounded-lg bg-emerald-500/20 text-emerald-400 font-black text-xs flex items-center justify-center border border-emerald-500/30 shrink-0">
-                  {currentPairGroup.pairCode}
-                </span>
-                <h2 className="text-xs sm:text-sm font-bold text-white tracking-wide truncate">
-                  {currentPairGroup.isSuperSet ? 'Super Serie' : 'Esercizio Singolo'}
-                </h2>
-              </div>
-              <p className="text-[10px] text-zinc-400 mt-0.5 truncate">
-                {maxRounds} giri • 1° Fond. + 2° Metab.
-              </p>
+        <div className="space-y-2 w-full">
+          {/* Compact Inline Pair Header + Mode Toggle */}
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-sm font-bold text-white truncate">
+                Coppia {currentPairGroup.pairCode}
+              </span>
+              <span className="text-xs text-zinc-500 truncate">
+                · {currentPairGroup.isSuperSet ? `${maxRounds} giri` : 'Singolo'}
+              </span>
             </div>
 
-            {/* View Mode Toggle: Focus (Zero-scroll) vs All Rounds */}
-            <div className="flex items-center gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800 shrink-0">
+            <div className="flex items-center gap-0.5 bg-zinc-900 p-0.5 rounded-lg border border-zinc-800 shrink-0">
               <button
                 type="button"
                 onClick={() => setViewMode('focus')}
-                className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1 ${
+                className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors flex items-center gap-1 ${
                   viewMode === 'focus'
-                    ? 'bg-emerald-500 text-zinc-950 shadow-sm'
+                    ? 'bg-emerald-500 text-zinc-950'
                     : 'text-zinc-400 hover:text-white'
                 }`}
-                title="Modalità Giro Singolo: zero scroll"
               >
                 <Layers className="w-3 h-3" />
                 <span>Focus</span>
@@ -932,12 +969,11 @@ export const ActiveWorkoutView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setViewMode('matrix')}
-                className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1 ${
+                className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors flex items-center gap-1 ${
                   viewMode === 'matrix'
-                    ? 'bg-emerald-500 text-zinc-950 shadow-sm'
+                    ? 'bg-emerald-500 text-zinc-950'
                     : 'text-zinc-400 hover:text-white'
                 }`}
-                title="Visualizza tutti i giri in tabella"
               >
                 <LayoutGrid className="w-3 h-3" />
                 <span>Tutti</span>
@@ -945,11 +981,11 @@ export const ActiveWorkoutView: React.FC = () => {
             </div>
           </div>
 
-          {/* MODE 1: ZERO-SCROLL ROUND-BY-ROUND FOCUS (Default) */}
+          {/* MODE 1: ZERO-SCROLL ROUND-BY-ROUND FOCUS */}
           {viewMode === 'focus' && (
-            <div className="space-y-2.5 animate-in fade-in duration-150 w-full">
-              {/* Round Stepper Pills - Compact and guaranteed to fit */}
-              <div className="grid grid-cols-4 gap-1 w-full">
+            <div className="space-y-2 w-full">
+              {/* Compact Round Stepper */}
+              <div className="grid grid-cols-4 gap-1.5 w-full">
                 {Array.from({ length: maxRounds }).map((_, rIdx) => {
                   const pDone = primaryLog.sets[rIdx]?.completed ?? false;
                   const sDone = secondaryLog ? (secondaryLog.sets[rIdx]?.completed ?? false) : true;
@@ -961,9 +997,9 @@ export const ActiveWorkoutView: React.FC = () => {
                       key={rIdx}
                       type="button"
                       onClick={() => setPairActiveRound(curr => ({ ...curr, [activePairIndex]: rIdx }))}
-                      className={`py-1.5 px-0.5 rounded-xl border text-center transition-all flex items-center justify-center gap-1 font-bold text-[11px] min-w-0 ${
+                      className={`h-8 rounded-lg border text-center transition-colors flex items-center justify-center gap-1 font-semibold text-xs min-w-0 tabular-nums ${
                         isCurrent
-                          ? 'bg-zinc-800 border-emerald-400 text-white shadow-md shadow-emerald-500/10 ring-1 ring-emerald-500/40'
+                          ? 'bg-zinc-800 border-emerald-400 text-white'
                           : isRoundDone
                           ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-300'
                           : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700'
@@ -974,28 +1010,27 @@ export const ActiveWorkoutView: React.FC = () => {
                       ) : (
                         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isCurrent ? 'bg-emerald-400' : 'bg-zinc-600'}`} />
                       )}
-                      <span className="truncate">Giro {rIdx + 1}</span>
+                      <span className="truncate">G{rIdx + 1}</span>
                     </button>
                   );
                 })}
               </div>
 
-              {/* ACTIVE ROUND CONTAINER (Both exercises fit entirely in mobile view!) */}
-              <div className="bg-zinc-900/90 border border-zinc-800 rounded-3xl p-3 sm:p-3.5 shadow-xl space-y-2.5 w-full box-border">
-                {/* Header for Active Round */}
+              {/* ACTIVE ROUND HERO CARD (Zero-Scroll: Both Exercises + CTA fit cleanly) */}
+              <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3 space-y-2.5 w-full box-border">
+                {/* Round Header */}
                 <div className="flex items-center justify-between pb-2 border-b border-zinc-800/80">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-xs font-black text-emerald-400 uppercase tracking-wider shrink-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-xs font-bold text-emerald-400 tabular-nums">
                       Giro {currentRoundIdx + 1} di {maxRounds}
                     </span>
                     {isCurrentRoundCompleted && (
-                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-0.5 shrink-0">
-                        <Check className="w-2.5 h-2.5 stroke-[3]" /> Fatto
+                      <span className="text-[11px] font-medium text-emerald-300 flex items-center gap-0.5">
+                        <Check className="w-3 h-3 stroke-[3]" /> Completato
                       </span>
                     )}
                   </div>
 
-                  {/* Button for Pausa with Next Up preview */}
                   <button
                     type="button"
                     onClick={() =>
@@ -1005,30 +1040,26 @@ export const ActiveWorkoutView: React.FC = () => {
                         buildNextUpForPair(activePairIndex, currentRoundIdx)
                       )
                     }
-                    className="text-[11px] font-bold text-zinc-300 hover:text-emerald-400 bg-zinc-800 px-2.5 py-1 rounded-lg border border-zinc-700 flex items-center gap-1 shrink-0"
+                    className="h-7 px-2.5 text-[11px] font-semibold text-zinc-300 hover:text-emerald-400 bg-zinc-800/90 rounded-lg border border-zinc-700/80 flex items-center gap-1 shrink-0"
                   >
                     <Timer className="w-3 h-3 text-emerald-400" />
                     <span>Riposo</span>
                   </button>
                 </div>
 
-                {/* 1° Esercizio: Fondamentale (High-speed tap targets) */}
+                {/* 1° Esercizio: Fondamentale */}
                 {primarySet && (
-                  <div
-                    className={`p-3 rounded-2xl border transition-all w-full box-border ${
-                      primarySet.completed
-                        ? 'bg-emerald-950/25 border-emerald-500/50'
-                        : 'bg-zinc-950/75 border-zinc-800 hover:border-zinc-700'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5 mb-2.5">
-                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                        <span className="px-1.5 py-0.5 rounded-md text-[9px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 uppercase shrink-0">
-                          1° Fond. ({primarySet.targetReps || 5}r)
-                        </span>
-                        <h3 className="font-bold text-sm text-white truncate">
-                          {primaryLog.variantName}
-                        </h3>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-emerald-400 shrink-0">
+                            1° · {primarySet.targetReps || 5}r
+                          </span>
+                          <h3 className="font-semibold text-sm text-white truncate">
+                            {primaryLog.variantName}
+                          </h3>
+                        </div>
                       </div>
 
                       <button
@@ -1042,8 +1073,8 @@ export const ActiveWorkoutView: React.FC = () => {
                             mode: 'swap'
                           })
                         }
-                        className="p-1 text-zinc-400 hover:text-emerald-400 rounded-lg hover:bg-zinc-800 flex items-center gap-0.5 text-[10px] shrink-0"
-                        title="Varia esercizio / vedi varianti"
+                        className="px-2 py-1 text-zinc-400 hover:text-emerald-400 rounded-lg hover:bg-zinc-800 flex items-center gap-1 text-[11px] shrink-0"
+                        title="Varia esercizio"
                       >
                         <ArrowRightLeft className="w-3 h-3" />
                         <span>Varia</span>
@@ -1051,142 +1082,116 @@ export const ActiveWorkoutView: React.FC = () => {
                     </div>
 
                     {pProgression && pProgression.type === 'increase' && (
-                      <div className="mb-2 p-1.5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-[10px] text-emerald-300 flex items-center gap-1.5">
+                      <div className="px-2.5 py-1 bg-emerald-500/10 border border-emerald-500/25 rounded-lg text-[11px] text-emerald-300 flex items-center gap-1.5">
                         <Sparkles className="w-3 h-3 text-emerald-400 shrink-0" />
                         <span className="truncate">{pProgression.badgeText}: {pProgression.message}</span>
                       </div>
                     )}
 
-                    {/* Controls Row: Oversized Weight, Clickable Reps, and Big Check */}
-                    <div className="flex items-center justify-between gap-1 sm:gap-2 w-full max-w-full">
-                      {/* Weight Controller */}
-                      <div className="flex items-center bg-zinc-900 rounded-xl border border-zinc-700/80 p-0.5 shadow-inner shrink-0">
+                    {/* Inline Controls Row: Weight, Reps, Check */}
+                    <div className="flex items-center gap-1.5 w-full">
+                      {/* Weight Inline Stepper */}
+                      <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-800 p-0.5 flex-[1.25] min-w-0">
                         <button
                           type="button"
                           onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, currentRoundIdx, -2.5)}
-                          className="w-8 h-9 xs:w-9 xs:h-10 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center active:scale-90"
+                          className="w-8 h-9 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
                           aria-label="Diminuisci peso"
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDirectWeightModal({
-                              exerciseIdx: currentPairGroup.primaryLogIndex,
-                              setIdx: currentRoundIdx,
-                              currentWeight: primarySet.actualWeight,
-                              exerciseName: primaryLog.variantName
-                            });
-                            setDirectWeightValue(primarySet.actualWeight);
-                            setPropagateToAllSets(true);
-                          }}
-                          className="text-center px-1.5 py-1 hover:bg-zinc-800 rounded min-w-[48px] xs:min-w-[54px]"
-                          title="Tocca per inserire peso esatto"
-                        >
-                          <span className="text-sm xs:text-base font-black font-mono text-white">
-                            {primarySet.actualWeight}
-                          </span>
-                          <span className="text-[9px] text-zinc-400 ml-0.5">kg</span>
-                        </button>
-
+                        <div className="flex items-baseline justify-center flex-1 min-w-0 px-0.5">
+                          <EditableNumberInput
+                            min={0}
+                            max={500}
+                            allowDecimal={true}
+                            value={primarySet.actualWeight}
+                            onChange={val => handleSetInlineWeight(currentPairGroup.primaryLogIndex, currentRoundIdx, val)}
+                            ariaLabel={`Carico ${primaryLog.variantName} in kg`}
+                            className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800/80 rounded py-1"
+                          />
+                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">kg</span>
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, currentRoundIdx, +2.5)}
-                          className="w-8 h-9 xs:w-9 xs:h-10 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center active:scale-90"
+                          className="w-8 h-9 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
                           aria-label="Aumenta peso"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
                       </div>
 
-                      {/* Reps Controller (tappable for direct input) */}
-                      <div className="flex items-center bg-zinc-900 rounded-xl border border-zinc-700/80 p-0.5 shadow-inner shrink-0">
+                      {/* Reps Inline Stepper */}
+                      <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-800 p-0.5 flex-1 min-w-0">
                         <button
                           type="button"
                           onClick={() => handleRepsChange(currentPairGroup.primaryLogIndex, currentRoundIdx, -1)}
-                          className="w-8 h-9 xs:w-9 xs:h-10 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center active:scale-90"
+                          className="w-8 h-9 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
                           aria-label="Diminuisci ripetizioni"
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDirectRepsModal({
-                              exerciseIdx: currentPairGroup.primaryLogIndex,
-                              setIdx: currentRoundIdx,
-                              currentReps: primarySet.actualReps,
-                              exerciseName: primaryLog.variantName
-                            });
-                            setDirectRepsValue(primarySet.actualReps);
-                            setPropagateRepsToAllSets(true);
-                          }}
-                          className="text-center px-1 py-1 hover:bg-zinc-800 rounded min-w-[34px] xs:min-w-[38px]"
-                          title="Tocca per inserire ripetizioni esatte"
-                        >
-                          <span className="text-sm xs:text-base font-black font-mono text-white">
-                            {primarySet.actualReps}
-                          </span>
-                          <span className="text-[9px] text-zinc-400 ml-0.5">r</span>
-                        </button>
-
+                        <div className="flex items-baseline justify-center flex-1 min-w-0 px-0.5">
+                          <EditableNumberInput
+                            min={0}
+                            max={200}
+                            value={primarySet.actualReps}
+                            onChange={val => handleSetInlineReps(currentPairGroup.primaryLogIndex, currentRoundIdx, val)}
+                            ariaLabel={`Ripetizioni ${primaryLog.variantName}`}
+                            className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800/80 rounded py-1"
+                          />
+                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">r</span>
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleRepsChange(currentPairGroup.primaryLogIndex, currentRoundIdx, +1)}
-                          className="w-8 h-9 xs:w-9 xs:h-10 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center active:scale-90"
+                          className="w-8 h-9 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
                           aria-label="Aumenta ripetizioni"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
                       </div>
 
-                      {/* Complete Button */}
+                      {/* Complete Check */}
                       <button
                         type="button"
                         onClick={() => toggleSetCompleted(activePairIndex, currentPairGroup.primaryLogIndex, currentRoundIdx)}
-                        className={`h-9 xs:h-10 px-2.5 xs:px-3.5 rounded-xl font-black text-xs flex items-center gap-1 transition-all active:scale-95 shrink-0 ${
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all active:scale-95 shrink-0 ${
                           primarySet.completed
-                            ? 'bg-emerald-500 text-zinc-950 shadow-md shadow-emerald-500/20 ring-2 ring-emerald-400'
-                            : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white border border-zinc-700'
+                            ? 'bg-emerald-500 text-zinc-950'
+                            : 'bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-700'
                         }`}
                         aria-label={primarySet.completed ? 'Serie completata' : 'Completa serie'}
                       >
                         <Check className="w-4 h-4 stroke-[3]" />
-                        <span className="text-[11px]">{primarySet.completed ? 'Fatto' : 'Fatto?'}</span>
                       </button>
                     </div>
                   </div>
                 )}
 
-                {/* Connector Strip between 1° and 2° exercise */}
+                {/* Hairline Connector between 1° and 2° exercise */}
                 {secondaryLog && secondarySet && (
-                  <div className="flex items-center justify-center gap-2 py-0 text-[9px] font-bold text-zinc-500 uppercase tracking-widest">
+                  <div className="flex items-center gap-2 text-[10px] text-zinc-500 pt-0.5">
                     <span className="h-px bg-zinc-800 flex-1" />
-                    <span>Subito dopo • No recupero</span>
+                    <span>Subito dopo · senza recupero</span>
                     <span className="h-px bg-zinc-800 flex-1" />
                   </div>
                 )}
 
-                {/* 2° Esercizio: Metabolico (High-speed tap targets) */}
+                {/* 2° Esercizio: Metabolico */}
                 {secondaryLog && secondarySet && currentPairGroup.secondaryLogIndex !== undefined && (
-                  <div
-                    className={`p-3 rounded-2xl border transition-all w-full box-border ${
-                      secondarySet.completed
-                        ? 'bg-amber-950/25 border-amber-500/50'
-                        : 'bg-zinc-950/75 border-zinc-800 hover:border-zinc-700'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5 mb-2.5">
-                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                        <span className="px-1.5 py-0.5 rounded-md text-[9px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/30 uppercase shrink-0">
-                          2° Metab. ({secondarySet.targetReps || 10}r)
-                        </span>
-                        <h3 className="font-bold text-sm text-white truncate">
-                          {secondaryLog.variantName}
-                        </h3>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-amber-400 shrink-0">
+                            2° · {secondarySet.targetReps || 10}r
+                          </span>
+                          <h3 className="font-semibold text-sm text-white truncate">
+                            {secondaryLog.variantName}
+                          </h3>
+                        </div>
                       </div>
 
                       <button
@@ -1200,8 +1205,8 @@ export const ActiveWorkoutView: React.FC = () => {
                             mode: 'swap'
                           })
                         }
-                        className="p-1 text-zinc-400 hover:text-amber-400 rounded-lg hover:bg-zinc-800 flex items-center gap-0.5 text-[10px] shrink-0"
-                        title="Varia esercizio / vedi varianti"
+                        className="px-2 py-1 text-zinc-400 hover:text-amber-400 rounded-lg hover:bg-zinc-800 flex items-center gap-1 text-[11px] shrink-0"
+                        title="Varia esercizio"
                       >
                         <ArrowRightLeft className="w-3 h-3" />
                         <span>Varia</span>
@@ -1209,111 +1214,86 @@ export const ActiveWorkoutView: React.FC = () => {
                     </div>
 
                     {sProgression && sProgression.type === 'increase' && (
-                      <div className="mb-2 p-1.5 bg-amber-500/10 border border-amber-500/30 rounded-xl text-[10px] text-amber-300 flex items-center gap-1.5">
+                      <div className="px-2.5 py-1 bg-amber-500/10 border border-amber-500/25 rounded-lg text-[11px] text-amber-300 flex items-center gap-1.5">
                         <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
                         <span className="truncate">{sProgression.badgeText}: {sProgression.message}</span>
                       </div>
                     )}
 
-                    {/* Controls Row: Oversized Weight, Clickable Reps, and Big Check */}
-                    <div className="flex items-center justify-between gap-1 sm:gap-2 w-full max-w-full">
-                      {/* Weight Controller */}
-                      <div className="flex items-center bg-zinc-900 rounded-xl border border-zinc-700/80 p-0.5 shadow-inner shrink-0">
+                    {/* Inline Controls Row: Weight, Reps, Check */}
+                    <div className="flex items-center gap-1.5 w-full">
+                      <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-800 p-0.5 flex-[1.25] min-w-0">
                         <button
                           type="button"
                           onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, currentRoundIdx, -2)}
-                          className="w-8 h-9 xs:w-9 xs:h-10 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center active:scale-90"
+                          className="w-8 h-9 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
                           aria-label="Diminuisci peso"
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDirectWeightModal({
-                              exerciseIdx: currentPairGroup.secondaryLogIndex!,
-                              setIdx: currentRoundIdx,
-                              currentWeight: secondarySet.actualWeight,
-                              exerciseName: secondaryLog.variantName
-                            });
-                            setDirectWeightValue(secondarySet.actualWeight);
-                            setPropagateToAllSets(true);
-                          }}
-                          className="text-center px-1.5 py-1 hover:bg-zinc-800 rounded min-w-[48px] xs:min-w-[54px]"
-                          title="Tocca per inserire peso esatto"
-                        >
-                          <span className="text-sm xs:text-base font-black font-mono text-white">
-                            {secondarySet.actualWeight}
-                          </span>
-                          <span className="text-[9px] text-zinc-400 ml-0.5">kg</span>
-                        </button>
-
+                        <div className="flex items-baseline justify-center flex-1 min-w-0 px-0.5">
+                          <EditableNumberInput
+                            min={0}
+                            max={500}
+                            allowDecimal={true}
+                            value={secondarySet.actualWeight}
+                            onChange={val => handleSetInlineWeight(currentPairGroup.secondaryLogIndex!, currentRoundIdx, val)}
+                            ariaLabel={`Carico ${secondaryLog.variantName} in kg`}
+                            className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800/80 rounded py-1"
+                          />
+                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">kg</span>
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, currentRoundIdx, +2)}
-                          className="w-8 h-9 xs:w-9 xs:h-10 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center active:scale-90"
+                          className="w-8 h-9 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
                           aria-label="Aumenta peso"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
                       </div>
 
-                      {/* Reps Controller */}
-                      <div className="flex items-center bg-zinc-900 rounded-xl border border-zinc-700/80 p-0.5 shadow-inner shrink-0">
+                      <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-800 p-0.5 flex-1 min-w-0">
                         <button
                           type="button"
                           onClick={() => handleRepsChange(currentPairGroup.secondaryLogIndex!, currentRoundIdx, -1)}
-                          className="w-8 h-9 xs:w-9 xs:h-10 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center active:scale-90"
+                          className="w-8 h-9 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
                           aria-label="Diminuisci ripetizioni"
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDirectRepsModal({
-                              exerciseIdx: currentPairGroup.secondaryLogIndex!,
-                              setIdx: currentRoundIdx,
-                              currentReps: secondarySet.actualReps,
-                              exerciseName: secondaryLog.variantName
-                            });
-                            setDirectRepsValue(secondarySet.actualReps);
-                            setPropagateRepsToAllSets(true);
-                          }}
-                          className="text-center px-1 py-1 hover:bg-zinc-800 rounded min-w-[34px] xs:min-w-[38px]"
-                          title="Tocca per inserire ripetizioni esatte"
-                        >
-                          <span className="text-sm xs:text-base font-black font-mono text-white">
-                            {secondarySet.actualReps}
-                          </span>
-                          <span className="text-[9px] text-zinc-400 ml-0.5">r</span>
-                        </button>
-
+                        <div className="flex items-baseline justify-center flex-1 min-w-0 px-0.5">
+                          <EditableNumberInput
+                            min={0}
+                            max={200}
+                            value={secondarySet.actualReps}
+                            onChange={val => handleSetInlineReps(currentPairGroup.secondaryLogIndex!, currentRoundIdx, val)}
+                            ariaLabel={`Ripetizioni ${secondaryLog.variantName}`}
+                            className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800/80 rounded py-1"
+                          />
+                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">r</span>
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleRepsChange(currentPairGroup.secondaryLogIndex!, currentRoundIdx, +1)}
-                          className="w-8 h-9 xs:w-9 xs:h-10 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center active:scale-90"
+                          className="w-8 h-9 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
                           aria-label="Aumenta ripetizioni"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
                       </div>
 
-                      {/* Complete Button */}
                       <button
                         type="button"
                         onClick={() => toggleSetCompleted(activePairIndex, currentPairGroup.secondaryLogIndex!, currentRoundIdx)}
-                        className={`h-9 xs:h-10 px-2.5 xs:px-3.5 rounded-xl font-black text-xs flex items-center gap-1 transition-all active:scale-95 shrink-0 ${
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all active:scale-95 shrink-0 ${
                           secondarySet.completed
-                            ? 'bg-amber-500 text-zinc-950 shadow-md shadow-amber-500/20 ring-2 ring-amber-400'
-                            : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white border border-zinc-700'
+                            ? 'bg-amber-500 text-zinc-950'
+                            : 'bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-700'
                         }`}
                         aria-label={secondarySet.completed ? 'Serie completata' : 'Completa serie'}
                       >
                         <Check className="w-4 h-4 stroke-[3]" />
-                        <span className="text-[11px]">{secondarySet.completed ? 'Fatto' : 'Fatto?'}</span>
                       </button>
                     </div>
                   </div>
@@ -1324,96 +1304,79 @@ export const ActiveWorkoutView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleCompleteCurrentRound(activePairIndex, currentRoundIdx)}
-                    className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 active:scale-98 text-zinc-950 font-black text-xs uppercase tracking-wider rounded-2xl shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 transition-all"
+                    className="w-full h-11 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-bold text-sm rounded-xl flex items-center justify-center gap-2 transition-all mt-1"
                   >
                     <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
-                    <span>
-                      Completa Giro {currentRoundIdx + 1} & Avvia Riposo
-                    </span>
+                    <span>Completa Giro {currentRoundIdx + 1} & Riposo</span>
                   </button>
                 )}
 
                 {/* Round Completion & Navigation Banner */}
                 {isCurrentRoundCompleted && currentRoundIdx < maxRounds - 1 && (
-                  <div className="p-2.5 bg-emerald-500/15 border border-emerald-500/30 rounded-2xl flex items-center justify-between gap-2 animate-in fade-in">
-                    <div className="text-xs min-w-0 flex-1">
-                      <span className="font-bold text-emerald-300 block truncate">Giro {currentRoundIdx + 1} completato!</span>
-                      <span className="text-zinc-400 text-[10px] block truncate">Recupera e passa al prossimo giro.</span>
-                    </div>
+                  <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-emerald-300 truncate">
+                      Giro {currentRoundIdx + 1} completato
+                    </span>
                     <button
                       type="button"
                       onClick={() => setPairActiveRound(curr => ({ ...curr, [activePairIndex]: currentRoundIdx + 1 }))}
-                      className="px-2.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-xs rounded-xl flex items-center gap-1 shadow-sm active:scale-95 shrink-0"
+                      className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs rounded-lg flex items-center gap-1 shrink-0"
                     >
                       <span>Giro {currentRoundIdx + 2}</span>
-                      <ChevronRight className="w-3 h-3 stroke-[3]" />
+                      <ChevronRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 )}
 
                 {/* All Rounds in Pair Completed Banner */}
                 {allRoundsInPairCompleted && (
-                  <div className="p-3 bg-gradient-to-r from-emerald-500/20 to-teal-500/20 border border-emerald-500/40 rounded-2xl text-center space-y-2 animate-in zoom-in-95">
-                    <div className="flex items-center justify-center gap-1.5 text-emerald-300 font-black text-xs sm:text-sm">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <span>Coppia {currentPairGroup.pairCode} Completata!</span>
-                    </div>
-                    <p className="text-[11px] text-zinc-300">
-                      Tutti i {maxRounds} giri terminati.
-                    </p>
+                  <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-emerald-300 truncate">
+                      Coppia {currentPairGroup.pairCode} completata
+                    </span>
                     {activePairIndex < pairGroups.length - 1 ? (
                       <button
                         type="button"
                         onClick={() => setActiveTab(`pair-${activePairIndex + 1}`)}
-                        className="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-xs rounded-xl flex items-center justify-center gap-1 shadow-md shadow-emerald-500/20"
+                        className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs rounded-lg flex items-center gap-1 shrink-0"
                       >
-                        <span>Passa alla Coppia {pairGroups[activePairIndex + 1].pairCode}</span>
-                        <ChevronRight className="w-3.5 h-3.5 stroke-[3]" />
+                        <span>Coppia {pairGroups[activePairIndex + 1].pairCode}</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
                       </button>
                     ) : standaloneItems.length > 0 ? (
                       <button
                         type="button"
                         onClick={() => setActiveTab(`single-${standaloneItems[0].logIndex}`)}
-                        className="w-full py-2.5 bg-violet-500 hover:bg-violet-400 text-zinc-950 font-black text-xs rounded-xl flex items-center justify-center gap-1 shadow-md shadow-violet-500/20"
+                        className="px-3 py-1.5 bg-violet-500 hover:bg-violet-400 text-zinc-950 font-bold text-xs rounded-lg flex items-center gap-1 shrink-0"
                       >
-                        <Dumbbell className="w-3.5 h-3.5" />
-                        <span>Passa a {standaloneItems[0].log.variantName}</span>
-                        <ChevronRight className="w-3.5 h-3.5 stroke-[3]" />
+                        <span className="truncate max-w-[120px]">{standaloneItems[0].log.variantName}</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
                       </button>
                     ) : activeSession.metconLog ? (
                       <button
                         type="button"
                         onClick={() => setActiveTab('metcon')}
-                        className="w-full py-2.5 bg-orange-500 hover:bg-orange-400 text-zinc-950 font-black text-xs rounded-xl flex items-center justify-center gap-1 shadow-md shadow-orange-500/20"
+                        className="px-3 py-1.5 bg-orange-500 hover:bg-orange-400 text-zinc-950 font-bold text-xs rounded-lg flex items-center gap-1 shrink-0"
                       >
-                        <Flame className="w-3.5 h-3.5 fill-current" />
-                        <span>Vai al Circuito Metcon Finisher</span>
-                        <ChevronRight className="w-3.5 h-3.5 stroke-[3]" />
+                        <span>Metcon</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
                       </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => setShowFinishConfirm(true)}
-                        className="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-xs rounded-xl flex items-center justify-center gap-1 shadow-md shadow-emerald-500/20"
+                        className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs rounded-lg flex items-center gap-1 shrink-0"
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Termina Allenamento</span>
+                        <span>Termina</span>
                       </button>
                     )}
                   </div>
                 )}
               </div>
 
-              {/* Ultra-Compact Collapsible 4-Round Summary Strip */}
+              {/* Optional Collapsible 4-Round Summary Strip */}
               {showSecondaryDetails && (
-                <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-2 w-full">
-                  <div className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1.5 flex items-center justify-between">
-                    <span>Riepilogo Giri Coppia {currentPairGroup.pairCode}</span>
-                    <span className="text-emerald-400 font-mono">
-                      {primaryLog.sets.filter(s => s.completed).length}/{maxRounds} giri
-                    </span>
-                  </div>
-
+                <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-2 w-full">
                   <div className="grid grid-cols-4 gap-1 w-full">
                     {Array.from({ length: maxRounds }).map((_, rIdx) => {
                       const pS = primaryLog.sets[rIdx];
@@ -1421,30 +1384,31 @@ export const ActiveWorkoutView: React.FC = () => {
                       const bothDone = pS?.completed && (!sS || sS.completed);
 
                       return (
-                        <div
+                        <button
                           key={rIdx}
+                          type="button"
                           onClick={() => setPairActiveRound(curr => ({ ...curr, [activePairIndex]: rIdx }))}
-                          className={`p-1 rounded-xl border text-xs cursor-pointer transition-colors min-w-0 ${
+                          className={`p-1.5 rounded-lg border text-left transition-colors min-w-0 ${
                             rIdx === currentRoundIdx
-                              ? 'bg-zinc-800 border-emerald-400/80 ring-1 ring-emerald-500/30'
+                              ? 'bg-zinc-800 border-emerald-400/70'
                               : bothDone
                               ? 'bg-emerald-950/20 border-emerald-500/30'
-                              : 'bg-zinc-950/50 border-zinc-800/80 hover:border-zinc-700'
+                              : 'bg-zinc-950/50 border-zinc-800/80'
                           }`}
                         >
-                          <div className="flex items-center justify-between text-[9px] font-bold text-zinc-400 mb-0.5">
+                          <div className="flex items-center justify-between text-[10px] font-semibold text-zinc-400">
                             <span>G{rIdx + 1}</span>
-                            {bothDone && <Check className="w-2.5 h-2.5 text-emerald-400 stroke-[3] shrink-0" />}
+                            {bothDone && <Check className="w-2.5 h-2.5 text-emerald-400 stroke-[3]" />}
                           </div>
-                          <div className="text-[10px] font-mono text-zinc-200 truncate leading-tight">
+                          <div className="text-[10px] font-mono text-zinc-200 truncate tabular-nums">
                             {pS ? `${pS.actualWeight}k` : '-'}
                           </div>
                           {sS && (
-                            <div className="text-[10px] font-mono text-amber-300 truncate leading-tight">
+                            <div className="text-[10px] font-mono text-amber-300 truncate tabular-nums">
                               {sS.actualWeight}k
                             </div>
                           )}
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -1490,87 +1454,67 @@ export const ActiveWorkoutView: React.FC = () => {
 
                     {/* 1° Ex in Round */}
                     {pSet && (
-                      <div className="p-2 rounded-xl bg-zinc-950/60 border border-zinc-800/80 mb-1.5 flex items-center justify-between gap-1 w-full max-w-full">
+                      <div className="p-2 rounded-xl bg-zinc-950/70 border border-zinc-800/80 mb-1.5 flex items-center justify-between gap-1.5 w-full">
                         <div className="min-w-0 flex-1">
-                          <div className="text-[8px] font-bold uppercase text-emerald-400">1° Fond.</div>
-                          <div className="text-xs font-bold text-white truncate">{primaryLog.variantName}</div>
+                          <div className="text-[9px] font-semibold text-emerald-400">1° Fond.</div>
+                          <div className="text-xs font-semibold text-white truncate">{primaryLog.variantName}</div>
                         </div>
 
-                        {/* Weight */}
-                        <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-700/60 p-0.5 shrink-0">
+                        <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-800 p-0.5 shrink-0">
                           <button
                             type="button"
                             onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, rIdx, -2.5)}
-                            className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
+                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
                           >
                             -
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDirectWeightModal({
-                                exerciseIdx: currentPairGroup.primaryLogIndex,
-                                setIdx: rIdx,
-                                currentWeight: pSet.actualWeight,
-                                exerciseName: primaryLog.variantName
-                              });
-                              setDirectWeightValue(pSet.actualWeight);
-                              setPropagateToAllSets(true);
-                            }}
-                            className="px-1 text-[11px] font-bold font-mono text-white min-w-[36px] text-center hover:bg-zinc-800 rounded"
-                            title="Tocca per modificare carico"
-                          >
-                            {pSet.actualWeight}k
-                          </button>
+                          <EditableNumberInput
+                            min={0}
+                            max={500}
+                            allowDecimal={true}
+                            value={pSet.actualWeight}
+                            onChange={val => handleSetInlineWeight(currentPairGroup.primaryLogIndex, rIdx, val)}
+                            ariaLabel={`Carico giro ${rIdx + 1}`}
+                            className="w-11 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800 rounded"
+                          />
                           <button
                             type="button"
                             onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, rIdx, +2.5)}
-                            className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
+                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
                           >
                             +
                           </button>
                         </div>
 
-                        {/* Reps */}
-                        <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-700/60 p-0.5 shrink-0">
+                        <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-800 p-0.5 shrink-0">
                           <button
                             type="button"
                             onClick={() => handleRepsChange(currentPairGroup.primaryLogIndex, rIdx, -1)}
-                            className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
+                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
                           >
                             -
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDirectRepsModal({
-                                exerciseIdx: currentPairGroup.primaryLogIndex,
-                                setIdx: rIdx,
-                                currentReps: pSet.actualReps,
-                                exerciseName: primaryLog.variantName
-                              });
-                              setDirectRepsValue(pSet.actualReps);
-                              setPropagateRepsToAllSets(true);
-                            }}
-                            className="px-0.5 text-[11px] font-bold font-mono text-white min-w-[26px] text-center hover:bg-zinc-800 rounded"
-                            title="Tocca per modificare ripetizioni"
-                          >
-                            {pSet.actualReps}r
-                          </button>
+                          <EditableNumberInput
+                            min={0}
+                            max={200}
+                            value={pSet.actualReps}
+                            onChange={val => handleSetInlineReps(currentPairGroup.primaryLogIndex, rIdx, val)}
+                            ariaLabel={`Ripetizioni giro ${rIdx + 1}`}
+                            className="w-8 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800 rounded"
+                          />
                           <button
                             type="button"
                             onClick={() => handleRepsChange(currentPairGroup.primaryLogIndex, rIdx, +1)}
-                            className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
+                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
                           >
                             +
                           </button>
                         </div>
 
-                        {/* Check */}
                         <button
                           type="button"
                           onClick={() => toggleSetCompleted(activePairIndex, currentPairGroup.primaryLogIndex, rIdx)}
-                          className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all shrink-0 ${
+                          className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
                             pSet.completed
                               ? 'bg-emerald-500 text-zinc-950'
                               : 'bg-zinc-800 text-zinc-500 hover:text-white'
@@ -1583,87 +1527,67 @@ export const ActiveWorkoutView: React.FC = () => {
 
                     {/* 2° Ex in Round */}
                     {sSet && currentPairGroup.secondaryLogIndex !== undefined && (
-                      <div className="p-2 rounded-xl bg-zinc-950/60 border border-zinc-800/80 flex items-center justify-between gap-1 w-full max-w-full">
+                      <div className="p-2 rounded-xl bg-zinc-950/70 border border-zinc-800/80 flex items-center justify-between gap-1.5 w-full">
                         <div className="min-w-0 flex-1">
-                          <div className="text-[8px] font-bold uppercase text-amber-400">2° Metab.</div>
-                          <div className="text-xs font-bold text-white truncate">{secondaryLog?.variantName}</div>
+                          <div className="text-[9px] font-semibold text-amber-400">2° Metab.</div>
+                          <div className="text-xs font-semibold text-white truncate">{secondaryLog?.variantName}</div>
                         </div>
 
-                        {/* Weight */}
-                        <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-700/60 p-0.5 shrink-0">
+                        <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-800 p-0.5 shrink-0">
                           <button
                             type="button"
                             onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, rIdx, -2)}
-                            className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
+                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
                           >
                             -
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDirectWeightModal({
-                                exerciseIdx: currentPairGroup.secondaryLogIndex!,
-                                setIdx: rIdx,
-                                currentWeight: sSet.actualWeight,
-                                exerciseName: secondaryLog?.variantName || ''
-                              });
-                              setDirectWeightValue(sSet.actualWeight);
-                              setPropagateToAllSets(true);
-                            }}
-                            className="px-1 text-[11px] font-bold font-mono text-white min-w-[36px] text-center hover:bg-zinc-800 rounded"
-                            title="Tocca per modificare carico"
-                          >
-                            {sSet.actualWeight}k
-                          </button>
+                          <EditableNumberInput
+                            min={0}
+                            max={500}
+                            allowDecimal={true}
+                            value={sSet.actualWeight}
+                            onChange={val => handleSetInlineWeight(currentPairGroup.secondaryLogIndex!, rIdx, val)}
+                            ariaLabel={`Carico metabolico giro ${rIdx + 1}`}
+                            className="w-11 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800 rounded"
+                          />
                           <button
                             type="button"
                             onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, rIdx, +2)}
-                            className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
+                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
                           >
                             +
                           </button>
                         </div>
 
-                        {/* Reps */}
-                        <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-700/60 p-0.5 shrink-0">
+                        <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-800 p-0.5 shrink-0">
                           <button
                             type="button"
                             onClick={() => handleRepsChange(currentPairGroup.secondaryLogIndex!, rIdx, -1)}
-                            className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
+                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
                           >
                             -
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDirectRepsModal({
-                                exerciseIdx: currentPairGroup.secondaryLogIndex!,
-                                setIdx: rIdx,
-                                currentReps: sSet.actualReps,
-                                exerciseName: secondaryLog?.variantName || ''
-                              });
-                              setDirectRepsValue(sSet.actualReps);
-                              setPropagateRepsToAllSets(true);
-                            }}
-                            className="px-0.5 text-[11px] font-bold font-mono text-white min-w-[26px] text-center hover:bg-zinc-800 rounded"
-                            title="Tocca per modificare ripetizioni"
-                          >
-                            {sSet.actualReps}r
-                          </button>
+                          <EditableNumberInput
+                            min={0}
+                            max={200}
+                            value={sSet.actualReps}
+                            onChange={val => handleSetInlineReps(currentPairGroup.secondaryLogIndex!, rIdx, val)}
+                            ariaLabel={`Ripetizioni metabolico giro ${rIdx + 1}`}
+                            className="w-8 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800 rounded"
+                          />
                           <button
                             type="button"
                             onClick={() => handleRepsChange(currentPairGroup.secondaryLogIndex!, rIdx, +1)}
-                            className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
+                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
                           >
                             +
                           </button>
                         </div>
 
-                        {/* Check */}
                         <button
                           type="button"
                           onClick={() => toggleSetCompleted(activePairIndex, currentPairGroup.secondaryLogIndex!, rIdx)}
-                          className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all shrink-0 ${
+                          className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
                             sSet.completed
                               ? 'bg-amber-500 text-zinc-950'
                               : 'bg-zinc-800 text-zinc-500 hover:text-white'
@@ -1735,223 +1659,236 @@ export const ActiveWorkoutView: React.FC = () => {
         </div>
       )}
 
-      {/* STANDALONE SINGLE EXERCISE VIEW (Outside Super Series) */}
+      {/* STANDALONE SINGLE EXERCISE / PROGRESSION VIEW (Zero-Scroll Focus Architecture) */}
       {activeTab.startsWith('single-') && activeStandaloneItem && (() => {
         const sLog = activeStandaloneItem.log;
         const sIdx = activeStandaloneItem.logIndex;
         const sVar = variants.find(v => v.id === sLog.variantId);
         const sStats = variantWeights[sLog.variantId];
         const muscleMeta = sVar ? MUSCLE_GROUPS[sVar.muscleGroup] : null;
-        const stepKg = sVar?.suggestedStepKg || (sLog.isFondamentale ? 2.5 : 2);
+        const rawStepKg = sVar?.suggestedStepKg || (sLog.isFondamentale ? 2.5 : 2);
+        const matchedProgLift =
+          isProgressionSession && activeProgression
+            ? activeProgression.lifts.find(l => l.variantId === sLog.variantId)
+            : undefined;
+        const stepKg =
+          isProgressionSession && matchedProgLift && progressionMeta
+            ? getEffectiveRoundingStep(
+                computeWorkingReferenceMax(
+                  matchedProgLift,
+                  progressionMeta.weekNumber,
+                  progressionMeta.totalWeeks
+                ),
+                matchedProgLift.stepKg,
+                matchedProgLift.roundingMode || 'auto'
+              )
+            : rawStepKg;
         const doneCount = sLog.sets.filter(s => s.completed).length;
         const allDone = sLog.sets.length > 0 && doneCount === sLog.sets.length;
         const isConfirmingDelete = confirmRemoveStandaloneIdx === sIdx;
+        const currentStandalonePos = standaloneItems.findIndex(i => i.logIndex === sIdx);
+        const prevStandalone = currentStandalonePos > 0 ? standaloneItems[currentStandalonePos - 1] : null;
+        const nextStandalone =
+          currentStandalonePos !== -1 && currentStandalonePos + 1 < standaloneItems.length
+            ? standaloneItems[currentStandalonePos + 1]
+            : null;
 
         return (
-          <div className="space-y-2.5 animate-in fade-in duration-150 w-full">
-            {/* Standalone Exercise Header Card */}
-            <div className="bg-zinc-900 border border-violet-500/30 rounded-3xl p-3 sm:p-4 shadow-xl space-y-2.5 w-full box-border">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 flex-wrap mb-1">
-                    <span className="px-1.5 py-0.5 rounded-md text-[9px] font-black bg-violet-500/20 text-violet-300 border border-violet-500/30 uppercase tracking-wider shrink-0">
-                      Singolo • Fuori Super Serie
-                    </span>
-                    {muscleMeta && (
-                      <span className="px-1.5 py-0.5 rounded-md text-[9px] font-semibold bg-zinc-800 text-zinc-300 border border-zinc-700/70 shrink-0">
-                        {muscleMeta.icon} {muscleMeta.shortLabel}
-                      </span>
-                    )}
-                  </div>
-                  <h2 className="text-sm sm:text-base font-bold text-white truncate">
-                    {sLog.variantName}
-                  </h2>
-                  <div className="flex items-center gap-3 text-[10px] text-zinc-400 mt-0.5 flex-wrap">
-                    <span className="flex items-center gap-1 text-amber-400 font-bold">
-                      <Trophy className="w-3 h-3" />
-                      PR: {sStats?.maxWeightKg ? `${sStats.maxWeightKg} kg` : '--'}
-                    </span>
-                    <span>
-                      Ultimo: <strong className="text-zinc-200">{sStats?.lastUsedWeightKg ? `${sStats.lastUsedWeightKg} kg` : '--'}</strong>
-                    </span>
-                    <span>
-                      Step: <strong className="text-violet-300">±{stepKg} kg</strong>
-                    </span>
-                  </div>
-                </div>
-
-                {/* Actions: Swap, Rest, Remove */}
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSelectedVariantModal({
-                        isOpen: true,
-                        exerciseIndex: sIdx,
-                        currentVariantId: sLog.variantId,
-                        pattern: sVar?.parentPattern || '',
-                        mode: 'swap'
-                      })
-                    }
-                    className="px-2 py-1 text-zinc-300 hover:text-violet-300 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-xl flex items-center gap-1 text-[10px] font-bold transition-colors"
-                    title="Cambia esercizio"
-                  >
-                    <ArrowRightLeft className="w-3 h-3" />
-                    <span>Varia</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (doneCount > 0) {
-                        setConfirmRemoveStandaloneIdx(isConfirmingDelete ? null : sIdx);
-                      } else {
-                        handleRemoveStandaloneExercise(sIdx);
-                      }
-                    }}
-                    className="p-1.5 text-zinc-400 hover:text-red-400 bg-zinc-800 hover:bg-red-500/15 border border-zinc-700 rounded-xl transition-colors"
-                    title="Rimuovi esercizio singolo"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+          <div className="space-y-2.5 w-full">
+            {/* Compact Unboxed Exercise Header Bar (Always visible above the fold!) */}
+            <div className="flex items-start justify-between gap-2 px-0.5">
+              <div className="min-w-0 flex-1">
+                <h2 className="text-lg font-bold text-white leading-tight truncate">
+                  {sLog.variantName}
+                </h2>
+                <div className="flex items-center gap-2 text-[11px] text-zinc-400 mt-0.5 tabular-nums flex-wrap">
+                  {muscleMeta && <span>{muscleMeta.shortLabel}</span>}
+                  {muscleMeta && <span className="text-zinc-700">·</span>}
+                  <span className="text-amber-400 font-medium">
+                    PR {sStats?.maxWeightKg ? `${sStats.maxWeightKg} kg` : '--'}
+                  </span>
+                  <span className="text-zinc-700">·</span>
+                  <span>
+                    {doneCount}/{sLog.sets.length} serie
+                  </span>
                 </div>
               </div>
 
-              {/* Inline Remove Confirmation if sets already completed */}
-              {isConfirmingDelete && (
-                <div className="p-2.5 bg-red-950/40 border border-red-500/40 rounded-2xl flex items-center justify-between gap-2 text-xs">
-                  <span className="text-red-200 font-medium text-[11px]">
-                    Rimuovere esercizio e le {doneCount} serie completate?
-                  </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmRemoveStandaloneIdx(null)}
-                      className="px-2.5 py-1 rounded-lg bg-zinc-800 text-zinc-300 text-[10px] font-bold"
-                    >
-                      Annulla
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveStandaloneExercise(sIdx)}
-                      className="px-2.5 py-1 rounded-lg bg-red-500 text-white text-[10px] font-bold"
-                    >
-                      Rimuovi
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Live Set Counter Bar + Focus/Tutte Toggle */}
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-zinc-800/80">
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-bold text-zinc-300">
-                    Serie: <strong className="text-violet-300 font-mono">{doneCount}/{sLog.sets.length}</strong>
-                  </span>
-                  <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-800 p-0.5">
-                    <button
-                      type="button"
-                      disabled={sLog.sets.length <= 1}
-                      onClick={() => handleRemoveStandaloneSet(sIdx, sLog.sets.length - 1)}
-                      className="w-6 h-6 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-xs font-bold text-zinc-200 flex items-center justify-center"
-                      title="Rimuovi ultima serie"
-                    >
-                      <Minus className="w-3 h-3" />
-                    </button>
-                    <span className="px-2 text-[11px] font-mono font-bold text-white">
-                      {sLog.sets.length}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleAddStandaloneSet(sIdx)}
-                      className="w-6 h-6 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 text-xs font-bold text-violet-300 flex items-center justify-center border border-violet-500/30"
-                      title="Aggiungi serie"
-                    >
-                      <Plus className="w-3 h-3" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Focus / Tutte Mode Toggle */}
-                <div className="flex items-center gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800 shrink-0">
+              <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                {/* Focus / Tutte Segmented Toggle */}
+                <div className="flex items-center bg-zinc-900 p-0.5 rounded-lg border border-zinc-800">
                   <button
                     type="button"
                     onClick={() => setViewMode('focus')}
-                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 ${
-                      viewMode === 'focus' ? 'bg-violet-500 text-zinc-950' : 'text-zinc-400 hover:text-white'
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                      viewMode === 'focus'
+                        ? isProgressionSession
+                          ? 'bg-emerald-500 text-zinc-950'
+                          : 'bg-violet-500 text-zinc-950'
+                        : 'text-zinc-400 hover:text-white'
                     }`}
                   >
-                    <Layers className="w-3 h-3" />
-                    <span>Focus</span>
+                    Focus
                   </button>
                   <button
                     type="button"
                     onClick={() => setViewMode('matrix')}
-                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 ${
-                      viewMode === 'matrix' ? 'bg-violet-500 text-zinc-950' : 'text-zinc-400 hover:text-white'
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                      viewMode === 'matrix'
+                        ? isProgressionSession
+                          ? 'bg-emerald-500 text-zinc-950'
+                          : 'bg-violet-500 text-zinc-950'
+                        : 'text-zinc-400 hover:text-white'
                     }`}
                   >
-                    <LayoutGrid className="w-3 h-3" />
-                    <span>Tutte</span>
+                    Tutte
                   </button>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedVariantModal({
+                      isOpen: true,
+                      exerciseIndex: sIdx,
+                      currentVariantId: sLog.variantId,
+                      pattern: sVar?.parentPattern || '',
+                      mode: 'swap'
+                    })
+                  }
+                  className="w-8 h-8 text-zinc-400 hover:text-white bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-lg flex items-center justify-center transition-colors"
+                  title="Cambia esercizio"
+                  aria-label="Cambia esercizio"
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (doneCount > 0) {
+                      setConfirmRemoveStandaloneIdx(isConfirmingDelete ? null : sIdx);
+                    } else {
+                      handleRemoveStandaloneExercise(sIdx);
+                    }
+                  }}
+                  className="w-8 h-8 text-zinc-500 hover:text-red-400 bg-zinc-900 hover:bg-red-500/10 border border-zinc-800 rounded-lg flex items-center justify-center transition-colors"
+                  title="Rimuovi esercizio"
+                  aria-label="Rimuovi esercizio"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
 
-            {/* MODE 1 (Focus): Single Active Set Hero Card */}
+            {/* Inline Remove Confirmation if sets already completed */}
+            {isConfirmingDelete && (
+              <div className="p-2.5 bg-red-950/35 border border-red-500/35 rounded-xl flex items-center justify-between gap-2 text-xs">
+                <span className="text-red-200 font-medium text-[11px]">
+                  Rimuovere esercizio e le {doneCount} serie completate?
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRemoveStandaloneIdx(null)}
+                    className="px-2.5 py-1 rounded-lg bg-zinc-800 text-zinc-300 text-[11px] font-medium"
+                  >
+                    Annulla
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveStandaloneExercise(sIdx)}
+                    className="px-2.5 py-1 rounded-lg bg-red-500 text-white text-[11px] font-semibold"
+                  >
+                    Rimuovi
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* MODE 1 (Focus): Zero-Scroll Active Set Hero Card */}
             {viewMode === 'focus' && (() => {
               const activeSetIdx = Math.min(Math.max(0, sLog.sets.length - 1), Math.max(0, standaloneActiveSet[sIdx] ?? 0));
               const activeSet = sLog.sets[activeSetIdx] || sLog.sets[0];
               if (!activeSet) return null;
 
+              const weightDiff = Math.round((activeSet.actualWeight - activeSet.targetWeight) * 100) / 100;
+              const repsDiff = activeSet.actualReps - activeSet.targetReps;
+              const isExact = weightDiff === 0 && repsDiff === 0;
+              const isAbove =
+                !isExact &&
+                activeSet.actualWeight * activeSet.actualReps >=
+                  activeSet.targetWeight * activeSet.targetReps &&
+                weightDiff >= 0 &&
+                repsDiff >= 0;
+
               return (
                 <div className="space-y-2.5 w-full">
-                  {/* Compact Series Stepper Pills */}
-                  <div className="flex items-center gap-1 overflow-x-auto pb-0.5 scrollbar-none">
+                  {/* Compact Series Stepper Strip */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none py-0.5">
                     {sLog.sets.map((st, idx) => (
                       <button
                         key={idx}
                         type="button"
                         onClick={() => setStandaloneActiveSet(curr => ({ ...curr, [sIdx]: idx }))}
-                        className={`py-1.5 px-3 rounded-xl border text-[11px] font-bold flex items-center gap-1 shrink-0 transition-all ${
+                        className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1 shrink-0 transition-colors tabular-nums ${
                           idx === activeSetIdx
-                            ? 'bg-zinc-800 border-violet-400 text-white ring-1 ring-violet-500/40'
+                            ? isProgressionSession
+                              ? 'bg-zinc-800 border-emerald-400 text-white'
+                              : 'bg-zinc-800 border-violet-400 text-white'
                             : st.completed
                             ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-300'
                             : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700'
                         }`}
                       >
                         {st.completed && <Check className="w-3 h-3 text-emerald-400 stroke-[3]" />}
-                        <span>S{st.setNumber}</span>
+                        <span>
+                          S{st.setNumber}
+                          {st.targetPercent ? ` · ${st.targetPercent}%` : ''}
+                        </span>
                       </button>
                     ))}
                     <button
                       type="button"
                       onClick={() => handleAddStandaloneSet(sIdx)}
-                      className="py-1.5 px-2.5 rounded-xl border border-dashed border-violet-500/50 bg-violet-500/10 hover:bg-violet-500/20 text-violet-300 text-[11px] font-bold flex items-center gap-1 shrink-0"
+                      className="h-8 px-2.5 rounded-lg border border-dashed border-zinc-700 bg-zinc-900/50 hover:border-violet-500/60 text-zinc-300 hover:text-violet-300 text-xs font-medium flex items-center gap-1 shrink-0"
+                      title="Aggiungi una nuova serie"
                     >
-                      <Plus className="w-3 h-3 stroke-[3]" />
+                      <Plus className="w-3.5 h-3.5" />
                       <span>Serie</span>
                     </button>
                   </div>
 
                   {/* Hero Active Set Card */}
                   <div
-                    className={`p-3.5 rounded-3xl border shadow-xl space-y-3 w-full box-border ${
+                    className={`p-3.5 rounded-2xl border space-y-3 w-full box-border ${
                       activeSet.completed
-                        ? 'bg-emerald-950/20 border-emerald-500/50'
-                        : 'bg-zinc-900/95 border-zinc-800'
+                        ? 'bg-emerald-950/20 border-emerald-500/45'
+                        : 'bg-zinc-900 border-zinc-800'
                     }`}
                   >
-                    <div className="flex items-center justify-between pb-2 border-b border-zinc-800/80">
-                      <span className="text-xs font-black text-violet-400 uppercase tracking-wider">
-                        Serie {activeSet.setNumber} di {sLog.sets.length}
-                      </span>
-                      <div className="flex items-center gap-1.5">
+                    {/* Card Top Row: Set Counter + Rest Trigger */}
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-800/80">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`text-xs font-bold tabular-nums shrink-0 ${
+                            isProgressionSession ? 'text-emerald-400' : 'text-violet-400'
+                          }`}
+                        >
+                          Serie {activeSet.setNumber} di {sLog.sets.length}
+                        </span>
+                        {activeSet.setLabel && (
+                          <span className="text-xs text-zinc-500 truncate">
+                            · {activeSet.setLabel}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
                         {sLog.sets.length > 1 && (
                           <button
                             type="button"
                             onClick={() => handleRemoveStandaloneSet(sIdx, activeSetIdx)}
-                            className="p-1 text-zinc-500 hover:text-red-400 rounded-lg hover:bg-zinc-800"
+                            className="w-7 h-7 text-zinc-500 hover:text-red-400 rounded-lg hover:bg-zinc-800 flex items-center justify-center"
                             title={`Elimina Serie ${activeSet.setNumber}`}
                           >
                             <X className="w-3.5 h-3.5" />
@@ -1961,14 +1898,14 @@ export const ActiveWorkoutView: React.FC = () => {
                           type="button"
                           onClick={() =>
                             startRestTimer(
-                              sLog.isFondamentale ? 120 : 90,
+                              progressionMeta?.restSec || (sLog.isFondamentale ? 120 : 90),
                               `Recupero ${sLog.variantName}`,
                               activeSetIdx + 1 < sLog.sets.length
                                 ? `Serie ${activeSetIdx + 2} • ${sLog.variantName}`
                                 : undefined
                             )
                           }
-                          className="text-[11px] font-bold text-zinc-300 hover:text-emerald-400 bg-zinc-800 px-2.5 py-1 rounded-lg border border-zinc-700 flex items-center gap-1"
+                          className="h-7 px-2.5 text-[11px] font-semibold text-zinc-300 hover:text-emerald-400 bg-zinc-800/90 rounded-lg border border-zinc-700/80 flex items-center gap-1"
                         >
                           <Timer className="w-3 h-3 text-emerald-400" />
                           <span>Riposo</span>
@@ -1976,148 +1913,169 @@ export const ActiveWorkoutView: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Oversized Weight & Reps Controls */}
-                    <div className="flex items-center justify-between gap-2 w-full">
-                      <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-700/80 p-0.5 shadow-inner flex-1 justify-between">
-                        <button
-                          type="button"
-                          onClick={() => handleWeightChange(sIdx, activeSetIdx, -stepKg)}
-                          className="w-9 h-10 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 flex items-center justify-center active:scale-90"
-                          aria-label="Diminuisci peso"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
+                    {/* Compact Single-Band Prescribed Target (Progression Mode) */}
+                    {(isProgressionSession || activeSet.targetPercent !== undefined) && (
+                      <div className="px-3 py-2 rounded-xl bg-zinc-950/90 border border-zinc-800/90 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Target className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <div className="min-w-0">
+                            <span className="text-[10px] text-zinc-500 block leading-none">
+                              Previsto
+                            </span>
+                            <div className="text-sm font-mono font-bold text-white tabular-nums mt-0.5 truncate">
+                              {activeSet.targetPercent ? (
+                                <span className="text-emerald-400 mr-1.5">{activeSet.targetPercent}%</span>
+                              ) : null}
+                              <span>{activeSet.targetWeight} kg × {activeSet.targetReps}</span>
+                            </div>
+                          </div>
+                        </div>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDirectWeightModal({
-                              exerciseIdx: sIdx,
-                              setIdx: activeSetIdx,
-                              currentWeight: activeSet.actualWeight,
-                              exerciseName: sLog.variantName,
-                              isStandalone: true
-                            });
-                            setDirectWeightValue(activeSet.actualWeight);
-                            setPropagateToAllSets(true);
-                          }}
-                          className="text-center px-1.5 py-1 hover:bg-zinc-800 rounded"
-                        >
-                          <span className="text-base font-black font-mono text-white">
-                            {activeSet.actualWeight}
-                          </span>
-                          <span className="text-[10px] text-zinc-400 ml-0.5">kg</span>
-                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isExact ? (
+                            <span className="text-xs font-semibold text-emerald-400">
+                              In target ✓
+                            </span>
+                          ) : (
+                            <>
+                              <span
+                                className={`text-xs font-mono font-semibold tabular-nums ${
+                                  isAbove ? 'text-cyan-400' : 'text-amber-400'
+                                }`}
+                              >
+                                {weightDiff !== 0 ? `${weightDiff > 0 ? '+' : ''}${weightDiff}kg ` : ''}
+                                {repsDiff !== 0 ? `${repsDiff > 0 ? '+' : ''}${repsDiff}r` : ''}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleResetSetToPrescribed(sIdx, activeSetIdx)}
+                                className="text-[11px] text-zinc-400 hover:text-white underline underline-offset-2"
+                              >
+                                Reset
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
-                        <button
-                          type="button"
-                          onClick={() => handleWeightChange(sIdx, activeSetIdx, +stepKg)}
-                          className="w-9 h-10 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 flex items-center justify-center active:scale-90"
-                          aria-label="Aumenta peso"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
+                    {/* Clean Labeled Inline Weight & Reps Inputs (Zero Overlap, Direct Typing!) */}
+                    <div className="grid grid-cols-2 gap-2.5 w-full">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-zinc-400 px-0.5">
+                          Carico eseguito (kg)
+                        </label>
+                        <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-700/80 focus-within:border-emerald-500/80 p-0.5 transition-colors">
+                          <button
+                            type="button"
+                            onClick={() => handleWeightChange(sIdx, activeSetIdx, -stepKg)}
+                            className="w-9 h-10 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
+                            aria-label="Diminuisci peso"
+                          >
+                            <Minus className="w-4 h-4" />
+                          </button>
+                          <EditableNumberInput
+                            min={0}
+                            max={500}
+                            allowDecimal={true}
+                            value={activeSet.actualWeight}
+                            onChange={val => handleSetInlineWeight(sIdx, activeSetIdx, val)}
+                            ariaLabel="Carico eseguito in kg"
+                            className="w-full min-w-0 bg-transparent text-center text-lg font-bold font-mono text-white tabular-nums focus:outline-none py-1"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleWeightChange(sIdx, activeSetIdx, +stepKg)}
+                            className="w-9 h-10 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
+                            aria-label="Aumenta peso"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
 
-                      <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-700/80 p-0.5 shadow-inner flex-1 justify-between">
-                        <button
-                          type="button"
-                          onClick={() => handleRepsChange(sIdx, activeSetIdx, -1)}
-                          className="w-9 h-10 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 flex items-center justify-center active:scale-90"
-                          aria-label="Diminuisci ripetizioni"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDirectRepsModal({
-                              exerciseIdx: sIdx,
-                              setIdx: activeSetIdx,
-                              currentReps: activeSet.actualReps,
-                              exerciseName: sLog.variantName
-                            });
-                            setDirectRepsValue(activeSet.actualReps);
-                            setPropagateRepsToAllSets(true);
-                          }}
-                          className="text-center px-1.5 py-1 hover:bg-zinc-800 rounded"
-                        >
-                          <span className="text-base font-black font-mono text-white">
-                            {activeSet.actualReps}
-                          </span>
-                          <span className="text-[10px] text-zinc-400 ml-0.5">r</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleRepsChange(sIdx, activeSetIdx, +1)}
-                          className="w-9 h-10 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 flex items-center justify-center active:scale-90"
-                          aria-label="Aumenta ripetizioni"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-zinc-400 px-0.5">
+                          Ripetizioni eseguite
+                        </label>
+                        <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-700/80 focus-within:border-emerald-500/80 p-0.5 transition-colors">
+                          <button
+                            type="button"
+                            onClick={() => handleRepsChange(sIdx, activeSetIdx, -1)}
+                            className="w-9 h-10 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
+                            aria-label="Diminuisci ripetizioni"
+                          >
+                            <Minus className="w-4 h-4" />
+                          </button>
+                          <EditableNumberInput
+                            min={0}
+                            max={200}
+                            value={activeSet.actualReps}
+                            onChange={val => handleSetInlineReps(sIdx, activeSetIdx, val)}
+                            ariaLabel="Ripetizioni eseguite"
+                            className="w-full min-w-0 bg-transparent text-center text-lg font-bold font-mono text-white tabular-nums focus:outline-none py-1"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRepsChange(sIdx, activeSetIdx, +1)}
+                            className="w-9 h-10 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
+                            aria-label="Aumenta ripetizioni"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     </div>
 
-                    {/* Big Complete Set & Rest CTA */}
+                    {/* Primary Confirm Set & Rest CTA */}
                     <button
                       type="button"
                       onClick={() => toggleStandaloneSetCompleted(sIdx, activeSetIdx)}
-                      className={`w-full py-3 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all active:scale-98 ${
+                      className={`w-full h-12 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all active:scale-[0.99] ${
                         activeSet.completed
-                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                          : 'bg-violet-500 hover:bg-violet-400 text-zinc-950 shadow-lg shadow-violet-500/20'
+                          ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40'
+                          : isProgressionSession
+                          ? 'bg-emerald-500 hover:bg-emerald-400 text-zinc-950'
+                          : 'bg-violet-500 hover:bg-violet-400 text-zinc-950'
                       }`}
                     >
                       <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
                       <span>
                         {activeSet.completed
-                          ? `Serie ${activeSet.setNumber} Completata (Tocca per riaprire)`
-                          : `Completa Serie ${activeSet.setNumber} & Avvia Riposo`}
+                          ? `Serie ${activeSet.setNumber} completata · Tocca per riaprire`
+                          : `Conferma Serie ${activeSet.setNumber} & Avvia Riposo`}
                       </span>
                     </button>
                   </div>
-
-                  {/* Quick Add Next Set Button */}
-                  <button
-                    type="button"
-                    onClick={() => handleAddStandaloneSet(sIdx)}
-                    className="w-full py-2.5 bg-violet-500/15 hover:bg-violet-500/25 border border-dashed border-violet-500/50 rounded-2xl text-xs font-black text-violet-300 hover:text-white flex items-center justify-center gap-1.5 transition-all"
-                  >
-                    <Plus className="w-4 h-4 stroke-[3]" />
-                    <span>Aggiungi Serie (Serie {sLog.sets.length + 1})</span>
-                  </button>
                 </div>
               );
             })()}
 
-            {/* MODE 2 (Tutte): Full Dynamic Sets List */}
+            {/* MODE 2 (Tutte): Compact Full Dynamic Sets List with Inline Editing */}
             {viewMode === 'matrix' && (
               <div className="space-y-2 w-full">
                 {sLog.sets.map((set, setIdx) => (
                   <div
                     key={setIdx}
-                    className={`p-2.5 sm:p-3 rounded-2xl border transition-all w-full box-border ${
+                    className={`p-2.5 rounded-2xl border transition-colors w-full box-border ${
                       set.completed
-                        ? 'bg-emerald-950/20 border-emerald-500/50'
-                        : 'bg-zinc-900/90 border-zinc-800 hover:border-zinc-700'
+                        ? 'bg-emerald-950/20 border-emerald-500/45'
+                        : 'bg-zinc-900 border-zinc-800'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 mb-2">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span
-                          className={`px-2 py-0.5 rounded-lg text-[10px] font-black uppercase ${
-                            set.completed
-                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                              : 'bg-violet-500/20 text-violet-300 border border-violet-500/30'
+                          className={`text-xs font-bold tabular-nums ${
+                            set.completed || isProgressionSession ? 'text-emerald-400' : 'text-violet-400'
                           }`}
                         >
                           Serie {set.setNumber}
                         </span>
-                        {set.completed && (
-                          <span className="text-[10px] font-bold text-emerald-400 flex items-center gap-0.5">
-                            <Check className="w-3 h-3 stroke-[3]" /> Completata
+                        {(isProgressionSession || set.targetPercent !== undefined) && (
+                          <span className="text-[11px] font-mono text-zinc-500 tabular-nums truncate">
+                            Prev. {set.targetPercent ? `${set.targetPercent}% · ` : ''}
+                            {set.targetWeight}kg×{set.targetReps}
                           </span>
                         )}
                       </div>
@@ -2126,7 +2084,7 @@ export const ActiveWorkoutView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => handleRemoveStandaloneSet(sIdx, setIdx)}
-                          className="p-1 text-zinc-500 hover:text-red-400 rounded-lg hover:bg-zinc-800 transition-colors"
+                          className="p-1 text-zinc-500 hover:text-red-400 rounded-lg hover:bg-zinc-800 shrink-0"
                           title={`Elimina Serie ${set.setNumber}`}
                         >
                           <X className="w-3.5 h-3.5" />
@@ -2134,215 +2092,183 @@ export const ActiveWorkoutView: React.FC = () => {
                       )}
                     </div>
 
-                    {/* Responsive Row: Weight + Reps + Done */}
-                    <div className="flex items-center justify-between gap-1 sm:gap-2 w-full max-w-full">
-                      {/* Weight Controller */}
-                      <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-700/80 p-0.5 shadow-inner shrink-0">
+                    <div className="flex items-center gap-1.5 w-full">
+                      <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-800 p-0.5 flex-[1.2] min-w-0">
                         <button
                           type="button"
                           onClick={() => handleWeightChange(sIdx, setIdx, -stepKg)}
-                          className="w-7 h-7 xs:w-8 xs:h-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center active:scale-90"
+                          className="w-8 h-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center shrink-0"
                           aria-label="Diminuisci peso"
                         >
                           <Minus className="w-3 h-3" />
                         </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDirectWeightModal({
-                              exerciseIdx: sIdx,
-                              setIdx,
-                              currentWeight: set.actualWeight,
-                              exerciseName: sLog.variantName,
-                              isStandalone: true
-                            });
-                            setDirectWeightValue(set.actualWeight);
-                            setPropagateToAllSets(true);
-                          }}
-                          className="text-center px-1 xs:px-1.5 py-0.5 hover:bg-zinc-800 rounded min-w-[44px] xs:min-w-[50px]"
-                          title="Tocca per inserire carico esatto"
-                        >
-                          <span className="text-xs xs:text-sm font-black font-mono text-white">
-                            {set.actualWeight}
-                          </span>
-                          <span className="text-[9px] text-zinc-400 ml-0.5">kg</span>
-                        </button>
-
+                        <div className="flex items-baseline justify-center flex-1 min-w-0">
+                          <EditableNumberInput
+                            min={0}
+                            max={500}
+                            allowDecimal={true}
+                            value={set.actualWeight}
+                            onChange={val => handleSetInlineWeight(sIdx, setIdx, val)}
+                            ariaLabel={`Carico serie ${set.setNumber}`}
+                            className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
+                          />
+                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">kg</span>
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleWeightChange(sIdx, setIdx, +stepKg)}
-                          className="w-7 h-7 xs:w-8 xs:h-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center active:scale-90"
+                          className="w-8 h-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center shrink-0"
                           aria-label="Aumenta peso"
                         >
                           <Plus className="w-3 h-3" />
                         </button>
                       </div>
 
-                      {/* Reps Controller (tappable for exact reps entry!) */}
-                      <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-700/80 p-0.5 shadow-inner shrink-0">
+                      <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-800 p-0.5 flex-1 min-w-0">
                         <button
                           type="button"
                           onClick={() => handleRepsChange(sIdx, setIdx, -1)}
-                          className="w-7 h-7 xs:w-8 xs:h-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center active:scale-90"
+                          className="w-8 h-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center shrink-0"
                           aria-label="Diminuisci ripetizioni"
                         >
                           <Minus className="w-3 h-3" />
                         </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDirectRepsModal({
-                              exerciseIdx: sIdx,
-                              setIdx,
-                              currentReps: set.actualReps,
-                              exerciseName: sLog.variantName
-                            });
-                            setDirectRepsValue(set.actualReps);
-                            setPropagateRepsToAllSets(true);
-                          }}
-                          className="text-center px-1 py-0.5 hover:bg-zinc-800 rounded min-w-[34px] xs:min-w-[38px]"
-                          title="Tocca per inserire numero ripetizioni esatto"
-                        >
-                          <span className="text-xs xs:text-sm font-black font-mono text-white">
-                            {set.actualReps}
-                          </span>
-                          <span className="text-[9px] text-zinc-400 ml-0.5">r</span>
-                        </button>
-
+                        <div className="flex items-baseline justify-center flex-1 min-w-0">
+                          <EditableNumberInput
+                            min={0}
+                            max={200}
+                            value={set.actualReps}
+                            onChange={val => handleSetInlineReps(sIdx, setIdx, val)}
+                            ariaLabel={`Ripetizioni serie ${set.setNumber}`}
+                            className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
+                          />
+                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">r</span>
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleRepsChange(sIdx, setIdx, +1)}
-                          className="w-7 h-7 xs:w-8 xs:h-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center active:scale-90"
+                          className="w-8 h-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center shrink-0"
                           aria-label="Aumenta ripetizioni"
                         >
                           <Plus className="w-3 h-3" />
                         </button>
                       </div>
 
-                      {/* Complete Set Button */}
                       <button
                         type="button"
                         onClick={() => toggleStandaloneSetCompleted(sIdx, setIdx)}
-                        className={`h-8 xs:h-9 px-2.5 xs:px-3 rounded-xl font-black text-xs flex items-center gap-1 transition-all active:scale-95 shrink-0 ${
+                        className={`w-10 h-9 rounded-xl flex items-center justify-center transition-colors shrink-0 ${
                           set.completed
-                            ? 'bg-emerald-500 text-zinc-950 shadow-md shadow-emerald-500/20 ring-2 ring-emerald-400'
-                            : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white border border-zinc-700'
+                            ? 'bg-emerald-500 text-zinc-950'
+                            : 'bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-700'
                         }`}
+                        aria-label={set.completed ? 'Serie completata' : 'Completa serie'}
                       >
-                        <Check className="w-3.5 h-3.5 stroke-[3]" />
-                        <span className="text-[11px]">{set.completed ? 'Fatto' : 'Fatto?'}</span>
+                        <Check className="w-4 h-4 stroke-[3]" />
                       </button>
                     </div>
                   </div>
                 ))}
 
-                {/* Prominent Live Add Set Button */}
                 <button
                   type="button"
                   onClick={() => handleAddStandaloneSet(sIdx)}
-                  className="w-full py-2.5 bg-violet-500/15 hover:bg-violet-500/25 border border-dashed border-violet-500/50 rounded-2xl text-xs font-black text-violet-300 hover:text-white flex items-center justify-center gap-1.5 transition-all active:scale-98"
+                  className="w-full h-10 bg-zinc-900 hover:bg-zinc-800 border border-dashed border-zinc-700 rounded-xl text-xs font-semibold text-zinc-300 flex items-center justify-center gap-1.5 transition-colors"
                 >
-                  <Plus className="w-4 h-4 stroke-[3]" />
-                  <span>Aggiungi Serie (Serie {sLog.sets.length + 1})</span>
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Aggiungi Serie {sLog.sets.length + 1}</span>
                 </button>
               </div>
             )}
 
             {allDone && (
-              <div className="p-3 bg-gradient-to-r from-violet-500/20 to-emerald-500/15 border border-emerald-500/40 rounded-2xl flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-xs font-black text-emerald-300 flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span className="truncate">Esercizio completato!</span>
-                  </div>
-                  <p className="text-[10px] text-zinc-300 mt-0.5">
-                    {doneCount} serie salvate • Puoi aggiungere un'altra serie o passare oltre.
-                  </p>
+              <div className="px-3 py-2 bg-emerald-500/10 border border-emerald-500/35 rounded-xl flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0 text-xs font-semibold text-emerald-300">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span className="truncate">Esercizio completato ({doneCount} serie)</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={openAddStandaloneModal}
-                  className="px-2.5 py-1.5 bg-violet-500 hover:bg-violet-400 text-zinc-950 font-black text-[11px] rounded-xl shrink-0 flex items-center gap-1"
-                >
-                  <Plus className="w-3.5 h-3.5 stroke-[3]" />
-                  <span>Altro</span>
-                </button>
+                {nextStandalone ? (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab(`single-${nextStandalone.logIndex}`)}
+                    className="px-2.5 py-1 bg-emerald-500 text-zinc-950 font-bold text-xs rounded-lg shrink-0 flex items-center gap-1"
+                  >
+                    <span>Avanti</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowFinishConfirm(true)}
+                    className="px-2.5 py-1 bg-emerald-500 text-zinc-950 font-bold text-xs rounded-lg shrink-0"
+                  >
+                    Termina
+                  </button>
+                )}
               </div>
             )}
 
-            {/* Standalone Navigation Footer */}
-            {(() => {
-              const currentStandalonePos = standaloneItems.findIndex(i => i.logIndex === sIdx);
-              const prevStandalone = currentStandalonePos > 0 ? standaloneItems[currentStandalonePos - 1] : null;
-              const nextStandalone = currentStandalonePos !== -1 && currentStandalonePos + 1 < standaloneItems.length
-                ? standaloneItems[currentStandalonePos + 1]
-                : null;
+            {/* Compact Single-Row Utility & Exercise Switch Footer */}
+            <div className="flex items-center justify-between gap-2 pt-0.5 w-full">
+              {prevStandalone ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab(`single-${prevStandalone.logIndex}`)}
+                  className="h-9 px-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-xs font-semibold text-zinc-300 flex items-center gap-1 min-w-0 max-w-[42%]"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{prevStandalone.log.variantName}</span>
+                </button>
+              ) : pairGroups.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab(`pair-${pairGroups.length - 1}`)}
+                  className="h-9 px-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-xs font-semibold text-zinc-300 flex items-center gap-1 shrink-0"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Coppia {pairGroups[pairGroups.length - 1].pairCode}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={openAddStandaloneModal}
+                  className="h-9 px-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-xs font-semibold text-zinc-300 flex items-center gap-1 shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5 text-violet-400" />
+                  <span>Altro singolo</span>
+                </button>
+              )}
 
-              return (
-                <div className="flex items-center justify-between gap-2 pt-1 w-full">
-                  {prevStandalone ? (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab(`single-${prevStandalone.logIndex}`)}
-                      className="py-2 px-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-xs font-bold text-zinc-300 flex items-center gap-1 shrink-0 max-w-[140px]"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{prevStandalone.log.variantName}</span>
-                    </button>
-                  ) : pairGroups.length > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab(`pair-${pairGroups.length - 1}`)}
-                      className="py-2 px-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-xs font-bold text-zinc-300 flex items-center gap-1 shrink-0"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                      <span>Coppia {pairGroups[pairGroups.length - 1].pairCode}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={openAddStandaloneModal}
-                      className="py-2 px-3 bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/40 rounded-xl text-xs font-bold text-violet-300 flex items-center gap-1 shrink-0"
-                    >
-                      <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                      <span>Altro Singolo</span>
-                    </button>
-                  )}
-
-                  {nextStandalone ? (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab(`single-${nextStandalone.logIndex}`)}
-                      className="py-2 px-3 bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 rounded-xl text-xs font-bold text-violet-200 flex items-center gap-1 shrink-0 max-w-[160px]"
-                    >
-                      <span className="truncate">{nextStandalone.log.variantName}</span>
-                      <ChevronRight className="w-3.5 h-3.5 shrink-0" />
-                    </button>
-                  ) : activeSession.metconLog ? (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('metcon')}
-                      className="py-2 px-3 bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 rounded-xl text-xs font-bold text-orange-300 flex items-center gap-1 shrink-0"
-                    >
-                      <Flame className="w-3.5 h-3.5 fill-current" />
-                      <span>Metcon</span>
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={openAddStandaloneModal}
-                      className="py-2 px-3 bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/40 rounded-xl text-xs font-bold text-violet-300 flex items-center gap-1 shrink-0"
-                    >
-                      <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                      <span>Altro Singolo</span>
-                    </button>
-                  )}
-                </div>
-              );
-            })()}
+              {nextStandalone ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab(`single-${nextStandalone.logIndex}`)}
+                  className="h-9 px-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 rounded-xl text-xs font-semibold text-white flex items-center gap-1 min-w-0 max-w-[52%]"
+                >
+                  <span className="truncate">{nextStandalone.log.variantName}</span>
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                </button>
+              ) : activeSession.metconLog ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('metcon')}
+                  className="h-9 px-3 bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/35 rounded-xl text-xs font-semibold text-orange-300 flex items-center gap-1 shrink-0"
+                >
+                  <Flame className="w-3.5 h-3.5" />
+                  <span>Metcon</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={openAddStandaloneModal}
+                  className="h-9 px-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-xs font-semibold text-zinc-300 flex items-center gap-1 shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5 text-violet-400" />
+                  <span>Altro singolo</span>
+                </button>
+              )}
+            </div>
           </div>
         );
       })()}
@@ -2768,203 +2694,7 @@ export const ActiveWorkoutView: React.FC = () => {
         </div>
       )}
 
-      {/* Direct Weight Input Modal */}
-      {directWeightModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-150">
-          <form
-            onSubmit={e => {
-              e.preventDefault();
-              handleConfirmDirectWeight(
-                directWeightModal.exerciseIdx,
-                directWeightModal.setIdx,
-                directWeightValue,
-                propagateToAllSets
-              );
-              setDirectWeightModal(null);
-            }}
-            className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm shadow-2xl space-y-3.5"
-          >
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-                  Modifica Carico {directWeightModal.isStandalone ? 'Serie' : 'Giro'} {directWeightModal.setIdx + 1}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setDirectWeightModal(null)}
-                  className="p-1 rounded-lg text-zinc-500 hover:text-white"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <h3 className="text-base font-bold text-white mt-0.5 truncate">
-                {directWeightModal.exerciseName}
-              </h3>
-            </div>
 
-            <div className="bg-zinc-950 p-3 rounded-2xl border border-zinc-800 text-center">
-              <label className="block text-[11px] text-zinc-400 mb-1">
-                Inserisci carico esatto (kg)
-              </label>
-              <div className="flex items-center justify-center gap-2">
-                <EditableNumberInput
-                  min={0}
-                  max={500}
-                  allowDecimal={true}
-                  allowEmptyZero={true}
-                  autoFocus={true}
-                  value={directWeightValue}
-                  onChange={val => setDirectWeightValue(val)}
-                  ariaLabel="Carico esatto in kg"
-                  className="bg-zinc-900 border border-zinc-700 rounded-xl px-4 py-2 text-2xl font-mono font-black text-center text-white w-36 focus:outline-none focus:border-emerald-500"
-                />
-                <span className="text-base font-bold text-zinc-400">kg</span>
-              </div>
-
-              {/* Quick increment / decrement pills */}
-              <div className="flex justify-center gap-1.5 mt-3 flex-wrap">
-                {[-10, -5, -2.5, +2.5, +5, +10].map(delta => (
-                  <button
-                    key={delta}
-                    type="button"
-                    onClick={() => {
-                      const next = Math.max(0, Math.round((directWeightValue + delta) * 10) / 10);
-                      setDirectWeightValue(next);
-                    }}
-                    className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-mono font-bold text-zinc-300 border border-zinc-700/60"
-                  >
-                    {delta > 0 ? `+${delta}` : delta}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Propagate checkbox */}
-            <label className="flex items-center gap-2 cursor-pointer p-2 bg-zinc-950/60 rounded-xl border border-zinc-800 text-xs text-zinc-300">
-              <input
-                type="checkbox"
-                checked={propagateToAllSets}
-                onChange={e => setPropagateToAllSets(e.target.checked)}
-                className="w-4 h-4 rounded text-emerald-500 bg-zinc-800 border-zinc-700 focus:ring-0"
-              />
-              <span>Applica anche a tutte le serie successive non completate</span>
-            </label>
-
-            <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setDirectWeightModal(null)}
-                className="flex-1 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold text-xs"
-              >
-                Annulla
-              </button>
-              <button
-                type="submit"
-                className="flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20"
-              >
-                <Check className="w-4 h-4 stroke-[3]" />
-                Conferma Carico
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Direct Reps Input Modal */}
-      {directRepsModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-150">
-          <form
-            onSubmit={e => {
-              e.preventDefault();
-              handleConfirmDirectReps(
-                directRepsModal.exerciseIdx,
-                directRepsModal.setIdx,
-                directRepsValue,
-                propagateRepsToAllSets
-              );
-              setDirectRepsModal(null);
-            }}
-            className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm shadow-2xl space-y-3.5"
-          >
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-violet-400">
-                  Modifica Ripetizioni Serie {directRepsModal.setIdx + 1}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setDirectRepsModal(null)}
-                  className="p-1 rounded-lg text-zinc-500 hover:text-white"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <h3 className="text-base font-bold text-white mt-0.5 truncate">
-                {directRepsModal.exerciseName}
-              </h3>
-            </div>
-
-            <div className="bg-zinc-950 p-3 rounded-2xl border border-zinc-800 text-center">
-              <label className="block text-[11px] text-zinc-400 mb-1">
-                Inserisci numero ripetizioni
-              </label>
-              <div className="flex items-center justify-center gap-2">
-                <EditableNumberInput
-                  min={0}
-                  max={200}
-                  allowEmptyZero={true}
-                  autoFocus={true}
-                  value={directRepsValue}
-                  onChange={val => setDirectRepsValue(val)}
-                  ariaLabel="Numero ripetizioni esatto"
-                  className="bg-zinc-900 border border-zinc-700 rounded-xl px-4 py-2 text-2xl font-mono font-black text-center text-white w-36 focus:outline-none focus:border-violet-500"
-                />
-                <span className="text-base font-bold text-zinc-400">reps</span>
-              </div>
-
-              <div className="flex justify-center gap-1.5 mt-3 flex-wrap">
-                {[5, 8, 10, 12, 15, 20].map(preset => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setDirectRepsValue(preset)}
-                    className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-mono font-bold text-zinc-300 border border-zinc-700/60"
-                  >
-                    {preset}r
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <label className="flex items-center gap-2 cursor-pointer p-2 bg-zinc-950/60 rounded-xl border border-zinc-800 text-xs text-zinc-300">
-              <input
-                type="checkbox"
-                checked={propagateRepsToAllSets}
-                onChange={e => setPropagateRepsToAllSets(e.target.checked)}
-                className="w-4 h-4 rounded text-violet-500 bg-zinc-800 border-zinc-700 focus:ring-0"
-              />
-              <span>Applica anche alle serie successive non completate</span>
-            </label>
-
-            <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setDirectRepsModal(null)}
-                className="flex-1 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold text-xs"
-              >
-                Annulla
-              </button>
-              <button
-                type="submit"
-                className="flex-1 py-2.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-zinc-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-violet-500/20"
-              >
-                <Check className="w-4 h-4 stroke-[3]" />
-                Conferma
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
 
       {/* Warmup Modal */}
       {showWarmupModal && (

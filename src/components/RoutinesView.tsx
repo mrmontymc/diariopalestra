@@ -13,7 +13,6 @@ import {
   Play,
   Edit3,
   RotateCcw,
-  Calendar,
   Sparkles,
   Flame,
   Coffee,
@@ -57,128 +56,98 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
   };
 
   return (
-    <div className="space-y-4 pb-28 pt-3 px-3 sm:px-4 max-w-lg mx-auto">
-      {/* Title & Weekly Overview Header */}
-      <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 shadow-xl space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
-              <Calendar className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-base font-bold text-white truncate">
-                Schede di Allenamento ({routines.length})
-              </h1>
-              <p className="text-[11px] text-zinc-400 truncate">
-                Personalizza ogni blocco o crea da zero / format standard
-              </p>
-            </div>
-          </div>
+    <div className="space-y-4 pb-28 pt-4 px-4 max-w-lg mx-auto">
+      {/* Unboxed Editorial Header */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold tracking-tight text-white">
+            Schede
+          </h1>
+          <p className="text-xs text-zinc-400 mt-0.5 tabular-nums">
+            {routines.length} sedute · personalizza o crea da format
+          </p>
+        </div>
 
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setShowResetRoutinesConfirm(true)}
-            className="p-2 text-zinc-500 hover:text-emerald-400 rounded-xl hover:bg-zinc-800 transition-colors shrink-0"
+            className="w-9 h-9 text-zinc-500 hover:text-zinc-200 rounded-xl hover:bg-zinc-900 border border-zinc-800/80 flex items-center justify-center transition-colors"
             title="Ripristina schede originali PDF"
+            aria-label="Ripristina schede originali"
           >
             <RotateCcw className="w-4 h-4" />
           </button>
-        </div>
-
-        {/* Create New Routine CTA */}
-        <button
-          type="button"
-          onClick={() => setShowRoutineCreator(true)}
-          className="w-full py-3 px-4 bg-emerald-500 hover:bg-emerald-400 active:scale-98 text-zinc-950 font-black text-xs uppercase tracking-wider rounded-2xl shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 transition-all"
-        >
-          <Plus className="w-4 h-4 stroke-[3]" />
-          <span>Crea Nuova Scheda (Da Zero o Format Standard)</span>
-        </button>
-
-        {/* Dynamic Volleyball Toggle Rule (from PDF Page 1) */}
-        <div className="p-3 bg-zinc-800/80 border border-zinc-700/70 rounded-2xl">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300 mb-0.5">
-                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                Regola Pallavolo (Venerdì/Sabato)
-              </div>
-              <p className="text-[11px] text-zinc-400 leading-snug">
-                Se hai giocato venerdì, al sabato alleggerisce hip thrust e goblet squat (-20-25%).
-              </p>
-            </div>
-            <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-1">
-              <input
-                type="checkbox"
-                checked={playedVolleyballFriday}
-                onChange={e => setPlayedVolleyballFriday(e.target.checked)}
-                className="sr-only peer"
-              />
-              <div className="w-11 h-6 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
-            </label>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowRoutineCreator(true)}
+            className="h-9 px-3 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-zinc-950 font-bold text-xs rounded-xl flex items-center gap-1.5 transition-all"
+          >
+            <Plus className="w-4 h-4 stroke-[2.5]" />
+            <span>Nuova</span>
+          </button>
         </div>
       </div>
 
-      {/* CROSSFIT NAVY SEAL HERO WODS & RANDOM METCON TOOLS */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {/* Navy SEAL WODs Card */}
-        <div className="bg-gradient-to-br from-amber-950/35 via-zinc-900 to-zinc-900 border border-amber-500/40 rounded-3xl p-4 shadow-xl flex flex-col justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <div className="w-9 h-9 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center border border-amber-500/35 shrink-0">
-              <Shield className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <span className="text-[10px] font-black uppercase tracking-wider text-amber-400 block">
-                CrossFit & Navy SEAL
-              </span>
-              <h2 className="text-sm font-black text-white leading-tight">
-                Catalogo WOD ({ALL_CROSSFIT_WODS.length})
-              </h2>
-              <p className="text-[11px] text-zinc-400 mt-0.5 leading-snug">
-                The Girls, Murph, DT, Filthy Fifty, {NAVY_SEAL_WORKOUTS.length} SEAL & Hero WOD.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowNavySealModal(true)}
-            className="w-full py-2.5 px-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 active:scale-98 text-zinc-950 font-black text-xs uppercase tracking-wider rounded-xl shadow-md shadow-amber-500/20 flex items-center justify-center gap-1.5 transition-all"
-          >
+      {/* Compact 2-Column Tool Strip: WOD Catalog & Metcon Generator */}
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => setShowNavySealModal(true)}
+          className="h-11 px-3 bg-zinc-900 hover:bg-zinc-800/90 border border-amber-500/30 rounded-xl flex items-center gap-2.5 text-left transition-colors"
+        >
+          <div className="w-7 h-7 rounded-lg bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
             <Shield className="w-3.5 h-3.5" />
-            <span>Apri Catalogo WOD</span>
-          </button>
-        </div>
-
-        {/* Random Metcon Generator Card */}
-        <div className="bg-gradient-to-br from-orange-950/35 via-zinc-900 to-zinc-900 border border-orange-500/40 rounded-3xl p-4 shadow-xl flex flex-col justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <div className="w-9 h-9 rounded-2xl bg-orange-500/20 text-orange-400 flex items-center justify-center border border-orange-500/35 shrink-0">
-              <Flame className="w-5 h-5 fill-current" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-white truncate">
+              Catalogo WOD
             </div>
-            <div className="min-w-0">
-              <span className="text-[10px] font-black uppercase tracking-wider text-orange-400 block">
-                9 - 15 Minuti
-              </span>
-              <h2 className="text-sm font-black text-white leading-tight">
-                Generatore Metcon
-              </h2>
-              <p className="text-[11px] text-zinc-400 mt-0.5 leading-snug">
-                1 Cardio calorie + 2/3 Funzionali casuali (AMRAP/EMOM).
-              </p>
+            <div className="text-[10px] text-zinc-400 truncate tabular-nums">
+              {ALL_CROSSFIT_WODS.length} CrossFit & {NAVY_SEAL_WORKOUTS.length} SEAL
             </div>
           </div>
+        </button>
 
-          <button
-            type="button"
-            onClick={() => setShowMetconGenerator(true)}
-            className="w-full py-2.5 px-3 bg-zinc-800 hover:bg-zinc-700 border border-orange-500/40 active:scale-98 text-orange-300 font-black text-xs uppercase tracking-wider rounded-xl flex items-center justify-center gap-1.5 transition-all"
-          >
-            <Dices className="w-4 h-4" />
-            <span>Genera Metcon</span>
-          </button>
+        <button
+          type="button"
+          onClick={() => setShowMetconGenerator(true)}
+          className="h-11 px-3 bg-zinc-900 hover:bg-zinc-800/90 border border-orange-500/30 rounded-xl flex items-center gap-2.5 text-left transition-colors"
+        >
+          <div className="w-7 h-7 rounded-lg bg-orange-500/15 text-orange-400 flex items-center justify-center shrink-0">
+            <Dices className="w-3.5 h-3.5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-white truncate">
+              Genera Metcon
+            </div>
+            <div className="text-[10px] text-zinc-400 truncate">
+              AMRAP · EMOM · 9-15'
+            </div>
+          </div>
+        </button>
+      </div>
+
+      {/* Slim Inline Volleyball Toggle Rule */}
+      <div className="px-3.5 py-2.5 bg-zinc-900/70 border border-zinc-800/80 rounded-2xl flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+            <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="truncate">Regola Pallavolo (Ven/Sab)</span>
+          </div>
+          <p className="text-[11px] text-zinc-500 truncate mt-0.5">
+            Alleggerisce hip thrust e squat al sabato (-20-25%)
+          </p>
         </div>
+        <label className="relative inline-flex items-center cursor-pointer shrink-0">
+          <input
+            type="checkbox"
+            checked={playedVolleyballFriday}
+            onChange={e => setPlayedVolleyballFriday(e.target.checked)}
+            className="sr-only peer"
+          />
+          <div className="w-10 h-5.5 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4.5 after:w-4.5 after:transition-all peer-checked:bg-amber-500"></div>
+        </label>
       </div>
 
       {/* Routine Cards List */}
@@ -192,63 +161,57 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
           return (
             <div
               key={routine.id}
-              className={`border rounded-3xl p-4 transition-all shadow-lg ${
+              className={`border rounded-2xl p-4 transition-colors ${
                 isRest
-                  ? 'bg-zinc-900/50 border-zinc-800/70'
+                  ? 'bg-zinc-900/45 border-zinc-800/70'
                   : isCustomAdded
-                  ? 'bg-zinc-900 border-emerald-500/30 hover:border-emerald-500/50'
-                  : 'bg-zinc-900 border-zinc-800 hover:border-zinc-700'
+                  ? 'bg-zinc-900 border-emerald-500/30'
+                  : 'bg-zinc-900 border-zinc-800/90'
               }`}
             >
-              {/* Day badge & title */}
-              <div className="flex items-start justify-between gap-2 mb-2">
+              {/* Routine Header */}
+              <div className="flex items-start justify-between gap-2">
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-1 flex-wrap">
-                    <span
-                      className={`px-2.5 py-0.5 rounded-lg text-xs font-black uppercase tracking-wider ${
-                        isRest
-                          ? 'bg-zinc-800 text-zinc-400'
-                          : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                      }`}
-                    >
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium flex-wrap">
+                    <span className={isRest ? 'text-zinc-500' : 'text-emerald-400'}>
                       {routine.dayLabel}
                     </span>
-                    <span className="text-xs font-semibold text-zinc-400">
-                      {routine.orderCode}
-                    </span>
+                    {routine.orderCode && (
+                      <span className="text-zinc-500">· {routine.orderCode}</span>
+                    )}
                     {isCustomAdded && (
-                      <span className="text-[11px] font-bold text-cyan-400">
-                        · Personale
-                      </span>
+                      <span className="text-cyan-400">· Personale</span>
                     )}
                   </div>
 
-                  <h2 className="text-base font-bold text-white truncate">
+                  <h2 className="text-base font-semibold text-white truncate mt-0.5">
                     {routine.title}
                   </h2>
-                  <p className="text-xs text-zinc-400 mt-0.5 truncate">
-                    {routine.subtitle}
-                  </p>
+                  {routine.subtitle && (
+                    <p className="text-xs text-zinc-400 truncate mt-0.5">
+                      {routine.subtitle}
+                    </p>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-0.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => duplicateRoutine(routine.id)}
-                    className="min-w-[40px] min-h-[40px] p-2 text-zinc-400 hover:text-emerald-400 rounded-xl hover:bg-zinc-800 flex items-center justify-center transition-colors"
+                    className="w-8 h-8 text-zinc-400 hover:text-emerald-400 rounded-lg hover:bg-zinc-800 flex items-center justify-center transition-colors"
                     title="Duplica scheda"
                     aria-label={`Duplica ${routine.title}`}
                   >
-                    <Copy className="w-4 h-4" />
+                    <Copy className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setEditingRoutine(routine)}
-                    className="min-w-[40px] min-h-[40px] p-2 text-zinc-400 hover:text-white rounded-xl hover:bg-zinc-800 flex items-center justify-center transition-colors"
+                    className="w-8 h-8 text-zinc-400 hover:text-white rounded-lg hover:bg-zinc-800 flex items-center justify-center transition-colors"
                     title="Modifica struttura scheda"
                     aria-label={`Modifica ${routine.title}`}
                   >
-                    <Edit3 className="w-4 h-4" />
+                    <Edit3 className="w-3.5 h-3.5" />
                   </button>
                   {routines.length > 1 && (
                     <button
@@ -256,17 +219,17 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
                       onClick={() =>
                         setConfirmDeleteRoutineId(isConfirmingDelete ? null : routine.id)
                       }
-                      className={`min-w-[40px] min-h-[40px] p-2 rounded-xl flex items-center justify-center transition-colors ${
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
                         isConfirmingDelete
                           ? 'bg-red-500/20 text-red-400'
                           : isCustomAdded
-                          ? 'text-red-400/80 hover:text-red-400 hover:bg-red-500/15'
+                          ? 'text-red-400/80 hover:text-red-400 hover:bg-red-500/10'
                           : 'text-zinc-500 hover:text-red-400 hover:bg-red-500/10'
                       }`}
                       title="Elimina scheda"
                       aria-label={`Elimina ${routine.title}`}
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
@@ -274,16 +237,16 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
 
               {/* Inline Delete Confirmation Banner */}
               {isConfirmingDelete && (
-                <div className="mb-3 p-3 bg-red-950/35 border border-red-500/40 rounded-2xl space-y-2 animate-in fade-in duration-150">
-                  <div className="flex items-center gap-2 text-xs font-bold text-red-200">
+                <div className="mt-3 p-3 bg-red-950/35 border border-red-500/35 rounded-xl space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-medium text-red-200">
                     <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
-                    <span>Eliminare definitivamente la scheda "{routine.title}"?</span>
+                    <span>Eliminare definitivamente "{routine.title}"?</span>
                   </div>
                   <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteRoutineId(null)}
-                      className="flex-1 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-xs font-bold"
+                      className="flex-1 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg text-xs font-medium"
                     >
                       Annulla
                     </button>
@@ -293,70 +256,66 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
                         deleteRoutine(routine.id);
                         setConfirmDeleteRoutineId(null);
                       }}
-                      className="flex-1 py-2 bg-red-500 hover:bg-red-400 text-white rounded-xl text-xs font-black"
+                      className="flex-1 py-1.5 bg-red-500 hover:bg-red-400 text-white rounded-lg text-xs font-semibold"
                     >
-                      Elimina Scheda
+                      Elimina
                     </button>
                   </div>
                 </div>
               )}
 
-              {/* Routine exercises preview */}
+              {/* Hairline Exercise Preview List (Single Elevation — No Box-in-Box) */}
               {!isRest ? (
                 <>
-                  <div className="space-y-1.5 my-3 bg-zinc-950/60 p-3 rounded-2xl border border-zinc-800/80">
-                    {/* Standalone Blocks Preview */}
+                  <div className="mt-3 pt-2.5 border-t border-zinc-800/80 divide-y divide-zinc-800/60">
                     {standaloneBlocks.map((block, bIdx) => (
-                      <div key={block.id} className="text-xs flex items-center justify-between">
-                        <div className="flex items-center gap-1.5 truncate">
-                          <span className="w-4 h-4 rounded text-[10px] font-bold bg-violet-500/20 text-violet-300 border border-violet-500/30 flex items-center justify-center shrink-0">
-                            {bIdx + 1}
+                      <div key={block.id} className="py-1.5 first:pt-0 text-xs flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[10px] font-mono font-semibold text-violet-400 shrink-0 w-4">
+                            S{bIdx + 1}
                           </span>
-                          <span className="text-zinc-200 font-medium truncate">
-                            {block.label}
-                          </span>
+                          <span className="text-zinc-200 truncate">{block.label}</span>
                         </div>
-                        <span className="text-[11px] font-mono text-violet-300 shrink-0 ml-2">
+                        <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
                           {block.targetSets}×{block.targetReps}
                         </span>
                       </div>
                     ))}
 
-                    {/* Super Sets Preview */}
                     {routine.superSets.map(pair => (
-                      <div key={pair.id} className="text-xs flex items-center justify-between">
-                        <div className="flex items-center gap-1.5 truncate">
-                          <span className="w-4 h-4 rounded text-[10px] font-bold bg-zinc-800 text-zinc-300 flex items-center justify-center shrink-0">
+                      <div key={pair.id} className="py-1.5 first:pt-0 text-xs flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[10px] font-mono font-semibold text-emerald-400 shrink-0 w-4">
                             {pair.code}
                           </span>
-                          <span className="text-zinc-200 font-medium truncate">
-                            {pair.primary.label.split('(')[0]} + {pair.secondary.label.split('(')[0]}
+                          <span className="text-zinc-200 truncate">
+                            {pair.primary.label.split('(')[0].trim()} + {pair.secondary.label.split('(')[0].trim()}
                           </span>
                         </div>
-                        <span className="text-[11px] font-mono text-zinc-400 shrink-0 ml-2">
+                        <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
                           {pair.targetRounds}×{pair.primary.targetReps.replace('4×', '').replace('3×', '')}
                         </span>
                       </div>
                     ))}
 
-                    {/* Metcon preview */}
                     {routine.metcon && (
-                      <div className="pt-1.5 mt-1.5 border-t border-zinc-800 flex items-center justify-between text-xs text-orange-400 font-medium">
-                        <span className="flex items-center gap-1 truncate">
-                          <Flame className="w-3.5 h-3.5 shrink-0" />
-                          {routine.metcon.title}
+                      <div className="py-1.5 flex items-center justify-between gap-2 text-xs text-orange-400">
+                        <span className="flex items-center gap-1.5 truncate">
+                          <Flame className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{routine.metcon.title}</span>
                         </span>
-                        <span className="text-[10px] text-zinc-400 shrink-0 ml-2">
+                        <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
                           {Math.round((routine.metcon.timeCapSec || routine.metcon.durationSec || 600) / 60)}'
                         </span>
                       </div>
                     )}
 
-                    {/* Cardio preview */}
                     {routine.cardio && (
-                      <div className="pt-1.5 mt-1.5 border-t border-zinc-800 flex items-center justify-between text-xs text-cyan-400 font-medium">
-                        <span className="truncate">🚣 {routine.cardio.title}</span>
-                        <span className="text-[10px] text-zinc-400 shrink-0 ml-2">{routine.cardio.durationMin}'</span>
+                      <div className="py-1.5 flex items-center justify-between gap-2 text-xs text-cyan-400">
+                        <span className="truncate">{routine.cardio.title}</span>
+                        <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
+                          {routine.cardio.durationMin}'
+                        </span>
                       </div>
                     )}
 
@@ -364,50 +323,39 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
                       routine.superSets.length === 0 &&
                       !routine.metcon &&
                       !routine.cardio && (
-                        <div className="text-[11px] text-zinc-500 text-center py-1 flex items-center justify-center gap-1">
+                        <div className="text-xs text-zinc-500 py-1 flex items-center gap-1.5">
                           <Dumbbell className="w-3.5 h-3.5" />
-                          <span>Scheda vuota — tocca l'icona modifica per aggiungere blocchi</span>
+                          <span>Scheda vuota — tocca modifica per aggiungere blocchi</span>
                         </div>
                       )}
                   </div>
 
-                  {/* Riscaldamento Specifico Button */}
-                  <button
-                    type="button"
-                    onClick={() => setSelectedWarmupDayKey(routine.dayKey)}
-                    className="w-full mb-2 py-2 px-3 bg-orange-500/10 hover:bg-orange-500/20 active:scale-98 border border-orange-500/25 rounded-2xl flex items-center justify-between text-xs font-semibold text-orange-300 transition-all"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div className="w-5 h-5 rounded-lg bg-orange-500/20 text-orange-400 flex items-center justify-center shrink-0">
-                        <Flame className="w-3.5 h-3.5 fill-current" />
-                      </div>
-                      <span className="font-bold text-white truncate">
-                        Vedi Riscaldamento Specifico (5' + 6-8')
-                      </span>
-                    </div>
-                    <span className="text-[10px] text-orange-400 bg-orange-500/15 px-2 py-0.5 rounded-lg shrink-0">
-                      Guida PDF
-                    </span>
-                  </button>
+                  {/* Clean Action Row: Warmup + Start */}
+                  <div className="mt-3 pt-2.5 border-t border-zinc-800/80 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedWarmupDayKey(routine.dayKey)}
+                      className="h-10 px-3 bg-zinc-800/80 hover:bg-zinc-800 text-orange-300 rounded-xl text-xs font-medium flex items-center gap-1.5 shrink-0 transition-colors"
+                      title="Vedi riscaldamento specifico"
+                    >
+                      <Flame className="w-3.5 h-3.5 text-orange-400" />
+                      <span>Warm-up</span>
+                    </button>
 
-                  {/* Start Workout Button */}
-                  <button
-                    type="button"
-                    onClick={() => handleStartWorkout(routine.id)}
-                    className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 active:scale-98 text-zinc-950 font-bold rounded-2xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/10 transition-all"
-                  >
-                    <Play className="w-4 h-4 fill-current" />
-                    Inizia Questa Seduta
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStartWorkout(routine.id)}
+                      className="flex-1 h-10 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-all"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>Inizia seduta</span>
+                    </button>
+                  </div>
                 </>
               ) : (
-                <div className="py-3 px-3 bg-zinc-950/40 rounded-2xl border border-zinc-800/60 flex items-center gap-3">
-                  <div className="p-2 rounded-xl bg-zinc-800 text-zinc-400 shrink-0">
-                    <Coffee className="w-5 h-5" />
-                  </div>
-                  <div className="text-xs text-zinc-400">
-                    {routine.description}
-                  </div>
+                <div className="mt-3 pt-2.5 border-t border-zinc-800/70 flex items-start gap-2.5 text-xs text-zinc-400">
+                  <Coffee className="w-4 h-4 text-zinc-500 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{routine.description}</span>
                 </div>
               )}
             </div>
