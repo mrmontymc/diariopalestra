@@ -21,8 +21,18 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script>
+      try {
+        var storedUiTheme = localStorage.getItem('irontrack_ui_theme_v1') === 'apple3d' ? 'apple3d' : 'dark';
+        document.documentElement.dataset.uiTheme = storedUiTheme;
+        var tcMeta = document.querySelector('meta[name="theme-color"]');
+        if (tcMeta) tcMeta.setAttribute('content', storedUiTheme === 'apple3d' ? '#edf1f7' : '#09090b');
+        var sbMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+        if (sbMeta) sbMeta.setAttribute('content', storedUiTheme === 'apple3d' ? 'default' : 'black-translucent');
+      } catch (e) {}
+    </script>
   </head>
-  <body class="bg-zinc-950 text-zinc-100 select-none">
+  <body class="select-none">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

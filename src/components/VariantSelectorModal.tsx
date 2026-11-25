@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { MuscleGroup, ExerciseCategory } from '../types/workout';
 import { groupVariantsByMuscleGroup, MUSCLE_GROUPS, ORDERED_MUSCLE_GROUPS } from '../utils/muscleGroups';
+import { getBodyweightBiomechanics, isBodyweightVariant } from '../utils/bodyweight';
 import { EditableNumberInput } from './EditableNumberInput';
 import { X, Check, Plus, Trophy, Sparkles, Search, Zap, ChevronRight } from 'lucide-react';
 
@@ -16,6 +17,8 @@ interface VariantSelectorModalProps {
   isOpen: boolean;
   mode?: 'swap' | 'add_standalone';
   hideMasterToggle?: boolean;
+  customSubtitle?: string;
+  customTitle?: string;
   onClose: () => void;
   onSelect: (
     newVariantId: string,
@@ -48,14 +51,16 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
   isOpen,
   mode = 'swap',
   hideMasterToggle = false,
+  customSubtitle,
+  customTitle,
   onClose,
   onSelect
 }) => {
-  const { variants, variantWeights, addVariant } = useWorkout();
+  const { variants, variantWeights, addVariant, userProfile } = useWorkout();
   const [showAddForm, setShowAddForm] = useState(false);
   const [applyToMaster, setApplyToMaster] = useState(true);
   const isStandaloneMode = mode === 'add_standalone';
-  const [selectedMuscleFilter, setSelectedMuscleFilter] = useState<MuscleGroup | 'all'>('all');
+  const [selectedMuscleFilter, setSelectedMuscleFilter] = useState<MuscleGroup | 'all' | 'corpo_libero'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSetPresetId, setSelectedSetPresetId] = useState<string>('1_live');
 
@@ -86,7 +91,9 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
   // Filtered variants
   const filteredVariants = useMemo(() => {
     return variants.filter(v => {
-      if (selectedMuscleFilter !== 'all' && v.muscleGroup !== selectedMuscleFilter) {
+      if (selectedMuscleFilter === 'corpo_libero') {
+        if (!isBodyweightVariant(v)) return false;
+      } else if (selectedMuscleFilter !== 'all' && v.muscleGroup !== selectedMuscleFilter) {
         return false;
       }
       if (searchQuery.trim()) {
@@ -105,7 +112,7 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
     return groupVariantsByMuscleGroup(filteredVariants);
   }, [filteredVariants]);
 
-  // Counts per muscle group
+  // Counts per muscle group & bodyweight
   const muscleCounts = useMemo(() => {
     const map: Record<string, number> = {};
     variants.forEach(v => {
@@ -113,6 +120,11 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
     });
     return map;
   }, [variants]);
+
+  const bodyweightCount = useMemo(
+    () => variants.filter(v => isBodyweightVariant(v)).length,
+    [variants]
+  );
 
   if (!isOpen) return null;
 
@@ -139,6 +151,8 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
     if (currentVar) {
       setNewMuscle(currentVar.muscleGroup);
       setNewCategory(currentVar.category);
+    } else if (selectedMuscleFilter === 'corpo_libero') {
+      setNewEquipment('corpo libero');
     } else if (selectedMuscleFilter !== 'all') {
       setNewMuscle(selectedMuscleFilter);
     }
@@ -182,10 +196,10 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
         <div className="p-3.5 sm:p-4 border-b border-zinc-800/80 flex items-center justify-between shrink-0 bg-zinc-900">
           <div className="min-w-0 pr-2">
             <div className={`text-[10px] uppercase tracking-wider font-black ${isStandaloneMode ? 'text-violet-400' : 'text-emerald-400'}`}>
-              {isStandaloneMode ? 'Esercizio Singolo (Fuori Super Serie)' : 'Catalogo Esercizi'}
+              {customSubtitle || (isStandaloneMode ? 'Esercizio Singolo (Fuori Super Serie)' : 'Catalogo Esercizi')}
             </div>
             <h2 className="text-base font-bold text-white truncate">
-              {isStandaloneMode ? 'Scegli Esercizio Singolo' : 'Seleziona Esercizio'}
+              {customTitle || (isStandaloneMode ? 'Scegli Esercizio Singolo' : 'Seleziona Esercizio')}
             </h2>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -236,12 +250,12 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
               )}
             </div>
 
-            {/* Compact 5-column All-Visible Muscle Filter Grid (Zero Hidden Chips) */}
-            <div className="grid grid-cols-5 gap-1">
+            {/* Primary scope row: Tutti + Corpo libero */}
+            <div className="grid grid-cols-2 gap-1">
               <button
                 type="button"
                 onClick={() => setSelectedMuscleFilter('all')}
-                className={`py-1.5 px-1 rounded-xl text-[10px] font-bold border text-center transition-all truncate ${
+                className={`py-1.5 px-2 rounded-xl text-[10px] font-bold border text-center transition-all truncate ${
                   selectedMuscleFilter === 'all'
                     ? isStandaloneMode
                       ? 'bg-violet-500 text-zinc-950 border-violet-400'
@@ -251,6 +265,25 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
               >
                 Tutti ({variants.length})
               </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedMuscleFilter(selectedMuscleFilter === 'corpo_libero' ? 'all' : 'corpo_libero')
+                }
+                className={`py-1.5 px-2 rounded-xl text-[10px] font-bold border text-center transition-all truncate ${
+                  selectedMuscleFilter === 'corpo_libero'
+                    ? isStandaloneMode
+                      ? 'bg-violet-500 text-zinc-950 border-violet-400'
+                      : 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                    : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:bg-zinc-800'
+                }`}
+              >
+                Corpo libero ({bodyweightCount})
+              </button>
+            </div>
+
+            {/* Compact All-Visible Muscle Filter Grid */}
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-1">
               {ORDERED_MUSCLE_GROUPS.map(mg => {
                 const meta = MUSCLE_GROUPS[mg];
                 const isSelected = selectedMuscleFilter === mg;
@@ -371,6 +404,8 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                           const stats = variantWeights[variant.id];
                           const prWeight = stats?.maxWeightKg || 0;
                           const lastWeight = stats?.lastUsedWeightKg || 0;
+                          const bw = isBodyweightVariant(variant);
+                          const bio = bw ? getBodyweightBiomechanics(variant, lastWeight, userProfile) : null;
 
                           return (
                             <button
@@ -389,10 +424,20 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                                 </div>
                                 <div className="text-[11px] text-zinc-400 flex items-center gap-1.5 flex-wrap">
                                   <span className="capitalize">{variant.equipment}</span>
+                                  {bw && bio && (
+                                    <>
+                                      <span className="text-zinc-600">·</span>
+                                      <span className="text-sky-300 font-mono">
+                                        ~{bio.bodyMassMovedKg}kg ({Math.round(bio.ratio * 100)}%)
+                                      </span>
+                                    </>
+                                  )}
                                   {lastWeight > 0 && (
                                     <>
                                       <span className="text-zinc-600">·</span>
-                                      <span className="text-zinc-300 font-mono">Ultimo {lastWeight}kg</span>
+                                      <span className="text-zinc-300 font-mono">
+                                        {bw ? `Zavorra +${lastWeight}kg` : `Ultimo ${lastWeight}kg`}
+                                      </span>
                                     </>
                                   )}
                                   {prWeight > 0 && (
@@ -400,7 +445,7 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                                       <span className="text-zinc-600">·</span>
                                       <span className="text-amber-400 font-semibold font-mono inline-flex items-center gap-0.5">
                                         <Trophy className="w-2.5 h-2.5" />
-                                        PR {prWeight}kg
+                                        {bw ? `Zavorra +${prWeight}kg` : `PR ${prWeight}kg`}
                                       </span>
                                     </>
                                   )}

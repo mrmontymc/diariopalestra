@@ -11,6 +11,11 @@ import {
   formatBlocksWithKg
 } from '../data/progressionPrograms';
 import { ProgressionApproachId, ProgressionLiftGoal } from '../types/workout';
+import {
+  estimateBodyweightAware1RM,
+  getBodyweightBiomechanics,
+  isBodyweightVariant
+} from '../utils/bodyweight';
 import { EditableNumberInput } from './EditableNumberInput';
 import {
   X,
@@ -20,6 +25,7 @@ import {
   Target,
   Search,
   Plus,
+  Minus,
   Trash2,
   ChevronDown,
   AlertTriangle,
@@ -30,7 +36,7 @@ import {
 
 interface ProgressionModalProps {
   isOpen: boolean;
-  mode: 'setup' | 'overview';
+  mode: 'setup' | 'overview' | 'restart';
   onClose: () => void;
   onStartSession?: () => void;
 }
@@ -60,7 +66,8 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     updateProgressionPlan,
     stopProgressionPlan,
     startProgressionSession,
-    getLastRecordedWeightForVariant
+    getLastRecordedWeightForVariant,
+    userProfile
   } = useWorkout();
 
   // Compute smart starting 1RM estimate for any variant using best actual set from history
@@ -68,14 +75,20 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     const v = variants.find(item => item.id === variantId);
     if (!v) return null;
     const stats = variantWeights[variantId];
-    const defaultStepKg = v.suggestedStepKg || (v.equipment === 'bilanciere' ? 2.5 : 2);
+    const isBw = isBodyweightVariant(v);
+    const defaultStepKg = v.suggestedStepKg || (v.equipment === 'bilanciere' ? 2.5 : isBw ? 1 : 2);
 
     let est1RM = 0;
     if (stats && stats.history && stats.history.length > 0) {
       let bestFromHistory = 0;
       stats.history.forEach(entry => {
         entry.sets.forEach(s => {
-          if (s.weight > 0 && s.reps > 0) {
+          if (isBw && s.reps > 0) {
+            bestFromHistory = Math.max(
+              bestFromHistory,
+              estimateBodyweightAware1RM(v, s.weight || 0, s.reps, userProfile)
+            );
+          } else if (s.weight > 0 && s.reps > 0) {
             bestFromHistory = Math.max(bestFromHistory, estimate1RM(s.weight, s.reps));
           }
         });
@@ -83,14 +96,20 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
       est1RM = bestFromHistory;
     }
 
-    if (est1RM <= 0 && stats && stats.maxWeightKg > 0) {
-      const refReps = stats.lastUsedReps && stats.lastUsedReps > 0 ? stats.lastUsedReps : 5;
-      est1RM = estimate1RM(stats.maxWeightKg, refReps);
+    if (est1RM <= 0 && stats && (stats.maxWeightKg > 0 || (isBw && stats.lastUsedReps > 0))) {
+      const refReps = stats.lastUsedReps && stats.lastUsedReps > 0 ? stats.lastUsedReps : isBw ? 8 : 5;
+      est1RM = isBw
+        ? estimateBodyweightAware1RM(v, stats.maxWeightKg || 0, refReps, userProfile)
+        : estimate1RM(stats.maxWeightKg, refReps);
     }
 
     if (est1RM <= 0) {
       const lastW = getLastRecordedWeightForVariant(v.id, v.name);
-      est1RM = lastW > 0 ? estimate1RM(lastW, 5) : 60;
+      est1RM = isBw
+        ? estimateBodyweightAware1RM(v, lastW, 8, userProfile)
+        : lastW > 0
+        ? estimate1RM(lastW, 5)
+        : 60;
     }
 
     const base1RM = Math.max(10, roundToGymIncrement(est1RM || 60, 0.5));
@@ -107,12 +126,17 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     };
   };
 
-  // --- SETUP MODE STATE ---
+  // --- MODAL VIEW MODE ('setup' | 'overview' | 'restart') ---
+  const [internalMode, setInternalMode] = useState<'setup' | 'overview' | 'restart'>(mode);
+
+  // --- SETUP / RESTART MODE STATE ---
   const [selectedApproachId, setSelectedApproachId] =
     useState<ProgressionApproachId>('tidow_distribuito');
   const [daysPerWeek, setDaysPerWeek] = useState<number>(2);
+  const [durationWeeks, setDurationWeeks] = useState<number>(12);
   const [selectedLifts, setSelectedLifts] = useState<ProgressionLiftGoal[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [pickerFilter, setPickerFilter] = useState<'all' | 'fondamentale' | 'corpo_libero'>('all');
   const [showExercisePicker, setShowExercisePicker] = useState(false);
   const [showProgramPreview, setShowProgramPreview] = useState(false);
 
@@ -121,15 +145,66 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
   const [previewLiftIdx, setPreviewLiftIdx] = useState<number>(0);
   const [confirmStop, setConfirmStop] = useState(false);
 
-  // Re-initialize fresh defaults whenever modal opens in setup mode so PR changes are never stale
+  // Build pre-populated restart goals from the active/completed progression
+  const initRestartFromActivePlan = () => {
+    if (!activeProgression) return;
+    const prog = getProgressionProgramById(activeProgression.approachId);
+    setSelectedApproachId(activeProgression.approachId);
+    setDaysPerWeek(activeProgression.daysPerWeek);
+    setDurationWeeks(Math.min(prog.totalWeeks, Math.max(2, activeProgression.totalWeeks)));
+
+    const restartedLifts: ProgressionLiftGoal[] = activeProgression.lifts.map(prevLift => {
+      const candidateBase =
+        prevLift.latestEstimated1RM && prevLift.latestEstimated1RM > prevLift.current1RM
+          ? prevLift.latestEstimated1RM
+          : prevLift.target1RM > prevLift.current1RM
+          ? prevLift.target1RM
+          : prevLift.current1RM;
+
+      const suggestedBase = Math.max(5, roundToGymIncrement(candidateBase, 0.5));
+      const effectiveStep = getEffectiveRoundingStep(
+        suggestedBase,
+        prevLift.stepKg,
+        prevLift.roundingMode || 'auto'
+      );
+      const suggestedTarget = roundToGymIncrement(suggestedBase * 1.05, effectiveStep);
+
+      return {
+        variantId: prevLift.variantId,
+        variantName: prevLift.variantName,
+        current1RM: suggestedBase,
+        target1RM: Math.max(Math.round((suggestedBase + effectiveStep) * 100) / 100, suggestedTarget),
+        stepKg: prevLift.stepKg,
+        roundingMode: prevLift.roundingMode || 'auto'
+      };
+    });
+
+    setSelectedLifts(restartedLifts);
+    setSearchQuery('');
+    setShowExercisePicker(false);
+    setConfirmStop(false);
+  };
+
+  // Sync internalMode and initialize form defaults whenever modal opens
   useEffect(() => {
-    if (isOpen && mode === 'setup') {
+    if (!isOpen) return;
+    setInternalMode(mode);
+
+    if (mode === 'restart' && activeProgression) {
+      initRestartFromActivePlan();
+    } else if (mode === 'setup') {
+      const defaultProg = getProgressionProgramById('tidow_distribuito');
+      setSelectedApproachId(defaultProg.id);
+      setDaysPerWeek(defaultProg.defaultDaysPerWeek);
+      setDurationWeeks(defaultProg.totalWeeks);
       const defaults = ['back_squat', 'panca_piana']
         .map(id => buildLiftGoalFromVariant(id))
         .filter((x): x is ProgressionLiftGoal => x !== null);
       setSelectedLifts(defaults);
       setSearchQuery('');
       setShowExercisePicker(false);
+      setConfirmStop(false);
+    } else {
       setConfirmStop(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -160,8 +235,13 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
 
   const filteredSearchVariants = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = variants.filter(v => v.category !== 'cardio');
-    if (!q) return list.slice(0, 24);
+    const list = variants.filter(v => {
+      if (v.category === 'cardio') return false;
+      if (pickerFilter === 'fondamentale') return v.category === 'fondamentale';
+      if (pickerFilter === 'corpo_libero') return isBodyweightVariant(v);
+      return true;
+    });
+    if (!q) return list.slice(0, 30);
     return list
       .filter(
         v =>
@@ -169,12 +249,36 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
           v.muscleGroup.toLowerCase().includes(q) ||
           v.equipment.toLowerCase().includes(q)
       )
-      .slice(0, 30);
-  }, [variants, searchQuery]);
+      .slice(0, 35);
+  }, [variants, searchQuery, pickerFilter]);
+
+  const effectiveDurationWeeks = Math.min(
+    selectedProgram.totalWeeks,
+    Math.max(2, Math.round(durationWeeks || selectedProgram.totalWeeks))
+  );
+
+  const durationPresets = useMemo(() => {
+    const maxW = selectedProgram.totalWeeks;
+    const candidates =
+      maxW >= 12
+        ? [4, 5, 6, 8, 12]
+        : maxW === 8
+        ? [4, 5, 6, 8]
+        : maxW === 6
+        ? [3, 4, 5, 6]
+        : [3, 4, 6, maxW];
+    return Array.from(new Set(candidates.filter(w => w >= 2 && w <= maxW)));
+  }, [selectedProgram.totalWeeks]);
 
   if (!isOpen) return null;
 
-  const isOverview = mode === 'overview' && Boolean(activeProgression && activeProgram);
+  const isOverview = internalMode === 'overview' && Boolean(activeProgression && activeProgram);
+  const isRestartMode = internalMode === 'restart';
+
+  const switchOverviewToRestart = () => {
+    initRestartFromActivePlan();
+    setInternalMode('restart');
+  };
 
   const toggleLiftInSetup = (variantId: string) => {
     const exists = selectedLifts.some(l => l.variantId === variantId);
@@ -197,6 +301,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     const created = startProgressionPlan({
       approachId: selectedApproachId,
       daysPerWeek,
+      durationWeeks: effectiveDurationWeeks,
       lifts: selectedLifts
     });
     if (launchImmediately) {
@@ -223,6 +328,38 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     }));
   };
 
+  const handleUpdateOverviewDuration = (newTotalWeeks: number) => {
+    if (!activeProgression || !activeProgram) return;
+    const cleanWeeks = Math.min(activeProgram.totalWeeks, Math.max(2, Math.round(newTotalWeeks)));
+    updateProgressionPlan(prev => {
+      const hasFinishedFinalSlot = prev.completedSessions.some(
+        c => c.weekNumber === cleanWeeks && c.dayInWeek === prev.daysPerWeek
+      );
+      if (cleanWeeks < prev.currentWeek || hasFinishedFinalSlot) {
+        return {
+          ...prev,
+          totalWeeks: cleanWeeks,
+          currentWeek: cleanWeeks,
+          currentDayInWeek: prev.daysPerWeek,
+          status: hasFinishedFinalSlot || prev.currentWeek > cleanWeeks ? 'completed' : prev.status
+        };
+      }
+      if (prev.status === 'completed' && cleanWeeks > prev.totalWeeks) {
+        return {
+          ...prev,
+          totalWeeks: cleanWeeks,
+          currentWeek: Math.min(cleanWeeks, prev.totalWeeks + 1),
+          currentDayInWeek: 1,
+          status: 'active'
+        };
+      }
+      return {
+        ...prev,
+        totalWeeks: cleanWeeks
+      };
+    });
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
@@ -236,16 +373,24 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
         <div className="px-4 py-3.5 border-b border-zinc-800/90 bg-zinc-900/90 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
-              <TrendingUp className="w-4 h-4" />
+              {isRestartMode ? <RotateCcw className="w-4 h-4" /> : <TrendingUp className="w-4 h-4" />}
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-white truncate">
-                {isOverview ? activeProgression!.approachName : 'Configura Progressione'}
+                {isOverview
+                  ? activeProgression!.approachName
+                  : isRestartMode
+                  ? 'Ricomincia con Nuovi Carichi'
+                  : 'Configura Progressione'}
               </h2>
               <p className="text-xs text-zinc-400 truncate">
                 {isOverview
-                  ? `Settimana ${activeProgression!.currentWeek}/${activeProgression!.totalWeeks} · ${activeProgression!.daysPerWeek} sedute/sett.`
-                  : 'Fissa i tuoi obiettivi di carico e segui volumi guidati'}
+                  ? activeProgression!.status === 'completed'
+                    ? `Ciclo di ${activeProgression!.totalWeeks} settimane completato · ${activeProgression!.daysPerWeek} sedute/sett.`
+                    : `Settimana ${activeProgression!.currentWeek}/${activeProgression!.totalWeeks} · ${activeProgression!.daysPerWeek} sedute/sett.`
+                  : isRestartMode
+                  ? 'Aggiorna carichi e durata per avviare il nuovo ciclo dalla Sett. 1'
+                  : 'Fissa durata, obiettivi di carico e segui volumi guidati'}
               </p>
             </div>
           </div>
@@ -296,6 +441,31 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
             <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
               {overviewTab === 'obiettivi' ? (
                 <>
+                  {/* Cycle Completed CTA Banner */}
+                  {activeProgression.status === 'completed' && (
+                    <div className="rounded-2xl p-3.5 bg-emerald-950/30 border border-emerald-500/40 space-y-2.5">
+                      <div className="flex items-start gap-2.5">
+                        <Check className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5 stroke-[3]" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white">
+                            Ciclo di {activeProgression.totalWeeks} settimane terminato
+                          </div>
+                          <p className="text-[11px] text-zinc-300 mt-0.5 leading-relaxed">
+                            La progressione si è conclusa alla settimana {activeProgression.totalWeeks}. Imposta i nuovi carichi base e obiettivo per ricominciare.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={switchOverviewToRestart}
+                        className="w-full h-11 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Ricomincia con nuovi carichi</span>
+                      </button>
+                    </div>
+                  )}
+
                   {/* Adaptive Coach Feedback from Last Completed Session */}
                   {activeProgression.lastFeedback && (
                     <div
@@ -367,18 +537,30 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                           lift.stepKg,
                           'auto'
                         );
+                        const liftVar = variants.find(v => v.id === lift.variantId);
+                        const isBwLift = isBodyweightVariant(liftVar || { id: lift.variantId, name: lift.variantName });
+                        const bioBase = isBwLift
+                          ? getBodyweightBiomechanics(liftVar || lift.variantName, 0, userProfile)
+                          : null;
                         return (
                           <div
                             key={lift.variantId}
                             className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-3.5 space-y-3"
                           >
-                            <div className="flex items-baseline justify-between gap-2">
-                              <span className="text-sm font-semibold text-white truncate">
-                                {lift.variantName}
-                              </span>
-                              <span className="text-xs font-medium text-emerald-400 tabular-nums shrink-0">
-                                {deltaGoal >= 0 ? `+${deltaGoal} kg` : `${deltaGoal} kg`}
-                              </span>
+                            <div className="min-w-0">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="text-sm font-semibold text-white truncate">
+                                  {lift.variantName}
+                                </span>
+                                <span className="text-xs font-medium text-emerald-400 tabular-nums shrink-0">
+                                  {deltaGoal >= 0 ? `+${deltaGoal} kg` : `${deltaGoal} kg`}
+                                </span>
+                              </div>
+                              {bioBase && (
+                                <div className="text-[10px] text-zinc-400 mt-0.5 tabular-nums">
+                                  Include corpo libero ~{bioBase.bodyMassMovedKg} kg (su {userProfile.weightKg}kg atleta) + zavorra
+                                </div>
+                              )}
                             </div>
 
                             <div className="grid grid-cols-2 gap-2.5">
@@ -497,42 +679,95 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Frequency adjustment */}
-                  <div className="bg-zinc-900/80 border border-zinc-800 rounded-2xl p-3.5 flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-semibold text-zinc-200">
-                        Frequenza settimanale
+                  {/* Frequency & Duration adjustment */}
+                  <div className="bg-zinc-900/80 border border-zinc-800 rounded-2xl p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-semibold text-zinc-200">
+                          Durata ciclo (settimane)
+                        </div>
+                        <div className="text-[11px] text-zinc-500">
+                          Si ferma alla settimana {activeProgression.totalWeeks} su{' '}
+                          {activeProgram.totalWeeks}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-zinc-500">
-                        Sedute guidate per settimana
+                      <div className="flex items-center gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800">
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateOverviewDuration(activeProgression.totalWeeks - 1)}
+                          disabled={activeProgression.totalWeeks <= 2}
+                          className="w-9 h-8 rounded-lg text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-35 flex items-center justify-center transition-colors"
+                          aria-label="Riduci settimane"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <EditableNumberInput
+                          value={activeProgression.totalWeeks}
+                          min={2}
+                          max={activeProgram.totalWeeks}
+                          onChange={handleUpdateOverviewDuration}
+                          ariaLabel="Durata ciclo in settimane"
+                          className="w-10 h-8 bg-transparent text-center text-xs font-mono font-bold text-emerald-400 tabular-nums focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateOverviewDuration(activeProgression.totalWeeks + 1)}
+                          disabled={activeProgression.totalWeeks >= activeProgram.totalWeeks}
+                          className="w-9 h-8 rounded-lg text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-35 flex items-center justify-center transition-colors"
+                          aria-label="Aumenta settimane"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800">
-                      {[1, 2, 3].map(d => (
-                        <button
-                          key={d}
-                          type="button"
-                          onClick={() =>
-                            updateProgressionPlan(prev => ({
-                              ...prev,
-                              daysPerWeek: d,
-                              currentDayInWeek: Math.min(prev.currentDayInWeek, d)
-                            }))
-                          }
-                          className={`w-9 h-8 rounded-lg text-xs font-semibold transition-colors ${
-                            activeProgression.daysPerWeek === d
-                              ? 'bg-emerald-500 text-zinc-950'
-                              : 'text-zinc-400 hover:text-white'
-                          }`}
-                        >
-                          {d}x
-                        </button>
-                      ))}
+
+                    <div className="pt-2.5 border-t border-zinc-800/80 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-semibold text-zinc-200">
+                          Frequenza settimanale
+                        </div>
+                        <div className="text-[11px] text-zinc-500">
+                          Sedute guidate per settimana
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800">
+                        {[1, 2, 3].map(d => (
+                          <button
+                            key={d}
+                            type="button"
+                            onClick={() =>
+                              updateProgressionPlan(prev => ({
+                                ...prev,
+                                daysPerWeek: d,
+                                currentDayInWeek: Math.min(prev.currentDayInWeek, d)
+                              }))
+                            }
+                            className={`w-9 h-8 rounded-lg text-xs font-semibold transition-colors ${
+                              activeProgression.daysPerWeek === d
+                                ? 'bg-emerald-500 text-zinc-950'
+                                : 'text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            {d}x
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
 
-                  {/* Stop Progression Zone */}
-                  <div className="pt-2">
+                  {/* Restart with new loads & Stop Progression Zone */}
+                  <div className="pt-1 space-y-2">
+                    {activeProgression.status !== 'completed' && (
+                      <button
+                        type="button"
+                        onClick={switchOverviewToRestart}
+                        className="w-full py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-emerald-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Ricomincia ciclo da capo con nuovi carichi
+                      </button>
+                    )}
+
                     {!confirmStop ? (
                       <button
                         type="button"
@@ -597,10 +832,13 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                     </div>
                   )}
 
-                  {activeProgram.weeks.map(week => {
+                  {activeProgram.weeks.slice(0, activeProgression.totalWeeks).map(week => {
                     const liftForPreview =
                       activeProgression.lifts[previewLiftIdx] || activeProgression.lifts[0];
-                    const isCurrentWeek = week.weekNumber === activeProgression.currentWeek;
+                    const isCurrentWeek =
+                      activeProgression.status === 'active' &&
+                      week.weekNumber === activeProgression.currentWeek;
+                    const isLastConfiguredWeek = week.weekNumber === activeProgression.totalWeeks;
                     const visibleDays = week.days.slice(0, activeProgression.daysPerWeek);
                     const weekRefMax = liftForPreview
                       ? Math.round(
@@ -639,11 +877,15 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                                 Rif. {weekRefMax}kg
                               </span>
                             )}
-                            {isCurrentWeek && (
+                            {isCurrentWeek ? (
                               <span className="text-[10px] font-semibold text-emerald-400">
                                 In corso
                               </span>
-                            )}
+                            ) : isLastConfiguredWeek ? (
+                              <span className="text-[10px] font-semibold text-zinc-400">
+                                Fine ciclo
+                              </span>
+                            ) : null}
                           </div>
                         </div>
 
@@ -732,21 +974,32 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
 
             {/* Overview Footer CTA */}
             <div className="px-4 py-3 border-t border-zinc-800 bg-zinc-900/95 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  startProgressionSession();
-                  onClose();
-                  onStartSession?.();
-                }}
-                className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
-              >
-                <Play className="w-4 h-4 fill-current" />
-                <span>
-                  Avvia Settimana {activeProgression.currentWeek} · Giorno{' '}
-                  {activeProgression.currentDayInWeek}
-                </span>
-              </button>
+              {activeProgression.status === 'completed' ? (
+                <button
+                  type="button"
+                  onClick={switchOverviewToRestart}
+                  className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Ricomincia Progressione con Nuovi Carichi</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    startProgressionSession();
+                    onClose();
+                    onStartSession?.();
+                  }}
+                  className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>
+                    Avvia Settimana {activeProgression.currentWeek} · Giorno{' '}
+                    {activeProgression.currentDayInWeek}
+                  </span>
+                </button>
+              )}
             </div>
           </>
         ) : (
@@ -778,6 +1031,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                           onClick={() => {
                             setSelectedApproachId(prog.id);
                             setDaysPerWeek(prog.defaultDaysPerWeek);
+                            setDurationWeeks(prog.totalWeeks);
                           }}
                           className="w-full text-left p-3.5 space-y-1.5"
                         >
@@ -821,7 +1075,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                               className="w-full flex items-center justify-between text-[11px] font-medium text-emerald-400"
                             >
                               <span>
-                                Vedi schema percentuali (Settimane 1–{prog.totalWeeks})
+                                Vedi schema percentuali (Settimane 1–{effectiveDurationWeeks})
                               </span>
                               <ChevronDown
                                 className={`w-3.5 h-3.5 transition-transform ${
@@ -832,7 +1086,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
 
                             {showProgramPreview && (
                               <div className="mt-2.5 space-y-1.5 pt-2 border-t border-zinc-800/70">
-                                {prog.weeks.map(w => (
+                                {prog.weeks.slice(0, effectiveDurationWeeks).map(w => (
                                   <div
                                     key={w.weekNumber}
                                     className="flex items-baseline justify-between gap-2 text-[11px]"
@@ -845,6 +1099,11 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                                     </span>
                                   </div>
                                 ))}
+                                {effectiveDurationWeeks < prog.totalWeeks && (
+                                  <p className="text-[10px] text-zinc-500 pt-1">
+                                    Si interrompe alla settimana {effectiveDurationWeeks} su {prog.totalWeeks}.
+                                  </p>
+                                )}
                               </div>
                             )}
                           </div>
@@ -855,11 +1114,86 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                 </div>
               </section>
 
-              {/* Step 2: Weekly Frequency */}
+              {/* Step 2: Cycle Duration (Stopping Week) */}
+              <section className="space-y-2">
+                <div className="flex items-baseline justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-zinc-400">
+                    2. Durata del ciclo (settimana di stop)
+                  </h3>
+                  <span className="text-[11px] font-mono text-emerald-400 tabular-nums shrink-0">
+                    {effectiveDurationWeeks} / {selectedProgram.totalWeeks} sett.
+                  </span>
+                </div>
+
+                <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-zinc-300 leading-snug">
+                      Si interrompe alla{' '}
+                      <strong className="text-white tabular-nums">
+                        Settimana {effectiveDurationWeeks}
+                      </strong>{' '}
+                      per ricominciare con altri carichi
+                    </span>
+
+                    <div className="flex items-center gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setDurationWeeks(w => Math.max(2, w - 1))}
+                        disabled={effectiveDurationWeeks <= 2}
+                        className="w-8 h-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 disabled:opacity-35 text-zinc-200 flex items-center justify-center transition-colors"
+                        aria-label="Diminuisci durata settimane"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <EditableNumberInput
+                        value={effectiveDurationWeeks}
+                        min={2}
+                        max={selectedProgram.totalWeeks}
+                        onChange={val => setDurationWeeks(val)}
+                        ariaLabel="Numero settimane progressione"
+                        className="w-9 h-8 bg-transparent text-center text-sm font-mono font-bold text-white tabular-nums focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDurationWeeks(w => Math.min(selectedProgram.totalWeeks, w + 1))
+                        }
+                        disabled={effectiveDurationWeeks >= selectedProgram.totalWeeks}
+                        className="w-8 h-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 disabled:opacity-35 text-zinc-200 flex items-center justify-center transition-colors"
+                        aria-label="Aumenta durata settimane"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {durationPresets.map(w => {
+                      const active = effectiveDurationWeeks === w;
+                      return (
+                        <button
+                          key={w}
+                          type="button"
+                          onClick={() => setDurationWeeks(w)}
+                          className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold border transition-colors tabular-nums ${
+                            active
+                              ? 'bg-emerald-500 text-zinc-950 border-emerald-500'
+                              : 'bg-zinc-950 text-zinc-400 border-zinc-800 hover:text-zinc-200 hover:border-zinc-700'
+                          }`}
+                        >
+                          {w === selectedProgram.totalWeeks ? `${w} sett. (Completo)` : `${w} sett.`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+
+              {/* Step 3: Weekly Frequency */}
               <section className="space-y-2">
                 <div className="flex items-baseline justify-between">
                   <h3 className="text-xs font-semibold text-zinc-400">
-                    2. Sedute a settimana
+                    3. Sedute a settimana
                   </h3>
                   <span className="text-[11px] text-zinc-500">
                     {daysPerWeek === 1
@@ -892,11 +1226,11 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                 </div>
               </section>
 
-              {/* Step 3: Select Lifts of Interest */}
+              {/* Step 4: Select Lifts of Interest */}
               <section className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-semibold text-zinc-400">
-                    3. Seleziona le alzate ({selectedLifts.length})
+                    4. Seleziona le alzate ({selectedLifts.length})
                   </h3>
                   <button
                     type="button"
@@ -933,6 +1267,28 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                 {/* Searchable Full Catalog Picker */}
                 {showExercisePicker && (
                   <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3 space-y-2">
+                    <div className="flex items-center gap-1.5">
+                      {[
+                        { id: 'all', label: 'Tutti' },
+                        { id: 'fondamentale', label: 'Fondamentali' },
+                        { id: 'corpo_libero', label: 'Corpo libero' }
+                      ].map(tab => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() =>
+                            setPickerFilter(tab.id as 'all' | 'fondamentale' | 'corpo_libero')
+                          }
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                            pickerFilter === tab.id
+                              ? 'bg-emerald-500 text-zinc-950'
+                              : 'bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
                     <div className="relative">
                       <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
@@ -957,7 +1313,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                               {v.name}
                             </span>
                             <span className="text-[10px] text-zinc-500 capitalize">
-                              {active ? 'Selezionato' : v.muscleGroup.replace('_', ' ')}
+                              {active ? 'Selezionato' : isBodyweightVariant(v) ? 'Corpo libero' : v.muscleGroup.replace('_', ' ')}
                             </span>
                           </button>
                         );
@@ -967,10 +1323,10 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                 )}
               </section>
 
-              {/* Step 4: Quantitative Goals per Selected Lift */}
+              {/* Step 5: Quantitative Goals per Selected Lift */}
               <section className="space-y-2.5">
                 <h3 className="text-xs font-semibold text-zinc-400">
-                  4. Fissa gli obiettivi quantitativi (1RM → Obiettivo)
+                  5. Fissa gli obiettivi quantitativi (1RM → Obiettivo)
                 </h3>
 
                 {selectedLifts.length === 0 ? (
@@ -980,10 +1336,17 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                 ) : (
                   <div className="space-y-3">
                     {selectedLifts.map(lift => {
-                      const week1 = selectedProgram.weeks[0];
+                      const activeWeeks = selectedProgram.weeks.slice(0, effectiveDurationWeeks);
+                      const week1 = activeWeeks[0];
+                      const weekMidIdx = Math.floor((activeWeeks.length - 1) / 2);
                       const weekMid =
-                        selectedProgram.weeks[Math.min(3, selectedProgram.weeks.length - 1)];
-                      const weekLast = selectedProgram.weeks[selectedProgram.weeks.length - 1];
+                        activeWeeks.length > 2 && weekMidIdx > 0 && weekMidIdx < activeWeeks.length - 1
+                          ? activeWeeks[weekMidIdx]
+                          : null;
+                      const weekLast = activeWeeks[activeWeeks.length - 1];
+                      const prevCycleLift = isRestartMode
+                        ? activeProgression?.lifts.find(pl => pl.variantId === lift.variantId)
+                        : undefined;
                       const deltaKg = Math.round((lift.target1RM - lift.current1RM) * 10) / 10;
                       const setupRoundingMode = lift.roundingMode || 'auto';
                       const autoStep = getEffectiveRoundingStep(
@@ -991,6 +1354,11 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                         lift.stepKg,
                         'auto'
                       );
+                      const liftVar = variants.find(v => v.id === lift.variantId);
+                      const isBwLift = isBodyweightVariant(liftVar || { id: lift.variantId, name: lift.variantName });
+                      const bioBase = isBwLift
+                        ? getBodyweightBiomechanics(liftVar || lift.variantName, 0, userProfile)
+                        : null;
 
                       return (
                         <div
@@ -998,11 +1366,26 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                           className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3.5 space-y-3"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <Target className="w-4 h-4 text-emerald-400 shrink-0" />
-                              <span className="text-sm font-semibold text-white truncate">
-                                {lift.variantName}
-                              </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Target className="w-4 h-4 text-emerald-400 shrink-0" />
+                                <span className="text-sm font-semibold text-white truncate">
+                                  {lift.variantName}
+                                </span>
+                              </div>
+                              {bioBase && (
+                                <p className="text-[10px] text-emerald-400/90 tabular-nums mt-0.5 pl-6">
+                                  Corpo libero ~{bioBase.bodyMassMovedKg} kg (su {userProfile.weightKg}kg) + eventuale zavorra
+                                </p>
+                              )}
+                              {prevCycleLift && (
+                                <p className="text-[10px] text-zinc-500 font-mono tabular-nums mt-0.5 pl-6">
+                                  Ciclo prec.: {prevCycleLift.current1RM} → {prevCycleLift.target1RM} kg
+                                  {prevCycleLift.latestEstimated1RM
+                                    ? ` · Stimato ${prevCycleLift.latestEstimated1RM} kg`
+                                    : ''}
+                                </p>
+                              )}
                             </div>
                             <button
                               type="button"
@@ -1143,33 +1526,35 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                                   week1.days[0].blocks,
                                   lift,
                                   1,
-                                  selectedProgram.totalWeeks
+                                  effectiveDurationWeeks
                                 )}
                               </span>
                             </div>
+                            {weekMid && (
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="text-zinc-500 font-sans">
+                                  Sett. {weekMid.weekNumber} (G1):
+                                </span>
+                                <span className="text-zinc-200 text-right">
+                                  {formatBlocksWithKg(
+                                    weekMid.days[0].blocks,
+                                    lift,
+                                    weekMid.weekNumber,
+                                    effectiveDurationWeeks
+                                  )}
+                                </span>
+                              </div>
+                            )}
                             <div className="flex items-baseline justify-between gap-2">
                               <span className="text-zinc-500 font-sans">
-                                Sett. {weekMid.weekNumber} (G1):
-                              </span>
-                              <span className="text-zinc-200 text-right">
-                                {formatBlocksWithKg(
-                                  weekMid.days[0].blocks,
-                                  lift,
-                                  weekMid.weekNumber,
-                                  selectedProgram.totalWeeks
-                                )}
-                              </span>
-                            </div>
-                            <div className="flex items-baseline justify-between gap-2">
-                              <span className="text-zinc-500 font-sans">
-                                Sett. {weekLast.weekNumber} (Test):
+                                Sett. {weekLast.weekNumber} (Fine ciclo):
                               </span>
                               <span className="text-emerald-400/90 text-right">
                                 {formatBlocksWithKg(
                                   weekLast.days[0].blocks,
                                   lift,
                                   weekLast.weekNumber,
-                                  selectedProgram.totalWeeks
+                                  effectiveDurationWeeks
                                 )}
                               </span>
                             </div>
@@ -1182,7 +1567,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
               </section>
             </div>
 
-            {/* Setup Footer CTAs */}
+            {/* Setup / Restart Footer CTAs */}
             <div className="px-4 py-3 border-t border-zinc-800 bg-zinc-900/95 grid grid-cols-2 gap-2.5 shrink-0">
               <button
                 type="button"
@@ -1190,7 +1575,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                 onClick={() => handleCreatePlan(false)}
                 className="h-11 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-200 font-semibold text-xs transition-colors"
               >
-                Salva Piano
+                {isRestartMode ? 'Salva Nuovo Ciclo' : 'Salva Piano'}
               </button>
               <button
                 type="button"
@@ -1199,7 +1584,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                 className="h-11 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-zinc-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
-                <span>Inizia & Avvia</span>
+                <span>{isRestartMode ? 'Ricomincia & Avvia S1' : 'Inizia & Avvia'}</span>
               </button>
             </div>
           </>

@@ -3,6 +3,7 @@ import {
   ALL_CROSSFIT_WODS,
   NAVY_SEAL_WORKOUTS,
   NavySealWorkout,
+  isBodyweightWod,
   toNavySealMetconConfig,
   toNavySealMetconResultLog
 } from '../data/navySealWorkouts';
@@ -30,10 +31,20 @@ interface NavySealWodsModalProps {
   onCustomize?: (metcon: MetconResultLog) => void;
 }
 
-type WodFilterTab = 'all' | 'the_girls' | 'navy_seal' | 'cf_hero' | 'benchmark_chipper' | 'buds_test';
+type WodFilterTab =
+  | 'all'
+  | 'corpo_libero'
+  | 'the_girls'
+  | 'navy_seal'
+  | 'cf_hero'
+  | 'benchmark_chipper'
+  | 'buds_test';
+
+const BODYWEIGHT_WOD_COUNT = ALL_CROSSFIT_WODS.filter(isBodyweightWod).length;
 
 const CATEGORY_TABS: { id: WodFilterTab; label: string }[] = [
   { id: 'all', label: `Tutti (${ALL_CROSSFIT_WODS.length})` },
+  { id: 'corpo_libero', label: `Corpo libero (${BODYWEIGHT_WOD_COUNT})` },
   { id: 'the_girls', label: 'The Girls' },
   { id: 'navy_seal', label: `Navy SEAL (${NAVY_SEAL_WORKOUTS.length})` },
   { id: 'cf_hero', label: 'Hero CrossFit' },
@@ -60,8 +71,16 @@ export const NavySealWodsModal: React.FC<NavySealWodsModalProps> = ({
   const filteredWorkouts = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
     return ALL_CROSSFIT_WODS.filter(wod => {
+      if (category === 'corpo_libero' && !isBodyweightWod(wod)) return false;
       if (category === 'navy_seal' && !wod.id.startsWith('seal_')) return false;
-      if (category !== 'all' && category !== 'navy_seal' && wod.category !== category) return false;
+      if (
+        category !== 'all' &&
+        category !== 'corpo_libero' &&
+        category !== 'navy_seal' &&
+        wod.category !== category
+      ) {
+        return false;
+      }
       if (!q) return true;
       const inTitle = wod.name.toLowerCase().includes(q) || wod.honoree.toLowerCase().includes(q);
       const inSummary = wod.summary.toLowerCase().includes(q);

@@ -409,6 +409,16 @@ export const ALL_CROSSFIT_WODS: NavySealWorkout[] = [
   ...CROSSFIT_BENCHMARK_WODS
 ];
 
+const EXTERNAL_WOD_GEAR_REGEX =
+  /(bilanciere|manubr|kettlebell|\bkb\b|wall ball|thruster|clean|snatch|deadlift|stacco|swing|push press|push jerk|panca piana|piastra|sandbag|box step-up zavorrati|overhead squat|^vogatore|stazione \d.*vogatore|air bike|assault|skierg)/i;
+
+export function isBodyweightWod(wod: NavySealWorkout): boolean {
+  if (wod.category === 'bodyweight') return true;
+  return !wod.movements.some(
+    m => (m.weightKg && m.weightKg > 0) || EXTERNAL_WOD_GEAR_REGEX.test(m.name)
+  );
+}
+
 export function toNavySealMetconResultLog(wod: NavySealWorkout): MetconResultLog {
   const prefix = wod.id.startsWith('seal_') ? 'Navy SEAL' : 'CrossFit';
   return {

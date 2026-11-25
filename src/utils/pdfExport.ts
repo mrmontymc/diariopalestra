@@ -1,5 +1,13 @@
 import { jsPDF } from 'jspdf';
-import { WorkoutSessionLog, ExerciseVariant, ExerciseVariantStats, ExerciseCategory } from '../types/workout';
+import {
+  CardioUserProfile,
+  WorkoutSessionLog,
+  ExerciseVariant,
+  ExerciseVariantStats,
+  ExerciseCategory
+} from '../types/workout';
+import { getSavedUserProfile } from './calorieCalculator';
+import { getBodyweightBiomechanics, getEffectiveSetVolumeKg, isBodyweightVariant } from './bodyweight';
 
 interface PdfExportOptions {
   sessionLogs: WorkoutSessionLog[];
@@ -8,6 +16,7 @@ interface PdfExportOptions {
   timeFilterLabel: string;
   exerciseTypeFilterLabel: string;
   athleteName?: string;
+  userProfile?: CardioUserProfile;
 }
 
 interface ExerciseHistoryPoint {
@@ -223,8 +232,10 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
     variantWeights,
     timeFilterLabel,
     exerciseTypeFilterLabel,
-    athleteName = 'Atleta'
+    athleteName = 'Atleta',
+    userProfile
   } = options;
+  const profile = userProfile || getSavedUserProfile();
 
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -276,8 +287,15 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
       const completedSets = ex.sets.filter(s => s.completed);
       if (completedSets.length === 0) return;
 
-      const sessionMaxWeight = Math.max(...completedSets.map(s => s.actualWeight || 0));
-      const sessionVolume = completedSets.reduce((sum, s) => sum + (s.actualWeight || 0) * (s.actualReps || 0), 0);
+      const isBw = isBodyweightVariant(v || { id: ex.variantId, name: ex.variantName });
+      const rawMaxWeight = Math.max(...completedSets.map(s => s.actualWeight || 0));
+      const sessionMaxWeight = isBw
+        ? getBodyweightBiomechanics(v || ex.variantName, rawMaxWeight, profile).effectiveLoadKg
+        : rawMaxWeight;
+      const sessionVolume = completedSets.reduce(
+        (sum, s) => sum + getEffectiveSetVolumeKg(ex, s.actualWeight || 0, s.actualReps || 0, profile, v),
+        0
+      );
       const sessionReps = completedSets.reduce((sum, s) => sum + (s.actualReps || 0), 0);
 
       totalVolumeKg += sessionVolume;

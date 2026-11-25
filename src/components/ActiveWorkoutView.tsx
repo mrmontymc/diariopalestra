@@ -1,11 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { useHeartRate } from '../context/HeartRateContext';
+import { useTheme } from '../context/ThemeContext';
 import { VariantSelectorModal, StandaloneSetsPreset } from './VariantSelectorModal';
 import { MetconCustomizerModal } from './MetconCustomizerModal';
 import { MetconSection } from './MetconSection';
 import { WarmupModal } from './WarmupModal';
 import { HeartRateModal } from './HeartRateModal';
+import { UserBiometricsModal } from './UserBiometricsModal';
+import { WorkoutCardioSection } from './WorkoutCardioSection';
+import {
+  calculateCardioCalories,
+  calculateSessionCalories
+} from '../utils/calorieCalculator';
 import { evaluateProgression } from '../utils/progression';
 import {
   estimate1RM,
@@ -15,6 +22,7 @@ import {
 } from '../data/progressionPrograms';
 import { MetconResultLog } from '../types/workout';
 import { MUSCLE_GROUPS } from '../utils/muscleGroups';
+import { getBodyweightBiomechanics, isBodyweightLog } from '../utils/bodyweight';
 import { EditableNumberInput } from './EditableNumberInput';
 import {
   Play,
@@ -41,9 +49,25 @@ import {
   Trash2,
   Trophy,
   TrendingUp,
-  Target
+  Target,
+  Moon,
+  Pencil
 } from 'lucide-react';
-import { playShortBeep, playTimerFinishBeep } from '../utils/audio';
+import {
+  playShortBeep,
+  playTimerFinishBeep,
+  playCountdownWarningBeep
+} from '../utils/audio';
+
+const FINISH_WEEKDAYS: { key: 'lun' | 'mar' | 'mer' | 'gio' | 'ven' | 'sab' | 'dom'; label: string }[] = [
+  { key: 'lun', label: 'Lun' },
+  { key: 'mar', label: 'Mar' },
+  { key: 'mer', label: 'Mer' },
+  { key: 'gio', label: 'Gio' },
+  { key: 'ven', label: 'Ven' },
+  { key: 'sab', label: 'Sab' },
+  { key: 'dom', label: 'Dom' }
+];
 
 export const ActiveWorkoutView: React.FC = () => {
   const {
@@ -52,14 +76,17 @@ export const ActiveWorkoutView: React.FC = () => {
     updateActiveSession,
     finishWorkout,
     discardActiveWorkout,
+    saveSessionAsRoutine,
     variants,
     variantWeights,
     startRestTimer,
     swapExerciseInRoutine,
     restTimer,
     getLastRecordedWeightForVariant,
-    recordExerciseSetWeight
+    recordExerciseSetWeight,
+    userProfile
   } = useWorkout();
+  const { isApple3D, toggleUiTheme } = useTheme();
 
   // All Hooks MUST be at the top of the component unconditionally
   const [showWarmupModal, setShowWarmupModal] = useState(false);
@@ -69,7 +96,8 @@ export const ActiveWorkoutView: React.FC = () => {
     exerciseIndex: number;
     currentVariantId: string;
     pattern: string;
-    mode: 'swap' | 'add_standalone';
+    mode: 'swap' | 'add_standalone' | 'add_pair_1' | 'add_pair_2';
+    pendingPrimaryId?: string;
   }>({
     isOpen: false,
     exerciseIndex: -1,
@@ -83,11 +111,18 @@ export const ActiveWorkoutView: React.FC = () => {
   const [showFinishConfirm, setShowFinishConfirm] = useState(false);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const [showHeartRateModal, setShowHeartRateModal] = useState(false);
+  const [showBiometricsModal, setShowBiometricsModal] = useState(false);
+  const [isEditingTitle, setIsEditingTitle] = useState(false);
+  const [saveAlsoAsRoutine, setSaveAlsoAsRoutine] = useState(false);
+  const [saveRoutineTitle, setSaveRoutineTitle] = useState('');
+  const [saveRoutineDayKey, setSaveRoutineDayKey] = useState<'lun' | 'mar' | 'mer' | 'gio' | 'ven' | 'sab' | 'dom'>('lun');
 
   // Heart Rate telemetry
   const {
     isConnected: isHrConnected,
     currentBpm,
+    avgBpm,
+    samples: hrSamples,
     deviceName: hrDeviceName,
     getSessionData: getHrSessionData,
     resetSessionData: resetHrSessionData
@@ -100,6 +135,110 @@ export const ActiveWorkoutView: React.FC = () => {
     return () => clearInterval(timer);
   }, []);
 
+  // In-session Live Cardio Detection ticker (keeps running across internal tabs)
+  const cardioLiveStatus = activeSession?.cardioLiveState?.status;
+  const cardioLiveEquipment = activeSession?.cardioLiveState?.equipment;
+  useEffect(() => {
+    if (cardioLiveStatus !== 'running') return;
+    const timer = window.setInterval(() => {
+      updateActiveSession(prev => {
+        const live = prev.cardioLiveState;
+        if (!live || live.status !== 'running') return prev;
+        const nextElapsed = live.elapsedSec + 1;
+        const nextKcal = calculateCardioCalories(
+          nextElapsed,
+          currentBpm || avgBpm || undefined,
+          cardioLiveEquipment || live.equipment,
+          userProfile
+        );
+
+        if (live.mode === 'intervals' && live.intervals) {
+          const prevLeft = live.phaseSecondsLeft ?? live.intervals.workSec;
+          if (prevLeft <= 4 && prevLeft > 1) {
+            playCountdownWarningBeep();
+          }
+          if (prevLeft <= 1) {
+            playTimerFinishBeep();
+            const curPhase = live.phase || 'work';
+            const curRound = live.currentRound || 1;
+            if (curPhase === 'work') {
+              return {
+                ...prev,
+                cardioLiveState: {
+                  ...live,
+                  elapsedSec: nextElapsed,
+                  caloriesKcal: nextKcal,
+                  phase: 'rest',
+                  phaseSecondsLeft: live.intervals.restSec
+                }
+              };
+            }
+            if (curRound >= live.intervals.rounds) {
+              return {
+                ...prev,
+                cardioLiveState: {
+                  ...live,
+                  status: 'completed',
+                  elapsedSec: nextElapsed,
+                  caloriesKcal: nextKcal,
+                  phaseSecondsLeft: 0
+                }
+              };
+            }
+            return {
+              ...prev,
+              cardioLiveState: {
+                ...live,
+                elapsedSec: nextElapsed,
+                caloriesKcal: nextKcal,
+                currentRound: curRound + 1,
+                phase: 'work',
+                phaseSecondsLeft: live.intervals.workSec
+              }
+            };
+          }
+          return {
+            ...prev,
+            cardioLiveState: {
+              ...live,
+              elapsedSec: nextElapsed,
+              caloriesKcal: nextKcal,
+              phaseSecondsLeft: prevLeft - 1
+            }
+          };
+        }
+
+        // Steady countdown / target duration completion
+        const remainingAfterTick = live.targetDurationSec - nextElapsed;
+        if (remainingAfterTick <= 3 && remainingAfterTick > 0) {
+          playCountdownWarningBeep();
+        }
+        if (nextElapsed >= live.targetDurationSec) {
+          playTimerFinishBeep();
+          return {
+            ...prev,
+            cardioLiveState: {
+              ...live,
+              status: 'completed',
+              elapsedSec: nextElapsed,
+              caloriesKcal: nextKcal
+            }
+          };
+        }
+
+        return {
+          ...prev,
+          cardioLiveState: {
+            ...live,
+            elapsedSec: nextElapsed,
+            caloriesKcal: nextKcal
+          }
+        };
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cardioLiveStatus, cardioLiveEquipment, currentBpm, avgBpm, userProfile]);
+
   // Navigation and round mode states
   const [activeTab, setActiveTab] = useState<string>(() => {
     if (!activeSession) return 'pair-0';
@@ -108,7 +247,7 @@ export const ActiveWorkoutView: React.FC = () => {
     const firstStandaloneIdx = activeSession.exerciseLogs.findIndex(e => e.isStandalone);
     if (firstStandaloneIdx !== -1) return `single-${firstStandaloneIdx}`;
     if (activeSession.metconLog) return 'metcon';
-    if (activeSession.cardioLog) return 'cardio';
+    if (activeSession.cardioLog || activeSession.cardioLiveState) return 'cardio';
     return 'pair-0';
   });
   const [pairActiveRound, setPairActiveRound] = useState<Record<number, number>>({});
@@ -117,11 +256,33 @@ export const ActiveWorkoutView: React.FC = () => {
   const [showSecondaryDetails, setShowSecondaryDetails] = useState(false);
   const [showProgressionNote, setShowProgressionNote] = useState(false);
 
+  const calorieEstimate = useMemo(() => {
+    if (!activeSession) {
+      return {
+        totalKcal: 0,
+        strengthKcal: 0,
+        metconKcal: 0,
+        cardioKcal: 0,
+        hrMeasuredKcal: 0,
+        hrMonitoredSec: 0,
+        completedSetsCount: 0,
+        source: 'exercises' as const
+      };
+    }
+    return calculateSessionCalories(activeSession, variants, userProfile, {
+      isConnected: isHrConnected,
+      currentBpm,
+      avgBpm,
+      samples: hrSamples
+    });
+  }, [activeSession, variants, userProfile, isHrConnected, currentBpm, avgBpm, hrSamples, now]);
+
   // Early return if no session
   if (!activeSession) return null;
 
   const progressionMeta = activeSession.progressionMeta;
   const isProgressionSession = Boolean(progressionMeta);
+  const isCustomEmptySession = activeSession.routineId === 'custom_empty_session';
 
   const workoutDurationSec = Math.max(0, Math.floor((now - activeSession.startTime) / 1000));
   const formatSecs = (totalSec: number) => {
@@ -253,7 +414,8 @@ export const ActiveWorkoutView: React.FC = () => {
       return { ...prev, exerciseLogs: logs };
     });
 
-    if (cleanWeight > 0) {
+    const matchedVar = variants.find(v => v.id === targetLog.variantId);
+    if (cleanWeight > 0 || isBodyweightLog(targetLog, matchedVar)) {
       recordExerciseSetWeight(targetLog.variantId, cleanWeight, reps);
     }
   };
@@ -353,7 +515,8 @@ export const ActiveWorkoutView: React.FC = () => {
 
     if (isNowCompleted) {
       playShortBeep(880, 0.08);
-      if (weightToRecord > 0) {
+      const matchedVar = variants.find(v => v.id === targetLog.variantId);
+      if (weightToRecord > 0 || isBodyweightLog(targetLog, matchedVar)) {
         recordExerciseSetWeight(targetLog.variantId, weightToRecord, repsToRecord);
       }
       const currentStandalonePos = standaloneItems.findIndex(i => i.logIndex === exerciseIdx);
@@ -435,7 +598,7 @@ export const ActiveWorkoutView: React.FC = () => {
       const adjustedIdx = firstRemainingOldIdx > exerciseIdx ? firstRemainingOldIdx - 1 : firstRemainingOldIdx;
       nextTab = `single-${adjustedIdx}`;
     } else if (pairGroups.length === 0) {
-      nextTab = activeSession.metconLog ? 'metcon' : 'cardio';
+      nextTab = activeSession.metconLog ? 'metcon' : activeSession.cardioLog ? 'cardio' : 'pair-0';
     }
 
     updateActiveSession(prev => ({
@@ -454,6 +617,54 @@ export const ActiveWorkoutView: React.FC = () => {
       pattern: '',
       mode: 'add_standalone'
     });
+  };
+
+  const openAddPairModal = () => {
+    setSelectedVariantModal({
+      isOpen: true,
+      exerciseIndex: -1,
+      currentVariantId: '',
+      pattern: '',
+      mode: 'add_pair_1'
+    });
+  };
+
+  const handleAddRoundToPair = (pairIdx: number) => {
+    const pg = pairGroups[pairIdx];
+    if (!pg) return;
+    playShortBeep(650, 0.04);
+    const currentLen = activeSession.exerciseLogs[pg.primaryLogIndex]?.sets.length || 0;
+    updateActiveSession(prev => {
+      const logs = [...prev.exerciseLogs];
+      const appendOneSet = (exIdx: number | undefined, defaultReps: number) => {
+        if (exIdx === undefined || !logs[exIdx]) return;
+        const ex = { ...logs[exIdx] };
+        const prevSet = ex.sets[ex.sets.length - 1];
+        ex.sets = [
+          ...ex.sets,
+          {
+            setNumber: ex.sets.length + 1,
+            targetWeight: prevSet ? prevSet.actualWeight : 0,
+            actualWeight: prevSet ? prevSet.actualWeight : 0,
+            targetReps: prevSet ? prevSet.actualReps : defaultReps,
+            actualReps: prevSet ? prevSet.actualReps : defaultReps,
+            completed: false
+          }
+        ];
+        logs[exIdx] = ex;
+      };
+      appendOneSet(pg.primaryLogIndex, 6);
+      appendOneSet(pg.secondaryLogIndex, 10);
+      return { ...prev, exerciseLogs: logs };
+    });
+    setPairActiveRound(curr => ({ ...curr, [pairIdx]: currentLen }));
+  };
+
+  const openFinishConfirmation = () => {
+    setSaveAlsoAsRoutine(false);
+    setSaveRoutineTitle(activeSession.routineTitle || 'Scheda Personalizzata');
+    setSaveRoutineDayKey(activeSession.dayKey || 'lun');
+    setShowFinishConfirm(true);
   };
 
   const handleCompleteCurrentRound = (pairIdx: number, roundIdx: number) => {
@@ -486,10 +697,12 @@ export const ActiveWorkoutView: React.FC = () => {
       return { ...prev, exerciseLogs: logs };
     });
 
-    if (pSet && pSet.actualWeight > 0) {
+    const pMatchedVar = variants.find(v => v.id === pLog.variantId);
+    const sMatchedVar = sLog ? variants.find(v => v.id === sLog.variantId) : undefined;
+    if (pSet && (pSet.actualWeight > 0 || isBodyweightLog(pLog, pMatchedVar))) {
       recordExerciseSetWeight(pLog.variantId, pSet.actualWeight, pSet.actualReps);
     }
-    if (sLog && sSet && sSet.actualWeight > 0) {
+    if (sLog && sSet && (sSet.actualWeight > 0 || isBodyweightLog(sLog, sMatchedVar))) {
       recordExerciseSetWeight(sLog.variantId, sSet.actualWeight, sSet.actualReps);
     }
 
@@ -560,7 +773,8 @@ export const ActiveWorkoutView: React.FC = () => {
 
     if (isNowCompleted) {
       playShortBeep(880, 0.08);
-      if (weightToRecord > 0) {
+      const matchedVar = variants.find(v => v.id === targetLog.variantId);
+      if (weightToRecord > 0 || isBodyweightLog(targetLog, matchedVar)) {
         recordExerciseSetWeight(targetLog.variantId, weightToRecord, repsToRecord);
       }
     }
@@ -596,7 +810,75 @@ export const ActiveWorkoutView: React.FC = () => {
 
     const defaultWeight = getLastRecordedWeightForVariant(newVariant.id, newVariant.name);
 
-    // Mode 1: Adding a new standalone single exercise outside super sets
+    // Mode 1: Step 1 of creating a live Super Set pair -> pick 1° exercise, then prompt for 2°
+    if (selectedVariantModal.mode === 'add_pair_1') {
+      setSelectedVariantModal({
+        isOpen: true,
+        exerciseIndex: -1,
+        currentVariantId: '',
+        pattern: '',
+        mode: 'add_pair_2',
+        pendingPrimaryId: newVariant.id
+      });
+      return;
+    }
+
+    // Mode 2: Step 2 of creating a live Super Set pair -> add paired primary + secondary exercises (3 rounds default)
+    if (selectedVariantModal.mode === 'add_pair_2' && selectedVariantModal.pendingPrimaryId) {
+      const primaryVar = variants.find(v => v.id === selectedVariantModal.pendingPrimaryId);
+      if (!primaryVar) return;
+
+      const pWeight = getLastRecordedWeightForVariant(primaryVar.id, primaryVar.name);
+      const sWeight = defaultWeight;
+      const pReps = primaryVar.category === 'fondamentale' ? 6 : primaryVar.category === 'core' ? 15 : 10;
+      const sReps = newVariant.category === 'fondamentale' ? 6 : newVariant.category === 'core' ? 15 : 10;
+      const defaultRounds = 3;
+
+      const primarySets = Array.from({ length: defaultRounds }, (_, i) => ({
+        setNumber: i + 1,
+        targetWeight: pWeight,
+        actualWeight: pWeight,
+        targetReps: pReps,
+        actualReps: pReps,
+        completed: false
+      }));
+      const secondarySets = Array.from({ length: defaultRounds }, (_, i) => ({
+        setNumber: i + 1,
+        targetWeight: sWeight,
+        actualWeight: sWeight,
+        targetReps: sReps,
+        actualReps: sReps,
+        completed: false
+      }));
+
+      const nextPairIndex = pairGroups.length;
+      updateActiveSession(prev => ({
+        ...prev,
+        exerciseLogs: [
+          ...prev.exerciseLogs,
+          {
+            variantId: primaryVar.id,
+            variantName: primaryVar.name,
+            isFondamentale: primaryVar.category === 'fondamentale',
+            isStandalone: false,
+            sets: primarySets
+          },
+          {
+            variantId: newVariant.id,
+            variantName: newVariant.name,
+            isFondamentale: newVariant.category === 'fondamentale',
+            isStandalone: false,
+            sets: secondarySets
+          }
+        ]
+      }));
+
+      setSelectedVariantModal({ isOpen: false, exerciseIndex: -1, currentVariantId: '', pattern: '', mode: 'swap' });
+      setActiveTab(`pair-${nextPairIndex}`);
+      return;
+    }
+
+    // Mode 3: Adding a new standalone single exercise outside super sets
     if (selectedVariantModal.mode === 'add_standalone') {
       const newLogIndex = activeSession.exerciseLogs.length;
       const fallbackReps =
@@ -636,7 +918,7 @@ export const ActiveWorkoutView: React.FC = () => {
       return;
     }
 
-    // Mode 2: Swapping an existing exercise
+    // Mode 4: Swapping an existing exercise
     const { exerciseIndex } = selectedVariantModal;
     if (exerciseIndex < 0) return;
     const oldLog = activeSession.exerciseLogs[exerciseIndex];
@@ -699,6 +981,7 @@ export const ActiveWorkoutView: React.FC = () => {
       ...prev,
       metconLog: newMetcon
     }));
+    setActiveTab('metcon');
   };
 
   const totalSets = activeSession.exerciseLogs.reduce((acc, log) => acc + log.sets.length, 0);
@@ -707,9 +990,17 @@ export const ActiveWorkoutView: React.FC = () => {
     0
   );
   const workoutProgressPercent = totalSets > 0 ? Math.round((completedSets / totalSets) * 100) : 0;
+  const isSessionEmpty =
+    pairGroups.length === 0 &&
+    standaloneItems.length === 0 &&
+    !activeSession.metconLog &&
+    !activeSession.cardioLog &&
+    !activeSession.cardioLiveState;
+  const isShowingEmptyBuilder =
+    isSessionEmpty && activeTab !== 'metcon' && activeTab !== 'cardio';
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 pb-24 pt-1.5 px-3 sm:px-4 max-w-lg mx-auto w-full box-border">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 pb-32 pt-1.5 px-3 sm:px-4 max-w-lg mx-auto w-full box-border">
       {/* Slim Single-Row Sticky Session Bar (maximizes vertical space for active set) */}
       <header className="sticky top-0 z-20 -mx-3 sm:-mx-4 px-3 sm:px-4 pt-1.5 pb-1.5 mb-2 bg-zinc-950/95 backdrop-blur-xl border-b border-zinc-800/80">
         <div className="flex items-center justify-between gap-2 w-full">
@@ -719,15 +1010,26 @@ export const ActiveWorkoutView: React.FC = () => {
               {formatSecs(workoutDurationSec)}
             </span>
             <span className="text-zinc-700 text-xs shrink-0">·</span>
-            <h1 className="text-xs font-semibold text-zinc-200 truncate min-w-0">
-              {activeSession.routineTitle}
-            </h1>
+            {isCustomEmptySession ? (
+              <button
+                type="button"
+                onClick={() => setIsEditingTitle(v => !v)}
+                className="flex items-center gap-1 min-w-0 text-left group"
+                title="Rinomina scheda"
+              >
+                <h1 className="text-xs font-semibold text-zinc-200 group-hover:text-white truncate min-w-0">
+                  {activeSession.routineTitle}
+                </h1>
+                <Pencil className="w-3 h-3 text-zinc-500 group-hover:text-emerald-400 shrink-0" />
+              </button>
+            ) : (
+              <h1 className="text-xs font-semibold text-zinc-200 truncate min-w-0">
+                {activeSession.routineTitle}
+              </h1>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[11px] font-mono text-zinc-500 tabular-nums hidden xs:inline">
-              {completedSets}/{totalSets}
-            </span>
 
             {/* Compact HR Live Button */}
             <button
@@ -765,7 +1067,17 @@ export const ActiveWorkoutView: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setShowFinishConfirm(true)}
+              onClick={toggleUiTheme}
+              className="w-7 h-7 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-lg text-zinc-400 hover:text-emerald-400 flex items-center justify-center transition-colors shrink-0 apple3d:text-emerald-700"
+              title={isApple3D ? 'Passa a tema Scuro' : 'Passa a grafica Apple 3D'}
+              aria-label={isApple3D ? 'Passa a tema Scuro' : 'Passa a grafica Apple 3D'}
+            >
+              {isApple3D ? <Moon className="w-3.5 h-3.5" /> : <Layers className="w-3.5 h-3.5" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={openFinishConfirmation}
               className="h-7 px-2.5 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-zinc-950 font-bold text-[11px] rounded-lg flex items-center gap-1 transition-all shrink-0"
               title="Termina e salva allenamento"
             >
@@ -784,7 +1096,7 @@ export const ActiveWorkoutView: React.FC = () => {
           </div>
         </div>
 
-        {/* Hairline 2px Progress Bar + Subtle Meta */}
+        {/* Hairline 2px Progress Bar + Subtle Meta & Live Calories */}
         <div className="mt-1.5 flex items-center gap-2">
           <div className="flex-1 bg-zinc-800/90 rounded-full h-1 overflow-hidden">
             <div
@@ -792,6 +1104,15 @@ export const ActiveWorkoutView: React.FC = () => {
               style={{ width: `${workoutProgressPercent}%` }}
             />
           </div>
+          <button
+            type="button"
+            onClick={() => setShowBiometricsModal(true)}
+            className="text-[10px] font-mono font-semibold text-amber-400 hover:text-amber-300 flex items-center gap-0.5 shrink-0 tabular-nums transition-colors"
+            title="Stima calorie e dati utente"
+          >
+            <Flame className="w-2.5 h-2.5 fill-current shrink-0" />
+            <span>~{calorieEstimate.totalKcal} kcal</span>
+          </button>
           <span className="text-[10px] font-mono text-zinc-500 shrink-0 tabular-nums">
             {completedSets}/{totalSets} · Rip. {formatSecs(totalActualRestSec)}
           </span>
@@ -800,7 +1121,7 @@ export const ActiveWorkoutView: React.FC = () => {
         {activeSession.fatigueAdjustmentsApplied && (
           <div className="mt-1.5 px-2 py-1 bg-amber-500/10 border border-amber-500/25 rounded-lg text-[10px] text-amber-300 flex items-center gap-1.5">
             <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
-            <span className="truncate">Adattamento Pallavolo attivo (-20-25%)</span>
+            <span className="truncate">Carichi adattati post-pallavolo (-20%)</span>
           </div>
         )}
 
@@ -829,6 +1150,43 @@ export const ActiveWorkoutView: React.FC = () => {
                 <strong className="text-white">{progressionMeta.phase}</strong> — {progressionMeta.coachingNote}
               </p>
             )}
+          </div>
+        )}
+
+        {isCustomEmptySession && isEditingTitle && (
+          <div className="mt-1.5 pt-1.5 border-t border-zinc-800/70 flex items-center gap-1.5">
+            <input
+              type="text"
+              value={activeSession.routineTitle}
+              placeholder="Nome della scheda..."
+              autoFocus
+              onFocus={e => e.currentTarget.select()}
+              onChange={e =>
+                updateActiveSession(prev => ({
+                  ...prev,
+                  routineTitle: e.target.value
+                }))
+              }
+              onKeyDown={e => {
+                if (e.key === 'Enter') setIsEditingTitle(false);
+              }}
+              className="flex-1 min-w-0 bg-zinc-900 border border-emerald-500/60 rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (!activeSession.routineTitle.trim()) {
+                  updateActiveSession(prev => ({
+                    ...prev,
+                    routineTitle: 'Scheda Personalizzata'
+                  }));
+                }
+                setIsEditingTitle(false);
+              }}
+              className="h-7 px-2.5 rounded-lg bg-emerald-500 text-zinc-950 text-[11px] font-bold shrink-0"
+            >
+              OK
+            </button>
           </div>
         )}
       </header>
@@ -901,11 +1259,23 @@ export const ActiveWorkoutView: React.FC = () => {
             type="button"
             onClick={openAddStandaloneModal}
             className="h-8 px-2.5 rounded-lg border border-dashed border-zinc-700 bg-zinc-900/50 hover:border-violet-500/60 text-zinc-300 hover:text-violet-300 text-xs font-medium flex items-center gap-1 shrink-0 whitespace-nowrap transition-colors"
-            title="Aggiungi un esercizio singolo fuori dalla super serie"
+            title="Aggiungi un esercizio singolo"
           >
             <Plus className="w-3.5 h-3.5 text-violet-400" />
             <span>Singolo</span>
           </button>
+
+          {isCustomEmptySession && (
+            <button
+              type="button"
+              onClick={openAddPairModal}
+              className="h-8 px-2.5 rounded-lg border border-dashed border-zinc-700 bg-zinc-900/50 hover:border-emerald-500/60 text-zinc-300 hover:text-emerald-300 text-xs font-medium flex items-center gap-1 shrink-0 whitespace-nowrap transition-colors"
+              title="Aggiungi una super serie a coppia"
+            >
+              <Plus className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Super Serie</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -928,16 +1298,134 @@ export const ActiveWorkoutView: React.FC = () => {
             className={`h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
               activeTab === 'cardio'
                 ? 'bg-cyan-500/15 border-cyan-500/70 text-white'
+                : activeSession.cardioLiveState?.status === 'running'
+                ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
                 : activeSession.cardioLog?.durationMin
                 ? 'bg-zinc-900 border-cyan-500/30 text-cyan-400'
                 : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
             }`}
           >
             <Activity className="w-3 h-3 text-cyan-400" />
-            <span>Cardio</span>
+            <span>
+              {activeSession.cardioLiveState?.status === 'running' ? 'Cardio · Live' : 'Cardio'}
+            </span>
           </button>
         </div>
       </nav>
+
+      {/* EMPTY CUSTOM WORKOUT BUILDER CANVAS (Live Personalization on Start) */}
+      {isShowingEmptyBuilder && (
+        <div className="bg-zinc-900 border border-zinc-800 apple3d:ring-1 apple3d:ring-black/[0.04] rounded-2xl p-4 space-y-4 w-full box-border">
+          <div className="space-y-1">
+            <span className="text-[11px] font-semibold text-emerald-400 uppercase tracking-wider">
+              Seduta Libera
+            </span>
+            <h2 className="text-lg font-bold text-white leading-snug">
+              Personalizza la scheda al momento
+            </h2>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              Scegli cosa aggiungere qui sotto: puoi modificare pesi, serie, ripetizioni e ordine dal vivo.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-medium text-zinc-400 px-0.5">
+              Nome seduta (modificabile)
+            </label>
+            <input
+              type="text"
+              value={activeSession.routineTitle}
+              placeholder="Es. Upper Body Rapido"
+              onFocus={e => e.currentTarget.select()}
+              onChange={e =>
+                updateActiveSession(prev => ({
+                  ...prev,
+                  routineTitle: e.target.value
+                }))
+              }
+              onBlur={() => {
+                if (!activeSession.routineTitle.trim()) {
+                  updateActiveSession(prev => ({
+                    ...prev,
+                    routineTitle: 'Scheda Personalizzata'
+                  }));
+                }
+              }}
+              className="w-full bg-zinc-950 border border-zinc-800 focus:border-emerald-500 rounded-xl px-3 py-2.5 text-sm font-semibold text-white focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-2">
+            <button
+              type="button"
+              onClick={openAddStandaloneModal}
+              className="w-full p-3.5 rounded-2xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/40 text-left flex items-center justify-between gap-3 transition-all active:scale-[0.99]"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-violet-500/20 text-violet-300 flex items-center justify-center shrink-0">
+                  <Dumbbell className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-white truncate">
+                    Aggiungi Esercizio Singolo
+                  </div>
+                  <div className="text-[11px] text-zinc-400 truncate">
+                    Serie libere o preset 3×10, 4×10, 5×5
+                  </div>
+                </div>
+              </div>
+              <Plus className="w-4 h-4 text-violet-400 shrink-0 stroke-[2.5]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={openAddPairModal}
+              className="w-full p-3.5 rounded-2xl bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-500/35 text-left flex items-center justify-between gap-3 transition-all active:scale-[0.99]"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+                  <Layers className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-white truncate">
+                    Aggiungi Super Serie (Coppia)
+                  </div>
+                  <div className="text-[11px] text-zinc-400 truncate">
+                    Abbina 2 esercizi a giri alternati
+                  </div>
+                </div>
+              </div>
+              <Plus className="w-4 h-4 text-emerald-400 shrink-0 stroke-[2.5]" />
+            </button>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setShowMetconModal(true)}
+                className="p-3 rounded-2xl bg-orange-500/15 hover:bg-orange-500/20 border border-orange-500/35 text-left flex items-center gap-2.5 transition-all active:scale-[0.99]"
+              >
+                <Flame className="w-4 h-4 text-orange-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white truncate">Metcon / WOD</div>
+                  <div className="text-[10px] text-zinc-400 truncate">AMRAP o EMOM</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('cardio')}
+                className="p-3 rounded-2xl bg-cyan-500/15 hover:bg-cyan-500/20 border border-cyan-500/35 text-left flex items-center gap-2.5 transition-all active:scale-[0.99]"
+              >
+                <Activity className="w-4 h-4 text-cyan-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white truncate">Cardio</div>
+                  <div className="text-[10px] text-zinc-400 truncate">Già svolta o live</div>
+                </div>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main Content Area: Super Set Pair View */}
       {activeTab.startsWith('pair-') && currentPairGroup && primaryLog && (
@@ -985,7 +1473,7 @@ export const ActiveWorkoutView: React.FC = () => {
           {viewMode === 'focus' && (
             <div className="space-y-2 w-full">
               {/* Compact Round Stepper */}
-              <div className="grid grid-cols-4 gap-1.5 w-full">
+              <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none w-full py-0.5">
                 {Array.from({ length: maxRounds }).map((_, rIdx) => {
                   const pDone = primaryLog.sets[rIdx]?.completed ?? false;
                   const sDone = secondaryLog ? (secondaryLog.sets[rIdx]?.completed ?? false) : true;
@@ -997,9 +1485,9 @@ export const ActiveWorkoutView: React.FC = () => {
                       key={rIdx}
                       type="button"
                       onClick={() => setPairActiveRound(curr => ({ ...curr, [activePairIndex]: rIdx }))}
-                      className={`h-8 rounded-lg border text-center transition-colors flex items-center justify-center gap-1 font-semibold text-xs min-w-0 tabular-nums ${
+                      className={`h-8 px-2.5 flex-1 rounded-lg border text-center transition-all flex items-center justify-center gap-1 font-semibold text-xs min-w-[56px] tabular-nums ${
                         isCurrent
-                          ? 'bg-zinc-800 border-emerald-400 text-white'
+                          ? 'bg-zinc-800 border-emerald-400 text-white apple3d:border-emerald-500 apple3d:ring-2 apple3d:ring-emerald-500/30 apple3d:text-emerald-700'
                           : isRoundDone
                           ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-300'
                           : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700'
@@ -1014,10 +1502,19 @@ export const ActiveWorkoutView: React.FC = () => {
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => handleAddRoundToPair(activePairIndex)}
+                  className="h-8 px-2.5 rounded-lg border border-dashed border-zinc-700 bg-zinc-900/50 hover:border-emerald-500/60 text-zinc-300 hover:text-emerald-300 text-xs font-medium flex items-center gap-1 shrink-0"
+                  title="Aggiungi un giro alla coppia"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Giro</span>
+                </button>
               </div>
 
               {/* ACTIVE ROUND HERO CARD (Zero-Scroll: Both Exercises + CTA fit cleanly) */}
-              <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3 space-y-2.5 w-full box-border">
+              <div className="bg-zinc-900 border border-zinc-800 apple3d:ring-1 apple3d:ring-black/[0.04] rounded-2xl p-3 space-y-2.5 w-full box-border">
                 {/* Round Header */}
                 <div className="flex items-center justify-between pb-2 border-b border-zinc-800/80">
                   <div className="flex items-center gap-2 min-w-0">
@@ -1048,7 +1545,9 @@ export const ActiveWorkoutView: React.FC = () => {
                 </div>
 
                 {/* 1° Esercizio: Fondamentale */}
-                {primarySet && (
+                {primarySet && (() => {
+                  const pBio = getBodyweightBiomechanics(pVariant || primaryLog.variantName, primarySet.actualWeight, userProfile);
+                  return (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0 flex-1">
@@ -1060,6 +1559,16 @@ export const ActiveWorkoutView: React.FC = () => {
                             {primaryLog.variantName}
                           </h3>
                         </div>
+                        {pBio.isBodyweight && (
+                          <button
+                            type="button"
+                            onClick={() => setShowBiometricsModal(true)}
+                            className="text-[10px] text-emerald-400/90 hover:text-emerald-300 font-mono tabular-nums mt-0.5 text-left truncate block max-w-full"
+                          >
+                            Corpo libero ~{pBio.bodyMassMovedKg}kg ({userProfile.weightKg}kg·{userProfile.heightCm}cm)
+                            {primarySet.actualWeight > 0 ? ` → Tot ~${pBio.effectiveLoadKg}kg` : ' · 0 = solo C.L.'}
+                          </button>
+                        )}
                       </div>
 
                       <button
@@ -1168,7 +1677,8 @@ export const ActiveWorkoutView: React.FC = () => {
                       </button>
                     </div>
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* Hairline Connector between 1° and 2° exercise */}
                 {secondaryLog && secondarySet && (
@@ -1180,7 +1690,9 @@ export const ActiveWorkoutView: React.FC = () => {
                 )}
 
                 {/* 2° Esercizio: Metabolico */}
-                {secondaryLog && secondarySet && currentPairGroup.secondaryLogIndex !== undefined && (
+                {secondaryLog && secondarySet && currentPairGroup.secondaryLogIndex !== undefined && (() => {
+                  const sBio = getBodyweightBiomechanics(sVariant || secondaryLog.variantName, secondarySet.actualWeight, userProfile);
+                  return (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0 flex-1">
@@ -1192,6 +1704,16 @@ export const ActiveWorkoutView: React.FC = () => {
                             {secondaryLog.variantName}
                           </h3>
                         </div>
+                        {sBio.isBodyweight && (
+                          <button
+                            type="button"
+                            onClick={() => setShowBiometricsModal(true)}
+                            className="text-[10px] text-amber-400/90 hover:text-amber-300 font-mono tabular-nums mt-0.5 text-left truncate block max-w-full"
+                          >
+                            Corpo libero ~{sBio.bodyMassMovedKg}kg ({userProfile.weightKg}kg·{userProfile.heightCm}cm)
+                            {secondarySet.actualWeight > 0 ? ` → Tot ~${sBio.effectiveLoadKg}kg` : ' · 0 = solo C.L.'}
+                          </button>
+                        )}
                       </div>
 
                       <button
@@ -1297,7 +1819,8 @@ export const ActiveWorkoutView: React.FC = () => {
                       </button>
                     </div>
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* ONE-TAP COMPLETE ROUND & LAUNCH FOCUS REST CTA */}
                 {!isCurrentRoundCompleted && (
@@ -1307,7 +1830,7 @@ export const ActiveWorkoutView: React.FC = () => {
                     className="w-full h-11 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-bold text-sm rounded-xl flex items-center justify-center gap-2 transition-all mt-1"
                   >
                     <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
-                    <span>Completa Giro {currentRoundIdx + 1} & Riposo</span>
+                    <span>Completa Giro {currentRoundIdx + 1} · Avvia Riposo</span>
                   </button>
                 )}
 
@@ -1421,7 +1944,7 @@ export const ActiveWorkoutView: React.FC = () => {
           {viewMode === 'matrix' && (
             <div className="space-y-2.5 animate-in fade-in duration-150 w-full">
               <div className="text-[11px] text-zinc-400 px-1">
-                Ogni giro accoppia subito il 1° Fondamentale ed il 2° Metabolico:
+                Giri completi con 1° Fondamentale e 2° Metabolico:
               </div>
 
               {Array.from({ length: maxRounds }).map((_, rIdx) => {
@@ -1438,9 +1961,9 @@ export const ActiveWorkoutView: React.FC = () => {
                         : 'bg-zinc-900/90 border-zinc-800'
                     }`}
                   >
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-xs font-black text-zinc-300 flex items-center gap-1.5">
-                        <span className="w-4 h-4 rounded bg-zinc-800 text-zinc-300 flex items-center justify-center text-[9px] font-bold">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-bold text-zinc-300 flex items-center gap-1.5">
+                        <span className="w-4 h-4 rounded bg-zinc-800 text-zinc-300 flex items-center justify-center text-[10px] font-bold">
                           {rIdx + 1}
                         </span>
                         Giro {rIdx + 1} di {maxRounds}
@@ -1452,151 +1975,189 @@ export const ActiveWorkoutView: React.FC = () => {
                       )}
                     </div>
 
-                    {/* 1° Ex in Round */}
-                    {pSet && (
-                      <div className="p-2 rounded-xl bg-zinc-950/70 border border-zinc-800/80 mb-1.5 flex items-center justify-between gap-1.5 w-full">
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[9px] font-semibold text-emerald-400">1° Fond.</div>
-                          <div className="text-xs font-semibold text-white truncate">{primaryLog.variantName}</div>
-                        </div>
-
-                        <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-800 p-0.5 shrink-0">
+                    {/* 1° Ex in Round (clean 2-row card so name never crushes steppers) */}
+                    {pSet && (() => {
+                      const pBioMatrix = getBodyweightBiomechanics(pVariant || primaryLog.variantName, pSet.actualWeight, userProfile);
+                      return (
+                      <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800/80 mb-2 space-y-2 w-full">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <span className="text-[10px] font-semibold text-emerald-400 shrink-0">1° Fond.</span>
+                            <span className="text-xs font-semibold text-white truncate">{primaryLog.variantName}</span>
+                            {pBioMatrix.isBodyweight && (
+                              <span className="text-[10px] font-mono text-emerald-400/90 shrink-0 tabular-nums">
+                                · ~{pBioMatrix.effectiveLoadKg}kg
+                              </span>
+                            )}
+                          </div>
                           <button
                             type="button"
-                            onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, rIdx, -2.5)}
-                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
+                            onClick={() => toggleSetCompleted(activePairIndex, currentPairGroup.primaryLogIndex, rIdx)}
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
+                              pSet.completed
+                                ? 'bg-emerald-500 text-zinc-950'
+                                : 'bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-700'
+                            }`}
+                            aria-label={pSet.completed ? 'Serie completata' : 'Completa serie'}
                           >
-                            -
-                          </button>
-                          <EditableNumberInput
-                            min={0}
-                            max={500}
-                            allowDecimal={true}
-                            value={pSet.actualWeight}
-                            onChange={val => handleSetInlineWeight(currentPairGroup.primaryLogIndex, rIdx, val)}
-                            ariaLabel={`Carico giro ${rIdx + 1}`}
-                            className="w-11 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800 rounded"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, rIdx, +2.5)}
-                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
-                          >
-                            +
+                            <Check className="w-3.5 h-3.5 stroke-[3]" />
                           </button>
                         </div>
 
-                        <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-800 p-0.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleRepsChange(currentPairGroup.primaryLogIndex, rIdx, -1)}
-                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
-                          >
-                            -
-                          </button>
-                          <EditableNumberInput
-                            min={0}
-                            max={200}
-                            value={pSet.actualReps}
-                            onChange={val => handleSetInlineReps(currentPairGroup.primaryLogIndex, rIdx, val)}
-                            ariaLabel={`Ripetizioni giro ${rIdx + 1}`}
-                            className="w-8 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800 rounded"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleRepsChange(currentPairGroup.primaryLogIndex, rIdx, +1)}
-                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
-                          >
-                            +
-                          </button>
-                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-800 p-0.5 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, rIdx, -2.5)}
+                              className="w-7 h-8 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center shrink-0"
+                            >
+                              -
+                            </button>
+                            <div className="flex items-baseline justify-center flex-1 min-w-0">
+                              <EditableNumberInput
+                                min={0}
+                                max={500}
+                                allowDecimal={true}
+                                value={pSet.actualWeight}
+                                onChange={val => handleSetInlineWeight(currentPairGroup.primaryLogIndex, rIdx, val)}
+                                ariaLabel={`Carico giro ${rIdx + 1}`}
+                                className="w-full min-w-0 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
+                              />
+                              <span className="text-[10px] text-zinc-500 pr-1 shrink-0">kg</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, rIdx, +2.5)}
+                              className="w-7 h-8 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center shrink-0"
+                            >
+                              +
+                            </button>
+                          </div>
 
-                        <button
-                          type="button"
-                          onClick={() => toggleSetCompleted(activePairIndex, currentPairGroup.primaryLogIndex, rIdx)}
-                          className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
-                            pSet.completed
-                              ? 'bg-emerald-500 text-zinc-950'
-                              : 'bg-zinc-800 text-zinc-500 hover:text-white'
-                          }`}
-                        >
-                          <Check className="w-3.5 h-3.5 stroke-[3]" />
-                        </button>
+                          <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-800 p-0.5 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => handleRepsChange(currentPairGroup.primaryLogIndex, rIdx, -1)}
+                              className="w-7 h-8 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center shrink-0"
+                            >
+                              -
+                            </button>
+                            <div className="flex items-baseline justify-center flex-1 min-w-0">
+                              <EditableNumberInput
+                                min={0}
+                                max={200}
+                                value={pSet.actualReps}
+                                onChange={val => handleSetInlineReps(currentPairGroup.primaryLogIndex, rIdx, val)}
+                                ariaLabel={`Ripetizioni giro ${rIdx + 1}`}
+                                className="w-full min-w-0 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
+                              />
+                              <span className="text-[10px] text-zinc-500 pr-1 shrink-0">r</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRepsChange(currentPairGroup.primaryLogIndex, rIdx, +1)}
+                              className="w-7 h-8 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center shrink-0"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                    )}
+                      );
+                    })()}
 
-                    {/* 2° Ex in Round */}
-                    {sSet && currentPairGroup.secondaryLogIndex !== undefined && (
-                      <div className="p-2 rounded-xl bg-zinc-950/70 border border-zinc-800/80 flex items-center justify-between gap-1.5 w-full">
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[9px] font-semibold text-amber-400">2° Metab.</div>
-                          <div className="text-xs font-semibold text-white truncate">{secondaryLog?.variantName}</div>
-                        </div>
-
-                        <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-800 p-0.5 shrink-0">
+                    {/* 2° Ex in Round (clean 2-row card) */}
+                    {sSet && currentPairGroup.secondaryLogIndex !== undefined && (() => {
+                      const sBioMatrix = secondaryLog
+                        ? getBodyweightBiomechanics(sVariant || secondaryLog.variantName, sSet.actualWeight, userProfile)
+                        : null;
+                      return (
+                      <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800/80 space-y-2 w-full">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <span className="text-[10px] font-semibold text-amber-400 shrink-0">2° Metab.</span>
+                            <span className="text-xs font-semibold text-white truncate">{secondaryLog?.variantName}</span>
+                            {sBioMatrix?.isBodyweight && (
+                              <span className="text-[10px] font-mono text-amber-400/90 shrink-0 tabular-nums">
+                                · ~{sBioMatrix.effectiveLoadKg}kg
+                              </span>
+                            )}
+                          </div>
                           <button
                             type="button"
-                            onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, rIdx, -2)}
-                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
+                            onClick={() => toggleSetCompleted(activePairIndex, currentPairGroup.secondaryLogIndex!, rIdx)}
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
+                              sSet.completed
+                                ? 'bg-amber-500 text-zinc-950'
+                                : 'bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-700'
+                            }`}
+                            aria-label={sSet.completed ? 'Serie completata' : 'Completa serie'}
                           >
-                            -
-                          </button>
-                          <EditableNumberInput
-                            min={0}
-                            max={500}
-                            allowDecimal={true}
-                            value={sSet.actualWeight}
-                            onChange={val => handleSetInlineWeight(currentPairGroup.secondaryLogIndex!, rIdx, val)}
-                            ariaLabel={`Carico metabolico giro ${rIdx + 1}`}
-                            className="w-11 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800 rounded"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, rIdx, +2)}
-                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
-                          >
-                            +
+                            <Check className="w-3.5 h-3.5 stroke-[3]" />
                           </button>
                         </div>
 
-                        <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-800 p-0.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleRepsChange(currentPairGroup.secondaryLogIndex!, rIdx, -1)}
-                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
-                          >
-                            -
-                          </button>
-                          <EditableNumberInput
-                            min={0}
-                            max={200}
-                            value={sSet.actualReps}
-                            onChange={val => handleSetInlineReps(currentPairGroup.secondaryLogIndex!, rIdx, val)}
-                            ariaLabel={`Ripetizioni metabolico giro ${rIdx + 1}`}
-                            className="w-8 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800 rounded"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleRepsChange(currentPairGroup.secondaryLogIndex!, rIdx, +1)}
-                            className="w-6 h-7 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center"
-                          >
-                            +
-                          </button>
-                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-800 p-0.5 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, rIdx, -2)}
+                              className="w-7 h-8 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center shrink-0"
+                            >
+                              -
+                            </button>
+                            <div className="flex items-baseline justify-center flex-1 min-w-0">
+                              <EditableNumberInput
+                                min={0}
+                                max={500}
+                                allowDecimal={true}
+                                value={sSet.actualWeight}
+                                onChange={val => handleSetInlineWeight(currentPairGroup.secondaryLogIndex!, rIdx, val)}
+                                ariaLabel={`Carico metabolico giro ${rIdx + 1}`}
+                                className="w-full min-w-0 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
+                              />
+                              <span className="text-[10px] text-zinc-500 pr-1 shrink-0">kg</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, rIdx, +2)}
+                              className="w-7 h-8 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center shrink-0"
+                            >
+                              +
+                            </button>
+                          </div>
 
-                        <button
-                          type="button"
-                          onClick={() => toggleSetCompleted(activePairIndex, currentPairGroup.secondaryLogIndex!, rIdx)}
-                          className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
-                            sSet.completed
-                              ? 'bg-amber-500 text-zinc-950'
-                              : 'bg-zinc-800 text-zinc-500 hover:text-white'
-                          }`}
-                        >
-                          <Check className="w-3.5 h-3.5 stroke-[3]" />
-                        </button>
+                          <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-800 p-0.5 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => handleRepsChange(currentPairGroup.secondaryLogIndex!, rIdx, -1)}
+                              className="w-7 h-8 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center shrink-0"
+                            >
+                              -
+                            </button>
+                            <div className="flex items-baseline justify-center flex-1 min-w-0">
+                              <EditableNumberInput
+                                min={0}
+                                max={200}
+                                value={sSet.actualReps}
+                                onChange={val => handleSetInlineReps(currentPairGroup.secondaryLogIndex!, rIdx, val)}
+                                ariaLabel={`Ripetizioni metabolico giro ${rIdx + 1}`}
+                                className="w-full min-w-0 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
+                              />
+                              <span className="text-[10px] text-zinc-500 pr-1 shrink-0">r</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRepsChange(currentPairGroup.secondaryLogIndex!, rIdx, +1)}
+                              className="w-7 h-8 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center shrink-0"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 );
               })}
@@ -1632,7 +2193,7 @@ export const ActiveWorkoutView: React.FC = () => {
                 className="py-2 px-3 bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 rounded-xl text-xs font-bold text-violet-300 flex items-center gap-1 shrink-0"
               >
                 <Dumbbell className="w-3.5 h-3.5" />
-                <span>Esercizio Singolo</span>
+                <span>Esercizi Singoli</span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
             ) : activeSession.metconLog ? (
@@ -1642,7 +2203,7 @@ export const ActiveWorkoutView: React.FC = () => {
                 className="py-2 px-3 bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 rounded-xl text-xs font-bold text-orange-300 flex items-center gap-1 shrink-0"
               >
                 <Flame className="w-3.5 h-3.5 fill-current" />
-                <span>Metcon Finisher</span>
+                <span>Metcon</span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
             ) : (
@@ -1693,6 +2254,8 @@ export const ActiveWorkoutView: React.FC = () => {
             ? standaloneItems[currentStandalonePos + 1]
             : null;
 
+        const sBaseBio = getBodyweightBiomechanics(sVar || sLog.variantName, 0, userProfile);
+
         return (
           <div className="space-y-2.5 w-full">
             {/* Compact Unboxed Exercise Header Bar (Always visible above the fold!) */}
@@ -1704,9 +2267,19 @@ export const ActiveWorkoutView: React.FC = () => {
                 <div className="flex items-center gap-2 text-[11px] text-zinc-400 mt-0.5 tabular-nums flex-wrap">
                   {muscleMeta && <span>{muscleMeta.shortLabel}</span>}
                   {muscleMeta && <span className="text-zinc-700">·</span>}
-                  <span className="text-amber-400 font-medium">
-                    PR {sStats?.maxWeightKg ? `${sStats.maxWeightKg} kg` : '--'}
-                  </span>
+                  {sBaseBio.isBodyweight ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowBiometricsModal(true)}
+                      className="text-emerald-400 hover:text-emerald-300 font-medium underline decoration-emerald-500/40 underline-offset-2"
+                    >
+                      C.L. ~{sBaseBio.bodyMassMovedKg} kg ({userProfile.weightKg}kg·{userProfile.heightCm}cm)
+                    </button>
+                  ) : (
+                    <span className="text-amber-400 font-medium">
+                      PR {sStats?.maxWeightKg ? `${sStats.maxWeightKg} kg` : '--'}
+                    </span>
+                  )}
                   <span className="text-zinc-700">·</span>
                   <span>
                     {doneCount}/{sLog.sets.length} serie
@@ -1830,11 +2403,11 @@ export const ActiveWorkoutView: React.FC = () => {
                         key={idx}
                         type="button"
                         onClick={() => setStandaloneActiveSet(curr => ({ ...curr, [sIdx]: idx }))}
-                        className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1 shrink-0 transition-colors tabular-nums ${
+                        className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1 shrink-0 transition-all tabular-nums ${
                           idx === activeSetIdx
                             ? isProgressionSession
-                              ? 'bg-zinc-800 border-emerald-400 text-white'
-                              : 'bg-zinc-800 border-violet-400 text-white'
+                              ? 'bg-zinc-800 border-emerald-400 text-white apple3d:border-emerald-500 apple3d:ring-2 apple3d:ring-emerald-500/25 apple3d:text-emerald-700'
+                              : 'bg-zinc-800 border-violet-400 text-white apple3d:border-violet-500 apple3d:ring-2 apple3d:ring-violet-500/25 apple3d:text-violet-700'
                             : st.completed
                             ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-300'
                             : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700'
@@ -1860,7 +2433,7 @@ export const ActiveWorkoutView: React.FC = () => {
 
                   {/* Hero Active Set Card */}
                   <div
-                    className={`p-3.5 rounded-2xl border space-y-3 w-full box-border ${
+                    className={`p-3.5 rounded-2xl border space-y-3 w-full box-border apple3d:ring-1 apple3d:ring-black/[0.04] ${
                       activeSet.completed
                         ? 'bg-emerald-950/20 border-emerald-500/45'
                         : 'bg-zinc-900 border-zinc-800'
@@ -1915,7 +2488,7 @@ export const ActiveWorkoutView: React.FC = () => {
 
                     {/* Compact Single-Band Prescribed Target (Progression Mode) */}
                     {(isProgressionSession || activeSet.targetPercent !== undefined) && (
-                      <div className="px-3 py-2 rounded-xl bg-zinc-950/90 border border-zinc-800/90 flex items-center justify-between gap-2">
+                      <div className="px-3 py-2 rounded-xl bg-zinc-950/90 border border-zinc-800/90 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
                         <div className="flex items-center gap-2 min-w-0">
                           <Target className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                           <div className="min-w-0">
@@ -1931,7 +2504,7 @@ export const ActiveWorkoutView: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-2 shrink-0 ml-auto">
                           {isExact ? (
                             <span className="text-xs font-semibold text-emerald-400">
                               In target ✓
@@ -1960,10 +2533,19 @@ export const ActiveWorkoutView: React.FC = () => {
                     )}
 
                     {/* Clean Labeled Inline Weight & Reps Inputs (Zero Overlap, Direct Typing!) */}
+                    {(() => {
+                      const activeBio = getBodyweightBiomechanics(
+                        sVar || sLog.variantName,
+                        activeSet.actualWeight,
+                        userProfile
+                      );
+                      return (
                     <div className="grid grid-cols-2 gap-2.5 w-full">
                       <div className="space-y-1">
-                        <label className="block text-[11px] font-medium text-zinc-400 px-0.5">
-                          Carico eseguito (kg)
+                        <label className="block text-[11px] font-medium text-zinc-400 px-0.5 truncate">
+                          {activeBio.isBodyweight
+                            ? `Zavorra (Tot ~${activeBio.effectiveLoadKg}kg)`
+                            : 'Carico (kg)'}
                         </label>
                         <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-700/80 focus-within:border-emerald-500/80 p-0.5 transition-colors">
                           <button
@@ -1996,7 +2578,7 @@ export const ActiveWorkoutView: React.FC = () => {
 
                       <div className="space-y-1">
                         <label className="block text-[11px] font-medium text-zinc-400 px-0.5">
-                          Ripetizioni eseguite
+                          {activeBio.isIsometric || sVar?.defaultUnit === 'secondi' ? 'Durata (sec)' : 'Ripetizioni'}
                         </label>
                         <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-700/80 focus-within:border-emerald-500/80 p-0.5 transition-colors">
                           <button
@@ -2026,6 +2608,8 @@ export const ActiveWorkoutView: React.FC = () => {
                         </div>
                       </div>
                     </div>
+                      );
+                    })()}
 
                     {/* Primary Confirm Set & Rest CTA */}
                     <button
@@ -2042,8 +2626,8 @@ export const ActiveWorkoutView: React.FC = () => {
                       <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
                       <span>
                         {activeSet.completed
-                          ? `Serie ${activeSet.setNumber} completata · Tocca per riaprire`
-                          : `Conferma Serie ${activeSet.setNumber} & Avvia Riposo`}
+                          ? 'Completata · Tocca per modificare'
+                          : `Conferma Serie ${activeSet.setNumber} · Avvia Riposo`}
                       </span>
                     </button>
                   </div>
@@ -2362,182 +2946,115 @@ export const ActiveWorkoutView: React.FC = () => {
 
       {/* CARDIO SECTION TAB */}
       {activeTab === 'cardio' && (
-        <div className="space-y-3 animate-in fade-in duration-150 w-full">
-          {activeSession.cardioLog ? (
-            <div className="bg-cyan-950/20 border border-cyan-500/30 rounded-3xl p-4 shadow-xl space-y-3 w-full">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="p-2 rounded-xl bg-cyan-500/20 text-cyan-400 shrink-0">
-                    <Activity className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400">
-                      Cardio Aerobico
-                    </span>
-                    <h3 className="text-xs sm:text-sm font-bold text-white capitalize truncate">
-                      {activeSession.cardioLog.equipment === 'vogatore' ? 'Vogatore Concept2' :
-                       activeSession.cardioLog.equipment === 'air_bike' ? 'Air bike Echo' :
-                       activeSession.cardioLog.equipment === 'skierg' ? 'SkiErg Concept2' : 'Tapis roulant'}
-                    </h3>
-                  </div>
-                </div>
-
-                <select
-                  value={activeSession.cardioLog.equipment}
-                  onChange={e =>
-                    updateActiveSession(prev => ({
-                      ...prev,
-                      cardioLog: prev.cardioLog
-                        ? { ...prev.cardioLog, equipment: e.target.value as any }
-                        : undefined
-                    }))
-                  }
-                  className="bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs rounded-xl px-2 py-1.5 focus:outline-none focus:border-cyan-500 shrink-0"
-                >
-                  <option value="vogatore">🚣 Vogatore</option>
-                  <option value="air_bike">🚴 Air bike</option>
-                  <option value="skierg">⛷️ SkiErg</option>
-                  <option value="tapis_roulant">🏃 Tapis</option>
-                </select>
-              </div>
-
-              {/* 3 Cardio Metrics */}
-              <div className="grid grid-cols-3 gap-2">
-                <div className="bg-zinc-800/60 border border-zinc-700/60 rounded-2xl p-2 text-center min-w-0">
-                  <label className="block text-[9px] font-bold text-zinc-400 uppercase mb-0.5 truncate">
-                    Tempo (min)
-                  </label>
-                  <EditableNumberInput
-                    min={0}
-                    max={300}
-                    allowEmptyZero={true}
-                    placeholder="0"
-                    value={activeSession.cardioLog.durationMin || 0}
-                    onChange={val =>
-                      updateActiveSession(prev => ({
-                        ...prev,
-                        cardioLog: prev.cardioLog
-                          ? { ...prev.cardioLog, durationMin: val }
-                          : undefined
-                      }))
-                    }
-                    ariaLabel="Tempo cardio in minuti"
-                    className="w-full bg-zinc-900 border border-zinc-700 rounded-xl py-1 text-center font-mono font-bold text-sm text-cyan-300 focus:outline-none focus:border-cyan-500"
-                  />
-                </div>
-
-                <div className="bg-zinc-800/60 border border-zinc-700/60 rounded-2xl p-2 text-center min-w-0">
-                  <label className="block text-[9px] font-bold text-zinc-400 uppercase mb-0.5 truncate">
-                    Calorie (kcal)
-                  </label>
-                  <EditableNumberInput
-                    min={0}
-                    max={3000}
-                    allowEmptyZero={true}
-                    placeholder="0"
-                    value={activeSession.cardioLog.caloriesKcal || 0}
-                    onChange={val =>
-                      updateActiveSession(prev => ({
-                        ...prev,
-                        cardioLog: prev.cardioLog
-                          ? { ...prev.cardioLog, caloriesKcal: val }
-                          : undefined
-                      }))
-                    }
-                    ariaLabel="Calorie cardio"
-                    className="w-full bg-zinc-900 border border-zinc-700 rounded-xl py-1 text-center font-mono font-bold text-sm text-amber-300 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <div className="bg-zinc-800/60 border border-zinc-700/60 rounded-2xl p-2 text-center min-w-0">
-                  <label className="block text-[9px] font-bold text-zinc-400 uppercase mb-0.5 truncate">
-                    Metri
-                  </label>
-                  <EditableNumberInput
-                    min={0}
-                    max={50000}
-                    allowEmptyZero={true}
-                    placeholder="0"
-                    value={activeSession.cardioLog.distanceMeters || 0}
-                    onChange={val =>
-                      updateActiveSession(prev => ({
-                        ...prev,
-                        cardioLog: prev.cardioLog
-                          ? { ...prev.cardioLog, distanceMeters: val }
-                          : undefined
-                      }))
-                    }
-                    ariaLabel="Distanza cardio in metri"
-                    className="w-full bg-zinc-900 border border-zinc-700 rounded-xl py-1 text-center font-mono font-bold text-sm text-emerald-300 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <input
-                  type="text"
-                  placeholder="Passo medio / sensazioni cardio..."
-                  value={activeSession.cardioLog.sensations || ''}
-                  onChange={e =>
-                    updateActiveSession(prev => ({
-                      ...prev,
-                      cardioLog: prev.cardioLog ? { ...prev.cardioLog, sensations: e.target.value } : undefined
-                    }))
-                  }
-                  className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-1.5 text-xs text-white"
-                />
-              </div>
-            </div>
-          ) : (
-            <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 text-center space-y-3 w-full">
-              <div className="w-12 h-12 rounded-2xl bg-cyan-500/20 text-cyan-400 flex items-center justify-center mx-auto">
-                <Activity className="w-6 h-6" />
-              </div>
-              <h3 className="text-base font-bold text-white">Nessuna sessione cardio impostata</h3>
-              <button
-                type="button"
-                onClick={() =>
-                  updateActiveSession(prev => ({
-                    ...prev,
-                    cardioLog: {
-                      equipment: 'air_bike',
-                      durationMin: 20,
-                      caloriesKcal: 200,
-                      distanceMeters: 5000,
-                      sensations: ''
-                    }
-                  }))
+        <WorkoutCardioSection
+          cardioLog={activeSession.cardioLog}
+          cardioLiveState={activeSession.cardioLiveState}
+          onSaveManualCardio={log =>
+            updateActiveSession(prev => ({
+              ...prev,
+              cardioLog: log,
+              cardioLiveState: undefined
+            }))
+          }
+          onUpdateCardioLog={updater =>
+            updateActiveSession(prev => ({
+              ...prev,
+              cardioLog: prev.cardioLog ? updater(prev.cardioLog) : undefined
+            }))
+          }
+          onRemoveCardio={() =>
+            updateActiveSession(prev => ({
+              ...prev,
+              cardioLog: undefined,
+              cardioLiveState: undefined
+            }))
+          }
+          onStartLiveCardio={liveState =>
+            updateActiveSession(prev => ({
+              ...prev,
+              cardioLiveState: liveState
+            }))
+          }
+          onUpdateLiveCardio={updater =>
+            updateActiveSession(prev => ({
+              ...prev,
+              cardioLiveState: prev.cardioLiveState ? updater(prev.cardioLiveState) : undefined
+            }))
+          }
+          onCancelLiveCardio={() =>
+            updateActiveSession(prev => ({
+              ...prev,
+              cardioLiveState: undefined
+            }))
+          }
+          onCompleteLiveCardio={() => {
+            playTimerFinishBeep();
+            updateActiveSession(prev => {
+              const live = prev.cardioLiveState;
+              if (!live) return prev;
+              const mins = Math.max(1, Math.round(live.elapsedSec / 60));
+              const finalKcal = calculateCardioCalories(
+                live.elapsedSec,
+                currentBpm || avgBpm || undefined,
+                live.equipment,
+                userProfile
+              );
+              return {
+                ...prev,
+                cardioLiveState: undefined,
+                cardioLog: {
+                  equipment: live.equipment,
+                  durationMin: mins,
+                  caloriesKcal: finalKcal,
+                  distanceMeters: live.distanceMeters && live.distanceMeters > 0 ? live.distanceMeters : undefined,
+                  sensations:
+                    live.mode === 'intervals' && live.intervals
+                      ? `Rilevazione live intervalli (${live.currentRound || 1}/${live.intervals.rounds} giri)`
+                      : `Rilevazione cardio live (${formatSecs(live.elapsedSec)})`,
+                  mode: live.mode,
+                  intervalsCompleted: live.mode === 'intervals' ? live.currentRound : undefined,
+                  totalIntervals: live.mode === 'intervals' ? live.intervals?.rounds : undefined
                 }
-                className="py-2.5 px-4 bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-black text-xs rounded-xl inline-flex items-center gap-1.5 shadow-lg shadow-cyan-500/20"
-              >
-                <Plus className="w-4 h-4" />
-                Aggiungi Sessione Cardio
-              </button>
-            </div>
+              };
+            });
+          }}
+          onOpenHeartRateModal={() => setShowHeartRateModal(true)}
+        />
+      )}
+
+      {/* Direct Always-Visible Thumb-Zone Quick Add Actions (hidden on empty starter card where options already sit center-stage) */}
+      {!isShowingEmptyBuilder && (
+        <div className={`mt-3 w-full ${isCustomEmptySession ? 'grid grid-cols-2 gap-2' : ''}`}>
+          <button
+            type="button"
+            onClick={openAddStandaloneModal}
+            className="w-full min-h-[44px] py-2.5 px-3 bg-violet-500/15 hover:bg-violet-500/25 active:scale-[0.99] border border-violet-500/40 rounded-2xl text-xs font-bold text-violet-200 flex items-center justify-center gap-1.5 transition-all"
+          >
+            <Plus className="w-4 h-4 text-violet-400 stroke-[3] shrink-0" />
+            <span className="truncate">{isCustomEmptySession ? 'Singolo' : 'Aggiungi Esercizio Singolo'}</span>
+          </button>
+
+          {isCustomEmptySession && (
+            <button
+              type="button"
+              onClick={openAddPairModal}
+              className="w-full min-h-[44px] py-2.5 px-3 bg-emerald-500/15 hover:bg-emerald-500/25 active:scale-[0.99] border border-emerald-500/40 rounded-2xl text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5 transition-all"
+            >
+              <Plus className="w-4 h-4 text-emerald-400 stroke-[3] shrink-0" />
+              <span className="truncate">Super Serie</span>
+            </button>
           )}
         </div>
       )}
 
-      {/* Direct Always-Visible Thumb-Zone Action: Add Single Exercise Outside Super Sets */}
-      <div className="mt-3 w-full">
-        <button
-          type="button"
-          onClick={openAddStandaloneModal}
-          className="w-full min-h-[44px] py-2.5 px-4 bg-violet-500/15 hover:bg-violet-500/25 active:scale-[0.99] border border-violet-500/40 rounded-2xl text-xs font-black text-violet-200 flex items-center justify-center gap-2 transition-all"
-        >
-          <Plus className="w-4 h-4 text-violet-400 stroke-[3]" />
-          <span>Aggiungi Esercizio Singolo (Fuori Super Serie)</span>
-        </button>
-      </div>
-
-      {/* Collapsible Secondary Drawer: Riepilogo Giri, Note Seduta & Azioni Extra (Zero Focus Clutter) */}
+      {/* Collapsible Secondary Drawer: Note Seduta & Azioni Extra */}
       <div className="mt-2.5 w-full">
         <button
           type="button"
           onClick={() => setShowSecondaryDetails(v => !v)}
           className="w-full py-2 px-3 bg-zinc-900/70 hover:bg-zinc-900 border border-zinc-800 rounded-2xl text-[11px] font-bold text-zinc-400 hover:text-zinc-200 flex items-center justify-between transition-colors"
         >
-          <span>Riepilogo giri, note seduta e opzioni</span>
+          <span>Note seduta e opzioni</span>
           <span>{showSecondaryDetails ? '▲ Nascondi' : '▼ Mostra'}</span>
         </button>
 
@@ -2549,7 +3066,7 @@ export const ActiveWorkoutView: React.FC = () => {
               </label>
               <textarea
                 rows={2}
-                placeholder="Fatica, RPE generale, sensazioni muscolari..."
+                placeholder="Fatica, RPE, sensazioni muscolari..."
                 value={activeSession.generalNotes || ''}
                 onChange={e =>
                   updateActiveSession(prev => ({
@@ -2569,7 +3086,7 @@ export const ActiveWorkoutView: React.FC = () => {
                   className="flex-1 py-2.5 px-3 bg-violet-500/15 hover:bg-violet-500/25 text-violet-300 border border-violet-500/40 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <Plus className="w-4 h-4 text-violet-400 stroke-[2.5]" />
-                  <span>+ Esercizio Singolo</span>
+                  <span>Esercizio Singolo</span>
                 </button>
 
                 <button
@@ -2584,23 +3101,38 @@ export const ActiveWorkoutView: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => setShowFinishConfirm(true)}
-                className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 active:scale-98 text-zinc-950 font-black text-xs tracking-wide rounded-xl shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-1.5 transition-all"
+                onClick={openFinishConfirmation}
+                className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-black text-xs tracking-wide rounded-xl shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-1.5 transition-all"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>Termina & Salva Allenamento</span>
+                <span>Termina e Salva Seduta</span>
               </button>
             </div>
           </div>
         )}
       </div>
 
-      {/* Variant Selector Modal (Swap or Add Standalone) */}
+      {/* Variant Selector Modal (Swap, Add Standalone, or Build Super Set) */}
       <VariantSelectorModal
         isOpen={selectedVariantModal.isOpen}
         currentVariantId={selectedVariantModal.currentVariantId}
         pattern={selectedVariantModal.pattern}
-        mode={selectedVariantModal.mode}
+        mode={selectedVariantModal.mode === 'add_standalone' ? 'add_standalone' : 'swap'}
+        hideMasterToggle={isCustomEmptySession || selectedVariantModal.mode !== 'swap'}
+        customSubtitle={
+          selectedVariantModal.mode === 'add_pair_1'
+            ? 'Nuova Super Serie · Passo 1 di 2'
+            : selectedVariantModal.mode === 'add_pair_2'
+            ? 'Nuova Super Serie · Passo 2 di 2'
+            : undefined
+        }
+        customTitle={
+          selectedVariantModal.mode === 'add_pair_1'
+            ? '1° Esercizio della Coppia'
+            : selectedVariantModal.mode === 'add_pair_2'
+            ? `2° Abbinato a ${variants.find(v => v.id === selectedVariantModal.pendingPrimaryId)?.name || '1° Esercizio'}`
+            : undefined
+        }
         onClose={() =>
           setSelectedVariantModal({ isOpen: false, exerciseIndex: -1, currentVariantId: '', pattern: '', mode: 'swap' })
         }
@@ -2618,22 +3150,81 @@ export const ActiveWorkoutView: React.FC = () => {
       {/* Finish Confirmation Modal */}
       {showFinishConfirm && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm text-center shadow-2xl">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto mb-2.5">
+          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm text-center shadow-2xl space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto">
               <CheckCircle2 className="w-7 h-7" />
             </div>
-            <h3 className="text-base font-bold text-white mb-1">
-              Ottimo lavoro!
-            </h3>
-            <p className="text-xs text-zinc-400 mb-4">
-              Completate {completedSets} serie su {totalSets} in {formatSecs(workoutDurationSec)}.
-              <br />
-              <span className="text-emerald-400 font-semibold">
-                Riposo effettivo: {formatSecs(totalActualRestSec)}
-              </span>.
-              <br />
-              Tutti i carichi, PR, parametri cardio e metcon verranno salvati nello storico e nelle statistiche.
-            </p>
+            <div>
+              <h3 className="text-base font-bold text-white mb-1">
+                Ottimo lavoro!
+              </h3>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Completate {completedSets} serie su {totalSets} in {formatSecs(workoutDurationSec)}.
+                <br />
+                <span className="text-emerald-400 font-semibold">
+                  Riposo effettivo: {formatSecs(totalActualRestSec)}
+                </span>
+                {' · '}
+                <span className="text-amber-400 font-semibold">
+                  ~{calorieEstimate.totalKcal} kcal stimate
+                </span>
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowBiometricsModal(true)}
+                className="mt-1.5 text-[11px] text-zinc-400 hover:text-white underline underline-offset-2 transition-colors"
+              >
+                {calorieEstimate.source === 'heart_rate' || calorieEstimate.source === 'hybrid'
+                  ? `Dettaglio kcal (FC ${calorieEstimate.avgBpmUsed || '--'} BPM · ${userProfile.weightKg}kg)`
+                  : `Dettaglio kcal (${userProfile.weightKg}kg · ${userProfile.heightCm}cm)`}
+              </button>
+            </div>
+
+            {isCustomEmptySession && !isSessionEmpty && (
+              <div className="text-left bg-zinc-950/75 border border-zinc-800 rounded-2xl p-3 space-y-2.5">
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={saveAlsoAsRoutine}
+                    onChange={e => setSaveAlsoAsRoutine(e.target.checked)}
+                    className="w-4 h-4 rounded text-emerald-500 focus:ring-emerald-400 bg-zinc-800 border-zinc-700"
+                  />
+                  <span className="text-xs font-semibold text-zinc-200">
+                    Salva anche tra le Schede per i prossimi allenamenti
+                  </span>
+                </label>
+
+                {saveAlsoAsRoutine && (
+                  <div className="space-y-2 pt-1">
+                    <input
+                      type="text"
+                      value={saveRoutineTitle}
+                      placeholder="Titolo nuova scheda..."
+                      onFocus={e => e.currentTarget.select()}
+                      onChange={e => setSaveRoutineTitle(e.target.value)}
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                    />
+                    <div className="grid grid-cols-7 gap-1">
+                      {FINISH_WEEKDAYS.map(d => (
+                        <button
+                          key={d.key}
+                          type="button"
+                          onClick={() => setSaveRoutineDayKey(d.key)}
+                          className={`py-1 rounded-lg text-[10px] font-bold border transition-colors ${
+                            saveRoutineDayKey === d.key
+                              ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                              : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                          }`}
+                        >
+                          {d.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="flex gap-2">
               <button
                 type="button"
@@ -2645,7 +3236,49 @@ export const ActiveWorkoutView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  finishWorkout(getHrSessionData());
+                  const finalTitle = (saveRoutineTitle || activeSession.routineTitle || 'Scheda Personalizzata').trim();
+                  const live = activeSession.cardioLiveState;
+                  const finalizedCardioLog =
+                    live && live.elapsedSec > 0
+                      ? {
+                          equipment: live.equipment,
+                          durationMin: Math.max(1, Math.round(live.elapsedSec / 60)),
+                          caloriesKcal: calculateCardioCalories(
+                            live.elapsedSec,
+                            currentBpm || avgBpm || undefined,
+                            live.equipment,
+                            userProfile
+                          ),
+                          distanceMeters:
+                            live.distanceMeters && live.distanceMeters > 0
+                              ? live.distanceMeters
+                              : undefined,
+                          sensations: `Rilevazione cardio live (${formatSecs(live.elapsedSec)})`,
+                          mode: live.mode,
+                          intervalsCompleted: live.mode === 'intervals' ? live.currentRound : undefined,
+                          totalIntervals: live.mode === 'intervals' ? live.intervals?.rounds : undefined
+                        }
+                      : activeSession.cardioLog;
+
+                  const sessionForSave = finalizedCardioLog
+                    ? { ...activeSession, cardioLog: finalizedCardioLog, cardioLiveState: undefined }
+                    : activeSession;
+
+                  if (isCustomEmptySession && saveAlsoAsRoutine && !isSessionEmpty) {
+                    saveSessionAsRoutine(sessionForSave, {
+                      title: finalTitle,
+                      dayKey: saveRoutineDayKey
+                    });
+                  }
+
+                  finishWorkout(getHrSessionData(), {
+                    ...(isCustomEmptySession && finalTitle !== activeSession.routineTitle
+                      ? { routineTitle: finalTitle }
+                      : {}),
+                    ...(finalizedCardioLog ? { cardioLog: finalizedCardioLog, cardioLiveState: undefined } : {}),
+                    estimatedCaloriesKcal: calorieEstimate.totalKcal,
+                    calorieSource: calorieEstimate.source
+                  });
                   setShowFinishConfirm(false);
                 }}
                 className="flex-1 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-xs rounded-xl shadow-lg shadow-emerald-500/20"
@@ -2710,6 +3343,14 @@ export const ActiveWorkoutView: React.FC = () => {
       <HeartRateModal
         isOpen={showHeartRateModal}
         onClose={() => setShowHeartRateModal(false)}
+      />
+
+      {/* User Biometrics & Live Calorie Breakdown Modal */}
+      <UserBiometricsModal
+        isOpen={showBiometricsModal}
+        onClose={() => setShowBiometricsModal(false)}
+        calorieEstimate={calorieEstimate}
+        onOpenHeartRateModal={() => setShowHeartRateModal(true)}
       />
     </div>
   );

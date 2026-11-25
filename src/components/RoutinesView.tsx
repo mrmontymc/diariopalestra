@@ -64,7 +64,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
             Schede
           </h1>
           <p className="text-xs text-zinc-400 mt-0.5 tabular-nums">
-            {routines.length} sedute · personalizza o crea da format
+            {routines.length} sedute settimanali
           </p>
         </div>
 
@@ -136,7 +136,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
             <span className="truncate">Regola Pallavolo (Ven/Sab)</span>
           </div>
           <p className="text-[11px] text-zinc-500 truncate mt-0.5">
-            Alleggerisce hip thrust e squat al sabato (-20-25%)
+            Alleggerisce Squat e Hip Thrust al sabato (-20%)
           </p>
         </div>
         <label className="relative inline-flex items-center cursor-pointer shrink-0">
@@ -146,7 +146,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
             onChange={e => setPlayedVolleyballFriday(e.target.checked)}
             className="sr-only peer"
           />
-          <div className="w-10 h-5.5 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4.5 after:w-4.5 after:transition-all peer-checked:bg-amber-500"></div>
+          <div className="w-[42px] h-[24px] bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-[18px] after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-[20px] after:w-[20px] after:shadow-[0_2px_4px_rgba(0,0,0,0.28)] after:transition-transform after:duration-200 peer-checked:bg-amber-500 apple3d:bg-slate-300 apple3d:shadow-inner"></div>
         </label>
       </div>
 

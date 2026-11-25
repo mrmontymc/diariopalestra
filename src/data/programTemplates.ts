@@ -1,7 +1,7 @@
 import { WorkoutRoutine, RoutineStandaloneBlock, SuperSetPair, MetconConfig, CardioConfig } from '../types/workout';
 import { NAVY_SEAL_WORKOUTS, toNavySealMetconConfig } from './navySealWorkouts';
 
-export type ProgramFormatCategory = 'forza' | 'ipertrofia' | 'conditioning';
+export type ProgramFormatCategory = 'forza' | 'ipertrofia' | 'conditioning' | 'corpo_libero';
 
 export interface ProgramFormatTemplate {
   id: string;
@@ -863,6 +863,156 @@ export const STANDARD_PROGRAM_TEMPLATES: ProgramFormatTemplate[] = [
       description: '15 minuti continui a FC controllata (Zona 2).'
     },
     rulesNotes: ['Completa il lavoro di ogni stazione entro 40 secondi per tenerti 20s di transizione.']
+  },
+
+  // =========================================================================
+  // 4. CORPO LIBERO / CALISTHENICS
+  // =========================================================================
+  {
+    id: 'calisthenics_forza_base',
+    name: 'Calisthenics Forza & Volume',
+    authorOrOrigin: 'Street Workout & Calisthenics',
+    category: 'corpo_libero',
+    badge: 'Corpo libero',
+    level: 'Tutti i livelli',
+    summary: 'Progressione pura su trazioni, piegamenti, dip e addome alla sbarra con possibilità di zavorra.',
+    highlights: ['Trazioni alla sbarra 4×6-8', 'Dip & Push-up rialzati', 'Core alla sbarra & Plank'],
+    orderCode: 'Calisthenics A',
+    subtitle: 'Forza Relativa Upper & Core',
+    description: 'Scheda completa a corpo libero centrata sui movimenti fondamentali di tirata, spinta e core. Supporta serie libere o zavorrate.',
+    superSets: [],
+    standaloneExercises: [
+      {
+        id: 'cal_pull',
+        variantId: 'trazioni_sbarra',
+        label: 'Trazioni alla sbarra',
+        targetSets: 4,
+        targetReps: '6-8',
+        targetRepsNum: 8,
+        restBetweenSetsSec: 120,
+        category: 'fondamentale'
+      },
+      {
+        id: 'cal_push',
+        variantId: 'push_up_piedi_rialzati',
+        label: 'Push-up con piedi rialzati',
+        targetSets: 4,
+        targetReps: '12-15',
+        targetRepsNum: 12,
+        restBetweenSetsSec: 90,
+        category: 'metabolico'
+      },
+      {
+        id: 'cal_row',
+        variantId: 'australian_row',
+        label: 'Australian row alla sbarra bassa',
+        targetSets: 3,
+        targetReps: '10-12',
+        targetRepsNum: 12,
+        restBetweenSetsSec: 75,
+        category: 'metabolico'
+      },
+      {
+        id: 'cal_dip',
+        variantId: 'dip_panche',
+        label: 'Dip tra panche (o parallele)',
+        targetSets: 3,
+        targetReps: '12-15',
+        targetRepsNum: 12,
+        restBetweenSetsSec: 75,
+        category: 'braccia'
+      },
+      {
+        id: 'cal_core',
+        variantId: 'knee_raise_sbarra',
+        label: 'Knee raise alla sbarra',
+        targetSets: 3,
+        targetReps: '12-15',
+        targetRepsNum: 15,
+        restBetweenSetsSec: 60,
+        category: 'core'
+      }
+    ],
+    rulesNotes: [
+      'Controlla sempre la discesa (2-3s) prima di aggiungere eventuale zavorra.',
+      'I carichi stimati considerano automaticamente peso corporeo e statura.'
+    ]
+  },
+  {
+    id: 'corpo_libero_zero_attrezzi',
+    name: 'Corpo Libero Total Body (Zero Pesi)',
+    authorOrOrigin: 'Workout Ovunque · Parco / Casa',
+    category: 'corpo_libero',
+    badge: 'Zero Attrezzi',
+    level: 'Tutti i livelli',
+    summary: 'Allenamento completo gambe, spinta e core eseguibile ovunque con WOD calistenico finale.',
+    highlights: ['Air Squat fermo + Push-up', 'Plank + V-up core', 'Circuito AMRAP Corpo Libero'],
+    orderCode: 'Total BW + WOD',
+    subtitle: 'Resistenza Muscolare & Motore Metabolico',
+    description: 'Programma full-body a corpo libero puro senza pesi esterni, abbinato a un circuito finale ad alta densità.',
+    superSets: [
+      {
+        id: 'bw_ss1',
+        code: 'A',
+        title: 'Air Squat con fermo + Push-up rialzati',
+        targetRounds: 4,
+        restBetweenRoundsSec: 75,
+        primary: {
+          variantId: 'air_squat_fermo',
+          label: 'Air squat con fermo in buca di 3-5"',
+          targetSets: 4,
+          targetReps: '15',
+          targetRepsNum: 15,
+          type: 'fondamentale'
+        },
+        secondary: {
+          variantId: 'push_up_piedi_rialzati',
+          label: 'Push-up con piedi rialzati',
+          targetSets: 4,
+          targetReps: '12-15',
+          targetRepsNum: 12,
+          type: 'metabolico'
+        }
+      },
+      {
+        id: 'bw_ss2',
+        code: 'B',
+        title: 'V-up + Plank Isometrico',
+        targetRounds: 3,
+        restBetweenRoundsSec: 60,
+        primary: {
+          variantId: 'v_up',
+          label: 'V-up a terra',
+          targetSets: 3,
+          targetReps: '12',
+          targetRepsNum: 12,
+          type: 'fondamentale'
+        },
+        secondary: {
+          variantId: 'plank_isometrico',
+          label: 'Plank (a terra o zavorrato)',
+          targetSets: 3,
+          targetReps: '45 secondi',
+          targetRepsNum: 45,
+          type: 'metabolico'
+        }
+      }
+    ],
+    standaloneExercises: [],
+    metcon: {
+      id: 'metcon_bw_total',
+      title: "AMRAP 10' Corpo Libero",
+      type: 'amrap',
+      durationSec: 600,
+      timeCapSec: 600,
+      movements: [
+        { name: 'Hand release push-up', repsOrDist: '10 ripetizioni', repsNum: 10 },
+        { name: 'Air Squat veloci', repsOrDist: '15 ripetizioni', repsNum: 15 },
+        { name: 'Burpees a terra', repsOrDist: '8 ripetizioni', repsNum: 8 }
+      ],
+      instructions: 'Mantieni ritmo fluido e continuo per 10 minuti senza pause lunghe.'
+    },
+    rulesNotes: ['Eseguibile al 100% senza macchinari né manubri: ideale in viaggio o all\'aperto.']
   }
 ];
 

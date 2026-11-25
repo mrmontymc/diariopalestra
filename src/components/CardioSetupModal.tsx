@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { useHeartRate } from '../context/HeartRateContext';
 import { CardioMode, CardioSessionConfig, CardioIntervalConfig, CardioUserProfile } from '../types/workout';
-import { getSavedUserProfile, saveUserProfile } from '../utils/calorieCalculator';
+import { CARDIO_ACTIVITY_OPTIONS } from '../utils/calorieCalculator';
 import { HeartRateModal } from './HeartRateModal';
 import { EditableNumberInput } from './EditableNumberInput';
 import {
@@ -29,23 +29,7 @@ interface CardioSetupModalProps {
   onClose: () => void;
 }
 
-interface ActivityOption {
-  id: string;
-  label: string;
-  icon: string;
-  tag: string;
-}
-
-const CARDIO_ACTIVITIES: ActivityOption[] = [
-  { id: 'vogatore', label: 'Vogatore', icon: '🚣', tag: 'Concept2 / WaterRower' },
-  { id: 'air_bike', label: 'Air Bike', icon: '🚴', tag: 'Assault / Echo Bike' },
-  { id: 'skierg', label: 'SkiErg', icon: '⛷️', tag: 'Concept2 Ski' },
-  { id: 'tapis_roulant', label: 'Tapis Roulant / Corsa', icon: '🏃', tag: 'Indoor & Pista' },
-  { id: 'cyclette', label: 'Cyclette / Spin Bike', icon: '🚲', tag: 'Indoor Cycling' },
-  { id: 'corda', label: 'Salto con la Corda', icon: '🪢', tag: 'Speed Rope' },
-  { id: 'ellittica', label: 'Ellittica', icon: '🚶', tag: 'Basso Impatto' },
-  { id: 'cardio_libero', label: 'Cardio Libero / Misto', icon: '⚡', tag: 'Bodyweight / Circuit' }
-];
+const CARDIO_ACTIVITIES = CARDIO_ACTIVITY_OPTIONS;
 
 const INTERVAL_PRESETS: {
   id: string;
@@ -90,7 +74,7 @@ const INTERVAL_PRESETS: {
 ];
 
 export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onClose }) => {
-  const { startCardioWorkout } = useWorkout();
+  const { startCardioWorkout, userProfile, updateUserProfile } = useWorkout();
   const {
     isConnected,
     deviceName,
@@ -114,15 +98,8 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
   const [workSec, setWorkSec] = useState<number>(20);
   const [restSec, setRestSec] = useState<number>(10);
 
-  // User biometrics for accurate caloric estimation (Keytel formula)
-  const [userProfile, setUserProfile] = useState<CardioUserProfile>(() => getSavedUserProfile());
-
   const handleUpdateProfile = (patch: Partial<CardioUserProfile>) => {
-    setUserProfile(prev => {
-      const updated = { ...prev, ...patch };
-      saveUserProfile(updated);
-      return updated;
-    });
+    updateUserProfile(patch);
   };
 
   // Heart rate connection modal

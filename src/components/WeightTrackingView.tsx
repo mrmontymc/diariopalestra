@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { estimate1RM } from '../utils/progression';
+import {
+  estimateBodyweightAware1RM,
+  getBodyweightBiomechanics,
+  isBodyweightVariant
+} from '../utils/bodyweight';
 import { EditableNumberInput } from './EditableNumberInput';
 import {
   Trophy,
@@ -15,7 +20,7 @@ import {
 } from 'lucide-react';
 
 export const WeightTrackingView: React.FC = () => {
-  const { variants, variantWeights, recordExerciseSetWeight, resetAllPRs } = useWorkout();
+  const { variants, variantWeights, recordExerciseSetWeight, resetAllPRs, userProfile } = useWorkout();
   const [selectedMuscle, setSelectedMuscle] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedVariantId, setExpandedVariantId] = useState<string | null>(null);
@@ -32,6 +37,7 @@ export const WeightTrackingView: React.FC = () => {
 
   const muscleFilters: { label: string; value: string }[] = [
     { label: 'Tutti', value: 'all' },
+    { label: 'Corpo libero', value: 'corpo_libero' },
     { label: 'Gambe', value: 'gambe' },
     { label: 'Petto', value: 'petto' },
     { label: 'Dorso', value: 'dorso' },
@@ -54,6 +60,7 @@ export const WeightTrackingView: React.FC = () => {
 
     if (!matchesSearch) return false;
     if (selectedMuscle === 'all') return true;
+    if (selectedMuscle === 'corpo_libero') return isBodyweightVariant(v);
     if (selectedMuscle === 'funzionale') return v.category === 'funzionale' || v.parentPattern === 'thruster' || v.parentPattern === 'functional';
     if (selectedMuscle === 'cardio') return v.category === 'cardio' || v.equipment === 'air_bike' || v.equipment === 'skierg' || v.equipment === 'vogatore' || v.equipment === 'tapis_roulant';
     if (selectedMuscle === 'core') return v.muscleGroup === 'core' || v.parentPattern === 'core';
@@ -157,7 +164,14 @@ export const WeightTrackingView: React.FC = () => {
           const prWeight = stats?.maxWeightKg || 0;
           const lastWeight = stats?.lastUsedWeightKg || 0;
           const lastReps = stats?.lastUsedReps || 0;
-          const estimated1RM = estimate1RM(lastWeight, lastReps);
+          const isBw = isBodyweightVariant(variant);
+          const bioLast = isBw ? getBodyweightBiomechanics(variant, lastWeight, userProfile) : null;
+          const bioPr = isBw ? getBodyweightBiomechanics(variant, prWeight, userProfile) : null;
+          const estimated1RM = isBw
+            ? lastReps > 0
+              ? estimateBodyweightAware1RM(variant, lastWeight, lastReps, userProfile)
+              : 0
+            : estimate1RM(lastWeight, lastReps);
           const isExpanded = expandedVariantId === variant.id;
           const hasHistory = stats && stats.history && stats.history.length > 0;
           const unitLabel =
@@ -186,7 +200,9 @@ export const WeightTrackingView: React.FC = () => {
                       {variant.category}
                     </span>
                     {' · '}
-                    {variant.equipment.replace('_', ' ')}
+                    {isBw
+                      ? `Corpo libero (~${bioLast?.bodyMassMovedKg}kg su ${userProfile.weightKg}kg)`
+                      : variant.equipment.replace('_', ' ')}
                     {' · '}
                     {variant.muscleGroup.replace('_', ' ')}
                   </p>
@@ -198,8 +214,8 @@ export const WeightTrackingView: React.FC = () => {
                     setManualLogModal({
                       variantId: variant.id,
                       variantName: variant.name,
-                      weight: lastWeight || 20,
-                      reps: lastReps || 5
+                      weight: isBw ? lastWeight : (lastWeight || 20),
+                      reps: lastReps || (isBw ? 10 : 5)
                     })
                   }
                   className="h-8 px-2.5 text-zinc-300 hover:text-emerald-400 bg-zinc-800/80 hover:bg-zinc-800 rounded-lg text-xs font-medium flex items-center gap-1 shrink-0 transition-colors"
@@ -215,28 +231,44 @@ export const WeightTrackingView: React.FC = () => {
                 <div className="px-1">
                   <div className="text-[10px] text-amber-400/90 font-medium flex items-center justify-center gap-1">
                     <Trophy className="w-2.5 h-2.5" />
-                    <span>PR</span>
+                    <span>{isBw ? 'Max Tot.' : 'PR'}</span>
                   </div>
                   <div className="text-sm font-bold font-mono text-white mt-0.5">
-                    {prWeight > 0 ? `${prWeight} ${unitLabel}` : '--'}
+                    {isBw
+                      ? prWeight > 0
+                        ? `${bioPr?.effectiveLoadKg} kg`
+                        : hasHistory
+                        ? `${bioPr?.bodyMassMovedKg} kg`
+                        : `${bioPr?.bodyMassMovedKg} kg`
+                      : prWeight > 0
+                      ? `${prWeight} ${unitLabel}`
+                      : '--'}
                   </div>
                 </div>
 
                 <div className="px-1">
                   <div className="text-[10px] text-zinc-500 font-medium">
-                    Ultimo
+                    {isBw ? 'Zavorra / Tot.' : 'Ultimo'}
                   </div>
                   <div className="text-sm font-bold font-mono text-emerald-400 mt-0.5">
-                    {lastWeight > 0 ? `${lastWeight} ${unitLabel}` : '--'}
+                    {isBw
+                      ? lastWeight > 0
+                        ? `+${lastWeight}kg (${bioLast?.effectiveLoadKg}kg)`
+                        : `0kg (${bioLast?.bodyMassMovedKg}kg)`
+                      : lastWeight > 0
+                      ? `${lastWeight} ${unitLabel}`
+                      : '--'}
                   </div>
                 </div>
 
                 <div className="px-1">
                   <div className="text-[10px] text-zinc-500 font-medium">
-                    {variant.defaultUnit === 'kg' || variant.defaultUnit === 'kg_lato' ? '1RM stim.' : 'Ripetizioni'}
+                    {variant.defaultUnit === 'kg' || variant.defaultUnit === 'kg_lato' || (isBw && !bioLast?.isIsometric && variant.category !== 'cardio')
+                      ? '1RM stim.'
+                      : 'Ripetizioni'}
                   </div>
                   <div className="text-sm font-bold font-mono text-zinc-300 mt-0.5">
-                    {variant.defaultUnit === 'kg' || variant.defaultUnit === 'kg_lato'
+                    {variant.defaultUnit === 'kg' || variant.defaultUnit === 'kg_lato' || (isBw && !bioLast?.isIsometric && variant.category !== 'cardio')
                       ? (estimated1RM > 0 ? `${estimated1RM} kg` : '--')
                       : (lastReps > 0 ? `${lastReps} rip` : '--')}
                   </div>
@@ -297,7 +329,13 @@ export const WeightTrackingView: React.FC = () => {
       </div>
 
       {/* Manual Weight Update Modal */}
-      {manualLogModal && (
+      {manualLogModal && (() => {
+        const modalVar = variants.find(v => v.id === manualLogModal.variantId);
+        const modalIsBw = modalVar ? isBodyweightVariant(modalVar) : false;
+        const modalBio = modalIsBw && modalVar
+          ? getBodyweightBiomechanics(modalVar, manualLogModal.weight, userProfile)
+          : null;
+        return (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
           <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm shadow-2xl">
             <h3 className="text-base font-bold text-white mb-1">
@@ -310,8 +348,13 @@ export const WeightTrackingView: React.FC = () => {
             <form onSubmit={handleSaveManualLog} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-zinc-400 mb-1">
-                  Carico sollevato (kg)
+                  {modalIsBw ? 'Zavorra aggiuntiva (kg · 0 = solo corpo libero)' : 'Carico sollevato (kg)'}
                 </label>
+                {modalIsBw && modalBio && (
+                  <p className="text-[11px] text-emerald-400/90 mb-2 font-mono tabular-nums">
+                    Carico atleta ~{modalBio.bodyMassMovedKg}kg → Tot. effettivo {modalBio.effectiveLoadKg} kg
+                  </p>
+                )}
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -382,7 +425,8 @@ export const WeightTrackingView: React.FC = () => {
             </form>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Reset All PRs In-App Confirmation Modal */}
       {showResetPRsModal && (

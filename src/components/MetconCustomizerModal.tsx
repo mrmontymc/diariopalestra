@@ -1,8 +1,14 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { MetconResultLog, MetconMovementItem } from '../types/workout';
 import { generateRandomMetcon } from '../utils/metconGenerator';
-import { ALL_CROSSFIT_WODS, NAVY_SEAL_WORKOUTS, toNavySealMetconResultLog } from '../data/navySealWorkouts';
+import { isBodyweightVariant } from '../utils/bodyweight';
+import {
+  ALL_CROSSFIT_WODS,
+  NAVY_SEAL_WORKOUTS,
+  isBodyweightWod,
+  toNavySealMetconResultLog
+} from '../data/navySealWorkouts';
 import { EditableNumberInput } from './EditableNumberInput';
 import {
   X,
@@ -59,7 +65,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     ];
   });
 
-  // Adding single movement state
+  // Adding single movement state & filters
+  const [wodFilter, setWodFilter] = useState<'all' | 'corpo_libero'>('all');
+  const [variantFilter, setVariantFilter] = useState<'all' | 'corpo_libero' | 'funzionale' | 'cardio'>('all');
   const [selectedVariantId, setSelectedVariantId] = useState<string>(variants[0]?.id || '');
   const [repsOrDistInput, setRepsOrDistInput] = useState('10 ripetizioni');
   const [weightKgInput, setWeightKgInput] = useState<number>(0);
@@ -67,10 +75,40 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   const [distanceInput, setDistanceInput] = useState<number>(0);
   const [selectedSealId, setSelectedSealId] = useState<string>(ALL_CROSSFIT_WODS[0]?.id || '');
 
+  const filteredWods = useMemo(() => {
+    if (wodFilter === 'corpo_libero') {
+      return ALL_CROSSFIT_WODS.filter(isBodyweightWod);
+    }
+    return ALL_CROSSFIT_WODS;
+  }, [wodFilter]);
+
+  const filteredVariants = useMemo(() => {
+    if (variantFilter === 'corpo_libero') {
+      return variants.filter(v => isBodyweightVariant(v));
+    }
+    if (variantFilter === 'funzionale') {
+      return variants.filter(
+        v => v.category === 'funzionale' || v.category === 'core' || v.category === 'metabolico'
+      );
+    }
+    if (variantFilter === 'cardio') {
+      return variants.filter(v => v.category === 'cardio');
+    }
+    return variants;
+  }, [variants, variantFilter]);
+
+  const activeVariantId = filteredVariants.some(v => v.id === selectedVariantId)
+    ? selectedVariantId
+    : filteredVariants[0]?.id || '';
+
+  const activeSealId = filteredWods.some(w => w.id === selectedSealId)
+    ? selectedSealId
+    : filteredWods[0]?.id || '';
+
   if (!isOpen) return null;
 
   const handleAddMovement = () => {
-    const selectedVariant = variants.find(v => v.id === selectedVariantId);
+    const selectedVariant = variants.find(v => v.id === activeVariantId);
     const name = selectedVariant ? selectedVariant.name : 'Esercizio personalizzato';
 
     let formattedRepsOrDist = repsOrDistInput.trim();
@@ -82,7 +120,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     }
 
     const newMov: MetconMovementItem = {
-      variantId: selectedVariantId,
+      variantId: activeVariantId,
       name,
       repsOrDist: formattedRepsOrDist,
       weightKg: weightKgInput > 0 ? weightKgInput : undefined,
@@ -274,42 +312,73 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
             </div>
 
             {/* CrossFit & Navy SEAL WOD Loader */}
-            <div className="mt-2 p-2 bg-sky-950/25 border border-sky-500/30 rounded-xl flex items-center gap-2">
-              <Shield className="w-4 h-4 text-sky-400 shrink-0" />
-              <select
-                value={selectedSealId}
-                onChange={e => setSelectedSealId(e.target.value)}
-                aria-label="Seleziona WOD CrossFit o Navy SEAL"
-                className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs text-white truncate focus:outline-none focus:border-sky-500"
-              >
-                <optgroup label="The Girls (CrossFit Benchmark)">
-                  {ALL_CROSSFIT_WODS.filter(w => w.category === 'the_girls').map(w => (
-                    <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
-                  ))}
-                </optgroup>
-                <optgroup label="Navy SEAL & Special Ops">
-                  {NAVY_SEAL_WORKOUTS.map(w => (
-                    <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
-                  ))}
-                </optgroup>
-                <optgroup label="Hero WOD CrossFit">
-                  {ALL_CROSSFIT_WODS.filter(w => w.category === 'cf_hero').map(w => (
-                    <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
-                  ))}
-                </optgroup>
-                <optgroup label="Benchmark & Chipper">
-                  {ALL_CROSSFIT_WODS.filter(w => w.category === 'benchmark_chipper').map(w => (
-                    <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
-                  ))}
-                </optgroup>
-              </select>
-              <button
-                type="button"
-                onClick={() => handleApplyNavySeal(selectedSealId)}
-                className="px-2.5 py-1 bg-sky-500 hover:bg-sky-400 text-zinc-950 rounded-lg text-[11px] font-black shrink-0"
-              >
-                Carica WOD
-              </button>
+            <div className="mt-2 p-2 bg-sky-950/25 border border-sky-500/30 rounded-xl space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold text-sky-300 flex items-center gap-1">
+                  <Shield className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>Carica WOD Storico</span>
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setWodFilter('all')}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors ${
+                      wodFilter === 'all'
+                        ? 'bg-sky-500 text-zinc-950 border-sky-400'
+                        : 'bg-zinc-900 text-zinc-400 border-zinc-700/80 hover:text-white'
+                    }`}
+                  >
+                    Tutti
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWodFilter('corpo_libero')}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors ${
+                      wodFilter === 'corpo_libero'
+                        ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                        : 'bg-zinc-900 text-zinc-400 border-zinc-700/80 hover:text-white'
+                    }`}
+                  >
+                    Corpo libero
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  value={activeSealId}
+                  onChange={e => setSelectedSealId(e.target.value)}
+                  aria-label="Seleziona WOD CrossFit o Navy SEAL"
+                  className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs text-white truncate focus:outline-none focus:border-sky-500"
+                >
+                  <optgroup label="The Girls (CrossFit Benchmark)">
+                    {filteredWods.filter(w => w.category === 'the_girls').map(w => (
+                      <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Navy SEAL & Special Ops">
+                    {NAVY_SEAL_WORKOUTS.filter(w => filteredWods.some(fw => fw.id === w.id)).map(w => (
+                      <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Hero WOD CrossFit">
+                    {filteredWods.filter(w => w.category === 'cf_hero').map(w => (
+                      <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Benchmark & Chipper">
+                    {filteredWods.filter(w => w.category === 'benchmark_chipper').map(w => (
+                      <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
+                    ))}
+                  </optgroup>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => handleApplyNavySeal(activeSealId)}
+                  className="px-2.5 py-1 bg-sky-500 hover:bg-sky-400 text-zinc-950 rounded-lg text-[11px] font-black shrink-0"
+                >
+                  Carica WOD
+                </button>
+              </div>
             </div>
           </div>
 
@@ -501,16 +570,38 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
               Aggiungi Esercizio dal Database
             </span>
 
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { id: 'all', label: 'Tutti' },
+                { id: 'corpo_libero', label: 'Corpo libero' },
+                { id: 'funzionale', label: 'Funzionali' },
+                { id: 'cardio', label: 'Cardio' }
+              ].map(tab => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setVariantFilter(tab.id as any)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                    variantFilter === tab.id
+                      ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                      : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
             <div>
               <label className="block text-[11px] text-zinc-400 mb-1">
-                Seleziona Esercizio (Thruster, Core, Cardio, Fondamentali...)
+                Seleziona Esercizio ({filteredVariants.length} disponibili)
               </label>
               <select
-                value={selectedVariantId}
+                value={activeVariantId}
                 onChange={e => setSelectedVariantId(e.target.value)}
                 className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-2 text-xs text-white"
               >
-                {variants.map(v => (
+                {filteredVariants.map(v => (
                   <option key={v.id} value={v.id}>
                     {v.name} ({v.category} • {v.equipment})
                   </option>

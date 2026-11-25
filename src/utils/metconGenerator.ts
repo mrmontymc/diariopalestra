@@ -19,6 +19,7 @@ interface GeneratorOptions {
   functionalCount?: 2 | 3; // 2 or 3, default random
   preferredType?: 'amrap' | 'for_time' | 'emom' | 'random';
   intensity?: 'moderate' | 'high' | 'beast';
+  bodyweightOnly?: boolean;
 }
 
 // 1. CARDIO POOL (Always 1, with calorie target)
@@ -27,6 +28,7 @@ interface CardioTemplate {
   name: string;
   baseCalories: { [duration: number]: number }; // calories mapped to duration
   equipment: 'air_bike' | 'vogatore' | 'skierg' | 'tapis_roulant';
+  isBodyweight?: boolean;
   note: string;
 }
 
@@ -64,7 +66,16 @@ const CARDIO_TEMPLATES: CardioTemplate[] = [
     name: 'Corsa a navetta (Shuttle run sprint)',
     baseCalories: { 9: 10, 10: 12, 11: 12, 12: 14, 13: 15, 14: 16, 15: 18 },
     equipment: 'tapis_roulant',
+    isBodyweight: true,
     note: 'Sprint 10m andata e ritorno con tocco mano a terra'
+  },
+  {
+    variantId: 'mountain_climbers_cardio',
+    name: 'Mountain climbers / Skip alto sprint',
+    baseCalories: { 9: 10, 10: 12, 11: 12, 12: 14, 13: 15, 14: 16, 15: 18 },
+    equipment: 'tapis_roulant',
+    isBodyweight: true,
+    note: 'Ritmo serrato a corpo libero (~45-60s alternati a passo svelto)'
   },
   {
     variantId: 'tapis_salita_camminata',
@@ -150,6 +161,30 @@ const FUNCTIONAL_TEMPLATES: FunctionalTemplate[] = [
     unitLabel: 'rip',
     defaultWeightKg: 40,
     note: 'Partenza da terra o sospensione, ricezione a 1/4 di squat'
+  },
+  {
+    variantId: 'push_up_piedi_rialzati',
+    name: 'Push-up a terra / piedi rialzati',
+    pattern: 'power_overhead',
+    repsRange: [12, 18],
+    unitLabel: 'rip',
+    note: 'Petto al pavimento, corpo rigido in asse e spinta esplosiva'
+  },
+  {
+    variantId: 'dip_panche',
+    name: 'Dip tra panche o alle parallele',
+    pattern: 'power_overhead',
+    repsRange: [10, 15],
+    unitLabel: 'rip',
+    note: 'Scapole depresse, discesa fino a 90° e chiusura completa dei tricipiti'
+  },
+  {
+    variantId: 'trazioni_sbarra',
+    name: 'Trazioni alla sbarra (o Australian row)',
+    pattern: 'power_overhead',
+    repsRange: [6, 10],
+    unitLabel: 'rip',
+    note: 'Tirata verticale controllata fino al mento sopra la sbarra'
   },
 
   // GROUP 2: Hips, Posterior & Legs
@@ -275,6 +310,30 @@ const FUNCTIONAL_TEMPLATES: FunctionalTemplate[] = [
     unitLabel: 'rip',
     defaultWeightKg: 12,
     note: 'Push-up + row dx + row sx + squat clean thruster'
+  },
+  {
+    variantId: 'air_squat_fermo',
+    name: 'Air squat profondo (corpo libero)',
+    pattern: 'hips_legs',
+    repsRange: [16, 22],
+    unitLabel: 'rip',
+    note: 'Accosciata completa sotto il parallelo e spinta dinamica dai talloni'
+  },
+  {
+    variantId: 'walking_lunges_bw',
+    name: 'Affondi alternati a corpo libero',
+    pattern: 'hips_legs',
+    repsRange: [14, 20],
+    unitLabel: 'passi',
+    note: 'Passo lungo, ginocchio posteriore sfiora terra, tronco verticale'
+  },
+  {
+    variantId: 'v_up',
+    name: 'V-up / Sit-up a terra',
+    pattern: 'gymnastics_core',
+    repsRange: [12, 18],
+    unitLabel: 'rip',
+    note: 'Chiusura simultanea addome-gambe mantenendo la zona lombare aderente'
   }
 ];
 
@@ -309,7 +368,10 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
   }
 
   // 3. Select 1 Cardio Movement with Calorie Target
-  const cardioTemplate = getRandomElement(CARDIO_TEMPLATES);
+  const cardioPool = options.bodyweightOnly
+    ? CARDIO_TEMPLATES.filter(c => c.isBodyweight)
+    : CARDIO_TEMPLATES;
+  const cardioTemplate = getRandomElement(cardioPool.length > 0 ? cardioPool : CARDIO_TEMPLATES);
   const targetCalories = cardioTemplate.baseCalories[durationMin] || 15;
   const cardioMovement: MetconMovementItem = {
     variantId: cardioTemplate.variantId,
@@ -323,13 +385,16 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
   const functionalCount: 2 | 3 = options.functionalCount || (Math.random() > 0.45 ? 3 : 2);
 
   // Group functional templates by pattern to avoid movement overlap
-  const powerPool = FUNCTIONAL_TEMPLATES.filter(f => f.pattern === 'power_overhead');
-  const legsPool = FUNCTIONAL_TEMPLATES.filter(f => f.pattern === 'hips_legs');
-  const gymnasticsPool = FUNCTIONAL_TEMPLATES.filter(f => f.pattern === 'gymnastics_core');
+  const activeFunctional = options.bodyweightOnly
+    ? FUNCTIONAL_TEMPLATES.filter(f => !f.defaultWeightKg)
+    : FUNCTIONAL_TEMPLATES;
+  const powerPool = activeFunctional.filter(f => f.pattern === 'power_overhead');
+  const legsPool = activeFunctional.filter(f => f.pattern === 'hips_legs');
+  const gymnasticsPool = activeFunctional.filter(f => f.pattern === 'gymnastics_core');
 
   const selectedFunctional: FunctionalTemplate[] = [];
 
-  // Pick 1 from Power / Overhead
+  // Pick 1 from Power / Overhead (or push/pull calisthenics when bodyweightOnly)
   selectedFunctional.push(getRandomElement(powerPool));
 
   if (functionalCount === 2) {
@@ -392,6 +457,9 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
     targetRounds = Math.max(2, calcRounds);
     emomIntervalSec = 60;
     title = `EMOM ${durationMin}' (${stationsCount} Stazioni)`;
+  }
+  if (options.bodyweightOnly) {
+    title += ' · Corpo libero';
   }
 
   const instructions = type === 'amrap'

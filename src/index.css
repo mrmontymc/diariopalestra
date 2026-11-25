@@ -1,25 +1,35 @@
 @import "tailwindcss";
 
+@custom-variant apple3d ([data-ui-theme="apple3d"] &);
+
 @layer base {
   :root {
-    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    --font-mono: 'JetBrains Mono', monospace;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', monospace;
+    --canvas-bg: #09090b;
+    --canvas-ink: #f4f4f5;
   }
-  
+
+  :root[data-ui-theme="apple3d"] {
+    --canvas-bg: #e7ecf4;
+    --canvas-ink: #1d1d1f;
+  }
+
   html {
-    background-color: #09090b;
-    color: #f4f4f5;
+    background-color: var(--canvas-bg);
+    color: var(--canvas-ink);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     -webkit-tap-highlight-color: transparent;
     overflow-x: clip;
     width: 100%;
+    transition: background-color 220ms ease, color 220ms ease;
   }
 
   body {
-    background-color: #09090b;
-    color: #f4f4f5;
+    background-color: var(--canvas-bg);
+    color: var(--canvas-ink);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -28,6 +38,14 @@
     min-height: 100%;
     overflow-x: clip;
     -webkit-overflow-scrolling: touch;
+    transition: background-color 220ms ease, color 220ms ease;
+  }
+
+  html[data-ui-theme="apple3d"] body {
+    background:
+      radial-gradient(circle at 50% -8%, rgba(255, 255, 255, 0.92) 0%, rgba(235, 241, 249, 0.55) 42%, transparent 72%),
+      linear-gradient(180deg, #eff3f9 0%, #e7ecf4 52%, #e0e7f1 100%);
+    background-attachment: fixed;
   }
 
   #root {
@@ -74,6 +92,16 @@
   background: #3f3f46;
 }
 
+[data-ui-theme="apple3d"] ::-webkit-scrollbar-track {
+  background: #e7ecf4;
+}
+[data-ui-theme="apple3d"] ::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+}
+[data-ui-theme="apple3d"] ::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
 /* Safe area utilities for iPhone notch / dynamic island / home bar */
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0.75rem);
@@ -108,4 +136,514 @@
   animation: tabEnter 160ms ease-out;
 }
 
+/* ============================================================================
+   APPLE 3D ESSENTIAL ENVIRONMENT ("apple3d")
+   Layered porcelain ceramics, visionOS frosted glass chrome, specular top
+   bevels, recessed machined input trays, and tactile extruded 3D buttons.
+   Scoped inside @layer utilities with :where() specificity (0,1,0) so explicit
+   `apple3d:*` Tailwind variants (0,2,0) cleanly win whenever customized.
+   ============================================================================ */
+@layer utilities {
+  /* 1. Root page canvases become transparent so the studio ceramic backdrop shines */
+  [data-ui-theme="apple3d"] :where(.min-h-screen.bg-zinc-950) {
+    background: transparent;
+    color: #1d1d1f;
+  }
 
+  /* 2. Frosted Spatial Chrome (Sticky Headers & Bottom Navigation Dock) */
+  [data-ui-theme="apple3d"] :where(header.bg-zinc-950\/85, header.bg-zinc-950\/95, nav.bg-zinc-950\/95) {
+    background: rgba(255, 255, 255, 0.78);
+    backdrop-filter: saturate(185%) blur(24px);
+    -webkit-backdrop-filter: saturate(185%) blur(24px);
+    border-color: rgba(15, 23, 42, 0.08);
+    box-shadow: 0 4px 20px -6px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+
+  /* 3. Sculpted 3D Ceramic Porcelain Cards */
+  [data-ui-theme="apple3d"] :where(
+    .bg-zinc-900,
+    .bg-zinc-900\/95,
+    .bg-zinc-900\/90,
+    .bg-zinc-900\/80,
+    .bg-zinc-900\/70,
+    .bg-zinc-900\/60,
+    .bg-zinc-900\/50,
+    .bg-zinc-900\/45
+  ) {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, rgba(246, 249, 253, 0.93) 100%);
+    border-color: rgba(15, 23, 42, 0.085);
+    box-shadow:
+      0 12px 28px -10px rgba(15, 23, 42, 0.11),
+      0 3px 8px -2px rgba(15, 23, 42, 0.055),
+      inset 0 1.5px 0 rgba(255, 255, 255, 1),
+      inset 0 -1px 0 rgba(148, 163, 184, 0.14);
+  }
+
+  /* Subtle card press feel for interactive card buttons */
+  [data-ui-theme="apple3d"] :where(
+    button.bg-zinc-900,
+    button[class*="bg-zinc-900/"]
+  ) {
+    transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms ease, border-color 150ms ease;
+  }
+  [data-ui-theme="apple3d"] :where(
+    button.bg-zinc-900,
+    button[class*="bg-zinc-900/"]
+  ):active {
+    transform: translateY(1px) scale(0.992);
+    box-shadow:
+      0 4px 12px -4px rgba(15, 23, 42, 0.09),
+      0 1px 3px rgba(15, 23, 42, 0.05),
+      inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+
+  /* 4. Gradient Specialty Cards (Cardio Rose, WOD Amber, Hero Emerald/Cyan/Violet) */
+  [data-ui-theme="apple3d"] :where([class*="from-zinc-900"].to-rose-950\/30) {
+    background: linear-gradient(155deg, rgba(255, 255, 255, 0.98) 0%, rgba(255, 241, 244, 0.95) 100%);
+    border-color: rgba(244, 63, 94, 0.22);
+    box-shadow:
+      0 14px 30px -12px rgba(244, 63, 94, 0.16),
+      0 3px 8px -2px rgba(15, 23, 42, 0.05),
+      inset 0 1.5px 0 rgba(255, 255, 255, 1);
+  }
+  [data-ui-theme="apple3d"] :where([class*="from-zinc-900"].to-amber-950\/30) {
+    background: linear-gradient(155deg, rgba(255, 255, 255, 0.98) 0%, rgba(255, 249, 235, 0.95) 100%);
+    border-color: rgba(245, 158, 11, 0.26);
+    box-shadow:
+      0 14px 30px -12px rgba(245, 158, 11, 0.16),
+      0 3px 8px -2px rgba(15, 23, 42, 0.05),
+      inset 0 1.5px 0 rgba(255, 255, 255, 1);
+  }
+  [data-ui-theme="apple3d"] :where([class*="from-zinc-900"]:not(.to-rose-950\/30):not(.to-amber-950\/30)) {
+    background: linear-gradient(160deg, rgba(255, 255, 255, 0.97) 0%, rgba(243, 247, 253, 0.94) 100%);
+    border-color: rgba(15, 23, 42, 0.09);
+    box-shadow:
+      0 12px 26px -10px rgba(15, 23, 42, 0.10),
+      0 3px 8px -2px rgba(15, 23, 42, 0.05),
+      inset 0 1.5px 0 rgba(255, 255, 255, 1);
+  }
+  [data-ui-theme="apple3d"] :where(.from-emerald-950\/40, .bg-emerald-950\/30, .bg-emerald-950\/25, .bg-emerald-950\/20) {
+    background: linear-gradient(160deg, #f4fcf8 0%, #e7f8ef 100%);
+    border-color: rgba(16, 185, 129, 0.24);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 4px 12px -4px rgba(16, 185, 129, 0.12);
+  }
+  [data-ui-theme="apple3d"] :where(.from-amber-950\/40, .bg-amber-950\/25) {
+    background: linear-gradient(160deg, #fffdf6 0%, #fef4db 100%);
+    border-color: rgba(245, 158, 11, 0.26);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 4px 12px -4px rgba(245, 158, 11, 0.12);
+  }
+  [data-ui-theme="apple3d"] :where(.from-red-950\/40, .bg-red-950\/35, .bg-red-950\/30, .bg-red-950\/20) {
+    background: linear-gradient(160deg, #fffafa 0%, #feecec 100%);
+    border-color: rgba(239, 68, 68, 0.24);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+  [data-ui-theme="apple3d"] :where(.from-cyan-950\/40, .bg-cyan-950\/20, .from-sky-950\/25, .bg-sky-950\/25, .from-blue-950\/40) {
+    background: linear-gradient(160deg, #f5fbff 0%, #e8f5fe 100%);
+    border-color: rgba(14, 165, 233, 0.24);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+  [data-ui-theme="apple3d"] :where(.from-orange-950\/40, .from-orange-950\/35, .bg-orange-950\/20) {
+    background: linear-gradient(160deg, #fffaf5 0%, #ffeedf 100%);
+    border-color: rgba(249, 115, 22, 0.24);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+
+  /* 5. Recessed Machined Wells (nested bg-zinc-950* boxes & containers) */
+  [data-ui-theme="apple3d"] :where(
+    .bg-zinc-950,
+    .bg-zinc-950\/95,
+    .bg-zinc-950\/90,
+    .bg-zinc-950\/85,
+    .bg-zinc-950\/80,
+    .bg-zinc-950\/75,
+    .bg-zinc-950\/70,
+    .bg-zinc-950\/60,
+    .bg-zinc-950\/50,
+    .bg-zinc-950\/40
+  ):not(.min-h-screen):not(header):not(nav):not(.fixed.inset-0):not(.max-w-lg):not(.max-w-md):not(.max-w-sm) {
+    background: rgba(232, 238, 246, 0.85);
+    border-color: rgba(15, 23, 42, 0.08);
+    box-shadow:
+      inset 0 2px 5px rgba(15, 23, 42, 0.065),
+      inset 0 0 0 1px rgba(15, 23, 42, 0.045),
+      0 1px 0 rgba(255, 255, 255, 0.92);
+  }
+
+  /* Elevated Porcelain Modal Sheets that use bg-zinc-950 as root panel */
+  [data-ui-theme="apple3d"] :where(
+    .bg-zinc-950.rounded-t-3xl,
+    .bg-zinc-950.rounded-3xl
+  ):not(.min-h-screen) {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.99) 0%, rgba(246, 249, 254, 0.96) 100%);
+    border-color: rgba(15, 23, 42, 0.10);
+    box-shadow:
+      0 26px 56px -14px rgba(15, 23, 42, 0.24),
+      0 8px 20px -6px rgba(15, 23, 42, 0.10),
+      inset 0 1.5px 0 rgba(255, 255, 255, 1);
+  }
+
+  /* 6. Frosted Spatial Modal Overlays & Floating Capsule Pill */
+  [data-ui-theme="apple3d"] :where(.fixed.inset-0.bg-black\/80, .fixed.inset-0.bg-black\/85, .fixed.inset-0.bg-zinc-950\/96, .fixed.inset-0.bg-zinc-950\/95, .fixed.inset-0.bg-zinc-950\/90) {
+    background: rgba(218, 226, 238, 0.65);
+    backdrop-filter: saturate(175%) blur(20px);
+    -webkit-backdrop-filter: saturate(175%) blur(20px);
+  }
+  [data-ui-theme="apple3d"] :where(.fixed.z-40.rounded-2xl) {
+    background: rgba(255, 255, 255, 0.88);
+    backdrop-filter: saturate(185%) blur(22px);
+    -webkit-backdrop-filter: saturate(185%) blur(22px);
+    box-shadow:
+      0 14px 32px -10px rgba(15, 23, 42, 0.18),
+      0 4px 12px -4px rgba(16, 185, 129, 0.14),
+      inset 0 1.5px 0 rgba(255, 255, 255, 1);
+  }
+
+  /* 7. Tactile 3D Segmented Track (for grid.p-1 pill switchers) */
+  [data-ui-theme="apple3d"] :where(
+    .grid.bg-zinc-900.p-1,
+    .grid[class*="bg-zinc-900/"].p-1,
+    .flex.bg-zinc-900.p-1
+  ) {
+    background: #e1e7f0;
+    border-color: rgba(15, 23, 42, 0.08);
+    box-shadow: inset 0 2px 4px rgba(15, 23, 42, 0.08), 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+
+  /* 8. Tactile 3D Raised Keycaps (.bg-zinc-800*, .bg-zinc-850, .bg-zinc-700) */
+  [data-ui-theme="apple3d"] :where(
+    .bg-zinc-800,
+    .bg-zinc-800\/90,
+    .bg-zinc-800\/80,
+    .bg-zinc-800\/70,
+    .bg-zinc-800\/60,
+    .bg-zinc-800\/50,
+    .bg-zinc-850,
+    .bg-zinc-750,
+    .bg-zinc-700,
+    .bg-zinc-600
+  ):not(.h-1):not(.h-1\.5):not(.h-2):not(.h-2\.5):not(.h-3) {
+    background: linear-gradient(180deg, #ffffff 0%, #f1f5fa 100%);
+    border-color: rgba(15, 23, 42, 0.11);
+    box-shadow:
+      0 2px 0 rgba(148, 163, 184, 0.34),
+      0 4px 10px -3px rgba(15, 23, 42, 0.08),
+      inset 0 1px 0 rgba(255, 255, 255, 1);
+  }
+  [data-ui-theme="apple3d"] :where(
+    button.bg-zinc-800,
+    button[class*="bg-zinc-800/"],
+    button.bg-zinc-700,
+    a.bg-zinc-800
+  ):active {
+    transform: translateY(1.5px) scale(0.985);
+    box-shadow:
+      0 0.5px 0 rgba(148, 163, 184, 0.34),
+      0 1px 3px rgba(15, 23, 42, 0.07),
+      inset 0 1px 2px rgba(15, 23, 42, 0.05);
+  }
+
+  /* Recessed progress bar tracks */
+  [data-ui-theme="apple3d"] :where(
+    div.h-1:where(.bg-zinc-800, .bg-zinc-800\/90),
+    div.h-1\.5:where(.bg-zinc-800, .bg-zinc-800\/90),
+    div.h-2:where(.bg-zinc-800, .bg-zinc-800\/90),
+    div.h-2\.5:where(.bg-zinc-800, .bg-zinc-800\/90),
+    div.h-3:where(.bg-zinc-800, .bg-zinc-800\/90)
+  ) {
+    background: #dbe3ef;
+    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.12);
+  }
+
+  /* 9. Machined Inputs, Textareas & Selects (keep inline transparent inputs seamless inside stepper channels) */
+  [data-ui-theme="apple3d"] :where(input, textarea, select):not(.bg-transparent) {
+    background: #ffffff;
+    color: #1d1d1f;
+    border-color: rgba(15, 23, 42, 0.12);
+    box-shadow:
+      inset 0 1.5px 3px rgba(15, 23, 42, 0.06),
+      0 1px 0 rgba(255, 255, 255, 0.92);
+  }
+  [data-ui-theme="apple3d"] :where(input.bg-transparent) {
+    background: transparent;
+    color: #1d1d1f;
+    box-shadow: none;
+    border-color: transparent;
+  }
+  [data-ui-theme="apple3d"] :where(input, textarea, select)::placeholder {
+    color: #94a3b8;
+  }
+
+  /* Active emerald-bordered hero cards (Progression, Completed Focus Set) */
+  [data-ui-theme="apple3d"] :where(.bg-zinc-900[class*="border-emerald-500/"]) {
+    background: linear-gradient(168deg, rgba(255, 255, 255, 0.99) 0%, rgba(242, 252, 247, 0.96) 100%);
+    border-color: rgba(16, 185, 129, 0.32);
+    box-shadow:
+      0 16px 34px -12px rgba(16, 185, 129, 0.20),
+      0 4px 10px -2px rgba(15, 23, 42, 0.06),
+      inset 0 1.5px 0 rgba(255, 255, 255, 1);
+  }
+
+  /* Sculpted tactile keycaps inside stepper wells */
+  [data-ui-theme="apple3d"] :where(.bg-zinc-950) > :where(button.bg-zinc-900, button[class*="bg-zinc-900"]) {
+    background: linear-gradient(180deg, #ffffff 0%, #eef3f9 100%);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow:
+      0 2px 0 rgba(148, 163, 184, 0.36),
+      0 3px 6px -2px rgba(15, 23, 42, 0.10),
+      inset 0 1px 0 rgba(255, 255, 255, 1);
+  }
+  [data-ui-theme="apple3d"] :where(.bg-zinc-950) > :where(button.bg-zinc-900, button[class*="bg-zinc-900"]):active {
+    transform: translateY(1.5px) scale(0.96);
+    box-shadow: 0 0.5px 0 rgba(148, 163, 184, 0.35), inset 0 1px 2px rgba(15, 23, 42, 0.06);
+  }
+
+  /* 10. Sculpted 3D Primary Action Buttons & Active Emerald / Accent Controls */
+  [data-ui-theme="apple3d"] :where(.bg-emerald-500):not(.h-1):not(.h-1\.5):not(.h-2):not(.h-2\.5):not(.h-3):not(.h-full):not(.w-1\.5):not(.w-2) {
+    background: linear-gradient(180deg, #27d483 0%, #10b981 52%, #059669 100%);
+    color: #ffffff;
+    border-color: rgba(4, 120, 87, 0.45);
+    box-shadow:
+      0 2px 0 #047857,
+      0 8px 18px -6px rgba(16, 185, 129, 0.40),
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.45);
+    text-shadow: 0 1px 1px rgba(4, 120, 87, 0.30);
+    transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease, filter 140ms ease;
+  }
+  [data-ui-theme="apple3d"] :where(button.bg-emerald-500, a.bg-emerald-500):hover {
+    filter: brightness(1.03);
+  }
+  [data-ui-theme="apple3d"] :where(button.bg-emerald-500, a.bg-emerald-500):active {
+    transform: translateY(1.5px) scale(0.99);
+    box-shadow:
+      0 1px 0 #047857,
+      0 4px 10px -4px rgba(16, 185, 129, 0.35),
+      inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  }
+  [data-ui-theme="apple3d"] :where(.bg-emerald-500) :where(.bg-zinc-950) {
+    background: #ffffff;
+  }
+
+  /* Emerald Gradient CTAs (HeartRateModal, etc.) */
+  [data-ui-theme="apple3d"] :where(button[class*="from-emerald-500"], a[class*="from-emerald-500"]) {
+    background: linear-gradient(180deg, #27d483 0%, #10b981 52%, #059669 100%);
+    color: #ffffff;
+    box-shadow:
+      0 3px 0 #047857,
+      0 10px 22px -6px rgba(16, 185, 129, 0.42),
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.45);
+  }
+
+  /* Violet & Cyan Active Controls */
+  [data-ui-theme="apple3d"] :where(button.bg-violet-500, .bg-violet-500) {
+    background: linear-gradient(180deg, #8b5cf6 0%, #7c3aed 100%);
+    color: #ffffff;
+    box-shadow:
+      0 2px 0 #5b21b6,
+      0 6px 14px -4px rgba(124, 58, 237, 0.35),
+      inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  }
+
+  /* Gradient Hero CTAs (Cardio Rose->Orange & CrossFit Amber->Orange) */
+  [data-ui-theme="apple3d"] :where(button[class*="from-rose-500"][class*="to-orange-500"]) {
+    background: linear-gradient(180deg, #fb7185 0%, #f43f5e 45%, #e11d48 100%);
+    color: #ffffff;
+    box-shadow:
+      0 3px 0 #be123c,
+      0 10px 22px -6px rgba(244, 63, 94, 0.42),
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.45);
+    text-shadow: 0 1px 1px rgba(159, 18, 57, 0.35);
+  }
+  [data-ui-theme="apple3d"] :where(button[class*="from-amber-500"][class*="to-orange-500"], button[class*="from-orange-500"][class*="to-amber-500"]) {
+    background: linear-gradient(180deg, #fbbf24 0%, #f59e0b 52%, #d97706 100%);
+    color: #1c1917;
+    box-shadow:
+      0 3px 0 #b45309,
+      0 10px 22px -6px rgba(245, 158, 11, 0.40),
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.65);
+  }
+  [data-ui-theme="apple3d"] :where(button.bg-red-600, button.bg-red-500) {
+    background: linear-gradient(180deg, #f87171 0%, #ef4444 48%, #dc2626 100%);
+    color: #ffffff;
+    box-shadow:
+      0 2px 0 #b91c1c,
+      0 8px 16px -6px rgba(220, 38, 38, 0.38),
+      inset 0 1px 0 rgba(255, 255, 255, 0.40);
+  }
+
+  /* Soft Icon / Badge Containers (3D Squircle Sheen) */
+  [data-ui-theme="apple3d"] :where(.bg-emerald-500\/15, .bg-emerald-500\/20, .bg-emerald-500\/10, .bg-emerald-500\/12) {
+    background: linear-gradient(180deg, rgba(16, 185, 129, 0.17) 0%, rgba(5, 150, 105, 0.09) 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 2px 6px -2px rgba(16, 185, 129, 0.18);
+  }
+  [data-ui-theme="apple3d"] :where(.bg-amber-500\/15, .bg-amber-500\/20, .bg-amber-500\/10) {
+    background: linear-gradient(180deg, rgba(245, 158, 11, 0.18) 0%, rgba(217, 119, 6, 0.10) 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 2px 6px -2px rgba(245, 158, 11, 0.18);
+  }
+  [data-ui-theme="apple3d"] :where(.bg-orange-500\/15, .bg-orange-500\/20, .bg-orange-500\/10) {
+    background: linear-gradient(180deg, rgba(249, 115, 22, 0.17) 0%, rgba(234, 88, 12, 0.09) 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 2px 6px -2px rgba(249, 115, 22, 0.16);
+  }
+  [data-ui-theme="apple3d"] :where(.bg-rose-500\/15, .bg-rose-500\/20, .bg-rose-500\/10) {
+    background: linear-gradient(180deg, rgba(244, 63, 94, 0.16) 0%, rgba(225, 29, 72, 0.08) 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  }
+  [data-ui-theme="apple3d"] :where(.bg-cyan-500\/15, .bg-cyan-500\/20, .bg-cyan-500\/10, .bg-blue-500\/15, .bg-blue-500\/10) {
+    background: linear-gradient(180deg, rgba(14, 165, 233, 0.16) 0%, rgba(2, 132, 199, 0.08) 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  }
+  [data-ui-theme="apple3d"] :where(.bg-violet-500\/15, .bg-violet-500\/20, .bg-violet-500\/10) {
+    background: linear-gradient(180deg, rgba(139, 92, 246, 0.16) 0%, rgba(109, 40, 217, 0.08) 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  }
+  [data-ui-theme="apple3d"] :where(.bg-red-500\/15, .bg-red-500\/20, .bg-red-500\/10) {
+    background: linear-gradient(180deg, rgba(239, 68, 68, 0.15) 0%, rgba(220, 38, 38, 0.08) 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  }
+
+  /* Tactile 3D App-Icon Squircle Medallions */
+  [data-ui-theme="apple3d"] :where(.from-emerald-400.to-emerald-600) {
+    background: linear-gradient(165deg, #34d399 0%, #10b981 50%, #059669 100%);
+    color: #ffffff;
+    box-shadow:
+      0 4px 12px -2px rgba(16, 185, 129, 0.48),
+      0 2px 0 #047857,
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.55);
+  }
+  [data-ui-theme="apple3d"] :where(.from-rose-500.to-orange-500):not(button) {
+    background: linear-gradient(165deg, #fb7185 0%, #f43f5e 48%, #f97316 100%);
+    color: #ffffff;
+    box-shadow:
+      0 4px 12px -2px rgba(244, 63, 94, 0.42),
+      0 2px 0 #be123c,
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.55);
+  }
+
+  /* 11. Hairline Borders & Dividers */
+  [data-ui-theme="apple3d"] :where(
+    .border-zinc-800,
+    .border-zinc-800\/90,
+    .border-zinc-800\/80,
+    .border-zinc-800\/70,
+    .border-zinc-800\/60,
+    .border-zinc-700,
+    .border-zinc-700\/80,
+    .border-zinc-700\/70,
+    .border-zinc-700\/60,
+    .border-zinc-700\/50,
+    .border-zinc-600
+  ) {
+    border-color: rgba(15, 23, 42, 0.10);
+  }
+  [data-ui-theme="apple3d"] :where(.divide-zinc-800, .divide-zinc-800\/70, .divide-zinc-800\/60, .divide-zinc-800\/50) > :not(:last-child) {
+    border-color: rgba(15, 23, 42, 0.08);
+  }
+
+  /* 12. High-Contrast Obsidian & Slate Typography on Porcelain */
+  [data-ui-theme="apple3d"] :where(.text-white, .text-zinc-100) {
+    color: #1d1d1f;
+  }
+  [data-ui-theme="apple3d"] :where(.text-zinc-200) {
+    color: #27272a;
+  }
+  [data-ui-theme="apple3d"] :where(.text-zinc-300) {
+    color: #3f3f46;
+  }
+  [data-ui-theme="apple3d"] :where(.text-zinc-400) {
+    color: #52525b;
+  }
+  [data-ui-theme="apple3d"] :where(.text-zinc-500) {
+    color: #64748b;
+  }
+  [data-ui-theme="apple3d"] :where(.text-zinc-600, .text-zinc-700) {
+    color: #71717a;
+  }
+
+  /* Preserve pure white ink inside vibrant solid-fill buttons & icon tiles */
+  [data-ui-theme="apple3d"] :where(
+    .bg-red-600,
+    .bg-red-500,
+    .bg-rose-500,
+    .bg-rose-600,
+    .bg-emerald-600,
+    .bg-cyan-600,
+    .bg-violet-500,
+    .from-emerald-400.to-emerald-600,
+    .from-rose-500.to-orange-500,
+    .apple3d-keep-white
+  ) {
+    color: #ffffff;
+  }
+  [data-ui-theme="apple3d"] :where(
+    .bg-red-600,
+    .bg-red-500,
+    .bg-rose-500,
+    .bg-rose-600,
+    .bg-emerald-600,
+    .bg-cyan-600,
+    .bg-violet-500,
+    .from-emerald-400.to-emerald-600,
+    .from-rose-500.to-orange-500,
+    .apple3d-keep-white
+  ) :where(.text-white, .text-zinc-950, .text-zinc-100, svg) {
+    color: #ffffff;
+  }
+
+  /* Saturated Accessible Accents for Light Porcelain Surfaces (WCAG AA+) */
+  [data-ui-theme="apple3d"] :where(.text-emerald-400, .text-emerald-400\/95, .text-emerald-400\/90, .text-emerald-300, .text-emerald-300\/80, .text-emerald-500) {
+    color: #047857;
+  }
+  [data-ui-theme="apple3d"] :where(.text-cyan-400, .text-cyan-300, .text-cyan-300\/80, .text-cyan-200, .text-cyan-500) {
+    color: #0369a1;
+  }
+  [data-ui-theme="apple3d"] :where(.text-sky-400, .text-blue-400, .text-blue-300\/80) {
+    color: #0284c7;
+  }
+  [data-ui-theme="apple3d"] :where(.text-amber-400, .text-amber-400\/95, .text-amber-400\/90, .text-amber-300, .text-amber-300\/90, .text-amber-300\/80, .text-amber-200, .text-amber-500) {
+    color: #b45309;
+  }
+  [data-ui-theme="apple3d"] :where(.text-orange-400, .text-orange-300, .text-orange-200, .text-orange-500) {
+    color: #c2410c;
+  }
+  [data-ui-theme="apple3d"] :where(.text-rose-400, .text-rose-300, .text-rose-300\/90) {
+    color: #be123c;
+  }
+  [data-ui-theme="apple3d"] :where(.text-red-400, .text-red-400\/80, .text-red-300, .text-red-300\/80, .text-red-200) {
+    color: #dc2626;
+  }
+  [data-ui-theme="apple3d"] :where(.text-violet-400, .text-violet-300, .text-violet-200) {
+    color: #6d28d9;
+  }
+
+  /* Ensure active colored indicators inside primary emerald buttons keep crisp white contrast */
+  [data-ui-theme="apple3d"] :where(.bg-emerald-500, [class*="from-emerald-500"]) :where(.text-emerald-400, .text-emerald-300, .text-zinc-950, svg) {
+    color: #ffffff;
+  }
+
+  /* 13. SVG Rings, Tracks & Indicators */
+  [data-ui-theme="apple3d"] :where(.stroke-zinc-800) {
+    stroke: #dbe3ee;
+  }
+  [data-ui-theme="apple3d"] :where(.stroke-emerald-400) {
+    stroke: #10b981;
+    filter: drop-shadow(0 2px 6px rgba(16, 185, 129, 0.35));
+  }
+  [data-ui-theme="apple3d"] :where(.stroke-amber-400) {
+    stroke: #f59e0b;
+    filter: drop-shadow(0 2px 6px rgba(245, 158, 11, 0.35));
+  }
+  [data-ui-theme="apple3d"] :where(.ring-zinc-950) {
+    --tw-ring-color: #ffffff;
+  }
+
+  /* 14. Hover & Focus-Visible states for light porcelain surfaces */
+  [data-ui-theme="apple3d"] :where(.hover\:text-white:hover, .hover\:text-zinc-200:hover, .hover\:text-zinc-300:hover) {
+    color: #09090b;
+  }
+  [data-ui-theme="apple3d"] :where(.hover\:bg-zinc-800:hover, .hover\:bg-zinc-800\/90:hover, .hover\:bg-zinc-700:hover, .hover\:bg-zinc-750:hover, .hover\:bg-zinc-900:hover) {
+    background: linear-gradient(180deg, #ffffff 0%, #eaf0f7 100%);
+  }
+  [data-ui-theme="apple3d"] :where(button, a, input, select, textarea):focus-visible {
+    outline: 2px solid rgba(16, 185, 129, 0.65);
+    outline-offset: 2px;
+  }
+}

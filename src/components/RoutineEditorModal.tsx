@@ -10,7 +10,12 @@ import {
 } from '../types/workout';
 import { useWorkout } from '../context/WorkoutContext';
 import { generateRandomMetcon, toMetconConfig } from '../utils/metconGenerator';
-import { ALL_CROSSFIT_WODS, NAVY_SEAL_WORKOUTS, toNavySealMetconConfig } from '../data/navySealWorkouts';
+import {
+  ALL_CROSSFIT_WODS,
+  NAVY_SEAL_WORKOUTS,
+  isBodyweightWod,
+  toNavySealMetconConfig
+} from '../data/navySealWorkouts';
 import { STANDARD_PROGRAM_TEMPLATES, DAY_OPTIONS } from '../data/programTemplates';
 import { EditableNumberInput } from './EditableNumberInput';
 import { VariantSelectorModal, StandaloneSetsPreset } from './VariantSelectorModal';
@@ -106,6 +111,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   const [editorTab, setEditorTab] = useState<'structure' | 'metcon' | 'cardio'>('structure');
   const [showTemplateReplacePicker, setShowTemplateReplacePicker] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [wodFilter, setWodFilter] = useState<'all' | 'corpo_libero'>('all');
   const [selectedSealWodId, setSelectedSealWodId] = useState<string>(ALL_CROSSFIT_WODS[0].id);
   const [exercisePickerTarget, setExercisePickerTarget] = useState<{
     isOpen: boolean;
@@ -575,8 +581,16 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     }
   };
 
+  const filteredEditorWods =
+    wodFilter === 'corpo_libero'
+      ? ALL_CROSSFIT_WODS.filter(isBodyweightWod)
+      : ALL_CROSSFIT_WODS;
+  const activeEditorWodId = filteredEditorWods.some(w => w.id === selectedSealWodId)
+    ? selectedSealWodId
+    : filteredEditorWods[0]?.id || '';
+
   const handleLoadNavySealPreset = () => {
-    const wod = ALL_CROSSFIT_WODS.find(w => w.id === selectedSealWodId);
+    const wod = ALL_CROSSFIT_WODS.find(w => w.id === activeEditorWodId);
     if (!wod) return;
     setEditedRoutine(prev => ({
       ...prev,
@@ -1255,33 +1269,59 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
 
                 {/* CrossFit & Navy SEAL quick loader */}
                 <div className="pt-2 border-t border-zinc-800 space-y-1.5">
-                  <label className="text-[10px] font-bold text-amber-400 uppercase flex items-center gap-1">
-                    <Shield className="w-3.5 h-3.5" />
-                    Oppure carica un WOD CrossFit o Navy SEAL ({ALL_CROSSFIT_WODS.length}):
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[10px] font-bold text-amber-400 uppercase flex items-center gap-1">
+                      <Shield className="w-3.5 h-3.5" />
+                      <span>WOD CrossFit / SEAL ({filteredEditorWods.length})</span>
+                    </label>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setWodFilter('all')}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors ${
+                          wodFilter === 'all'
+                            ? 'bg-amber-500 text-zinc-950 border-amber-400'
+                            : 'bg-zinc-900 text-zinc-400 border-zinc-700/80 hover:text-white'
+                        }`}
+                      >
+                        Tutti
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setWodFilter('corpo_libero')}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors ${
+                          wodFilter === 'corpo_libero'
+                            ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                            : 'bg-zinc-900 text-zinc-400 border-zinc-700/80 hover:text-white'
+                        }`}
+                      >
+                        Corpo libero
+                      </button>
+                    </div>
+                  </div>
                   <div className="flex gap-2">
                     <select
-                      value={selectedSealWodId}
+                      value={activeEditorWodId}
                       onChange={e => setSelectedSealWodId(e.target.value)}
                       className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white truncate"
                     >
                       <optgroup label="The Girls (CrossFit Benchmark)">
-                        {ALL_CROSSFIT_WODS.filter(w => w.category === 'the_girls').map(w => (
+                        {filteredEditorWods.filter(w => w.category === 'the_girls').map(w => (
                           <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
                         ))}
                       </optgroup>
                       <optgroup label="Navy SEAL & Special Ops">
-                        {NAVY_SEAL_WORKOUTS.map(w => (
+                        {NAVY_SEAL_WORKOUTS.filter(w => filteredEditorWods.some(fw => fw.id === w.id)).map(w => (
                           <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
                         ))}
                       </optgroup>
                       <optgroup label="Hero WOD CrossFit">
-                        {ALL_CROSSFIT_WODS.filter(w => w.category === 'cf_hero').map(w => (
+                        {filteredEditorWods.filter(w => w.category === 'cf_hero').map(w => (
                           <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
                         ))}
                       </optgroup>
                       <optgroup label="Benchmark & Chipper">
-                        {ALL_CROSSFIT_WODS.filter(w => w.category === 'benchmark_chipper').map(w => (
+                        {filteredEditorWods.filter(w => w.category === 'benchmark_chipper').map(w => (
                           <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
                         ))}
                       </optgroup>

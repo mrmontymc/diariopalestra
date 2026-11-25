@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { useHeartRate } from '../context/HeartRateContext';
+import { useTheme } from '../context/ThemeContext';
 import { HeartRateModal } from './HeartRateModal';
 import { CardioSessionConfig } from '../types/workout';
 import { calculateCardioCalories } from '../utils/calorieCalculator';
@@ -21,7 +22,9 @@ import {
   Trophy,
   Zap,
   Battery,
-  User
+  User,
+  Moon,
+  Layers
 } from 'lucide-react';
 import { playShortBeep, playTimerFinishBeep, playCountdownWarningBeep } from '../utils/audio';
 
@@ -30,8 +33,10 @@ export const ActiveCardioWorkoutView: React.FC = () => {
     activeSession,
     updateActiveSession,
     finishWorkout,
-    discardActiveWorkout
+    discardActiveWorkout,
+    userProfile
   } = useWorkout();
+  const { isApple3D, toggleUiTheme } = useTheme();
 
   const {
     isConnected: isHrConnected,
@@ -190,11 +195,12 @@ export const ActiveCardioWorkoutView: React.FC = () => {
   const steadyProgressPercent = Math.min(100, Math.round((elapsedSec / targetTotalSec) * 100));
 
   // Scientific calories estimation using User Profile (gender, weight, height, age) and HR / MET
+  const effectiveProfile = config.userProfile || userProfile;
   const estimatedCalories = calculateCardioCalories(
     elapsedSec,
     currentBpm || avgBpm,
     config.activity,
-    config.userProfile
+    effectiveProfile
   );
 
   // Current Cardio Zone Definition
@@ -312,7 +318,9 @@ export const ActiveCardioWorkoutView: React.FC = () => {
 
     finishWorkout(hrData, {
       durationSec: elapsedSec,
-      cardioLog: cardioLogPayload
+      cardioLog: cardioLogPayload,
+      estimatedCaloriesKcal: estimatedCalories,
+      calorieSource: currentBpm || avgBpm ? 'heart_rate' : 'exercises'
     });
     setShowFinishConfirm(false);
   };
@@ -343,8 +351,17 @@ export const ActiveCardioWorkoutView: React.FC = () => {
             </div>
           </div>
 
-          {/* Right: Controls (Pause, Termina, Close) */}
+          {/* Right: Controls (Theme, Pause, Termina, Close) */}
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={toggleUiTheme}
+              className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-700 transition-colors apple3d:text-emerald-700"
+              title={isApple3D ? 'Passa a tema Scuro' : 'Passa a grafica Apple 3D'}
+              aria-label={isApple3D ? 'Passa a tema Scuro' : 'Passa a grafica Apple 3D'}
+            >
+              {isApple3D ? <Moon className="w-3.5 h-3.5" /> : <Layers className="w-3.5 h-3.5" />}
+            </button>
             <button
               type="button"
               onClick={() => setIsPaused(p => !p)}
@@ -442,41 +459,41 @@ export const ActiveCardioWorkoutView: React.FC = () => {
                   : 'bg-gradient-to-r from-cyan-500/25 via-blue-500/20 to-cyan-500/25 border-cyan-500/60 text-cyan-200 shadow-lg shadow-cyan-500/15'
               }`}
             >
-              <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider mb-1">
-                <span className="flex items-center gap-1.5 font-black">
+              <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider mb-1 gap-2">
+                <span className="flex items-center gap-1.5 font-black truncate">
                   {phase === 'work' ? (
-                    <Flame className="w-4 h-4 text-orange-400 fill-current animate-pulse" />
+                    <Flame className="w-4 h-4 text-orange-400 fill-current animate-pulse shrink-0" />
                   ) : (
-                    <Timer className="w-4 h-4 text-cyan-400" />
+                    <Timer className="w-4 h-4 text-cyan-400 shrink-0" />
                   )}
-                  {phase === 'work' ? 'FASE SPRINT / LAVORO' : 'FASE RECUPERO'}
+                  <span className="truncate">{phase === 'work' ? 'SPRINT' : 'RECUPERO'}</span>
                 </span>
-                <span className="px-2.5 py-0.5 rounded-full bg-zinc-950/70 font-mono text-white text-[11px] font-bold border border-zinc-800">
-                  Giro {currentRound} / {intervalConfig.rounds}
+                <span className="px-2.5 py-0.5 rounded-full bg-zinc-950/70 font-mono text-white text-[11px] font-bold border border-zinc-800 shrink-0">
+                  Giro {currentRound}/{intervalConfig.rounds}
                 </span>
               </div>
 
               {/* Huge countdown digits */}
-              <div className="text-6xl sm:text-7xl font-black font-mono tracking-tight my-1 text-white text-center">
+              <div className="text-6xl sm:text-7xl font-black font-mono tracking-tight my-1 text-white text-center tabular-nums">
                 {formatTime(phaseSecondsLeft)}
               </div>
 
               {/* Next phase preview & fast-forward */}
-              <div className="flex items-center justify-between pt-2 border-t border-zinc-800/60 text-xs">
-                <span className="text-zinc-300 text-[11px]">
+              <div className="flex items-center justify-between pt-2 border-t border-zinc-800/60 text-xs gap-2">
+                <span className="text-zinc-300 text-[11px] truncate">
                   {phase === 'work'
-                    ? `Poi: Recupero (${intervalConfig.restSec}s)`
+                    ? `Poi recupero ${intervalConfig.restSec}s`
                     : currentRound < intervalConfig.rounds
-                    ? `Poi: Giro ${currentRound + 1} (${intervalConfig.workSec}s)`
-                    : 'Ultimo Recupero!'}
+                    ? `Poi giro ${currentRound + 1} · ${intervalConfig.workSec}s`
+                    : 'Ultimo recupero'}
                 </span>
 
                 <button
                   type="button"
                   onClick={handleSkipPhase}
-                  className="px-2.5 py-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-lg font-bold text-[11px] flex items-center gap-1 transition-colors"
+                  className="px-2.5 py-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-lg font-bold text-[11px] flex items-center gap-1 transition-colors shrink-0"
                 >
-                  <span>Salta Fase</span>
+                  <span>Salta</span>
                   <FastForward className="w-3 h-3" />
                 </button>
               </div>
@@ -486,9 +503,9 @@ export const ActiveCardioWorkoutView: React.FC = () => {
             <div className="flex items-center justify-between px-2 text-xs font-semibold text-zinc-400">
               <span className="flex items-center gap-1">
                 <Timer className="w-3.5 h-3.5 text-zinc-500" />
-                Tempo Totale Trascorso:
+                Tempo totale
               </span>
-              <span className="font-mono font-bold text-white text-sm">
+              <span className="font-mono font-bold text-white text-sm tabular-nums">
                 {formatTime(elapsedSec)}
               </span>
             </div>
@@ -496,24 +513,24 @@ export const ActiveCardioWorkoutView: React.FC = () => {
         ) : (
           /* Steady State Clock Display */
           <div className="space-y-2.5 text-center">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                <Timer className="w-3.5 h-3.5 text-emerald-400" />
+            <div className="flex items-center justify-between text-xs gap-2">
+              <span className="font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5 truncate">
+                <Timer className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 Tempo Trascorso
               </span>
-              <span className="font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-lg border border-emerald-500/20">
-                Target: {config.targetDurationMin || 20} min
+              <span className="font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-lg border border-emerald-500/20 shrink-0">
+                Target {config.targetDurationMin || 20}m
               </span>
             </div>
 
             {/* Huge primary elapsed clock */}
-            <div className="text-6xl sm:text-7xl font-black font-mono tracking-tight text-white py-1">
+            <div className="text-6xl sm:text-7xl font-black font-mono tracking-tight text-white py-1 tabular-nums">
               {formatTime(elapsedSec)}
             </div>
 
             {/* Target remaining */}
-            <div className="text-xs text-zinc-400">
-              Rimanente al target: <span className="font-mono font-bold text-zinc-200">{formatTime(Math.max(0, targetTotalSec - elapsedSec))}</span>
+            <div className="text-xs text-zinc-400 tabular-nums">
+              Rimanente: <span className="font-mono font-bold text-zinc-200">{formatTime(Math.max(0, targetTotalSec - elapsedSec))}</span>
             </div>
 
             {/* Progress bar */}

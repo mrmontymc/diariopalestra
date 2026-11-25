@@ -168,11 +168,12 @@ export const RoutineCreatorModal: React.FC<RoutineCreatorModalProps> = ({
           {creationTab === 'templates' ? (
             <>
               {/* Category Filter */}
-              <div className="flex gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+              <div className="flex flex-wrap gap-1.5">
                 {[
                   { id: 'all', label: 'Tutti i Format' },
                   { id: 'forza', label: '🏋️ Forza' },
                   { id: 'ipertrofia', label: '💪 Ipertrofia' },
+                  { id: 'corpo_libero', label: '🤸 Corpo libero' },
                   { id: 'conditioning', label: '🔥 Conditioning / SEAL' }
                 ].map(cat => (
                   <button
@@ -214,6 +215,8 @@ export const RoutineCreatorModal: React.FC<RoutineCreatorModalProps> = ({
                                   ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
                                   : tpl.category === 'ipertrofia'
                                   ? 'bg-violet-500/20 text-violet-300 border border-violet-500/30'
+                                  : tpl.category === 'corpo_libero'
+                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
                                   : 'bg-orange-500/20 text-orange-300 border border-orange-500/30'
                               }`}
                             >

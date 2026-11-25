@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { WorkoutProvider, useWorkout } from './context/WorkoutContext';
+import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { HeartRateProvider } from './context/HeartRateContext';
 import { ActiveWorkoutView } from './components/ActiveWorkoutView';
 import { ActiveCardioWorkoutView } from './components/ActiveCardioWorkoutView';
@@ -13,6 +14,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { NavySealWodsModal } from './components/NavySealWodsModal';
 import { MetconCustomizerModal } from './components/MetconCustomizerModal';
 import { ProgressionModal } from './components/ProgressionModal';
+import { UserBiometricsModal } from './components/UserBiometricsModal';
 import { MetconResultLog, WorkoutRoutine } from './types/workout';
 import { ALL_CROSSFIT_WODS } from './data/navySealWorkouts';
 import { DEFAULT_WEEKLY_ROUTINES } from './data/defaultProgram';
@@ -36,7 +38,12 @@ import {
   Coffee,
   TrendingUp,
   Target,
-  StopCircle
+  StopCircle,
+  RotateCcw,
+  Moon,
+  Layers,
+  Plus,
+  User
 } from 'lucide-react';
 
 type TabType = 'allenati' | 'schede' | 'pesi' | 'storico' | 'guida';
@@ -55,21 +62,25 @@ const MainNavigation: React.FC = () => {
   const {
     activeSession,
     startWorkout,
+    startEmptyWorkout,
     startMetconWorkout,
     routines,
     activeProgression,
     startProgressionSession,
-    stopProgressionPlan
+    stopProgressionPlan,
+    userProfile
   } = useWorkout();
+  const { isApple3D, setUiTheme } = useTheme();
   const [activeTab, setActiveTab] = useState<TabType>('allenati');
   const [showCardioSetupModal, setShowCardioSetupModal] = useState<boolean>(false);
   const [showNavySealModal, setShowNavySealModal] = useState<boolean>(false);
   const [customizingMetcon, setCustomizingMetcon] = useState<MetconResultLog | null>(null);
   const [progressionModalState, setProgressionModalState] = useState<{
     isOpen: boolean;
-    mode: 'setup' | 'overview';
+    mode: 'setup' | 'overview' | 'restart';
   }>({ isOpen: false, mode: 'setup' });
   const [confirmStopProgressionInline, setConfirmStopProgressionInline] = useState<boolean>(false);
+  const [showBiometricsModal, setShowBiometricsModal] = useState<boolean>(false);
 
   const handleStartSessionFromRoutines = () => {
     setActiveTab('allenati');
@@ -110,36 +121,74 @@ const MainNavigation: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans selection:bg-emerald-500 selection:text-zinc-950">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans selection:bg-emerald-500 selection:text-zinc-950 apple3d:selection:text-white">
       {/* Slim Brand Bar (hidden during active workout to maximize viewport focus) */}
       {!isFullScreenWorkout && (
-        <header className="sticky top-0 z-20 bg-zinc-950/85 backdrop-blur-md border-b border-zinc-800/70 px-4 py-2">
+        <header className="sticky top-0 z-20 bg-zinc-950/85 backdrop-blur-md border-b border-zinc-800/70 px-3.5 py-2">
           <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-emerald-400 to-emerald-600 flex items-center justify-center text-zinc-950 shrink-0">
+              <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-400 to-emerald-600 flex items-center justify-center text-zinc-950 shrink-0 apple3d:text-white">
                 <Dumbbell className="w-4 h-4 stroke-[2.5]" />
               </div>
               <div className="min-w-0">
                 <span className="font-bold text-sm tracking-tight text-white block leading-tight">
                   IronTrack
                 </span>
-                <p className="text-[10px] text-zinc-500 leading-none truncate">
+                <p className="text-[10px] text-zinc-500 leading-none truncate hidden sm:block">
                   Workout & Progression Tracker
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
+              {/* Interactive Environment Switcher: Scuro vs Apple 3D */}
+              <div
+                role="group"
+                aria-label="Ambiente grafico"
+                className="inline-flex items-center p-0.5 rounded-xl bg-zinc-900 border border-zinc-800 apple3d:bg-slate-200/80 apple3d:border-slate-900/10 apple3d:shadow-inner"
+              >
+                <button
+                  type="button"
+                  onClick={() => setUiTheme('dark')}
+                  aria-pressed={!isApple3D}
+                  title="Tema Scuro Essenziale"
+                  className={`h-7 px-2 rounded-[9px] text-[11px] font-semibold flex items-center gap-1 transition-all whitespace-nowrap ${
+                    !isApple3D
+                      ? 'bg-zinc-800 text-white shadow-sm'
+                      : 'text-zinc-500 hover:text-zinc-900'
+                  }`}
+                >
+                  <Moon className="w-3 h-3 shrink-0" />
+                  <span>Scuro</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUiTheme('apple3d')}
+                  aria-pressed={isApple3D}
+                  title="Tema Apple 3D Essenziale"
+                  className={`h-7 px-2 rounded-[9px] text-[11px] font-semibold flex items-center gap-1 transition-all whitespace-nowrap ${
+                    isApple3D
+                      ? 'apple3d:bg-white apple3d:text-emerald-700 apple3d:shadow-[0_2px_6px_-1px_rgba(15,23,42,0.14),0_1px_0_rgba(148,163,184,0.28),inset_0_1px_0_#ffffff]'
+                      : 'text-zinc-400 hover:text-emerald-400'
+                  }`}
+                >
+                  <Layers className="w-3 h-3 shrink-0" />
+                  <span>
+                    <span className="hidden min-[380px]:inline">Apple </span>3D
+                  </span>
+                </button>
+              </div>
+
               <PWAInstallButton />
 
               {activeSession && activeTab !== 'allenati' && (
                 <button
                   type="button"
                   onClick={() => setActiveTab('allenati')}
-                  className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-bold flex items-center gap-1.5 transition-colors"
+                  className="h-8 px-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-[11px] font-bold flex items-center gap-1.5 transition-colors shrink-0"
                 >
-                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-950" />
-                  In Corso
+                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-950 shrink-0" />
+                  <span>Live</span>
                 </button>
               )}
             </div>
@@ -158,22 +207,40 @@ const MainNavigation: React.FC = () => {
             )
           ) : (
             <div className="px-4 pt-4 pb-28 space-y-5">
-              {/* Clean Day Header */}
-              <div className="flex items-baseline justify-between gap-3">
-                <div className="min-w-0">
-                  <h1 className="text-xl font-semibold tracking-tight text-white">
-                    Allenati
-                  </h1>
-                  <p className="text-xs text-zinc-400 capitalize mt-0.5">
-                    {todayDateFormatted}
-                  </p>
+              {/* Clean Day Header + Athlete Profile Trigger */}
+              <div className="space-y-2.5">
+                <div className="flex items-baseline justify-between gap-3">
+                  <div className="min-w-0">
+                    <h1 className="text-xl font-semibold tracking-tight text-white">
+                      Allenati
+                    </h1>
+                    <p className="text-xs text-zinc-400 capitalize mt-0.5">
+                      {todayDateFormatted}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('schede')}
+                    className="text-xs font-medium text-emerald-400 hover:text-emerald-300 transition-colors shrink-0"
+                  >
+                    Tutte le schede →
+                  </button>
                 </div>
+
                 <button
                   type="button"
-                  onClick={() => setActiveTab('schede')}
-                  className="text-xs font-medium text-emerald-400 hover:text-emerald-300 transition-colors shrink-0"
+                  onClick={() => setShowBiometricsModal(true)}
+                  className="w-full px-3.5 py-2 rounded-xl bg-zinc-900/80 hover:bg-zinc-900 border border-zinc-800/90 flex items-center justify-between gap-2 text-xs transition-colors"
                 >
-                  Tutte le schede →
+                  <span className="flex items-center gap-2 text-zinc-300 min-w-0">
+                    <User className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="truncate tabular-nums">
+                      Profilo Kcal: <strong className="text-white">{userProfile.weightKg} kg</strong> · {userProfile.heightCm} cm · {userProfile.age} anni
+                    </span>
+                  </span>
+                  <span className="text-[11px] font-semibold text-emerald-400 shrink-0">
+                    Modifica
+                  </span>
                 </button>
               </div>
 
@@ -282,19 +349,30 @@ const MainNavigation: React.FC = () => {
                         </p>
                       )}
 
-                      {/* Primary Continue Action */}
-                      <button
-                        type="button"
-                        onClick={() => startProgressionSession()}
-                        className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-bold rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-emerald-500/15 transition-all"
-                      >
-                        <Play className="w-4 h-4 fill-current" />
-                        <span>
-                          {activeProgression.status === 'completed'
-                            ? 'Ripeti Test Finale'
-                            : `Continua Progressione (Sett. ${activeProgression.currentWeek} · G${activeProgression.currentDayInWeek})`}
-                        </span>
-                      </button>
+                      {/* Primary Continue or Restart Action */}
+                      {activeProgression.status === 'completed' ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProgressionModalState({ isOpen: true, mode: 'restart' })
+                          }
+                          className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-bold rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-emerald-500/15 transition-all"
+                        >
+                          <RotateCcw className="w-4 h-4 shrink-0" />
+                          <span className="truncate">Nuovo Ciclo Progressione</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => startProgressionSession()}
+                          className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-bold rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-emerald-500/15 transition-all"
+                        >
+                          <Play className="w-4 h-4 fill-current shrink-0" />
+                          <span className="truncate">
+                            Avvia Seduta · Sett. {activeProgression.currentWeek} · G{activeProgression.currentDayInWeek}
+                          </span>
+                        </button>
+                      )}
 
                       {/* Secondary Controls: Plan/Goals & Stop */}
                       {!confirmStopProgressionInline ? (
@@ -363,7 +441,7 @@ const MainNavigation: React.FC = () => {
                     </div>
 
                     <p className="text-xs text-zinc-400 leading-relaxed">
-                      Fissa i tuoi obiettivi quantitativi sulle alzate di interesse e segui carichi e ripetizioni guidati giorno per giorno compilando ciò che esegui realmente.
+                      Imposta i massimali obiettivo sulle alzate di interesse e segui carichi e ripetizioni guidati seduta dopo seduta.
                     </p>
 
                     <button
@@ -373,8 +451,8 @@ const MainNavigation: React.FC = () => {
                       }
                       className="w-full py-3 bg-zinc-800 hover:bg-zinc-700 border border-emerald-500/40 active:scale-[0.99] text-emerald-400 font-bold rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all"
                     >
-                      <Target className="w-4 h-4" />
-                      <span>Configura & Inizia Progressione</span>
+                      <Target className="w-4 h-4 shrink-0" />
+                      <span>Configura Progressione</span>
                     </button>
                   </div>
                 )}
@@ -491,6 +569,36 @@ const MainNavigation: React.FC = () => {
                     })}
                   </div>
                 )}
+
+                {/* Quick-Start Empty Customizable Routine Card */}
+                <div className="bg-zinc-900/90 border border-dashed border-zinc-700/90 hover:border-emerald-500/45 rounded-2xl p-4 space-y-3 shadow-lg transition-colors">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+                      <Plus className="w-4 h-4 stroke-[2.5]" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm sm:text-base font-bold text-white truncate">
+                        Nuova Scheda Vuota
+                      </h3>
+                      <p className="text-[11px] text-emerald-400/90 truncate">
+                        Seduta libera · Personalizza al momento
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    Inizia da zero e aggiungi dal vivo esercizi singoli, super serie, Metcon o cardio, salvandola se vuoi nelle Schede.
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={() => startEmptyWorkout()}
+                    className="w-full py-3 bg-zinc-800 hover:bg-zinc-700 border border-emerald-500/40 active:scale-[0.99] text-emerald-400 font-bold rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all"
+                  >
+                    <Plus className="w-4 h-4 stroke-[2.5] shrink-0" />
+                    <span>Inizia Scheda Vuota</span>
+                  </button>
+                </div>
               </section>
 
               {/* Section 2: Cardio & CrossFit WODs */}
@@ -518,7 +626,7 @@ const MainNavigation: React.FC = () => {
                   </div>
 
                   <p className="text-xs text-zinc-400 leading-relaxed">
-                    Vogatore, Air Bike, Corsa, SkiErg o Corda con fascia cardio Bluetooth e zone di allenamento colorate in tempo reale.
+                    Vogatore, Air Bike, Corsa o Corda con fascia cardio BLE e zone FC in tempo reale.
                   </p>
 
                   <button
@@ -526,8 +634,8 @@ const MainNavigation: React.FC = () => {
                     onClick={() => setShowCardioSetupModal(true)}
                     className="w-full py-3 bg-gradient-to-r from-rose-500 to-orange-500 hover:from-rose-400 hover:to-orange-400 active:scale-[0.99] text-white font-bold rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-rose-500/20 transition-all"
                   >
-                    <Activity className="w-4 h-4" />
-                    Configura & Avvia Cardio
+                    <Activity className="w-4 h-4 shrink-0" />
+                    <span>Avvia Seduta Cardio</span>
                   </button>
                 </div>
 
@@ -550,7 +658,7 @@ const MainNavigation: React.FC = () => {
                   </div>
 
                   <p className="text-xs text-zinc-400 leading-relaxed">
-                    Fran, Cindy, Helen, Grace, Murph, DT, Kalsu, Filthy Fifty, Fight Gone Bad e Test BUD/S.
+                    Fran, Cindy, Helen, Grace, Murph, DT, Kalsu, Filthy Fifty e Test BUD/S.
                   </p>
 
                   <button
@@ -558,8 +666,8 @@ const MainNavigation: React.FC = () => {
                     onClick={() => setShowNavySealModal(true)}
                     className="w-full py-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 active:scale-[0.99] text-zinc-950 font-black rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 transition-all"
                   >
-                    <Shield className="w-4 h-4" />
-                    Scegli & Avvia WOD CrossFit
+                    <Shield className="w-4 h-4 shrink-0" />
+                    <span>Sfoglia Catalogo WOD</span>
                   </button>
                 </div>
               </section>
@@ -609,6 +717,12 @@ const MainNavigation: React.FC = () => {
         onStartSession={() => setActiveTab('allenati')}
       />
 
+      {/* User Biometrics Modal */}
+      <UserBiometricsModal
+        isOpen={showBiometricsModal}
+        onClose={() => setShowBiometricsModal(false)}
+      />
+
       {/* Metcon Customizer Modal */}
       {customizingMetcon && (
         <MetconCustomizerModal
@@ -628,7 +742,7 @@ const MainNavigation: React.FC = () => {
         aria-label="Navigazione principale"
         className="fixed bottom-0 left-0 right-0 z-30 bg-zinc-950/95 backdrop-blur-xl border-t border-zinc-800/80 pb-safe"
       >
-        <div className="max-w-lg mx-auto grid grid-cols-5 px-1.5 py-1">
+        <div className="max-w-lg mx-auto grid grid-cols-5 px-1.5 py-1 gap-1">
           {[
             { id: 'allenati' as TabType, label: 'Allenati', icon: Dumbbell },
             { id: 'schede' as TabType, label: 'Schede', icon: Calendar },
@@ -643,19 +757,19 @@ const MainNavigation: React.FC = () => {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center py-1.5 rounded-xl transition-colors relative ${
+                className={`flex flex-col items-center justify-center py-1.5 rounded-xl transition-all relative ${
                   isActive
-                    ? 'text-emerald-400 font-semibold'
-                    : 'text-zinc-500 hover:text-zinc-200'
+                    ? 'text-emerald-400 font-semibold apple3d:bg-white apple3d:text-emerald-700 apple3d:shadow-[0_4px_12px_-3px_rgba(15,23,42,0.12),0_1px_0_rgba(148,163,184,0.28),inset_0_1px_0_#ffffff]'
+                    : 'text-zinc-500 hover:text-zinc-200 apple3d:hover:bg-white/50'
                 }`}
               >
                 {isActive && (
-                  <span className="w-5 h-0.5 rounded-full bg-emerald-400 absolute top-0" />
+                  <span className="w-5 h-0.5 rounded-full bg-emerald-400 absolute top-0 apple3d:hidden" />
                 )}
                 <div className="relative">
                   <Icon className={`w-5 h-5 mb-0.5 ${isActive ? 'stroke-[2.25]' : ''}`} />
                   {item.id === 'allenati' && activeSession && (
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-zinc-950 absolute -top-0.5 -right-1" />
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-zinc-950 absolute -top-0.5 -right-1 apple3d:bg-emerald-500" />
                   )}
                 </div>
                 <span className="text-[10px] tracking-tight leading-none">{item.label}</span>
@@ -670,10 +784,12 @@ const MainNavigation: React.FC = () => {
 
 export default function App() {
   return (
-    <WorkoutProvider>
-      <HeartRateProvider>
-        <MainNavigation />
-      </HeartRateProvider>
-    </WorkoutProvider>
+    <ThemeProvider>
+      <WorkoutProvider>
+        <HeartRateProvider>
+          <MainNavigation />
+        </HeartRateProvider>
+      </WorkoutProvider>
+    </ThemeProvider>
   );
 }

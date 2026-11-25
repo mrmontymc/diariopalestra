@@ -87,9 +87,9 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
         </button>
 
         {/* Modal Header */}
-        <div className="flex items-center gap-2.5 mb-3">
+        <div className="flex items-center gap-2.5 mb-3 pr-11">
           <div
-            className={`w-10 h-10 rounded-2xl flex items-center justify-center shadow-lg ${
+            className={`w-10 h-10 rounded-2xl flex items-center justify-center shadow-lg shrink-0 ${
               isConnected
                 ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30 shadow-rose-500/20'
                 : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
@@ -101,12 +101,12 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
               }`}
             />
           </div>
-          <div>
-            <h3 className="text-base font-bold text-white tracking-tight">
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-white tracking-tight truncate">
               Fascia Cardio Bluetooth
             </h3>
-            <p className="text-[11px] text-zinc-400">
-              Rilevazione frequenza cardiaca (BLE GATT)
+            <p className="text-[11px] text-zinc-400 truncate">
+              Frequenza cardiaca live (BLE GATT)
             </p>
           </div>
         </div>
@@ -192,8 +192,8 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
           <div className="space-y-3 mb-3">
             {/* Big Heart Rate Pulse Tile */}
             <div className="bg-gradient-to-b from-zinc-950 to-zinc-900 border border-zinc-800 rounded-3xl p-4 text-center relative overflow-hidden shadow-xl">
-              <div className="absolute top-2 right-3">
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${zoneInfo.bg} ${zoneInfo.color}`}>
+              <div className="flex justify-center mb-1.5">
+                <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${zoneInfo.bg} ${zoneInfo.color}`}>
                   {zoneInfo.zone}
                 </span>
               </div>

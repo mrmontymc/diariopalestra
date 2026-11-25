@@ -233,6 +233,21 @@ export interface HeartRateSessionData {
   isSimulated?: boolean;
 }
 
+export interface ActiveCardioBlockState {
+  status: 'running' | 'paused' | 'completed';
+  equipment: string;
+  mode: CardioMode;
+  targetDurationSec: number;
+  elapsedSec: number;
+  lastResumedAt?: number;
+  intervals?: CardioIntervalConfig;
+  currentRound?: number;
+  phase?: 'work' | 'rest';
+  phaseSecondsLeft?: number;
+  caloriesKcal: number;
+  distanceMeters?: number;
+}
+
 export interface WorkoutSessionLog {
   id: string;
   routineId: string;
@@ -247,6 +262,7 @@ export interface WorkoutSessionLog {
   metconLog?: MetconResultLog;
   cardioLog?: CardioResultLog;
   cardioSessionConfig?: CardioSessionConfig;
+  cardioLiveState?: ActiveCardioBlockState;
   generalNotes?: string;
   fatigueAdjustmentsApplied?: boolean; // e.g. post-pallavolo adjustment
   
@@ -257,6 +273,10 @@ export interface WorkoutSessionLog {
 
   // Heart rate monitor & cardio telemetry
   heartRateData?: HeartRateSessionData;
+
+  // Estimated caloric expenditure (kcal)
+  estimatedCaloriesKcal?: number;
+  calorieSource?: 'heart_rate' | 'hybrid' | 'exercises';
 
   // Guided Progression session metadata (optional)
   progressionMeta?: ActiveSessionProgressionMeta;

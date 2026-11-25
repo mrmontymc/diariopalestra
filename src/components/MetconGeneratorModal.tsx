@@ -42,6 +42,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   const [durationFilter, setDurationFilter] = useState<number | 'random'>('random');
   const [functionalCountFilter, setFunctionalCountFilter] = useState<2 | 3 | 'random'>('random');
   const [typeFilter, setTypeFilter] = useState<'amrap' | 'for_time' | 'emom' | 'random'>('random');
+  const [bodyweightOnlyFilter, setBodyweightOnlyFilter] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
 
   // Currently generated Metcon
@@ -54,13 +55,15 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleRollNew = () => {
+  const handleRollNew = (overrideBodyweight?: boolean) => {
+    const bw = overrideBodyweight !== undefined ? overrideBodyweight : bodyweightOnlyFilter;
     setIsRolling(true);
     setTimeout(() => {
       const generated = generateRandomMetcon({
         durationMin: durationFilter === 'random' ? undefined : durationFilter,
         functionalCount: functionalCountFilter === 'random' ? undefined : functionalCountFilter,
-        preferredType: typeFilter
+        preferredType: typeFilter,
+        bodyweightOnly: bw
       });
       setCurrentMetcon(generated);
       setIsRolling(false);
@@ -138,7 +141,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={handleRollNew}
+              onClick={() => handleRollNew()}
               disabled={isRolling}
               className="flex-1 min-w-0 py-2.5 px-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black text-xs uppercase tracking-wider rounded-xl shadow-md shadow-orange-500/20 flex items-center justify-center gap-1.5 transition-all truncate"
             >
@@ -150,7 +153,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
               type="button"
               onClick={() => setShowFilters(!showFilters)}
               className={`p-2.5 rounded-xl border transition-all flex items-center gap-1 text-xs font-bold shrink-0 ${
-                showFilters
+                showFilters || bodyweightOnlyFilter
                   ? 'bg-zinc-800 text-orange-300 border-orange-500/40'
                   : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-white'
               }`}
@@ -158,6 +161,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
             >
               <Sliders className="w-3.5 h-3.5" />
               <span className="text-[11px]">Filtri</span>
+              {bodyweightOnlyFilter && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
               {showFilters ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
             </button>
           </div>
@@ -258,6 +262,43 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Equipment / Bodyweight Filter */}
+              <div className="pt-2 border-t border-zinc-800">
+                <label className="block text-[10px] text-zinc-400 font-semibold mb-1">
+                  Attrezzatura:
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBodyweightOnlyFilter(false);
+                      handleRollNew(false);
+                    }}
+                    className={`py-1.5 px-2 text-[11px] font-bold rounded-lg border transition-all text-center ${
+                      !bodyweightOnlyFilter
+                        ? 'bg-orange-500/20 text-orange-300 border-orange-500/40'
+                        : 'bg-zinc-800 text-zinc-400 border-zinc-700/60 hover:text-white'
+                    }`}
+                  >
+                    Qualsiasi (Pesi + Ergometri)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBodyweightOnlyFilter(true);
+                      handleRollNew(true);
+                    }}
+                    className={`py-1.5 px-2 text-[11px] font-bold rounded-lg border transition-all text-center ${
+                      bodyweightOnlyFilter
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                        : 'bg-zinc-800 text-zinc-400 border-zinc-700/60 hover:text-white'
+                    }`}
+                  >
+                    Solo Corpo libero
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 
@@ -289,7 +330,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
               {/* Reroll Button in card header */}
               <button
                 type="button"
-                onClick={handleRollNew}
+                onClick={() => handleRollNew()}
                 disabled={isRolling}
                 className="p-2 bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-orange-400 rounded-xl border border-zinc-700 transition-all shrink-0"
                 title="Rigenera Metcon"

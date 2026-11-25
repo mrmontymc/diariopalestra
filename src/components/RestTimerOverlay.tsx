@@ -63,12 +63,15 @@ export const RestTimerOverlay: React.FC = () => {
 
   return (
     <>
-      {/* Compact Floating Mini Bar (only shown if user manually minimized the full-focus overlay) */}
+      {/* Compact Floating Mini Bar (always clears safe-area bottom navigation bar) */}
       {!isExpanded && restTimer.secondsRemaining > 0 && (
-        <div className="fixed bottom-[60px] left-2.5 right-2.5 z-40 max-w-lg mx-auto animate-in fade-in slide-in-from-bottom-2 duration-150">
+        <div
+          className="fixed left-2.5 right-2.5 z-40 max-w-lg mx-auto animate-in fade-in slide-in-from-bottom-2 duration-150"
+          style={{ bottom: 'calc(env(safe-area-inset-bottom, 0.75rem) + 4.1rem)' }}
+        >
           <div
             onClick={() => setIsExpanded(true)}
-            className="bg-zinc-900/95 backdrop-blur-xl border border-emerald-500/40 rounded-2xl p-2 sm:p-2.5 shadow-2xl flex items-center justify-between gap-1.5 cursor-pointer active:scale-99 transition-all hover:border-emerald-400"
+            className="bg-zinc-900/95 backdrop-blur-xl border border-emerald-500/40 rounded-2xl p-2 sm:p-2.5 shadow-2xl flex items-center justify-between gap-1.5 cursor-pointer active:scale-99 transition-all hover:border-emerald-400 apple3d:bg-white/92 apple3d:backdrop-blur-2xl apple3d:border-emerald-500/45 apple3d:shadow-[0_14px_34px_-8px_rgba(15,23,42,0.18),0_3px_10px_-2px_rgba(15,23,42,0.08)]"
             title="Tocca per tornare al focus riposo"
           >
             <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -179,7 +182,7 @@ export const RestTimerOverlay: React.FC = () => {
             </div>
 
             {/* Hero Countdown Ring */}
-            <div className="relative w-48 h-48 mx-auto flex items-center justify-center">
+            <div className="relative w-48 h-48 mx-auto flex items-center justify-center apple3d:rounded-full apple3d:bg-white/75 apple3d:shadow-[inset_0_3px_8px_rgba(15,23,42,0.07),0_12px_28px_-10px_rgba(15,23,42,0.12)] apple3d:p-1.5">
               <svg className="w-full h-full -rotate-90" viewBox="0 0 192 192">
                 <circle
                   cx="96"
@@ -214,7 +217,7 @@ export const RestTimerOverlay: React.FC = () => {
                       Via!
                     </div>
                     <div className="text-[11px] text-zinc-400 font-medium">
-                      Torno al giro successivo...
+                      Pronto per il prossimo giro
                     </div>
                   </>
                 ) : (
@@ -238,7 +241,7 @@ export const RestTimerOverlay: React.FC = () => {
 
             {/* Next Round / Next Exercise Preview Card */}
             {restTimer.nextUp && (
-              <div className="bg-zinc-950/85 border border-emerald-500/30 rounded-2xl p-3 text-left">
+              <div className="bg-zinc-950/85 border border-emerald-500/30 rounded-2xl p-3 text-left apple3d:bg-emerald-50/85 apple3d:border-emerald-500/30">
                 <div className="text-[10px] font-black uppercase tracking-wider text-emerald-400 mb-0.5">
                   Prossimo Step
                 </div>
@@ -314,9 +317,9 @@ export const RestTimerOverlay: React.FC = () => {
                   onClick={handleSkipOrFinish}
                   className="w-full py-3.5 bg-emerald-500 hover:bg-emerald-400 active:scale-98 text-zinc-950 font-black text-xs uppercase tracking-wider rounded-2xl shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-2 transition-all"
                 >
-                  <FastForward className="w-4 h-4 fill-current" />
+                  <FastForward className="w-4 h-4 fill-current shrink-0" />
                   <span>
-                    {restTimer.nextUp ? 'Salta Riposo & Vai al Giro' : 'Termina Riposo'}
+                    {restTimer.nextUp ? 'Vai al Giro Successivo' : 'Termina Riposo'}
                   </span>
                 </button>
               </>

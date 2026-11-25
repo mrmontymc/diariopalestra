@@ -67,16 +67,16 @@ export const PWAInstallButton: React.FC = () => {
             </button>
 
             {/* Header */}
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-400 to-emerald-600 flex items-center justify-center text-zinc-950 font-black shadow-lg shadow-emerald-500/25">
+            <div className="flex items-center gap-3 mb-4 pr-11">
+              <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-400 to-emerald-600 flex items-center justify-center text-zinc-950 font-black shadow-lg shadow-emerald-500/25 shrink-0">
                 <Smartphone className="w-6 h-6 stroke-[2.2]" />
               </div>
-              <div>
-                <h3 className="text-base font-bold text-white tracking-tight">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-white tracking-tight truncate">
                   Installa IronTrack
                 </h3>
-                <p className="text-xs text-zinc-400">
-                  Usa l'app a schermo intero e offline
+                <p className="text-xs text-zinc-400 truncate">
+                  App a schermo intero e offline
                 </p>
               </div>
             </div>

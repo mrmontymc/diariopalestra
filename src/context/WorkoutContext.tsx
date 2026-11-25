@@ -10,6 +10,7 @@ import {
   MetconResultLog,
   HeartRateSessionData,
   CardioSessionConfig,
+  CardioUserProfile,
   ActiveProgressionPlan,
   ProgressionApproachId,
   ProgressionLiftGoal,
@@ -22,9 +23,21 @@ import {
   getWeekPrescription,
   getDayPrescription,
   expandDayPrescriptionToSets,
-  estimate1RM
+  estimate1RM,
+  roundToGymIncrement
 } from '../data/progressionPrograms';
 import { playTimerFinishBeep, playShortBeep, playCountdownWarningBeep } from '../utils/audio';
+import {
+  getSavedUserProfile,
+  saveUserProfile,
+  calculateSessionCalories
+} from '../utils/calorieCalculator';
+import {
+  estimateBodyweightAware1RM,
+  getBodyweightBiomechanics,
+  getEffectiveSetVolumeKg,
+  isBodyweightVariant
+} from '../utils/bodyweight';
 
 const STORAGE_KEYS = {
   ROUTINES: 'irontrack_routines_v3',
@@ -291,6 +304,8 @@ interface WorkoutContextType {
   activeSession: WorkoutSessionLog | null;
   restTimer: RestTimerState;
   playedVolleyballFriday: boolean;
+  userProfile: CardioUserProfile;
+  updateUserProfile: (patch: Partial<CardioUserProfile>) => void;
   
   // Routine actions
   updateRoutine: (updated: WorkoutRoutine) => void;
@@ -314,8 +329,13 @@ interface WorkoutContextType {
   
   // Session actions
   startWorkout: (routineId: string) => void;
+  startEmptyWorkout: (initialTitle?: string) => void;
   startMetconWorkout: (metcon: MetconResultLog, title?: string) => void;
   startCardioWorkout: (config: CardioSessionConfig) => void;
+  saveSessionAsRoutine: (
+    session: WorkoutSessionLog,
+    options?: { title?: string; dayKey?: WorkoutRoutine['dayKey'] }
+  ) => WorkoutRoutine;
   applyMetconToRoutine: (routineId: string, metcon: MetconConfig) => void;
   updateActiveSession: (updater: (prev: WorkoutSessionLog) => WorkoutSessionLog) => void;
   finishWorkout: (heartRateData?: HeartRateSessionData, sessionOverrides?: Partial<WorkoutSessionLog>) => void;
@@ -335,6 +355,7 @@ interface WorkoutContextType {
   startProgressionPlan: (params: {
     approachId: ProgressionApproachId;
     daysPerWeek: number;
+    durationWeeks?: number;
     lifts: ProgressionLiftGoal[];
   }) => ActiveProgressionPlan;
   updateProgressionPlan: (updater: (prev: ActiveProgressionPlan) => ActiveProgressionPlan) => void;
@@ -356,6 +377,16 @@ interface WorkoutContextType {
 const WorkoutContext = createContext<WorkoutContextType | undefined>(undefined);
 
 export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const [userProfile, setUserProfile] = useState<CardioUserProfile>(() => getSavedUserProfile());
+
+  const updateUserProfile = (patch: Partial<CardioUserProfile>) => {
+    setUserProfile(prev => {
+      const updated = { ...prev, ...patch };
+      saveUserProfile(updated);
+      return updated;
+    });
+  };
+
   // 1. Routines state
   const [routines, setRoutines] = useState<WorkoutRoutine[]>(() => {
     try {
@@ -373,14 +404,22 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       const stored = localStorage.getItem(STORAGE_KEYS.VARIANTS);
       if (stored) {
         const parsed: ExerciseVariant[] = JSON.parse(stored);
-        const existingIds = new Set(parsed.map(v => v.id));
+        let didMigrate = false;
+        const normalized = parsed.map(v => {
+          if ((v.id === 'leg_extension' || v.id === 'leg_curl') && v.equipment === 'corpo libero') {
+            didMigrate = true;
+            return { ...v, equipment: 'cavi' as const };
+          }
+          return v;
+        });
+        const existingIds = new Set(normalized.map(v => v.id));
         const missingDefaults = INITIAL_EXERCISE_VARIANTS.filter(v => !existingIds.has(v.id));
-        if (missingDefaults.length > 0) {
-          const merged = [...parsed, ...missingDefaults];
+        if (missingDefaults.length > 0 || didMigrate) {
+          const merged = [...normalized, ...missingDefaults];
           localStorage.setItem(STORAGE_KEYS.VARIANTS, JSON.stringify(merged));
           return merged;
         }
-        return parsed;
+        return normalized;
       }
     } catch (e) {
       console.error('Failed to load variants:', e);
@@ -755,6 +794,14 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       const newMax = Math.max(existing.maxWeightKg, weightKg);
       const isTargetHit = reps >= 5;
 
+      const setVol = getEffectiveSetVolumeKg(
+        variant || variantName,
+        weightKg,
+        reps,
+        userProfile,
+        variant
+      );
+
       return {
         ...prev,
         [variantId]: {
@@ -770,7 +817,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
               date: dateIso,
               sets: [{ weight: weightKg, reps, completed: true }],
               maxWeight: weightKg,
-              volumeKg: weightKg * reps
+              volumeKg: setVol
             },
             ...existing.history.slice(0, 30) // keep last 30 entries
           ]
@@ -851,6 +898,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
 
     if (variant) {
+      if (isBodyweightVariant(variant)) {
+        return 0;
+      }
       if (variant.category === 'fondamentale') {
         return variant.suggestedStepKg ? variant.suggestedStepKg * 20 : 50;
       }
@@ -1039,18 +1089,175 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     setActiveSession(newSession);
   };
 
+  const startEmptyWorkout = (initialTitle?: string) => {
+    const weekdayList: { key: WorkoutRoutine['dayKey']; label: string }[] = [
+      { key: 'dom', label: 'Domenica' },
+      { key: 'lun', label: 'Lunedì' },
+      { key: 'mar', label: 'Martedì' },
+      { key: 'mer', label: 'Mercoledì' },
+      { key: 'gio', label: 'Giovedì' },
+      { key: 'ven', label: 'Venerdì' },
+      { key: 'sab', label: 'Sabato' }
+    ];
+    const today = weekdayList[new Date().getDay()] || weekdayList[1];
+    const cleanTitle = (initialTitle || '').trim() || `Scheda Libera · ${today.label}`;
+
+    const newSession: WorkoutSessionLog = {
+      id: `session_${Date.now()}`,
+      routineId: 'custom_empty_session',
+      routineTitle: cleanTitle,
+      dayKey: today.key,
+      date: new Date().toISOString(),
+      startTime: Date.now(),
+      durationSec: 0,
+      completed: false,
+      exerciseLogs: [],
+      totalActualRestSec: 0,
+      averageRestSec: 0,
+      restPeriods: []
+    };
+
+    setActiveSession(newSession);
+  };
+
+  const saveSessionAsRoutine = (
+    session: WorkoutSessionLog,
+    options?: { title?: string; dayKey?: WorkoutRoutine['dayKey'] }
+  ): WorkoutRoutine => {
+    const dayLabels: Record<WorkoutRoutine['dayKey'], string> = {
+      lun: 'Lunedì',
+      mar: 'Martedì',
+      mer: 'Mercoledì',
+      gio: 'Giovedì',
+      ven: 'Venerdì',
+      sab: 'Sabato',
+      dom: 'Domenica'
+    };
+    const chosenDayKey: WorkoutRoutine['dayKey'] = options?.dayKey || session.dayKey || 'lun';
+    const uid = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const pairLetters = ['A', 'B', 'C', 'D', 'E', 'F'];
+
+    const pairedLogs = session.exerciseLogs.filter(ex => !ex.isStandalone);
+    const standaloneLogs = session.exerciseLogs.filter(ex => ex.isStandalone);
+
+    const superSets: SuperSetPair[] = [];
+    for (let i = 0; i + 1 < pairedLogs.length; i += 2) {
+      const pLog = pairedLogs[i];
+      const sLog = pairedLogs[i + 1];
+      const pIdx = Math.floor(i / 2);
+      const code = pairLetters[pIdx] || `${pIdx + 1}`;
+      const pReps = pLog.sets[0]?.actualReps || pLog.sets[0]?.targetReps || 5;
+      const sReps = sLog.sets[0]?.actualReps || sLog.sets[0]?.targetReps || 10;
+      const rounds = Math.max(1, pLog.sets.length, sLog.sets.length);
+
+      superSets.push({
+        id: `pair_${uid}_${pIdx}`,
+        code,
+        title: `Coppia ${code}`,
+        targetRounds: rounds,
+        restBetweenRoundsSec: 105,
+        primary: {
+          variantId: pLog.variantId,
+          label: pLog.variantName,
+          targetSets: rounds,
+          targetReps: `${pReps}`,
+          targetRepsNum: pReps,
+          type: pLog.isFondamentale ? 'fondamentale' : 'braccia'
+        },
+        secondary: {
+          variantId: sLog.variantId,
+          label: sLog.variantName,
+          targetSets: rounds,
+          targetReps: `${sReps}`,
+          targetRepsNum: sReps,
+          type: 'metabolico'
+        }
+      });
+    }
+
+    // If an odd paired item somehow exists, preserve it as standalone
+    const extraOddStandalone =
+      pairedLogs.length % 2 === 1 ? [pairedLogs[pairedLogs.length - 1]] : [];
+
+    const standaloneExercises = [...standaloneLogs, ...extraOddStandalone].map((ex, idx) => {
+      const matchedVar = variants.find(v => v.id === ex.variantId);
+      const reps = ex.sets[0]?.actualReps || ex.sets[0]?.targetReps || 10;
+      return {
+        id: `standalone_${uid}_${idx}`,
+        variantId: ex.variantId,
+        label: ex.variantName,
+        targetSets: Math.max(1, ex.sets.length),
+        targetReps: `${reps}`,
+        targetRepsNum: reps,
+        restBetweenSetsSec: ex.isFondamentale ? 120 : 90,
+        category: matchedVar?.category || (ex.isFondamentale ? 'fondamentale' : 'accessorio'),
+        notes: ex.notes
+      };
+    });
+
+    const newRoutine: WorkoutRoutine = {
+      id: `routine_live_${uid}`,
+      title: (options?.title || session.routineTitle || 'Scheda Personalizzata').trim(),
+      dayLabel: dayLabels[chosenDayKey],
+      dayKey: chosenDayKey,
+      orderCode:
+        superSets.length > 0
+          ? superSets.map(s => s.code).join(' - ')
+          : standaloneExercises.length > 0
+          ? `${standaloneExercises.length} Esercizi`
+          : session.metconLog
+          ? 'Metcon'
+          : 'Libera',
+      subtitle: 'Scheda personalizzata dal vivo',
+      description: 'Creata e personalizzata durante la seduta di allenamento.',
+      superSets,
+      standaloneExercises: standaloneExercises.length > 0 ? standaloneExercises : undefined,
+      metcon: session.metconLog
+        ? {
+            id: `metcon_${uid}`,
+            title: session.metconLog.title,
+            type: session.metconLog.type,
+            durationSec: session.metconLog.timeCapSec || 600,
+            targetRounds: session.metconLog.targetRounds,
+            timeCapSec: session.metconLog.timeCapSec,
+            movements: session.metconLog.movements.map(m => ({ ...m })),
+            instructions: session.metconLog.sensations || ''
+          }
+        : undefined,
+      cardio: session.cardioLog
+        ? {
+            title: 'Cardio',
+            equipment: session.cardioLog.equipment || 'vogatore',
+            durationMin: session.cardioLog.durationMin || 20,
+            distanceMeters: session.cardioLog.distanceMeters,
+            caloriesKcal: session.cardioLog.caloriesKcal,
+            description: session.cardioLog.sensations || ''
+          }
+        : undefined
+    };
+
+    addRoutine(newRoutine);
+    return newRoutine;
+  };
+
   // --- GUIDED PROGRESSION PLAN ACTIONS ---
   const startProgressionPlan = ({
     approachId,
     daysPerWeek,
+    durationWeeks,
     lifts
   }: {
     approachId: ProgressionApproachId;
     daysPerWeek: number;
+    durationWeeks?: number;
     lifts: ProgressionLiftGoal[];
   }): ActiveProgressionPlan => {
     const program = getProgressionProgramById(approachId);
     const cleanDays = Math.min(3, Math.max(1, Math.round(daysPerWeek)));
+    const cleanWeeks = Math.min(
+      program.totalWeeks,
+      Math.max(2, Math.round(durationWeeks ?? program.totalWeeks))
+    );
     const sanitizedLifts: ProgressionLiftGoal[] = lifts.map(l => {
       const rawCurrent = Number.isFinite(l.current1RM) ? Math.max(0, l.current1RM) : 0;
       const rawTarget = Number.isFinite(l.target1RM) ? Math.max(0, l.target1RM) : 0;
@@ -1075,7 +1282,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       approachId: program.id,
       approachName: program.name,
       startedAt: new Date().toISOString(),
-      totalWeeks: program.totalWeeks,
+      totalWeeks: cleanWeeks,
       daysPerWeek: cleanDays,
       currentWeek: 1,
       currentDayInWeek: 1,
@@ -1112,7 +1319,30 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     const day = getDayPrescription(week, dayInWeek);
 
     const exerciseLogs = plan.lifts.map(lift => {
-      const sets = expandDayPrescriptionToSets(day, lift, week.weekNumber, plan.totalWeeks);
+      const liftVar = variants.find(v => v.id === lift.variantId);
+      const rawSets = expandDayPrescriptionToSets(day, lift, week.weekNumber, plan.totalWeeks);
+      const isBw = isBodyweightVariant(liftVar || { id: lift.variantId, name: lift.variantName });
+      const bio = isBw ? getBodyweightBiomechanics(liftVar || lift.variantName, 0, userProfile) : null;
+
+      const sets =
+        isBw && bio
+          ? rawSets.map(s => {
+              const ballast = Math.max(
+                0,
+                roundToGymIncrement(s.targetWeight - bio.bodyMassMovedKg, lift.stepKg || 0.5)
+              );
+              const bwCue = `Tot ${s.targetWeight}kg (C.L. ~${Math.round(bio.bodyMassMovedKg)}kg${
+                ballast > 0 ? ` + ${ballast}kg` : ''
+              })`;
+              return {
+                ...s,
+                targetWeight: ballast,
+                actualWeight: ballast,
+                setLabel: s.setLabel ? `${s.setLabel} · ${bwCue}` : bwCue
+              };
+            })
+          : rawSets;
+
       return {
         variantId: lift.variantId,
         variantName: lift.variantName,
@@ -1177,7 +1407,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       ? Math.round((activeSession.totalActualRestSec || 0) / activeSession.restPeriods.length)
       : (activeSession.totalActualRestSec || 0);
 
-    const completedSession: WorkoutSessionLog = {
+    const baseSession: WorkoutSessionLog = {
       ...activeSession,
       ...sessionOverrides,
       endTime: now,
@@ -1189,12 +1419,22 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       heartRateData: heartRateData || sessionOverrides?.heartRateData || activeSession.heartRateData
     };
 
+    const calorieEstimate = calculateSessionCalories(baseSession, variants, userProfile);
+    const completedSession: WorkoutSessionLog = {
+      ...baseSession,
+      estimatedCaloriesKcal: sessionOverrides?.estimatedCaloriesKcal ?? calorieEstimate.totalKcal,
+      calorieSource: sessionOverrides?.calorieSource ?? calorieEstimate.source
+    };
+
     // Update weights tracking for each completed exercise
     const updatedWeights = { ...variantWeights };
 
     completedSession.exerciseLogs.forEach(log => {
       const completedSets = log.sets.filter(s => s.completed);
       if (completedSets.length > 0) {
+        const matchedVar = variants.find(
+          v => v.id === log.variantId || v.name.toLowerCase() === log.variantName.toLowerCase()
+        );
         const maxSetWeight = Math.max(...completedSets.map(s => s.actualWeight || 0));
         const lastSet = completedSets[completedSets.length - 1];
         const existing = updatedWeights[log.variantId] || {
@@ -1208,7 +1448,18 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
           history: []
         };
 
-        const totalVol = completedSets.reduce((sum, s) => sum + (s.actualWeight || 0) * (s.actualReps || 0), 0);
+        const totalVol = completedSets.reduce(
+          (sum, s) =>
+            sum +
+            getEffectiveSetVolumeKg(
+              log,
+              s.actualWeight || 0,
+              s.actualReps || 0,
+              userProfile,
+              matchedVar
+            ),
+          0
+        );
 
         updatedWeights[log.variantId] = {
           ...existing,
@@ -1245,13 +1496,32 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     ) {
       const meta = completedSession.progressionMeta;
       const liftsSummary: ProgressionLiftSessionSummary[] = completedSession.exerciseLogs.map(log => {
+        const matchedVar = variants.find(
+          v => v.id === log.variantId || v.name.toLowerCase() === log.variantName.toLowerCase()
+        );
         const targetVol = log.sets.reduce(
-          (sum, s) => sum + (s.targetWeight || 0) * (s.targetReps || 0),
+          (sum, s) =>
+            sum +
+            getEffectiveSetVolumeKg(
+              log,
+              s.targetWeight || 0,
+              s.targetReps || 0,
+              userProfile,
+              matchedVar
+            ),
           0
         );
         const completedSets = log.sets.filter(s => s.completed);
         const actualVol = completedSets.reduce(
-          (sum, s) => sum + (s.actualWeight || 0) * (s.actualReps || 0),
+          (sum, s) =>
+            sum +
+            getEffectiveSetVolumeKg(
+              log,
+              s.actualWeight || 0,
+              s.actualReps || 0,
+              userProfile,
+              matchedVar
+            ),
           0
         );
         const targetRepsTotal = log.sets.reduce((sum, s) => sum + (s.targetReps || 0), 0);
@@ -1265,7 +1535,11 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
             : 0;
 
         const bestEstimated1RM = completedSets.reduce((best, s) => {
-          const est = estimate1RM(s.actualWeight || 0, s.actualReps || 0);
+          const est = matchedVar && isBodyweightVariant(matchedVar)
+            ? estimateBodyweightAware1RM(matchedVar, s.actualWeight || 0, s.actualReps || 0, userProfile)
+            : isBodyweightVariant({ id: log.variantId, name: log.variantName })
+            ? estimateBodyweightAware1RM(log.variantName, s.actualWeight || 0, s.actualReps || 0, userProfile)
+            : estimate1RM(s.actualWeight || 0, s.actualReps || 0);
           return Math.max(best, est);
         }, 0);
 
@@ -1351,13 +1625,28 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
           }
         }
 
+        const finalFeedback =
+          nextStatus === 'completed'
+            ? {
+                date: completedSession.date,
+                adherencePct: overallAdherence,
+                tone: (overallAdherence >= 90 ? 'positive' : 'caution') as
+                  | 'positive'
+                  | 'on_track'
+                  | 'caution',
+                message: `Ciclo di ${prev.totalWeeks} settimane completato (${overallAdherence}% nell'ultima seduta).`,
+                suggestion:
+                  'La progressione ha raggiunto la settimana finale impostata: aggiorna i carichi e ricomincia un nuovo ciclo.'
+              }
+            : feedback;
+
         return {
           ...prev,
           lifts: updatedLifts,
           currentWeek: nextWeek,
           currentDayInWeek: nextDay,
           status: nextStatus,
-          lastFeedback: feedback,
+          lastFeedback: finalFeedback,
           completedSessions: [
             {
               sessionId: completedSession.id,
@@ -1424,6 +1713,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         activeSession,
         restTimer,
         playedVolleyballFriday,
+        userProfile,
+        updateUserProfile,
         activeProgression,
         updateRoutine,
         addRoutine,
@@ -1440,8 +1731,10 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         recordExerciseSetWeight,
         resetAllPRs,
         startWorkout,
+        startEmptyWorkout,
         startMetconWorkout,
         startCardioWorkout,
+        saveSessionAsRoutine,
         applyMetconToRoutine,
         updateActiveSession,
         finishWorkout,
