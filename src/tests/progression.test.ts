@@ -1,0 +1,92 @@
+import { describe, expect, it } from 'vitest';
+import { estimate1RM, evaluateProgression } from '../utils/progression';
+import type { ExerciseVariant, SetEntry } from '../types/workout';
+
+const makeVariant = (overrides: Partial<ExerciseVariant> = {}): ExerciseVariant => ({
+  id: 'squat_bilanciere',
+  name: 'Squat Bilanciere',
+  parentPattern: 'squat',
+  category: 'fondamentale',
+  muscleGroup: 'gambe',
+  equipment: 'bilanciere',
+  defaultUnit: 'kg',
+  progressionRule: '',
+  isDefaultInPdf: true,
+  ...overrides,
+});
+
+const makeSets = (count: number, actualReps: number, targetReps = 5, completed = true): SetEntry[] =>
+  Array.from({ length: count }, (_, idx) => ({
+    setNumber: idx + 1,
+    targetWeight: 100,
+    actualWeight: 100,
+    targetReps,
+    actualReps,
+    completed,
+  }));
+
+describe('utils/progression — estimate1RM e evaluateProgression', () => {
+  it('calcola estimate1RM arrotondato a 0.1 kg e restituisce 0 con input non validi', () => {
+    expect(estimate1RM(0, 5)).toBe(0);
+    expect(estimate1RM(100, 0)).toBe(0);
+    expect(estimate1RM(100, 1)).toBe(100);
+    expect(estimate1RM(100, 10)).toBe(133.3);
+    // Rilievo documentato per fase successiva: rispetto a progressionPrograms.ts (cap a 15 reps, step 0.5 kg),
+    // qui reps > 15 non ha cap e usa arrotondamento 0.1 kg.
+    expect(estimate1RM(100, 20)).toBe(166.7);
+  });
+
+  it('restituisce null se non ci sono serie o nessuna serie è completata', () => {
+    expect(evaluateProgression(makeVariant(), [], 100)).toBeNull();
+    expect(evaluateProgression(makeVariant(), makeSets(4, 5, 5, false), 100)).toBeNull();
+  });
+
+  it('emette allerta affaticamento sui fondamentali dopo 2 cali consecutivi', () => {
+    const res = evaluateProgression(makeVariant(), makeSets(4, 3, 5), 100, 2);
+    expect(res?.type).toBe('fatigue_warning');
+    expect(res?.suggestedWeightChangeKg).toBe(0);
+  });
+
+  it('suggerisce incremento sui fondamentali (4x5), trazioni (4x8), metabolici (4x12) e braccia (3 serie)', () => {
+    const squatUp = evaluateProgression(makeVariant(), makeSets(4, 5, 5), 100);
+    expect(squatUp?.type).toBe('increase');
+    expect(squatUp?.suggestedWeightChangeKg).toBe(2.5);
+    expect(squatUp?.newSuggestedWeightKg).toBe(102.5);
+
+    const thrustUp = evaluateProgression(
+      makeVariant({ id: 'hip_thrust', parentPattern: 'thrust' }),
+      makeSets(4, 5, 5),
+      120
+    );
+    expect(thrustUp?.suggestedWeightChangeKg).toBe(5);
+
+    const pullupUp = evaluateProgression(
+      makeVariant({ id: 'trazioni', parentPattern: 'pullup', equipment: 'sbarra' }),
+      makeSets(4, 8, 8),
+      0
+    );
+    expect(pullupUp?.type).toBe('increase');
+    expect(pullupUp?.newSuggestedWeightKg).toBe(2.5);
+
+    const kbUp = evaluateProgression(
+      makeVariant({ id: 'kb_swing', category: 'metabolico', equipment: 'kettlebell', parentPattern: 'swing' }),
+      makeSets(4, 12, 12),
+      20
+    );
+    expect(kbUp?.suggestedWeightChangeKg).toBe(4);
+
+    const armsUp = evaluateProgression(
+      makeVariant({ id: 'curl', category: 'braccia', parentPattern: 'biceps' }),
+      makeSets(3, 12, 12),
+      14
+    );
+    expect(armsUp?.suggestedWeightChangeKg).toBe(1.25);
+  });
+
+  it('suggerisce mantenimento se le ripetizioni target non vengono raggiunte', () => {
+    const hold = evaluateProgression(makeVariant(), makeSets(4, 3, 5), 100);
+    expect(hold?.type).toBe('maintain');
+    expect(hold?.suggestedWeightChangeKg).toBe(0);
+    expect(hold?.newSuggestedWeightKg).toBe(100);
+  });
+});

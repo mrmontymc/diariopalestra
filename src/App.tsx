@@ -43,7 +43,9 @@ import {
   Moon,
   Layers,
   Plus,
-  User
+  User,
+  AlertTriangle,
+  X
 } from 'lucide-react';
 
 type TabType = 'allenati' | 'schede' | 'pesi' | 'storico' | 'guida';
@@ -68,7 +70,9 @@ const MainNavigation: React.FC = () => {
     activeProgression,
     startProgressionSession,
     stopProgressionPlan,
-    userProfile
+    userProfile,
+    storageWarning,
+    dismissStorageWarning
   } = useWorkout();
   const { isApple3D, setUiTheme } = useTheme();
   const [activeTab, setActiveTab] = useState<TabType>('allenati');
@@ -194,6 +198,29 @@ const MainNavigation: React.FC = () => {
             </div>
           </div>
         </header>
+      )}
+
+      {/* Storage Error Banner (shown only on persistence errors like QuotaExceededError/SecurityError) */}
+      {storageWarning && (
+        <div
+          role="alert"
+          className="bg-amber-950/90 border-b border-amber-500/40 px-3.5 py-2 text-xs text-amber-200"
+        >
+          <div className="max-w-lg mx-auto flex items-start justify-between gap-2.5">
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <span className="leading-snug">{storageWarning}</span>
+            </div>
+            <button
+              type="button"
+              onClick={dismissStorageWarning}
+              className="w-6 h-6 rounded-lg flex items-center justify-center text-amber-300/80 hover:text-white hover:bg-amber-900/60 shrink-0"
+              aria-label="Chiudi avviso archiviazione"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Main View Area */}

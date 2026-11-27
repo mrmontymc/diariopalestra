@@ -38,18 +38,22 @@ import {
   getEffectiveSetVolumeKg,
   isBodyweightVariant
 } from '../utils/bodyweight';
-
-const STORAGE_KEYS = {
-  ROUTINES: 'irontrack_routines_v3',
-  VARIANTS: 'irontrack_variants_v2',
-  VARIANT_WEIGHTS: 'irontrack_variant_weights_v2',
-  SESSION_LOGS: 'irontrack_session_logs_v1',
-  ACTIVE_SESSION: 'irontrack_active_session_v2',
-  REST_TIMER: 'irontrack_rest_timer_v1',
-  VOLLEYBALL_FRIDAY: 'irontrack_volleyball_friday_v1',
-  PRS_RESET_AT: 'irontrack_prs_reset_at_v1',
-  ACTIVE_PROGRESSION: 'irontrack_active_progression_v1',
-};
+import {
+  STORAGE_KEYS,
+  safeGetStorageItem,
+  safeRemoveStorageItem,
+  safeSetJson
+} from '../utils/storagePersistence';
+import {
+  BackupExportResult,
+  BackupRestoreResult,
+  BackupValidationResult,
+  ValidatedBackupPayload,
+  createBackupExport as buildVersionedBackupExport,
+  executeBackupRestore,
+  validateAndParseBackup
+} from '../utils/backupService';
+import { useOptionalTheme } from './ThemeContext';
 
 // Initial default weights for common exercises to provide a great out-of-the-box experience
 const INITIAL_VARIANT_WEIGHTS: Record<string, ExerciseVariantStats> = {
@@ -369,29 +373,48 @@ interface WorkoutContextType {
   // Volleyball toggle for Saturday fatigue management
   setPlayedVolleyballFriday: (played: boolean) => void;
 
-  // Export / Import
+  // Export / Import & Storage Protection
+  storageWarning: string | null;
+  dismissStorageWarning: () => void;
   exportUserData: () => string;
   importUserData: (jsonData: string) => boolean;
+  createBackupExport: () => BackupExportResult;
+  prepareBackupImport: (jsonData: string) => BackupValidationResult;
+  commitBackupImport: (payload: ValidatedBackupPayload) => BackupRestoreResult;
 }
 
 const WorkoutContext = createContext<WorkoutContextType | undefined>(undefined);
 
 export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const themeContext = useOptionalTheme();
+  const [storageWarning, setStorageWarning] = useState<string | null>(null);
+  const skipSyncKeysRef = React.useRef<Set<string>>(new Set());
+
+  const reportStorageError = React.useCallback((message: string) => {
+    setStorageWarning(prev => (prev === message ? prev : message));
+  }, []);
+
+  const dismissStorageWarning = React.useCallback(() => {
+    setStorageWarning(null);
+    themeContext?.clearThemeStorageError();
+  }, [themeContext]);
+
   const [userProfile, setUserProfile] = useState<CardioUserProfile>(() => getSavedUserProfile());
 
   const updateUserProfile = (patch: Partial<CardioUserProfile>) => {
-    setUserProfile(prev => {
-      const updated = { ...prev, ...patch };
-      saveUserProfile(updated);
-      return updated;
-    });
+    const updated = { ...userProfile, ...patch };
+    const saveRes = saveUserProfile(updated);
+    if (!saveRes.ok) {
+      reportStorageError(saveRes.error.message);
+    }
+    setUserProfile(updated);
   };
 
   // 1. Routines state
   const [routines, setRoutines] = useState<WorkoutRoutine[]>(() => {
     try {
-      const stored = localStorage.getItem(STORAGE_KEYS.ROUTINES);
-      if (stored) return JSON.parse(stored);
+      const readRes = safeGetStorageItem(STORAGE_KEYS.ROUTINES);
+      if (readRes.ok && readRes.value) return JSON.parse(readRes.value);
     } catch (e) {
       console.error('Failed to load routines:', e);
     }
@@ -401,9 +424,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   // 2. Exercise Variants state
   const [variants, setVariants] = useState<ExerciseVariant[]>(() => {
     try {
-      const stored = localStorage.getItem(STORAGE_KEYS.VARIANTS);
-      if (stored) {
-        const parsed: ExerciseVariant[] = JSON.parse(stored);
+      const readRes = safeGetStorageItem(STORAGE_KEYS.VARIANTS);
+      if (readRes.ok && readRes.value) {
+        const parsed: ExerciseVariant[] = JSON.parse(readRes.value);
         let didMigrate = false;
         const normalized = parsed.map(v => {
           if ((v.id === 'leg_extension' || v.id === 'leg_curl') && v.equipment === 'corpo libero') {
@@ -416,7 +439,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         const missingDefaults = INITIAL_EXERCISE_VARIANTS.filter(v => !existingIds.has(v.id));
         if (missingDefaults.length > 0 || didMigrate) {
           const merged = [...normalized, ...missingDefaults];
-          localStorage.setItem(STORAGE_KEYS.VARIANTS, JSON.stringify(merged));
+          safeSetJson(STORAGE_KEYS.VARIANTS, merged);
           return merged;
         }
         return normalized;
@@ -430,8 +453,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   // 3. Variant weight tracking state
   const [variantWeights, setVariantWeights] = useState<Record<string, ExerciseVariantStats>>(() => {
     try {
-      const stored = localStorage.getItem(STORAGE_KEYS.VARIANT_WEIGHTS);
-      if (stored) return JSON.parse(stored);
+      const readRes = safeGetStorageItem(STORAGE_KEYS.VARIANT_WEIGHTS);
+      if (readRes.ok && readRes.value) return JSON.parse(readRes.value);
     } catch (e) {
       console.error('Failed to load variant weights:', e);
     }
@@ -441,8 +464,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   // 4. Session Logs
   const [sessionLogs, setSessionLogs] = useState<WorkoutSessionLog[]>(() => {
     try {
-      const stored = localStorage.getItem(STORAGE_KEYS.SESSION_LOGS);
-      if (stored) return JSON.parse(stored);
+      const readRes = safeGetStorageItem(STORAGE_KEYS.SESSION_LOGS);
+      if (readRes.ok && readRes.value) return JSON.parse(readRes.value);
     } catch (e) {
       console.error('Failed to load session logs:', e);
     }
@@ -452,8 +475,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   // 5. Active Session (persisted so gym workout isn't lost on mobile refresh)
   const [activeSession, setActiveSession] = useState<WorkoutSessionLog | null>(() => {
     try {
-      const stored = localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION);
-      if (stored) return JSON.parse(stored);
+      const readRes = safeGetStorageItem(STORAGE_KEYS.ACTIVE_SESSION);
+      if (readRes.ok && readRes.value) return JSON.parse(readRes.value);
     } catch (e) {
       console.error('Failed to load active session:', e);
     }
@@ -473,8 +496,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   // 7. Volleyball toggle
   const [playedVolleyballFriday, setPlayedVolleyballFridayState] = useState<boolean>(() => {
     try {
-      const stored = localStorage.getItem(STORAGE_KEYS.VOLLEYBALL_FRIDAY);
-      return stored ? JSON.parse(stored) : false;
+      const readRes = safeGetStorageItem(STORAGE_KEYS.VOLLEYBALL_FRIDAY);
+      return readRes.ok && readRes.value ? JSON.parse(readRes.value) : false;
     } catch {
       return false;
     }
@@ -482,14 +505,17 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   const setPlayedVolleyballFriday = (played: boolean) => {
     setPlayedVolleyballFridayState(played);
-    localStorage.setItem(STORAGE_KEYS.VOLLEYBALL_FRIDAY, JSON.stringify(played));
+    const writeRes = safeSetJson(STORAGE_KEYS.VOLLEYBALL_FRIDAY, played);
+    if (!writeRes.ok) {
+      reportStorageError(writeRes.error.message);
+    }
   };
 
   // 8. PRs reset timestamp
   const [prsResetAt, setPrsResetAt] = useState<number | null>(() => {
     try {
-      const stored = localStorage.getItem(STORAGE_KEYS.PRS_RESET_AT);
-      return stored ? JSON.parse(stored) : null;
+      const readRes = safeGetStorageItem(STORAGE_KEYS.PRS_RESET_AT);
+      return readRes.ok && readRes.value ? JSON.parse(readRes.value) : null;
     } catch {
       return null;
     }
@@ -498,46 +524,60 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   // 9. Active Guided Progression Plan
   const [activeProgression, setActiveProgression] = useState<ActiveProgressionPlan | null>(() => {
     try {
-      const stored = localStorage.getItem(STORAGE_KEYS.ACTIVE_PROGRESSION);
-      if (stored) return JSON.parse(stored);
+      const readRes = safeGetStorageItem(STORAGE_KEYS.ACTIVE_PROGRESSION);
+      if (readRes.ok && readRes.value) return JSON.parse(readRes.value);
     } catch (e) {
       console.error('Failed to load active progression:', e);
     }
     return null;
   });
 
-  // Sync to localStorage
+  // Sync to localStorage (con controllo errori senza fallimenti silenziosi)
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.ROUTINES, JSON.stringify(routines));
-  }, [routines]);
+    if (skipSyncKeysRef.current.delete(STORAGE_KEYS.ROUTINES)) return;
+    const res = safeSetJson(STORAGE_KEYS.ROUTINES, routines);
+    if (!res.ok) reportStorageError(res.error.message);
+  }, [routines, reportStorageError]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.VARIANTS, JSON.stringify(variants));
-  }, [variants]);
+    if (skipSyncKeysRef.current.delete(STORAGE_KEYS.VARIANTS)) return;
+    const res = safeSetJson(STORAGE_KEYS.VARIANTS, variants);
+    if (!res.ok) reportStorageError(res.error.message);
+  }, [variants, reportStorageError]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.VARIANT_WEIGHTS, JSON.stringify(variantWeights));
-  }, [variantWeights]);
+    if (skipSyncKeysRef.current.delete(STORAGE_KEYS.VARIANT_WEIGHTS)) return;
+    const res = safeSetJson(STORAGE_KEYS.VARIANT_WEIGHTS, variantWeights);
+    if (!res.ok) reportStorageError(res.error.message);
+  }, [variantWeights, reportStorageError]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.SESSION_LOGS, JSON.stringify(sessionLogs));
-  }, [sessionLogs]);
+    if (skipSyncKeysRef.current.delete(STORAGE_KEYS.SESSION_LOGS)) return;
+    const res = safeSetJson(STORAGE_KEYS.SESSION_LOGS, sessionLogs);
+    if (!res.ok) reportStorageError(res.error.message);
+  }, [sessionLogs, reportStorageError]);
 
   useEffect(() => {
+    if (skipSyncKeysRef.current.delete(STORAGE_KEYS.ACTIVE_SESSION)) return;
     if (activeSession) {
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_SESSION, JSON.stringify(activeSession));
+      const res = safeSetJson(STORAGE_KEYS.ACTIVE_SESSION, activeSession);
+      if (!res.ok) reportStorageError(res.error.message);
     } else {
-      localStorage.removeItem(STORAGE_KEYS.ACTIVE_SESSION);
+      const res = safeRemoveStorageItem(STORAGE_KEYS.ACTIVE_SESSION);
+      if (!res.ok) reportStorageError(res.error.message);
     }
-  }, [activeSession]);
+  }, [activeSession, reportStorageError]);
 
   useEffect(() => {
+    if (skipSyncKeysRef.current.delete(STORAGE_KEYS.ACTIVE_PROGRESSION)) return;
     if (activeProgression) {
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_PROGRESSION, JSON.stringify(activeProgression));
+      const res = safeSetJson(STORAGE_KEYS.ACTIVE_PROGRESSION, activeProgression);
+      if (!res.ok) reportStorageError(res.error.message);
     } else {
-      localStorage.removeItem(STORAGE_KEYS.ACTIVE_PROGRESSION);
+      const res = safeRemoveStorageItem(STORAGE_KEYS.ACTIVE_PROGRESSION);
+      if (!res.ok) reportStorageError(res.error.message);
     }
-  }, [activeProgression]);
+  }, [activeProgression, reportStorageError]);
 
   // Reference to track rest period start time and target
   const currentRestRef = React.useRef<{ startTime: number; targetSec: number; label: string } | null>(null);
@@ -830,7 +870,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   const resetAllPRs = () => {
     const timestamp = Date.now();
     setPrsResetAt(timestamp);
-    localStorage.setItem(STORAGE_KEYS.PRS_RESET_AT, JSON.stringify(timestamp));
+    const resetTsRes = safeSetJson(STORAGE_KEYS.PRS_RESET_AT, timestamp);
+    if (!resetTsRes.ok) reportStorageError(resetTsRes.error.message);
 
     const resetMap: Record<string, ExerciseVariantStats> = {};
     variants.forEach(v => {
@@ -846,7 +887,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       };
     });
     setVariantWeights(resetMap);
-    localStorage.setItem(STORAGE_KEYS.VARIANT_WEIGHTS, JSON.stringify(resetMap));
+    const resetWeightsRes = safeSetJson(STORAGE_KEYS.VARIANT_WEIGHTS, resetMap);
+    if (!resetWeightsRes.ok) reportStorageError(resetWeightsRes.error.message);
   };
 
   // Robust lookup: Default exercise weight MUST start from the last recorded weight
@@ -1676,32 +1718,110 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     setSessionLogs(prev => prev.filter(s => s.id !== id));
   };
 
-  const exportUserData = (): string => {
-    const data = {
+  const createBackupExport = (): BackupExportResult => {
+    return buildVersionedBackupExport({
       routines,
       variants,
       variantWeights,
       sessionLogs,
-      activeProgression,
-      exportedAt: new Date().toISOString()
-    };
-    return JSON.stringify(data, null, 2);
+      activeSession,
+      userProfile,
+      preferences: {
+        uiTheme: themeContext?.uiTheme || 'dark',
+        playedVolleyballFriday,
+        prsResetAt
+      },
+      progressions: {
+        activeProgression
+      }
+    });
+  };
+
+  const prepareBackupImport = (jsonData: string): BackupValidationResult => {
+    return validateAndParseBackup(jsonData, {
+      userProfile,
+      uiTheme: themeContext?.uiTheme || 'dark',
+      playedVolleyballFriday,
+      prsResetAt,
+      activeSession,
+      activeProgression
+    });
+  };
+
+  const commitBackupImport = (payload: ValidatedBackupPayload): BackupRestoreResult => {
+    const restoreRes = executeBackupRestore(payload);
+    if (!restoreRes.ok) {
+      reportStorageError(restoreRes.error);
+      return restoreRes;
+    }
+
+    const { restoredData } = restoreRes;
+    const preserved = new Set(payload.legacyPreservedFields ?? []);
+    const keysToSkip = new Set<string>([
+      STORAGE_KEYS.ROUTINES,
+      STORAGE_KEYS.VARIANTS,
+      STORAGE_KEYS.VARIANT_WEIGHTS,
+      STORAGE_KEYS.SESSION_LOGS
+    ]);
+
+    if (!preserved.has('activeSession') && (restoredData.activeSession !== null || activeSession !== null)) {
+      keysToSkip.add(STORAGE_KEYS.ACTIVE_SESSION);
+    }
+    if (
+      !preserved.has('activeProgression') &&
+      (restoredData.progressions.activeProgression !== null || activeProgression !== null)
+    ) {
+      keysToSkip.add(STORAGE_KEYS.ACTIVE_PROGRESSION);
+    }
+    skipSyncKeysRef.current = keysToSkip;
+
+    setRoutines(restoredData.routines);
+    setVariants(restoredData.variants);
+    setVariantWeights(restoredData.variantWeights);
+    setSessionLogs(restoredData.sessionLogs);
+    if (!preserved.has('activeSession')) {
+      setActiveSession(restoredData.activeSession);
+    }
+    if (!preserved.has('activeProgression')) {
+      setActiveProgression(restoredData.progressions.activeProgression);
+    }
+    if (!preserved.has('playedVolleyballFriday')) {
+      setPlayedVolleyballFridayState(restoredData.preferences.playedVolleyballFriday);
+    }
+    if (!preserved.has('prsResetAt')) {
+      setPrsResetAt(restoredData.preferences.prsResetAt);
+    }
+    if (!preserved.has('userProfile')) {
+      setUserProfile(restoredData.userProfile);
+    }
+    if (!preserved.has('uiTheme')) {
+      themeContext?.setUiTheme(restoredData.preferences.uiTheme);
+    }
+    setStorageWarning(null);
+    themeContext?.clearThemeStorageError();
+
+    return restoreRes;
+  };
+
+  const exportUserData = (): string => {
+    const res = createBackupExport();
+    if (!res.ok) {
+      reportStorageError(res.error);
+      return '';
+    }
+    return res.json;
   };
 
   const importUserData = (jsonData: string): boolean => {
-    try {
-      const parsed = JSON.parse(jsonData);
-      if (parsed.routines) setRoutines(parsed.routines);
-      if (parsed.variants) setVariants(parsed.variants);
-      if (parsed.variantWeights) setVariantWeights(parsed.variantWeights);
-      if (parsed.sessionLogs) setSessionLogs(parsed.sessionLogs);
-      if (parsed.activeProgression !== undefined) setActiveProgression(parsed.activeProgression);
-      return true;
-    } catch (e) {
-      console.error('Import failed:', e);
+    const prepared = prepareBackupImport(jsonData);
+    if (!prepared.ok) {
       return false;
     }
+    const committed = commitBackupImport(prepared.payload);
+    return committed.ok;
   };
+
+  const combinedStorageWarning = storageWarning || themeContext?.themeStorageError || null;
 
   return (
     <WorkoutContext.Provider
@@ -1751,8 +1871,13 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         stopProgressionPlan,
         startProgressionSession,
         setPlayedVolleyballFriday,
+        storageWarning: combinedStorageWarning,
+        dismissStorageWarning,
         exportUserData,
-        importUserData
+        importUserData,
+        createBackupExport,
+        prepareBackupImport,
+        commitBackupImport
       }}
     >
       {children}

@@ -11,6 +11,12 @@ import {
   getStatureWorkFactor,
   isBodyweightExerciseName
 } from './bodyweight';
+import {
+  STORAGE_KEYS,
+  StorageResult,
+  safeGetStorageItem,
+  safeSetJson
+} from './storagePersistence';
 
 export interface CardioActivityOption {
   id: string;
@@ -50,15 +56,15 @@ export const DEFAULT_USER_PROFILE: CardioUserProfile = {
   age: 30
 };
 
-export const BIOMETRICS_STORAGE_KEY = 'irontrack_user_biometrics_v1';
+export const BIOMETRICS_STORAGE_KEY = STORAGE_KEYS.USER_BIOMETRICS;
 
 export function getSavedUserProfile(): CardioUserProfile {
   if (typeof window === 'undefined') return DEFAULT_USER_PROFILE;
   try {
-    const raw = localStorage.getItem(BIOMETRICS_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed.weightKg && parsed.gender) {
+    const readRes = safeGetStorageItem(BIOMETRICS_STORAGE_KEY);
+    if (readRes.ok && readRes.value) {
+      const parsed = JSON.parse(readRes.value);
+      if (parsed && parsed.weightKg && parsed.gender) {
         return {
           gender: parsed.gender === 'donna' ? 'donna' : 'uomo',
           weightKg: Math.max(30, Math.min(250, Number(parsed.weightKg) || 75)),
@@ -73,13 +79,22 @@ export function getSavedUserProfile(): CardioUserProfile {
   return DEFAULT_USER_PROFILE;
 }
 
-export function saveUserProfile(profile: CardioUserProfile) {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(BIOMETRICS_STORAGE_KEY, JSON.stringify(profile));
-  } catch (err) {
-    console.warn('Error saving user profile:', err);
+export function saveUserProfile(profile: CardioUserProfile): StorageResult<string> {
+  if (typeof window === 'undefined') {
+    return {
+      ok: false,
+      error: {
+        code: 'STORAGE_UNAVAILABLE',
+        key: BIOMETRICS_STORAGE_KEY,
+        message: 'Ambiente browser non disponibile per salvare il profilo biometrico.'
+      }
+    };
   }
+  const writeRes = safeSetJson(BIOMETRICS_STORAGE_KEY, profile);
+  if (!writeRes.ok) {
+    console.warn('Error saving user profile:', writeRes.error.message);
+  }
+  return writeRes;
 }
 
 /**

@@ -1,25 +1,29 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import {
+  STORAGE_KEYS,
+  safeGetStorageItem,
+  safeSetStorageItem
+} from '../utils/storagePersistence';
 
 export type UiTheme = 'dark' | 'apple3d';
 
-const STORAGE_KEY = 'irontrack_ui_theme_v1';
+const STORAGE_KEY = STORAGE_KEYS.UI_THEME;
 
 interface ThemeContextValue {
   uiTheme: UiTheme;
   isApple3D: boolean;
   setUiTheme: (theme: UiTheme) => void;
   toggleUiTheme: () => void;
+  themeStorageError: string | null;
+  clearThemeStorageError: () => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
 
 const readStoredTheme = (): UiTheme => {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw === 'apple3d' ? 'apple3d' : 'dark';
-  } catch {
-    return 'dark';
-  }
+  const res = safeGetStorageItem(STORAGE_KEY);
+  if (!res.ok) return 'dark';
+  return res.value === 'apple3d' ? 'apple3d' : 'dark';
 };
 
 const syncDomTheme = (theme: UiTheme) => {
@@ -46,13 +50,15 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     syncDomTheme(initial);
     return initial;
   });
+  const [themeStorageError, setThemeStorageError] = useState<string | null>(null);
 
   useEffect(() => {
     syncDomTheme(uiTheme);
-    try {
-      localStorage.setItem(STORAGE_KEY, uiTheme);
-    } catch {
-      // Ignore storage write errors in restricted contexts
+    const res = safeSetStorageItem(STORAGE_KEY, uiTheme);
+    if (!res.ok) {
+      setThemeStorageError(prev => (prev === res.error.message ? prev : res.error.message));
+    } else {
+      setThemeStorageError(prev => (prev !== null ? null : prev));
     }
   }, [uiTheme]);
 
@@ -64,13 +70,17 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setUiThemeState(prev => (prev === 'dark' ? 'apple3d' : 'dark'));
   };
 
+  const clearThemeStorageError = () => setThemeStorageError(null);
+
   return (
     <ThemeContext.Provider
       value={{
         uiTheme,
         isApple3D: uiTheme === 'apple3d',
         setUiTheme,
-        toggleUiTheme
+        toggleUiTheme,
+        themeStorageError,
+        clearThemeStorageError
       }}
     >
       {children}
@@ -84,4 +94,8 @@ export const useTheme = (): ThemeContextValue => {
     throw new Error('useTheme must be used within a ThemeProvider');
   }
   return ctx;
+};
+
+export const useOptionalTheme = (): ThemeContextValue | undefined => {
+  return useContext(ThemeContext);
 };

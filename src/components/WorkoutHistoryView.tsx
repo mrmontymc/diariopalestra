@@ -1,6 +1,7 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { ExerciseCategory, ExerciseLogItem, WorkoutSessionLog } from '../types/workout';
+import type { ValidatedBackupPayload } from '../utils/backupService';
 import { generateWorkoutStatisticsPdf } from '../utils/pdfExport';
 import { calculateSessionCalories } from '../utils/calorieCalculator';
 import {
@@ -23,7 +24,9 @@ import {
   AlertTriangle,
   Heart,
   SlidersHorizontal,
-  X
+  X,
+  CheckCircle2,
+  FileUp
 } from 'lucide-react';
 
 type TimeFilterOption = 'all' | '7d' | '30d' | '90d' | 'year';
@@ -104,8 +107,9 @@ export const WorkoutHistoryView: React.FC = () => {
     variants,
     variantWeights,
     deleteSessionLog,
-    exportUserData,
-    importUserData,
+    createBackupExport,
+    prepareBackupImport,
+    commitBackupImport,
     resetAllPRs,
     userProfile
   } = useWorkout();
@@ -118,7 +122,14 @@ export const WorkoutHistoryView: React.FC = () => {
   // Modals state
   const [showExportModal, setShowExportModal] = useState(false);
   const [importJsonText, setImportJsonText] = useState('');
-  const [importStatus, setImportStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [selectedBackupFileName, setSelectedBackupFileName] = useState<string | null>(null);
+  const [pendingImport, setPendingImport] = useState<ValidatedBackupPayload | null>(null);
+  const [exportStatus, setExportStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [importStatus, setImportStatus] = useState<{
+    tone: 'success' | 'error' | 'warning' | 'critical';
+    text: string;
+  } | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [showResetPRsConfirm, setShowResetPRsConfirm] = useState(false);
   const [resetPRsSuccessMsg, setResetPRsSuccessMsg] = useState<string | null>(null);
@@ -128,30 +139,100 @@ export const WorkoutHistoryView: React.FC = () => {
   const [timeFilter, setTimeFilter] = useState<TimeFilterOption>('all');
   const [exerciseTypeFilter, setExerciseTypeFilter] = useState<ExerciseTypeFilterOption>('all');
 
-  const handleExport = () => {
-    const dataStr = exportUserData();
-    const blob = new Blob([dataStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `irontrack_allenamenti_${new Date().toISOString().slice(0, 10)}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
+  const closeBackupModal = () => {
+    setShowExportModal(false);
+    setPendingImport(null);
+    setImportStatus(null);
+    setExportStatus(null);
+    setSelectedBackupFileName(null);
   };
 
-  const handleImport = () => {
-    if (!importJsonText.trim()) return;
-    const ok = importUserData(importJsonText);
-    if (ok) {
-      setImportStatus({ ok: true, text: 'Dati ripristinati con successo.' });
+  const handleExport = () => {
+    setExportStatus(null);
+    const result = createBackupExport();
+    if (!result.ok) {
+      setExportStatus({ ok: false, text: result.error });
+      return;
+    }
+
+    try {
+      const blob = new Blob([result.json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = result.filename;
+      link.click();
+      URL.revokeObjectURL(url);
+      setExportStatus({
+        ok: true,
+        text: `Backup v${result.summary.schemaVersion} pronto: ${result.filename}`
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Errore download file.';
+      setExportStatus({ ok: false, text: `Esportazione non completata: ${msg}` });
+    }
+  };
+
+  const verifyBackupText = (rawText: string) => {
+    const check = prepareBackupImport(rawText);
+    if (!check.ok) {
+      setPendingImport(null);
+      setImportStatus({ tone: 'error', text: check.error });
+      return;
+    }
+    setPendingImport(check.payload);
+    setImportStatus(
+      check.payload.warnings.length > 0
+        ? { tone: 'warning', text: check.payload.warnings[0] }
+        : null
+    );
+  };
+
+  const handleBackupFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setSelectedBackupFileName(file.name);
+    try {
+      const content = await file.text();
+      setImportJsonText(content);
+      verifyBackupText(content);
+    } catch {
+      setPendingImport(null);
+      setImportStatus({
+        tone: 'error',
+        text: `Impossibile leggere il file "${file.name}".`
+      });
+    }
+  };
+
+  const handleVerifyBackup = () => {
+    verifyBackupText(importJsonText);
+  };
+
+  const handleConfirmImport = () => {
+    if (!pendingImport) return;
+    const outcome = commitBackupImport(pendingImport);
+    if (outcome.ok) {
+      setPendingImport(null);
+      setImportJsonText('');
+      setSelectedBackupFileName(null);
+      setImportStatus({
+        tone: 'success',
+        text: 'Backup ripristinato con successo: dati e stato app aggiornati.'
+      });
       setTimeout(() => {
         setImportStatus(null);
         setShowExportModal(false);
-        setImportJsonText('');
       }, 1500);
-    } else {
-      setImportStatus({ ok: false, text: 'Formato JSON non valido.' });
+      return;
     }
+
+    setPendingImport(null);
+    setImportStatus({
+      tone: outcome.rolledBack ? 'warning' : 'critical',
+      text: outcome.error
+    });
   };
 
   const getCategoryForExercise = (ex: ExerciseLogItem): ExerciseCategory => {
@@ -1492,22 +1573,22 @@ export const WorkoutHistoryView: React.FC = () => {
       {showExportModal && (
         <div
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
-          onClick={() => setShowExportModal(false)}
+          onClick={closeBackupModal}
         >
           <div
-            className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 w-full max-w-sm shadow-2xl space-y-4"
+            className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 w-full max-w-sm shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
             onClick={e => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h3 className="text-base font-semibold text-white">Backup e ripristino</h3>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  Esporta o importa il tuo storico in formato JSON.
+                  Backup completo versionato (schede, storico, PR, profilo, preferenze e sessione attiva).
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowExportModal(false)}
+                onClick={closeBackupModal}
                 className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-500 hover:text-white hover:bg-zinc-800 transition-colors"
                 aria-label="Chiudi"
               >
@@ -1515,46 +1596,146 @@ export const WorkoutHistoryView: React.FC = () => {
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={handleExport}
-              className="w-full h-11 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 rounded-xl text-xs font-medium flex items-center justify-center gap-2 border border-zinc-700/60 transition-colors"
-            >
-              <Download className="w-4 h-4 text-emerald-400" />
-              Scarica backup (.json)
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={handleExport}
+                className="w-full h-11 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 rounded-xl text-xs font-medium flex items-center justify-center gap-2 border border-zinc-700/60 transition-colors"
+              >
+                <Download className="w-4 h-4 text-emerald-400" />
+                Scarica backup completo (.json)
+              </button>
 
-            <div className="pt-3 border-t border-zinc-800 space-y-2">
-              <label className="block text-xs font-medium text-zinc-300">
-                Ripristina da testo JSON
-              </label>
+              {exportStatus && (
+                <div
+                  role="status"
+                  className={`text-xs font-medium rounded-xl px-3 py-2 border ${
+                    exportStatus.ok
+                      ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+                      : 'text-red-300 bg-red-500/10 border-red-500/25'
+                  }`}
+                >
+                  {exportStatus.text}
+                </div>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-zinc-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-medium text-zinc-300">
+                  Ripristina da file o JSON
+                </label>
+                <button
+                  type="button"
+                  onClick={() => backupFileInputRef.current?.click()}
+                  className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium flex items-center gap-1.5 border border-zinc-700/60 transition-colors"
+                >
+                  <FileUp className="w-3.5 h-3.5 text-emerald-400" />
+                  Scegli file .json
+                </button>
+                <input
+                  ref={backupFileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleBackupFileSelected}
+                  className="hidden"
+                />
+              </div>
+
+              {selectedBackupFileName && (
+                <div className="text-[11px] text-zinc-400 truncate">
+                  File selezionato: <span className="text-zinc-200">{selectedBackupFileName}</span>
+                </div>
+              )}
+
               <textarea
                 rows={3}
-                placeholder="Incolla qui il contenuto del backup..."
+                placeholder="Seleziona un file .json oppure incolla qui il backup..."
                 value={importJsonText}
-                onChange={e => setImportJsonText(e.target.value)}
+                onChange={e => {
+                  setImportJsonText(e.target.value);
+                  setPendingImport(null);
+                  setImportStatus(null);
+                }}
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-2.5 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 resize-none focus:outline-none focus:border-emerald-500"
               />
 
               {importStatus && (
                 <div
-                  className={`text-xs font-medium ${
-                    importStatus.ok ? 'text-emerald-400' : 'text-red-400'
+                  role="alert"
+                  className={`text-xs font-medium rounded-xl px-3 py-2 border leading-relaxed ${
+                    importStatus.tone === 'success'
+                      ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+                      : importStatus.tone === 'warning'
+                      ? 'text-amber-300 bg-amber-500/10 border-amber-500/25'
+                      : importStatus.tone === 'critical'
+                      ? 'text-red-200 bg-red-950/60 border-red-500/50'
+                      : 'text-red-300 bg-red-500/10 border-red-500/25'
                   }`}
                 >
                   {importStatus.text}
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={handleImport}
-                disabled={!importJsonText.trim()}
-                className="w-full h-11 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-zinc-950 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-              >
-                <Upload className="w-4 h-4" />
-                Ripristina dati
-              </button>
+              {pendingImport ? (
+                <div className="bg-zinc-950/90 border border-amber-500/35 rounded-xl p-3 space-y-2.5">
+                  <div className="flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white">
+                        Backup verificato ({pendingImport.summary.sourceKind === 'legacy_unversioned' ? 'Legacy v0' : `v${pendingImport.summary.schemaVersion}`})
+                      </div>
+                      <p className="text-[11px] text-zinc-400 mt-0.5 tabular-nums">
+                        Esportato: {new Date(pendingImport.summary.exportedAt).toLocaleString('it-IT')}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 text-[11px] text-zinc-300 tabular-nums bg-zinc-900/70 rounded-lg p-2 border border-zinc-800/80">
+                    <span>Schede: <strong>{pendingImport.summary.routinesCount}</strong></span>
+                    <span>Esercizi: <strong>{pendingImport.summary.variantsCount}</strong></span>
+                    <span>Sedute: <strong>{pendingImport.summary.sessionsCount}</strong></span>
+                    <span>Record PR: <strong>{pendingImport.summary.prEntriesCount}</strong></span>
+                    <span>Attiva: <strong>{pendingImport.summary.hasActiveSession ? 'Sì' : 'No'}</strong></span>
+                    <span>Progr.: <strong>{pendingImport.summary.hasActiveProgression ? 'Sì' : 'No'}</strong></span>
+                  </div>
+
+                  <p className="text-[11px] text-amber-300/95 leading-snug">
+                    Confermando, tutti i dati locali correnti verranno sostituiti con quelli del backup.
+                  </p>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingImport(null);
+                        setImportStatus(null);
+                      }}
+                      className="h-10 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-xl text-xs font-medium transition-colors"
+                    >
+                      Annulla
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmImport}
+                      className="h-10 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Sostituisci dati
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleVerifyBackup}
+                  disabled={!importJsonText.trim()}
+                  className="w-full h-11 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-zinc-950 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Upload className="w-4 h-4" />
+                  Verifica backup prima del ripristino
+                </button>
+              )}
             </div>
 
             <div className="pt-3 border-t border-zinc-800 space-y-2">

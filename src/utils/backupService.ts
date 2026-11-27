@@ -1,0 +1,1343 @@
+import type {
+  ActiveCardioBlockState,
+  ActiveProgressionPlan,
+  CardioResultLog,
+  CardioSessionConfig,
+  CardioUserProfile,
+  ExerciseCategory,
+  ExerciseLogItem,
+  ExerciseVariant,
+  ExerciseVariantStats,
+  HeartRateSessionData,
+  MetconConfig,
+  MetconResultLog,
+  MuscleGroup,
+  ProgressionApproachId,
+  ProgressionLiftGoal,
+  RestPeriodLog,
+  RoutineStandaloneBlock,
+  SetEntry,
+  SuperSetPair,
+  WorkoutRoutine,
+  WorkoutSessionLog,
+} from '../types/workout';
+import type { UiTheme } from '../context/ThemeContext';
+import {
+  STORAGE_KEYS,
+  StorageErrorDetail,
+  StorageLike,
+  StorageTransactionEntry,
+  applyStorageTransaction,
+  resolveDefaultStorage,
+  safeGetStorageItem,
+} from './storagePersistence';
+
+export const BACKUP_FORMAT = 'irontrack-backup' as const;
+export const BACKUP_SCHEMA_VERSION = 1 as const;
+export const IRONTRACK_APP_VERSION = '0.0.0' as const;
+export const MAX_BACKUP_BYTES = 15 * 1024 * 1024; // 15 MB
+
+export interface IronTrackBackupPreferences {
+  uiTheme: UiTheme;
+  playedVolleyballFriday: boolean;
+  prsResetAt: number | null;
+}
+
+export interface IronTrackBackupProgressions {
+  activeProgression: ActiveProgressionPlan | null;
+}
+
+export interface IronTrackBackupData {
+  routines: WorkoutRoutine[];
+  variants: ExerciseVariant[];
+  variantWeights: Record<string, ExerciseVariantStats>;
+  sessionLogs: WorkoutSessionLog[];
+  activeSession: WorkoutSessionLog | null;
+  userProfile: CardioUserProfile;
+  preferences: IronTrackBackupPreferences;
+  progressions: IronTrackBackupProgressions;
+}
+
+export interface IronTrackBackupFileV1 {
+  format: typeof BACKUP_FORMAT;
+  schemaVersion: typeof BACKUP_SCHEMA_VERSION;
+  appVersion: string;
+  exportedAt: string;
+  data: IronTrackBackupData;
+}
+
+export interface BackupSummary {
+  sourceKind: 'v1' | 'legacy_unversioned';
+  schemaVersion: number;
+  appVersion: string;
+  exportedAt: string;
+  routinesCount: number;
+  variantsCount: number;
+  sessionsCount: number;
+  prEntriesCount: number;
+  hasActiveSession: boolean;
+  hasActiveProgression: boolean;
+  uiTheme: UiTheme;
+  userProfile: CardioUserProfile;
+}
+
+export type LegacyPreservedField =
+  | 'activeSession'
+  | 'userProfile'
+  | 'uiTheme'
+  | 'playedVolleyballFriday'
+  | 'prsResetAt'
+  | 'activeProgression';
+
+export interface ValidatedBackupPayload {
+  backup: IronTrackBackupFileV1;
+  summary: BackupSummary;
+  warnings: string[];
+  /** Campi assenti in un backup legacy v0 che devono restare invariati nei dati locali correnti. */
+  legacyPreservedFields?: LegacyPreservedField[];
+}
+
+export type BackupExportResult =
+  | {
+      ok: true;
+      json: string;
+      filename: string;
+      backup: IronTrackBackupFileV1;
+      summary: BackupSummary;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+export type BackupValidationResult =
+  | {
+      ok: true;
+      payload: ValidatedBackupPayload;
+    }
+  | {
+      ok: false;
+      code:
+        | 'EMPTY_INPUT'
+        | 'PAYLOAD_TOO_LARGE'
+        | 'INVALID_JSON'
+        | 'INVALID_FORMAT'
+        | 'MISSING_SCHEMA_VERSION'
+        | 'UNSUPPORTED_FUTURE_VERSION'
+        | 'UNSUPPORTED_VERSION'
+        | 'VALIDATION_ERROR';
+      error: string;
+    };
+
+export type BackupRestoreResult =
+  | {
+      ok: true;
+      restoredData: IronTrackBackupData;
+      summary: BackupSummary;
+    }
+  | {
+      ok: false;
+      rolledBack: true;
+      failedKey: string;
+      error: string;
+      detail: StorageErrorDetail;
+    }
+  | {
+      ok: false;
+      rolledBack: false;
+      criticalInconsistentState: true;
+      failedKey: string;
+      error: string;
+      detail: StorageErrorDetail;
+      rollbackErrors: StorageErrorDetail[];
+    };
+
+export interface BackupDefaultsFallback {
+  userProfile: CardioUserProfile;
+  uiTheme: UiTheme;
+  playedVolleyballFriday: boolean;
+  prsResetAt: number | null;
+  activeSession?: WorkoutSessionLog | null;
+  activeProgression?: ActiveProgressionPlan | null;
+}
+
+const VALID_DAY_KEYS = new Set<WorkoutRoutine['dayKey']>([
+  'lun',
+  'mar',
+  'mer',
+  'gio',
+  'ven',
+  'sab',
+  'dom',
+]);
+
+const VALID_CATEGORIES = new Set<ExerciseCategory>([
+  'fondamentale',
+  'metabolico',
+  'braccia',
+  'cardio',
+  'accessorio',
+  'funzionale',
+  'core',
+]);
+
+const VALID_MUSCLE_GROUPS = new Set<MuscleGroup>([
+  'gambe',
+  'petto',
+  'dorso',
+  'glutei',
+  'spalle',
+  'braccia',
+  'core',
+  'catena_posteriore',
+  'full',
+]);
+
+const VALID_DEFAULT_UNITS = new Set<ExerciseVariant['defaultUnit']>([
+  'kg',
+  'kg_lato',
+  'ripetizioni',
+  'secondi',
+  'metri',
+  'calorie',
+]);
+
+const VALID_METCON_TYPES = new Set<MetconConfig['type']>([
+  'amrap',
+  'for_time',
+  'rounds_cap',
+  'emom',
+  'tabata',
+  'free',
+]);
+
+const VALID_APPROACH_IDS = new Set<ProgressionApproachId>([
+  'tidow_distribuito',
+  'dup_ondulata',
+  'lineare_forza',
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isNonNegativeFinite(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0;
+}
+
+function isValidDateString(value: unknown): value is string {
+  if (!isNonEmptyString(value)) return false;
+  return !Number.isNaN(Date.parse(value));
+}
+
+function cloneData<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function failValidation(path: string, reason: string): string {
+  return `Dati non validi in "${path}": ${reason}.`;
+}
+
+function validateSetEntry(value: unknown, path: string): string | null {
+  if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto SetEntry');
+  if (!isNonNegativeFinite(value.setNumber)) return failValidation(`${path}.setNumber`, 'numero non valido');
+  if (!isNonNegativeFinite(value.targetWeight)) return failValidation(`${path}.targetWeight`, 'peso target non valido');
+  if (!isNonNegativeFinite(value.actualWeight)) return failValidation(`${path}.actualWeight`, 'peso reale non valido');
+  if (!isNonNegativeFinite(value.targetReps)) return failValidation(`${path}.targetReps`, 'ripetizioni target non valide');
+  if (!isNonNegativeFinite(value.actualReps)) return failValidation(`${path}.actualReps`, 'ripetizioni reali non valide');
+  if (typeof value.completed !== 'boolean') return failValidation(`${path}.completed`, 'atteso booleano');
+  if (value.rpe !== undefined && !isFiniteNumber(value.rpe)) return failValidation(`${path}.rpe`, 'RPE non valido');
+  if (value.targetPercent !== undefined && !isNonNegativeFinite(value.targetPercent)) {
+    return failValidation(`${path}.targetPercent`, 'percentuale non valida');
+  }
+  if (value.setLabel !== undefined && typeof value.setLabel !== 'string') {
+    return failValidation(`${path}.setLabel`, 'attesa stringa');
+  }
+  return null;
+}
+
+function validateSuperSetPair(value: unknown, path: string): string | null {
+  if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto SuperSetPair');
+  if (!isNonEmptyString(value.id)) return failValidation(`${path}.id`, 'id mancante');
+  if (typeof value.code !== 'string') return failValidation(`${path}.code`, 'attesa stringa');
+  if (typeof value.title !== 'string') return failValidation(`${path}.title`, 'attesa stringa');
+  if (!isNonNegativeFinite(value.targetRounds)) return failValidation(`${path}.targetRounds`, 'numero non valido');
+  if (!isNonNegativeFinite(value.restBetweenRoundsSec)) {
+    return failValidation(`${path}.restBetweenRoundsSec`, 'recupero non valido');
+  }
+
+  for (const role of ['primary', 'secondary'] as const) {
+    const slot = value[role];
+    const slotPath = `${path}.${role}`;
+    if (!isPlainObject(slot)) return failValidation(slotPath, 'atteso oggetto esercizio');
+    if (!isNonEmptyString(slot.variantId)) return failValidation(`${slotPath}.variantId`, 'variantId mancante');
+    if (typeof slot.label !== 'string') return failValidation(`${slotPath}.label`, 'label non valida');
+    if (!isNonNegativeFinite(slot.targetSets)) return failValidation(`${slotPath}.targetSets`, 'targetSets non valido');
+    if (typeof slot.targetReps !== 'string') return failValidation(`${slotPath}.targetReps`, 'targetReps non valido');
+    if (!isNonNegativeFinite(slot.targetRepsNum)) {
+      return failValidation(`${slotPath}.targetRepsNum`, 'targetRepsNum non valido');
+    }
+    if (typeof slot.type !== 'string') return failValidation(`${slotPath}.type`, 'type non valido');
+  }
+
+  return null;
+}
+
+function validateStandaloneBlock(value: unknown, path: string): string | null {
+  if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto RoutineStandaloneBlock');
+  if (!isNonEmptyString(value.id)) return failValidation(`${path}.id`, 'id mancante');
+  if (!isNonEmptyString(value.variantId)) return failValidation(`${path}.variantId`, 'variantId mancante');
+  if (typeof value.label !== 'string') return failValidation(`${path}.label`, 'attesa stringa');
+  if (!isNonNegativeFinite(value.targetSets)) return failValidation(`${path}.targetSets`, 'targetSets non valido');
+  if (typeof value.targetReps !== 'string') return failValidation(`${path}.targetReps`, 'targetReps non valido');
+  if (!isNonNegativeFinite(value.targetRepsNum)) {
+    return failValidation(`${path}.targetRepsNum`, 'targetRepsNum non valido');
+  }
+  if (!isNonNegativeFinite(value.restBetweenSetsSec)) {
+    return failValidation(`${path}.restBetweenSetsSec`, 'restBetweenSetsSec non valido');
+  }
+  if (!VALID_CATEGORIES.has(value.category as ExerciseCategory)) {
+    return failValidation(`${path}.category`, 'categoria esercizio non valida');
+  }
+  return null;
+}
+
+function validateMetconMovements(value: unknown, path: string): string | null {
+  if (!Array.isArray(value)) return failValidation(path, 'atteso array di movimenti');
+  for (let i = 0; i < value.length; i++) {
+    const m = value[i];
+    const mPath = `${path}[${i}]`;
+    if (!isPlainObject(m)) return failValidation(mPath, 'atteso oggetto movimento');
+    if (!isNonEmptyString(m.name)) return failValidation(`${mPath}.name`, 'nome movimento mancante');
+    if (typeof m.repsOrDist !== 'string') return failValidation(`${mPath}.repsOrDist`, 'attesa stringa');
+    if (m.weightKg !== undefined && !isNonNegativeFinite(m.weightKg)) {
+      return failValidation(`${mPath}.weightKg`, 'peso non valido');
+    }
+    if (m.caloriesKcal !== undefined && !isNonNegativeFinite(m.caloriesKcal)) {
+      return failValidation(`${mPath}.caloriesKcal`, 'calorie non valide');
+    }
+    if (m.distanceMeters !== undefined && !isNonNegativeFinite(m.distanceMeters)) {
+      return failValidation(`${mPath}.distanceMeters`, 'distanza non valida');
+    }
+  }
+  return null;
+}
+
+function validateMetconConfig(value: unknown, path: string): string | null {
+  if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto MetconConfig');
+  if (!isNonEmptyString(value.id)) return failValidation(`${path}.id`, 'id mancante');
+  if (typeof value.title !== 'string') return failValidation(`${path}.title`, 'attesa stringa');
+  if (!VALID_METCON_TYPES.has(value.type as MetconConfig['type'])) {
+    return failValidation(`${path}.type`, 'tipo metcon non valido');
+  }
+  if (!isNonNegativeFinite(value.durationSec)) return failValidation(`${path}.durationSec`, 'durationSec non valido');
+  const movErr = validateMetconMovements(value.movements, `${path}.movements`);
+  if (movErr) return movErr;
+  if (typeof value.instructions !== 'string') return failValidation(`${path}.instructions`, 'attesa stringa');
+  return null;
+}
+
+function validateRoutine(value: unknown, path: string): string | null {
+  if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto WorkoutRoutine');
+  if (!isNonEmptyString(value.id)) return failValidation(`${path}.id`, 'id mancante');
+  if (typeof value.title !== 'string') return failValidation(`${path}.title`, 'titolo non valido');
+  if (typeof value.dayLabel !== 'string') return failValidation(`${path}.dayLabel`, 'dayLabel non valido');
+  if (!VALID_DAY_KEYS.has(value.dayKey as WorkoutRoutine['dayKey'])) {
+    return failValidation(`${path}.dayKey`, 'dayKey non valido');
+  }
+  if (typeof value.orderCode !== 'string') return failValidation(`${path}.orderCode`, 'orderCode non valido');
+  if (typeof value.subtitle !== 'string') return failValidation(`${path}.subtitle`, 'subtitle non valido');
+  if (typeof value.description !== 'string') return failValidation(`${path}.description`, 'description non valido');
+  if (value.isRestDay !== undefined && typeof value.isRestDay !== 'boolean') {
+    return failValidation(`${path}.isRestDay`, 'atteso booleano');
+  }
+  if (!Array.isArray(value.superSets)) return failValidation(`${path}.superSets`, 'atteso array');
+  for (let i = 0; i < value.superSets.length; i++) {
+    const err = validateSuperSetPair(value.superSets[i], `${path}.superSets[${i}]`);
+    if (err) return err;
+  }
+  if (value.standaloneExercises !== undefined) {
+    if (!Array.isArray(value.standaloneExercises)) {
+      return failValidation(`${path}.standaloneExercises`, 'atteso array');
+    }
+    for (let i = 0; i < value.standaloneExercises.length; i++) {
+      const err = validateStandaloneBlock(
+        value.standaloneExercises[i],
+        `${path}.standaloneExercises[${i}]`
+      );
+      if (err) return err;
+    }
+  }
+  if (value.metcon !== undefined) {
+    const err = validateMetconConfig(value.metcon, `${path}.metcon`);
+    if (err) return err;
+  }
+  if (value.cardio !== undefined) {
+    if (!isPlainObject(value.cardio)) return failValidation(`${path}.cardio`, 'atteso oggetto');
+    if (typeof value.cardio.title !== 'string') return failValidation(`${path}.cardio.title`, 'attesa stringa');
+    if (typeof value.cardio.equipment !== 'string') return failValidation(`${path}.cardio.equipment`, 'attesa stringa');
+    if (!isNonNegativeFinite(value.cardio.durationMin)) {
+      return failValidation(`${path}.cardio.durationMin`, 'durationMin non valido');
+    }
+  }
+  if (value.rulesNotes !== undefined && (!Array.isArray(value.rulesNotes) || !value.rulesNotes.every(n => typeof n === 'string'))) {
+    return failValidation(`${path}.rulesNotes`, 'atteso array di stringhe');
+  }
+  return null;
+}
+
+function validateVariant(value: unknown, path: string): string | null {
+  if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto ExerciseVariant');
+  if (!isNonEmptyString(value.id)) return failValidation(`${path}.id`, 'id mancante');
+  if (!isNonEmptyString(value.name)) return failValidation(`${path}.name`, 'name mancante');
+  if (typeof value.parentPattern !== 'string') return failValidation(`${path}.parentPattern`, 'attesa stringa');
+  if (!VALID_CATEGORIES.has(value.category as ExerciseCategory)) {
+    return failValidation(`${path}.category`, 'categoria non valida');
+  }
+  if (!VALID_MUSCLE_GROUPS.has(value.muscleGroup as MuscleGroup)) {
+    return failValidation(`${path}.muscleGroup`, 'gruppo muscolare non valido');
+  }
+  if (!isNonEmptyString(value.equipment)) return failValidation(`${path}.equipment`, 'equipment mancante');
+  if (!VALID_DEFAULT_UNITS.has(value.defaultUnit as ExerciseVariant['defaultUnit'])) {
+    return failValidation(`${path}.defaultUnit`, 'defaultUnit non valida');
+  }
+  if (typeof value.progressionRule !== 'string') {
+    return failValidation(`${path}.progressionRule`, 'attesa stringa');
+  }
+  if (typeof value.isDefaultInPdf !== 'boolean') {
+    return failValidation(`${path}.isDefaultInPdf`, 'atteso booleano');
+  }
+  if (value.suggestedStepKg !== undefined && !isNonNegativeFinite(value.suggestedStepKg)) {
+    return failValidation(`${path}.suggestedStepKg`, 'step non valido');
+  }
+  return null;
+}
+
+function validateVariantWeightsMap(value: unknown, path: string): string | null {
+  if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto mappa pesi');
+  for (const [key, entry] of Object.entries(value)) {
+    const ePath = `${path}.${key}`;
+    if (!isPlainObject(entry)) return failValidation(ePath, 'atteso oggetto ExerciseVariantStats');
+    if (!isNonEmptyString(entry.variantId)) return failValidation(`${ePath}.variantId`, 'variantId mancante');
+    if (typeof entry.variantName !== 'string') return failValidation(`${ePath}.variantName`, 'variantName non valido');
+    if (!isNonNegativeFinite(entry.maxWeightKg)) return failValidation(`${ePath}.maxWeightKg`, 'numero non valido');
+    if (!isNonNegativeFinite(entry.lastUsedWeightKg)) {
+      return failValidation(`${ePath}.lastUsedWeightKg`, 'numero non valido');
+    }
+    if (!isNonNegativeFinite(entry.lastUsedReps)) return failValidation(`${ePath}.lastUsedReps`, 'numero non valido');
+    if (typeof entry.lastTrainedDate !== 'string') {
+      return failValidation(`${ePath}.lastTrainedDate`, 'data non valida');
+    }
+    if (!isNonNegativeFinite(entry.progressionStreak)) {
+      return failValidation(`${ePath}.progressionStreak`, 'numero non valido');
+    }
+    if (!Array.isArray(entry.history)) return failValidation(`${ePath}.history`, 'atteso array');
+    for (let i = 0; i < entry.history.length; i++) {
+      const h = entry.history[i];
+      const hPath = `${ePath}.history[${i}]`;
+      if (!isPlainObject(h)) return failValidation(hPath, 'atteso oggetto history');
+      if (!isValidDateString(h.date)) return failValidation(`${hPath}.date`, 'data non valida');
+      if (!isNonNegativeFinite(h.maxWeight)) return failValidation(`${hPath}.maxWeight`, 'numero non valido');
+      if (!isNonNegativeFinite(h.volumeKg)) return failValidation(`${hPath}.volumeKg`, 'numero non valido');
+      if (!Array.isArray(h.sets)) return failValidation(`${hPath}.sets`, 'atteso array');
+      for (let j = 0; j < h.sets.length; j++) {
+        const s = h.sets[j];
+        if (!isPlainObject(s)) return failValidation(`${hPath}.sets[${j}]`, 'atteso oggetto');
+        if (!isNonNegativeFinite(s.weight) || !isNonNegativeFinite(s.reps) || typeof s.completed !== 'boolean') {
+          return failValidation(`${hPath}.sets[${j}]`, 'valori serie non validi');
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function validateHeartRateSessionData(value: unknown, path: string): string | null {
+  if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto HeartRateSessionData');
+  if (!isNonNegativeFinite(value.avgBpm)) return failValidation(`${path}.avgBpm`, 'numero non valido');
+  if (!isNonNegativeFinite(value.maxBpm)) return failValidation(`${path}.maxBpm`, 'numero non valido');
+  if (!isNonNegativeFinite(value.minBpm)) return failValidation(`${path}.minBpm`, 'numero non valido');
+  if (!Array.isArray(value.samples)) return failValidation(`${path}.samples`, 'atteso array');
+  for (let i = 0; i < value.samples.length; i++) {
+    const s = value.samples[i];
+    if (!isPlainObject(s)) return failValidation(`${path}.samples[${i}]`, 'atteso campione FC');
+    if (
+      !isFiniteNumber(s.timestamp) ||
+      !isNonNegativeFinite(s.workoutSecond) ||
+      !isNonNegativeFinite(s.bpm)
+    ) {
+      return failValidation(`${path}.samples[${i}]`, 'valori campione FC non validi');
+    }
+  }
+  if (value.zones !== undefined) {
+    if (!isPlainObject(value.zones)) return failValidation(`${path}.zones`, 'atteso oggetto zone');
+    const zoneKeys = [
+      'zone1RecoverySec',
+      'zone2AerobicSec',
+      'zone3TempoSec',
+      'zone4ThresholdSec',
+      'zone5AnaerobicSec',
+    ] as const;
+    for (const k of zoneKeys) {
+      if (!isNonNegativeFinite(value.zones[k])) return failValidation(`${path}.zones.${k}`, 'numero non valido');
+    }
+  }
+  return null;
+}
+
+function validateSessionLog(value: unknown, path: string): string | null {
+  if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto WorkoutSessionLog');
+  if (!isNonEmptyString(value.id)) return failValidation(`${path}.id`, 'id mancante');
+  if (!isNonEmptyString(value.routineId)) return failValidation(`${path}.routineId`, 'routineId mancante');
+  if (typeof value.routineTitle !== 'string') return failValidation(`${path}.routineTitle`, 'routineTitle non valido');
+  if (value.dayKey !== undefined && !VALID_DAY_KEYS.has(value.dayKey as WorkoutRoutine['dayKey'])) {
+    return failValidation(`${path}.dayKey`, 'dayKey non valido');
+  }
+  if (!isValidDateString(value.date)) return failValidation(`${path}.date`, 'data sessione non valida');
+  if (!isNonNegativeFinite(value.startTime)) return failValidation(`${path}.startTime`, 'startTime non valido');
+  if (value.endTime !== undefined && !isNonNegativeFinite(value.endTime)) {
+    return failValidation(`${path}.endTime`, 'endTime non valido');
+  }
+  if (!isNonNegativeFinite(value.durationSec)) return failValidation(`${path}.durationSec`, 'durationSec non valido');
+  if (typeof value.completed !== 'boolean') return failValidation(`${path}.completed`, 'atteso booleano');
+
+  if (!Array.isArray(value.exerciseLogs)) return failValidation(`${path}.exerciseLogs`, 'atteso array');
+  for (let i = 0; i < value.exerciseLogs.length; i++) {
+    const ex = value.exerciseLogs[i];
+    const exPath = `${path}.exerciseLogs[${i}]`;
+    if (!isPlainObject(ex)) return failValidation(exPath, 'atteso oggetto ExerciseLogItem');
+    if (!isNonEmptyString(ex.variantId)) return failValidation(`${exPath}.variantId`, 'variantId mancante');
+    if (typeof ex.variantName !== 'string') return failValidation(`${exPath}.variantName`, 'attesa stringa');
+    if (typeof ex.isFondamentale !== 'boolean') return failValidation(`${exPath}.isFondamentale`, 'atteso booleano');
+    if (!Array.isArray(ex.sets)) return failValidation(`${exPath}.sets`, 'atteso array serie');
+    for (let j = 0; j < ex.sets.length; j++) {
+      const sErr = validateSetEntry(ex.sets[j], `${exPath}.sets[${j}]`);
+      if (sErr) return sErr;
+    }
+  }
+
+  if (!isNonNegativeFinite(value.totalActualRestSec)) {
+    return failValidation(`${path}.totalActualRestSec`, 'numero non valido');
+  }
+  if (!isNonNegativeFinite(value.averageRestSec)) {
+    return failValidation(`${path}.averageRestSec`, 'numero non valido');
+  }
+  if (!Array.isArray(value.restPeriods)) return failValidation(`${path}.restPeriods`, 'atteso array');
+  for (let i = 0; i < value.restPeriods.length; i++) {
+    const rp = value.restPeriods[i];
+    if (!isPlainObject(rp)) return failValidation(`${path}.restPeriods[${i}]`, 'atteso oggetto RestPeriodLog');
+    if (
+      !isFiniteNumber(rp.timestamp) ||
+      !isNonNegativeFinite(rp.targetSec) ||
+      !isNonNegativeFinite(rp.durationSec) ||
+      typeof rp.label !== 'string'
+    ) {
+      return failValidation(`${path}.restPeriods[${i}]`, 'valori recupero non validi');
+    }
+  }
+
+  if (value.metconLog !== undefined) {
+    const m = value.metconLog;
+    const mPath = `${path}.metconLog`;
+    if (!isPlainObject(m)) return failValidation(mPath, 'atteso oggetto MetconResultLog');
+    if (typeof m.title !== 'string') return failValidation(`${mPath}.title`, 'attesa stringa');
+    if (!VALID_METCON_TYPES.has(m.type as MetconResultLog['type'])) {
+      return failValidation(`${mPath}.type`, 'tipo metcon non valido');
+    }
+    const movErr = validateMetconMovements(m.movements, `${mPath}.movements`);
+    if (movErr) return movErr;
+    if (!isNonNegativeFinite(m.roundsCompleted)) return failValidation(`${mPath}.roundsCompleted`, 'numero non valido');
+    if (!isNonNegativeFinite(m.partialReps)) return failValidation(`${mPath}.partialReps`, 'numero non valido');
+    if (!isNonNegativeFinite(m.elapsedTimeSec)) return failValidation(`${mPath}.elapsedTimeSec`, 'numero non valido');
+    if (typeof m.sensations !== 'string') return failValidation(`${mPath}.sensations`, 'attesa stringa');
+  }
+
+  if (value.cardioLog !== undefined) {
+    const c = value.cardioLog;
+    const cPath = `${path}.cardioLog`;
+    if (!isPlainObject(c)) return failValidation(cPath, 'atteso oggetto CardioResultLog');
+    if (!isNonEmptyString(c.equipment)) return failValidation(`${cPath}.equipment`, 'equipment mancante');
+    if (!isNonNegativeFinite(c.durationMin)) return failValidation(`${cPath}.durationMin`, 'durata non valida');
+    if (typeof c.sensations !== 'string') return failValidation(`${cPath}.sensations`, 'attesa stringa');
+    if (c.distanceMeters !== undefined && !isNonNegativeFinite(c.distanceMeters)) {
+      return failValidation(`${cPath}.distanceMeters`, 'distanza non valida');
+    }
+    if (c.caloriesKcal !== undefined && !isNonNegativeFinite(c.caloriesKcal)) {
+      return failValidation(`${cPath}.caloriesKcal`, 'calorie non valide');
+    }
+  }
+
+  if (value.cardioSessionConfig !== undefined) {
+    const cfg = value.cardioSessionConfig;
+    const cfgPath = `${path}.cardioSessionConfig`;
+    if (!isPlainObject(cfg)) return failValidation(cfgPath, 'atteso oggetto CardioSessionConfig');
+    if (!isNonEmptyString(cfg.activity)) return failValidation(`${cfgPath}.activity`, 'activity mancante');
+    if (typeof cfg.activityLabel !== 'string') return failValidation(`${cfgPath}.activityLabel`, 'attesa stringa');
+    if (cfg.mode !== 'steady' && cfg.mode !== 'intervals') {
+      return failValidation(`${cfgPath}.mode`, 'mode cardio non valido');
+    }
+  }
+
+  if (value.cardioLiveState !== undefined) {
+    const ls = value.cardioLiveState;
+    const lsPath = `${path}.cardioLiveState`;
+    if (!isPlainObject(ls)) return failValidation(lsPath, 'atteso oggetto ActiveCardioBlockState');
+    if (ls.status !== 'running' && ls.status !== 'paused' && ls.status !== 'completed') {
+      return failValidation(`${lsPath}.status`, 'stato cardio non valido');
+    }
+    if (!isNonNegativeFinite(ls.targetDurationSec) || !isNonNegativeFinite(ls.elapsedSec) || !isNonNegativeFinite(ls.caloriesKcal)) {
+      return failValidation(lsPath, 'metriche cardioLiveState non valide');
+    }
+  }
+
+  if (value.heartRateData !== undefined) {
+    const hrErr = validateHeartRateSessionData(value.heartRateData, `${path}.heartRateData`);
+    if (hrErr) return hrErr;
+  }
+
+  if (value.estimatedCaloriesKcal !== undefined && !isNonNegativeFinite(value.estimatedCaloriesKcal)) {
+    return failValidation(`${path}.estimatedCaloriesKcal`, 'calorie stimate non valide');
+  }
+
+  return null;
+}
+
+function validateUserProfile(value: unknown, path: string): string | null {
+  if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto profilo biometrico');
+  if (value.gender !== 'uomo' && value.gender !== 'donna') {
+    return failValidation(`${path}.gender`, 'valore atteso "uomo" o "donna"');
+  }
+  if (!isFiniteNumber(value.weightKg) || value.weightKg < 25 || value.weightKg > 350) {
+    return failValidation(`${path}.weightKg`, 'peso corporeo fuori intervallo valido (25-350 kg)');
+  }
+  if (!isFiniteNumber(value.heightCm) || value.heightCm < 90 || value.heightCm > 260) {
+    return failValidation(`${path}.heightCm`, 'altezza fuori intervallo valido (90-260 cm)');
+  }
+  if (!isFiniteNumber(value.age) || value.age < 10 || value.age > 120) {
+    return failValidation(`${path}.age`, 'età fuori intervallo valido (10-120 anni)');
+  }
+  return null;
+}
+
+function validateActiveProgression(value: unknown, path: string): string | null {
+  if (value === null) return null;
+  if (!isPlainObject(value)) return failValidation(path, 'atteso null o oggetto ActiveProgressionPlan');
+  if (!isNonEmptyString(value.id)) return failValidation(`${path}.id`, 'id mancante');
+  if (!VALID_APPROACH_IDS.has(value.approachId as ProgressionApproachId)) {
+    return failValidation(`${path}.approachId`, 'approccio progressione non valido');
+  }
+  if (typeof value.approachName !== 'string') return failValidation(`${path}.approachName`, 'attesa stringa');
+  if (!isValidDateString(value.startedAt)) return failValidation(`${path}.startedAt`, 'data inizio non valida');
+  if (!isFiniteNumber(value.totalWeeks) || value.totalWeeks < 1) {
+    return failValidation(`${path}.totalWeeks`, 'totalWeeks non valido');
+  }
+  if (!isFiniteNumber(value.daysPerWeek) || value.daysPerWeek < 1) {
+    return failValidation(`${path}.daysPerWeek`, 'daysPerWeek non valido');
+  }
+  if (!isFiniteNumber(value.currentWeek) || value.currentWeek < 1 || value.currentWeek > value.totalWeeks) {
+    return failValidation(`${path}.currentWeek`, 'currentWeek incoerente rispetto a totalWeeks');
+  }
+  if (
+    !isFiniteNumber(value.currentDayInWeek) ||
+    value.currentDayInWeek < 1 ||
+    value.currentDayInWeek > value.daysPerWeek
+  ) {
+    return failValidation(`${path}.currentDayInWeek`, 'currentDayInWeek incoerente rispetto a daysPerWeek');
+  }
+  if (value.status !== 'active' && value.status !== 'completed') {
+    return failValidation(`${path}.status`, 'stato progressione non valido');
+  }
+  if (!Array.isArray(value.lifts)) return failValidation(`${path}.lifts`, 'atteso array lifts');
+  for (let i = 0; i < value.lifts.length; i++) {
+    const l = value.lifts[i];
+    const lPath = `${path}.lifts[${i}]`;
+    if (!isPlainObject(l)) return failValidation(lPath, 'atteso oggetto ProgressionLiftGoal');
+    if (!isNonEmptyString(l.variantId) || typeof l.variantName !== 'string') {
+      return failValidation(lPath, 'identificativo alzata mancante');
+    }
+    if (!isNonNegativeFinite(l.current1RM) || !isNonNegativeFinite(l.target1RM) || !isNonNegativeFinite(l.stepKg)) {
+      return failValidation(lPath, 'valori 1RM/step non validi');
+    }
+  }
+  if (!Array.isArray(value.completedSessions)) {
+    return failValidation(`${path}.completedSessions`, 'atteso array completedSessions');
+  }
+  return null;
+}
+
+function validateUniqueIds(items: Array<{ id: string }>, path: string): string | null {
+  const seen = new Set<string>();
+  for (let i = 0; i < items.length; i++) {
+    const id = items[i].id;
+    if (seen.has(id)) {
+      return failValidation(`${path}[${i}].id`, `ID duplicato "${id}"`);
+    }
+    seen.add(id);
+  }
+  return null;
+}
+
+function validateBackupDataObject(data: unknown): string | null {
+  if (!isPlainObject(data)) {
+    return 'La sezione "data" del backup è mancante o non è un oggetto valido.';
+  }
+
+  if (!Array.isArray(data.routines)) return failValidation('data.routines', 'atteso array');
+  for (let i = 0; i < data.routines.length; i++) {
+    const err = validateRoutine(data.routines[i], `data.routines[${i}]`);
+    if (err) return err;
+  }
+  const dupRoutines = validateUniqueIds(data.routines as WorkoutRoutine[], 'data.routines');
+  if (dupRoutines) return dupRoutines;
+
+  if (!Array.isArray(data.variants)) return failValidation('data.variants', 'atteso array');
+  for (let i = 0; i < data.variants.length; i++) {
+    const err = validateVariant(data.variants[i], `data.variants[${i}]`);
+    if (err) return err;
+  }
+  const dupVariants = validateUniqueIds(data.variants as ExerciseVariant[], 'data.variants');
+  if (dupVariants) return dupVariants;
+
+  const weightsErr = validateVariantWeightsMap(data.variantWeights, 'data.variantWeights');
+  if (weightsErr) return weightsErr;
+
+  if (!Array.isArray(data.sessionLogs)) return failValidation('data.sessionLogs', 'atteso array');
+  for (let i = 0; i < data.sessionLogs.length; i++) {
+    const err = validateSessionLog(data.sessionLogs[i], `data.sessionLogs[${i}]`);
+    if (err) return err;
+  }
+  const dupSessions = validateUniqueIds(data.sessionLogs as WorkoutSessionLog[], 'data.sessionLogs');
+  if (dupSessions) return dupSessions;
+
+  if (data.activeSession !== null) {
+    const activeErr = validateSessionLog(data.activeSession, 'data.activeSession');
+    if (activeErr) return activeErr;
+  }
+
+  const profileErr = validateUserProfile(data.userProfile, 'data.userProfile');
+  if (profileErr) return profileErr;
+
+  if (!isPlainObject(data.preferences)) {
+    return failValidation('data.preferences', 'atteso oggetto preferenze');
+  }
+  if (data.preferences.uiTheme !== 'dark' && data.preferences.uiTheme !== 'apple3d') {
+    return failValidation('data.preferences.uiTheme', 'valore atteso "dark" o "apple3d"');
+  }
+  if (typeof data.preferences.playedVolleyballFriday !== 'boolean') {
+    return failValidation('data.preferences.playedVolleyballFriday', 'atteso booleano');
+  }
+  if (data.preferences.prsResetAt !== null && !isNonNegativeFinite(data.preferences.prsResetAt)) {
+    return failValidation('data.preferences.prsResetAt', 'atteso null o timestamp numerico valido');
+  }
+
+  if (!isPlainObject(data.progressions)) {
+    return failValidation('data.progressions', 'atteso oggetto progressions');
+  }
+  const progErr = validateActiveProgression(
+    data.progressions.activeProgression,
+    'data.progressions.activeProgression'
+  );
+  if (progErr) return progErr;
+
+  return null;
+}
+
+/**
+ * Converte il formato di export legacy non versionato (generato dalla versione pre-Prompt 03:
+ * `{ routines, variants, variantWeights, sessionLogs, activeProgression, exportedAt }`)
+ * nello schema v1, validando rigorosamente ogni sezione.
+ */
+export function isLegacyUnversionedBackup(raw: Record<string, unknown>): boolean {
+  return (
+    raw.format === undefined &&
+    raw.schemaVersion === undefined &&
+    Array.isArray(raw.routines) &&
+    Array.isArray(raw.variants) &&
+    isPlainObject(raw.variantWeights) &&
+    Array.isArray(raw.sessionLogs)
+  );
+}
+
+export function buildBackupSummary(
+  backup: IronTrackBackupFileV1,
+  sourceKind: BackupSummary['sourceKind'] = 'v1'
+): BackupSummary {
+  const { data } = backup;
+  return {
+    sourceKind,
+    schemaVersion: backup.schemaVersion,
+    appVersion: backup.appVersion,
+    exportedAt: backup.exportedAt,
+    routinesCount: data.routines.length,
+    variantsCount: data.variants.length,
+    sessionsCount: data.sessionLogs.length,
+    prEntriesCount: Object.keys(data.variantWeights).length,
+    hasActiveSession: data.activeSession !== null,
+    hasActiveProgression: data.progressions.activeProgression !== null,
+    uiTheme: data.preferences.uiTheme,
+    userProfile: cloneData(data.userProfile),
+  };
+}
+
+export function formatBackupFilename(date: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const y = date.getFullYear();
+  const m = pad(date.getMonth() + 1);
+  const d = pad(date.getDate());
+  const hh = pad(date.getHours());
+  const mm = pad(date.getMinutes());
+  return `irontrack-backup-${y}-${m}-${d}-${hh}${mm}.json`;
+}
+
+/**
+ * Costruisce, valida e serializza un backup completo v1 senza mutare gli oggetti originali.
+ */
+export function createBackupExport(
+  state: IronTrackBackupData,
+  options?: { exportedAt?: Date; appVersion?: string }
+): BackupExportResult {
+  try {
+    const exportedDate = options?.exportedAt ?? new Date();
+    if (Number.isNaN(exportedDate.getTime())) {
+      return { ok: false, error: 'Timestamp di esportazione non valido.' };
+    }
+
+    const clonedData: IronTrackBackupData = {
+      routines: cloneData(state.routines),
+      variants: cloneData(state.variants),
+      variantWeights: cloneData(state.variantWeights),
+      sessionLogs: cloneData(state.sessionLogs),
+      activeSession: state.activeSession ? cloneData(state.activeSession) : null,
+      userProfile: cloneData(state.userProfile),
+      preferences: cloneData(state.preferences),
+      progressions: cloneData(state.progressions),
+    };
+
+    const backup: IronTrackBackupFileV1 = {
+      format: BACKUP_FORMAT,
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      appVersion: options?.appVersion || IRONTRACK_APP_VERSION,
+      exportedAt: exportedDate.toISOString(),
+      data: clonedData,
+    };
+
+    const validationError = validateBackupDataObject(backup.data);
+    if (validationError) {
+      return {
+        ok: false,
+        error: `Impossibile esportare il backup: ${validationError}`,
+      };
+    }
+
+    const json = JSON.stringify(backup, null, 2);
+    return {
+      ok: true,
+      json,
+      filename: formatBackupFilename(exportedDate),
+      backup,
+      summary: buildBackupSummary(backup, 'v1'),
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      error: `Errore durante la preparazione del backup: ${msg}`,
+    };
+  }
+}
+
+interface ResolvedLocalState {
+  activeSession: WorkoutSessionLog | null;
+  userProfile: CardioUserProfile;
+  uiTheme: UiTheme;
+  playedVolleyballFriday: boolean;
+  prsResetAt: number | null;
+  activeProgression: ActiveProgressionPlan | null;
+}
+
+function readLocalStateForLegacyPreservation(
+  defaults: BackupDefaultsFallback,
+  explicitStorage?: StorageLike | null
+): ResolvedLocalState {
+  const storage = resolveDefaultStorage(explicitStorage);
+
+  let activeSession: WorkoutSessionLog | null = defaults.activeSession
+    ? cloneData(defaults.activeSession)
+    : null;
+  let userProfile: CardioUserProfile = cloneData(defaults.userProfile);
+  let uiTheme: UiTheme = defaults.uiTheme;
+  let playedVolleyballFriday = Boolean(defaults.playedVolleyballFriday);
+  let prsResetAt: number | null =
+    defaults.prsResetAt !== null && isNonNegativeFinite(defaults.prsResetAt)
+      ? defaults.prsResetAt
+      : null;
+  let activeProgression: ActiveProgressionPlan | null = defaults.activeProgression
+    ? cloneData(defaults.activeProgression)
+    : null;
+
+  if (!storage) {
+    return {
+      activeSession,
+      userProfile,
+      uiTheme,
+      playedVolleyballFriday,
+      prsResetAt,
+      activeProgression,
+    };
+  }
+
+  const activeSessionRes = safeGetStorageItem(STORAGE_KEYS.ACTIVE_SESSION, storage);
+  if (activeSessionRes.ok && activeSessionRes.value !== null) {
+    try {
+      const parsedActive = JSON.parse(activeSessionRes.value);
+      if (parsedActive === null) {
+        activeSession = null;
+      } else if (validateSessionLog(parsedActive, 'local.activeSession') === null) {
+        activeSession = cloneData(parsedActive as WorkoutSessionLog);
+      }
+    } catch {
+      // Mantiene fallback corrente se il valore locale salvato non è interpretabile
+    }
+  }
+
+  const profileRes = safeGetStorageItem(STORAGE_KEYS.USER_BIOMETRICS, storage);
+  if (profileRes.ok && profileRes.value !== null) {
+    try {
+      const parsedProfile = JSON.parse(profileRes.value);
+      if (validateUserProfile(parsedProfile, 'local.userProfile') === null) {
+        userProfile = cloneData(parsedProfile as CardioUserProfile);
+      }
+    } catch {
+      // Mantiene fallback corrente
+    }
+  }
+
+  const themeRes = safeGetStorageItem(STORAGE_KEYS.UI_THEME, storage);
+  if (themeRes.ok && (themeRes.value === 'dark' || themeRes.value === 'apple3d')) {
+    uiTheme = themeRes.value;
+  }
+
+  const volleyballRes = safeGetStorageItem(STORAGE_KEYS.VOLLEYBALL_FRIDAY, storage);
+  if (volleyballRes.ok && volleyballRes.value !== null) {
+    try {
+      const parsedVolleyball = JSON.parse(volleyballRes.value);
+      if (typeof parsedVolleyball === 'boolean') {
+        playedVolleyballFriday = parsedVolleyball;
+      }
+    } catch {
+      // Mantiene fallback corrente
+    }
+  }
+
+  const prsResetRes = safeGetStorageItem(STORAGE_KEYS.PRS_RESET_AT, storage);
+  if (prsResetRes.ok && prsResetRes.value !== null) {
+    try {
+      const parsedPrsReset = JSON.parse(prsResetRes.value);
+      if (parsedPrsReset === null || isNonNegativeFinite(parsedPrsReset)) {
+        prsResetAt = parsedPrsReset;
+      }
+    } catch {
+      // Mantiene fallback corrente
+    }
+  }
+
+  const activeProgRes = safeGetStorageItem(STORAGE_KEYS.ACTIVE_PROGRESSION, storage);
+  if (activeProgRes.ok && activeProgRes.value !== null) {
+    try {
+      const parsedProg = JSON.parse(activeProgRes.value);
+      if (validateActiveProgression(parsedProg, 'local.activeProgression') === null) {
+        activeProgression = cloneData(parsedProg as ActiveProgressionPlan | null);
+      }
+    } catch {
+      // Mantiene fallback corrente
+    }
+  }
+
+  return {
+    activeSession,
+    userProfile,
+    uiTheme,
+    playedVolleyballFriday,
+    prsResetAt,
+    activeProgression,
+  };
+}
+
+/**
+ * Valida un file JSON importato (v1 o legacy pre-versionamento) in modo completamente
+ * indipendente dalla UI e senza modificare lo stato applicativo o localStorage.
+ */
+export function validateAndParseBackup(
+  rawJsonText: string,
+  defaults: BackupDefaultsFallback,
+  explicitStorage?: StorageLike | null
+): BackupValidationResult {
+  if (typeof rawJsonText !== 'string' || rawJsonText.trim().length === 0) {
+    return {
+      ok: false,
+      code: 'EMPTY_INPUT',
+      error: 'Il file o il testo del backup è vuoto.',
+    };
+  }
+
+  const byteLength =
+    typeof TextEncoder !== 'undefined'
+      ? new TextEncoder().encode(rawJsonText).length
+      : rawJsonText.length * 2;
+  if (byteLength > MAX_BACKUP_BYTES) {
+    return {
+      ok: false,
+      code: 'PAYLOAD_TOO_LARGE',
+      error: `Il file supera il limite massimo consentito (${Math.round(MAX_BACKUP_BYTES / (1024 * 1024))} MB).`,
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJsonText);
+  } catch {
+    return {
+      ok: false,
+      code: 'INVALID_JSON',
+      error: 'Sintassi JSON non valida: il file è malformato o troncato.',
+    };
+  }
+
+  if (!isPlainObject(parsed)) {
+    return {
+      ok: false,
+      code: 'INVALID_FORMAT',
+      error: 'Il file JSON non contiene un oggetto di backup IronTrack valido.',
+    };
+  }
+
+  // Percorso 1: formato legacy non versionato (pre-Prompt 03)
+  if (isLegacyUnversionedBackup(parsed)) {
+    if (parsed.exportedAt !== undefined && !isValidDateString(parsed.exportedAt)) {
+      return {
+        ok: false,
+        code: 'VALIDATION_ERROR',
+        error: failValidation('exportedAt', 'data di esportazione legacy non valida'),
+      };
+    }
+
+    const localState = readLocalStateForLegacyPreservation(defaults, explicitStorage);
+    const preservedFields: LegacyPreservedField[] = [];
+    const legacyPrefs = isPlainObject(parsed.preferences) ? parsed.preferences : undefined;
+
+    const hasActiveSession = parsed.activeSession !== undefined;
+    if (!hasActiveSession) preservedFields.push('activeSession');
+
+    const hasUserProfile = parsed.userProfile !== undefined;
+    if (!hasUserProfile) preservedFields.push('userProfile');
+
+    const rawUiTheme = legacyPrefs?.uiTheme ?? parsed.uiTheme;
+    const hasUiTheme = rawUiTheme !== undefined;
+    if (!hasUiTheme) preservedFields.push('uiTheme');
+
+    const rawVolleyball = legacyPrefs?.playedVolleyballFriday ?? parsed.playedVolleyballFriday;
+    const hasVolleyball = rawVolleyball !== undefined;
+    if (!hasVolleyball) preservedFields.push('playedVolleyballFriday');
+
+    const rawPrsResetAt = legacyPrefs?.prsResetAt ?? parsed.prsResetAt;
+    const hasPrsResetAt = rawPrsResetAt !== undefined;
+    if (!hasPrsResetAt) preservedFields.push('prsResetAt');
+
+    const hasActiveProgression = parsed.activeProgression !== undefined;
+    if (!hasActiveProgression) preservedFields.push('activeProgression');
+
+    const normalizedData: IronTrackBackupData = {
+      routines: cloneData(parsed.routines as WorkoutRoutine[]),
+      variants: cloneData(parsed.variants as ExerciseVariant[]),
+      variantWeights: cloneData(parsed.variantWeights as Record<string, ExerciseVariantStats>),
+      sessionLogs: cloneData(parsed.sessionLogs as WorkoutSessionLog[]),
+      activeSession: hasActiveSession
+        ? cloneData(parsed.activeSession as WorkoutSessionLog | null)
+        : localState.activeSession,
+      userProfile: hasUserProfile
+        ? cloneData(parsed.userProfile as CardioUserProfile)
+        : localState.userProfile,
+      preferences: {
+        uiTheme: hasUiTheme ? (rawUiTheme as UiTheme) : localState.uiTheme,
+        playedVolleyballFriday: hasVolleyball
+          ? (rawVolleyball as boolean)
+          : localState.playedVolleyballFriday,
+        prsResetAt: hasPrsResetAt ? (rawPrsResetAt as number | null) : localState.prsResetAt,
+      },
+      progressions: {
+        activeProgression: hasActiveProgression
+          ? cloneData(parsed.activeProgression as ActiveProgressionPlan | null)
+          : localState.activeProgression,
+      },
+    };
+
+    const validationErr = validateBackupDataObject(normalizedData);
+    if (validationErr) {
+      return {
+        ok: false,
+        code: 'VALIDATION_ERROR',
+        error: validationErr,
+      };
+    }
+
+    const legacyExportedAt =
+      typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date(0).toISOString();
+    const convertedBackup: IronTrackBackupFileV1 = {
+      format: BACKUP_FORMAT,
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      appVersion: 'legacy-v0',
+      exportedAt: legacyExportedAt,
+      data: normalizedData,
+    };
+
+    return {
+      ok: true,
+      payload: {
+        backup: convertedBackup,
+        summary: buildBackupSummary(convertedBackup, 'legacy_unversioned'),
+        legacyPreservedFields: preservedFields,
+        warnings: [
+          'Backup legacy non versionato rilevato: sessione attiva, profilo biometrico, tema UI e preferenze assenti nel file verranno preservati dai dati locali correnti.',
+        ],
+      },
+    };
+  }
+
+  // Percorso 2: formato versionato IronTrack
+  if (parsed.format !== BACKUP_FORMAT) {
+    return {
+      ok: false,
+      code: 'INVALID_FORMAT',
+      error:
+        'File non riconosciuto come backup IronTrack (campo "format" mancante o non corrispondente a "irontrack-backup").',
+    };
+  }
+
+  if (parsed.schemaVersion === undefined || parsed.schemaVersion === null) {
+    return {
+      ok: false,
+      code: 'MISSING_SCHEMA_VERSION',
+      error: 'Campo "schemaVersion" mancante nel backup.',
+    };
+  }
+
+  if (typeof parsed.schemaVersion !== 'number' || !Number.isInteger(parsed.schemaVersion)) {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_VERSION',
+      error: 'Campo "schemaVersion" non valido: atteso numero intero.',
+    };
+  }
+
+  if (parsed.schemaVersion > BACKUP_SCHEMA_VERSION) {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_FUTURE_VERSION',
+      error: `Versione backup v${parsed.schemaVersion} non supportata da questa versione di IronTrack (supporto massimo: v${BACKUP_SCHEMA_VERSION}). Aggiorna l'app prima di importare.`,
+    };
+  }
+
+  if (parsed.schemaVersion !== BACKUP_SCHEMA_VERSION) {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_VERSION',
+      error: `Versione schema v${parsed.schemaVersion} non supportata.`,
+    };
+  }
+
+  if (!isValidDateString(parsed.exportedAt)) {
+    return {
+      ok: false,
+      code: 'VALIDATION_ERROR',
+      error: failValidation('exportedAt', 'timestamp ISO 8601 mancante o non valido'),
+    };
+  }
+
+  if (parsed.appVersion !== undefined && typeof parsed.appVersion !== 'string') {
+    return {
+      ok: false,
+      code: 'VALIDATION_ERROR',
+      error: failValidation('appVersion', 'attesa stringa'),
+    };
+  }
+
+  const dataErr = validateBackupDataObject(parsed.data);
+  if (dataErr) {
+    return {
+      ok: false,
+      code: 'VALIDATION_ERROR',
+      error: dataErr,
+    };
+  }
+
+  const validatedBackup: IronTrackBackupFileV1 = {
+    format: BACKUP_FORMAT,
+    schemaVersion: BACKUP_SCHEMA_VERSION,
+    appVersion: typeof parsed.appVersion === 'string' ? parsed.appVersion : IRONTRACK_APP_VERSION,
+    exportedAt: parsed.exportedAt,
+    data: cloneData(parsed.data as IronTrackBackupData),
+  };
+
+  return {
+    ok: true,
+    payload: {
+      backup: validatedBackup,
+      summary: buildBackupSummary(validatedBackup, 'v1'),
+      warnings: [],
+    },
+  };
+}
+
+/**
+ * Converte il payload validato in transazione multi-chiave su localStorage
+ * con snapshot preventivo, verifica di scrittura e rollback garantito.
+ */
+export function executeBackupRestore(
+  payload: ValidatedBackupPayload,
+  explicitStorage?: StorageLike | null
+): BackupRestoreResult {
+  const { data } = payload.backup;
+  const preserved = new Set<LegacyPreservedField>(payload.legacyPreservedFields ?? []);
+
+  let entries: StorageTransactionEntry[];
+  try {
+    entries = [
+      { key: STORAGE_KEYS.ROUTINES, value: JSON.stringify(data.routines) },
+      { key: STORAGE_KEYS.VARIANTS, value: JSON.stringify(data.variants) },
+      { key: STORAGE_KEYS.VARIANT_WEIGHTS, value: JSON.stringify(data.variantWeights) },
+      { key: STORAGE_KEYS.SESSION_LOGS, value: JSON.stringify(data.sessionLogs) },
+    ];
+
+    if (!preserved.has('activeSession')) {
+      entries.push({
+        key: STORAGE_KEYS.ACTIVE_SESSION,
+        value: data.activeSession ? JSON.stringify(data.activeSession) : null,
+      });
+    }
+
+    if (!preserved.has('activeProgression')) {
+      entries.push({
+        key: STORAGE_KEYS.ACTIVE_PROGRESSION,
+        value: data.progressions.activeProgression
+          ? JSON.stringify(data.progressions.activeProgression)
+          : null,
+      });
+    }
+
+    if (!preserved.has('playedVolleyballFriday')) {
+      entries.push({
+        key: STORAGE_KEYS.VOLLEYBALL_FRIDAY,
+        value: JSON.stringify(data.preferences.playedVolleyballFriday),
+      });
+    }
+
+    if (!preserved.has('prsResetAt')) {
+      entries.push({
+        key: STORAGE_KEYS.PRS_RESET_AT,
+        value:
+          data.preferences.prsResetAt !== null
+            ? JSON.stringify(data.preferences.prsResetAt)
+            : null,
+      });
+    }
+
+    if (!preserved.has('userProfile')) {
+      entries.push({
+        key: STORAGE_KEYS.USER_BIOMETRICS,
+        value: JSON.stringify(data.userProfile),
+      });
+    }
+
+    if (!preserved.has('uiTheme')) {
+      entries.push({
+        key: STORAGE_KEYS.UI_THEME,
+        value: data.preferences.uiTheme,
+      });
+    }
+  } catch (err) {
+    const detail: StorageErrorDetail = {
+      code: 'SERIALIZATION_ERROR',
+      message: `Errore durante la serializzazione dei dati di ripristino: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    };
+    return {
+      ok: false,
+      rolledBack: true,
+      failedKey: '',
+      error: detail.message,
+      detail,
+    };
+  }
+
+  const txResult = applyStorageTransaction(entries, explicitStorage);
+  if (txResult.ok) {
+    const restoredData = cloneData(data);
+    if (preserved.size > 0) {
+      const currentFromTarget = readLocalStateForLegacyPreservation(
+        {
+          userProfile: data.userProfile,
+          uiTheme: data.preferences.uiTheme,
+          playedVolleyballFriday: data.preferences.playedVolleyballFriday,
+          prsResetAt: data.preferences.prsResetAt,
+          activeSession: data.activeSession,
+          activeProgression: data.progressions.activeProgression,
+        },
+        explicitStorage
+      );
+      if (preserved.has('activeSession')) {
+        restoredData.activeSession = currentFromTarget.activeSession;
+      }
+      if (preserved.has('userProfile')) {
+        restoredData.userProfile = currentFromTarget.userProfile;
+      }
+      if (preserved.has('uiTheme')) {
+        restoredData.preferences.uiTheme = currentFromTarget.uiTheme;
+      }
+      if (preserved.has('playedVolleyballFriday')) {
+        restoredData.preferences.playedVolleyballFriday = currentFromTarget.playedVolleyballFriday;
+      }
+      if (preserved.has('prsResetAt')) {
+        restoredData.preferences.prsResetAt = currentFromTarget.prsResetAt;
+      }
+      if (preserved.has('activeProgression')) {
+        restoredData.progressions.activeProgression = currentFromTarget.activeProgression;
+      }
+    }
+
+    return {
+      ok: true,
+      restoredData,
+      summary: payload.summary,
+    };
+  }
+
+  if (txResult.rolledBack) {
+    return {
+      ok: false,
+      rolledBack: true,
+      failedKey: txResult.failedKey,
+      error: `Ripristino interrotto (${txResult.error.message}). I dati precedenti sono stati ripristinati integralmente tramite rollback.`,
+      detail: txResult.error,
+    };
+  }
+
+  return {
+    ok: false,
+    rolledBack: false,
+    criticalInconsistentState: true,
+    failedKey: txResult.failedKey,
+    error:
+      'ATTENZIONE: Il ripristino è fallito e anche il rollback automatico ha riscontrato errori. Lo stato locale potrebbe risultare parzialmente incoerente: NON chiudere e NON aggiornare l’applicazione finché non esporti i dati disponibili o liberi spazio nel browser.',
+    detail: txResult.error,
+    rollbackErrors: txResult.rollbackErrors,
+  };
+}

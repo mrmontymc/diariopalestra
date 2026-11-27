@@ -1,0 +1,301 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen } from '@testing-library/react';
+import React from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import { ThemeProvider, useTheme } from '../context/ThemeContext';
+import { WorkoutProvider, useWorkout } from '../context/WorkoutContext';
+import { WorkoutHistoryView } from '../components/WorkoutHistoryView';
+import { STORAGE_KEYS } from '../utils/storagePersistence';
+
+const ContextProbe: React.FC = () => {
+  const workout = useWorkout();
+  const theme = useTheme();
+  const [lastResult, setLastResult] = React.useState<string>('idle');
+
+  return (
+    <div>
+      <span data-testid="routines-count">{workout.routines.length}</span>
+      <span data-testid="sessions-count">{workout.sessionLogs.length}</span>
+      <span data-testid="weight-kg">{workout.userProfile.weightKg}</span>
+      <span data-testid="ui-theme">{theme.uiTheme}</span>
+      <span data-testid="volleyball">{String(workout.playedVolleyballFriday)}</span>
+      <span data-testid="active-session-title">{workout.activeSession?.routineTitle || 'none'}</span>
+      <span data-testid="storage-warning">{workout.storageWarning || 'none'}</span>
+      <span data-testid="last-result">{lastResult}</span>
+
+      <button
+        type="button"
+        onClick={() => {
+          workout.updateUserProfile({ weightKg: 82 });
+          workout.setPlayedVolleyballFriday(true);
+          theme.setUiTheme('apple3d');
+          workout.startEmptyWorkout('Seduta Live');
+        }}
+      >
+        Mutate State
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          const exported = workout.createBackupExport();
+          if (exported.ok) {
+            window.localStorage.setItem('__captured_export__', exported.json);
+            setLastResult('exported');
+          }
+        }}
+      >
+        Capture Export
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          const raw = window.localStorage.getItem('__captured_export__') || '';
+          const prep = workout.prepareBackupImport(raw);
+          if (!prep.ok) {
+            setLastResult(`invalid:${prep.code}`);
+            return;
+          }
+          const res = workout.commitBackupImport(prep.payload);
+          setLastResult(res.ok ? 'imported' : `failed:${res.rolledBack}`);
+        }}
+      >
+        Commit Captured
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          const ok = workout.importUserData('{not-valid');
+          setLastResult(ok ? 'bad-ok' : 'rejected');
+        }}
+      >
+        Import Invalid
+      </button>
+    </div>
+  );
+};
+
+describe('Integrazione Backup/Import con WorkoutContext, ThemeContext e WorkoutHistoryView', () => {
+  it('sincronizza gli state React (profilo, preferenze, tema, storico) al ripristino senza refresh e blocca import invalidi', () => {
+    render(
+      <ThemeProvider>
+        <WorkoutProvider>
+          <ContextProbe />
+        </WorkoutProvider>
+      </ThemeProvider>
+    );
+
+    expect(screen.getByTestId('weight-kg')).toHaveTextContent('75');
+    expect(screen.getByTestId('ui-theme')).toHaveTextContent('dark');
+    expect(screen.getByTestId('volleyball')).toHaveTextContent('false');
+
+    // Modifica stato, esporta, poi resetta lo stato e verifica che l'import ripristini tutto
+    fireEvent.click(screen.getByText('Mutate State'));
+    expect(screen.getByTestId('weight-kg')).toHaveTextContent('82');
+    expect(screen.getByTestId('ui-theme')).toHaveTextContent('apple3d');
+    expect(screen.getByTestId('volleyball')).toHaveTextContent('true');
+
+    fireEvent.click(screen.getByText('Capture Export'));
+    expect(screen.getByTestId('last-result')).toHaveTextContent('exported');
+
+    // Modifica il backup salvato aggiungendo una sessione reale e peso diverso
+    const captured = JSON.parse(window.localStorage.getItem('__captured_export__')!);
+    captured.data.userProfile.weightKg = 91;
+    captured.data.preferences.uiTheme = 'dark';
+    captured.data.preferences.playedVolleyballFriday = false;
+    captured.data.sessionLogs = [
+      {
+        id: 'restored_sess_1',
+        routineId: 'r1',
+        routineTitle: 'Seduta Ripristinata',
+        date: '2026-11-26T15:00:00.000Z',
+        startTime: 1_795_700_000_000,
+        durationSec: 2400,
+        completed: true,
+        exerciseLogs: [],
+        totalActualRestSec: 0,
+        averageRestSec: 0,
+        restPeriods: [],
+      },
+    ];
+    window.localStorage.setItem('__captured_export__', JSON.stringify(captured));
+
+    // Un import non valido non altera nulla
+    fireEvent.click(screen.getByText('Import Invalid'));
+    expect(screen.getByTestId('last-result')).toHaveTextContent('rejected');
+    expect(screen.getByTestId('weight-kg')).toHaveTextContent('82');
+    expect(screen.getByTestId('ui-theme')).toHaveTextContent('apple3d');
+
+    // Un import valido aggiorna tutti gli state React e il DOM theme immediatamente
+    fireEvent.click(screen.getByText('Commit Captured'));
+    expect(screen.getByTestId('last-result')).toHaveTextContent('imported');
+    expect(screen.getByTestId('weight-kg')).toHaveTextContent('91');
+    expect(screen.getByTestId('ui-theme')).toHaveTextContent('dark');
+    expect(screen.getByTestId('volleyball')).toHaveTextContent('false');
+    expect(screen.getByTestId('sessions-count')).toHaveTextContent('1');
+    expect(document.documentElement.dataset.uiTheme).toBe('dark');
+  });
+
+  it('mantiene intatti stato React e localStorage ed espone storageWarning in caso di QuotaExceededError durante import', () => {
+    render(
+      <ThemeProvider>
+        <WorkoutProvider>
+          <ContextProbe />
+        </WorkoutProvider>
+      </ThemeProvider>
+    );
+
+    fireEvent.click(screen.getByText('Capture Export'));
+    const captured = JSON.parse(window.localStorage.getItem('__captured_export__')!);
+    captured.data.userProfile.weightKg = 99;
+    window.localStorage.setItem('__captured_export__', JSON.stringify(captured));
+
+    const originalSetItem = Storage.prototype.setItem;
+    let shouldFailForwardWrite = true;
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string
+    ) {
+      if (key === STORAGE_KEYS.SESSION_LOGS && shouldFailForwardWrite) {
+        shouldFailForwardWrite = false;
+        const err = new Error('Quota exceeded');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      return originalSetItem.call(this, key, value);
+    });
+
+    try {
+      fireEvent.click(screen.getByText('Commit Captured'));
+      expect(setSpy).toHaveBeenCalled();
+      expect(screen.getByTestId('last-result')).toHaveTextContent('failed:true');
+      // Stato React e localStorage NON aggiornati al peso 99 perché la transazione è fallita con rollback
+      expect(screen.getByTestId('weight-kg')).toHaveTextContent('75');
+      expect(window.localStorage.getItem(STORAGE_KEYS.SESSION_LOGS)).toBe('[]');
+      expect(screen.getByTestId('storage-warning')).not.toHaveTextContent('none');
+    } finally {
+      setSpy.mockRestore();
+    }
+  });
+
+  it('richiede verifica preliminare e conferma esplicita nella modale Backup di WorkoutHistoryView', () => {
+    render(
+      <ThemeProvider>
+        <WorkoutProvider>
+          <WorkoutHistoryView />
+          <ContextProbe />
+        </WorkoutProvider>
+      </ThemeProvider>
+    );
+
+    // Cattura un backup valido e poi aggiungi una seduta al JSON catturato
+    fireEvent.click(screen.getByText('Capture Export'));
+    const captured = JSON.parse(window.localStorage.getItem('__captured_export__')!);
+    captured.data.sessionLogs = [
+      {
+        id: 'ui_sess_1',
+        routineId: 'r1',
+        routineTitle: 'Test UI Confirm',
+        date: '2026-11-26T12:00:00.000Z',
+        startTime: 1_795_694_400_000,
+        durationSec: 1200,
+        completed: true,
+        exerciseLogs: [],
+        totalActualRestSec: 0,
+        averageRestSec: 0,
+        restPeriods: [],
+      },
+    ];
+
+    // Apri modale Backup
+    fireEvent.click(screen.getByTitle('Backup e ripristino dati'));
+
+    const textarea = screen.getByPlaceholderText(/Seleziona un file \.json/i);
+    // Test input invalido -> mostra errore
+    fireEvent.change(textarea, { target: { value: '{"format":"wrong"}' } });
+    fireEvent.click(screen.getByText('Verifica backup prima del ripristino'));
+    expect(screen.getByRole('alert')).toHaveTextContent(/non riconosciuto/i);
+    expect(screen.getByTestId('sessions-count')).toHaveTextContent('0');
+
+    // Test input valido -> mostra riepilogo e chiede conferma SENZA avere ancora sovrascritto
+    fireEvent.change(textarea, { target: { value: JSON.stringify(captured) } });
+    fireEvent.click(screen.getByText('Verifica backup prima del ripristino'));
+    expect(screen.getByText(/Backup verificato \(v1\)/i)).toBeInTheDocument();
+    expect(screen.getByTestId('sessions-count')).toHaveTextContent('0');
+
+    // Conferma esplicita -> ora ripristina davvero
+    fireEvent.click(screen.getByText('Sostituisci dati'));
+    expect(screen.getByTestId('sessions-count')).toHaveTextContent('1');
+  });
+
+  it('preserva activeSession, userProfile e preferences in React e localStorage quando si importa un backup legacy v0', () => {
+    window.localStorage.setItem(STORAGE_KEYS.PRS_RESET_AT, '1795000000000');
+
+    render(
+      <ThemeProvider>
+        <WorkoutProvider>
+          <ContextProbe />
+        </WorkoutProvider>
+      </ThemeProvider>
+    );
+
+    // Imposta dati personali e sessione attiva
+    fireEvent.click(screen.getByText('Mutate State'));
+    expect(screen.getByTestId('weight-kg')).toHaveTextContent('82');
+    expect(screen.getByTestId('ui-theme')).toHaveTextContent('apple3d');
+    expect(screen.getByTestId('volleyball')).toHaveTextContent('true');
+    expect(screen.getByTestId('active-session-title')).toHaveTextContent('Seduta Live');
+
+    // Cattura i dati v1 per costruire un payload legacy v0 autentico (senza userProfile, activeSession, preferences)
+    fireEvent.click(screen.getByText('Capture Export'));
+    const v1 = JSON.parse(window.localStorage.getItem('__captured_export__')!);
+
+    const legacyBackup = {
+      routines: v1.data.routines,
+      variants: v1.data.variants,
+      variantWeights: v1.data.variantWeights,
+      sessionLogs: [
+        {
+          id: 'legacy_sess_1',
+          routineId: 'r1',
+          routineTitle: 'Seduta Legacy Importata',
+          date: '2026-11-24T18:00:00.000Z',
+          startTime: 1_795_543_200_000,
+          durationSec: 1800,
+          completed: true,
+          exerciseLogs: [],
+          totalActualRestSec: 0,
+          averageRestSec: 0,
+          restPeriods: [],
+        },
+      ],
+      activeProgression: null,
+      exportedAt: '2026-11-25T10:00:00.000Z',
+    };
+    window.localStorage.setItem('__captured_export__', JSON.stringify(legacyBackup));
+
+    fireEvent.click(screen.getByText('Commit Captured'));
+    expect(screen.getByTestId('last-result')).toHaveTextContent('imported');
+
+    // Lo storico del backup legacy viene importato...
+    expect(screen.getByTestId('sessions-count')).toHaveTextContent('1');
+
+    // ...mentre i dati assenti nel formato legacy restano preservati in React e in localStorage
+    expect(screen.getByTestId('weight-kg')).toHaveTextContent('82');
+    expect(screen.getByTestId('ui-theme')).toHaveTextContent('apple3d');
+    expect(screen.getByTestId('volleyball')).toHaveTextContent('true');
+    expect(screen.getByTestId('active-session-title')).toHaveTextContent('Seduta Live');
+    expect(document.documentElement.dataset.uiTheme).toBe('apple3d');
+
+    expect(JSON.parse(window.localStorage.getItem(STORAGE_KEYS.USER_BIOMETRICS)!).weightKg).toBe(82);
+    expect(window.localStorage.getItem(STORAGE_KEYS.UI_THEME)).toBe('apple3d');
+    expect(JSON.parse(window.localStorage.getItem(STORAGE_KEYS.VOLLEYBALL_FRIDAY)!)).toBe(true);
+    expect(window.localStorage.getItem(STORAGE_KEYS.PRS_RESET_AT)).toBe('1795000000000');
+    expect(JSON.parse(window.localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION)!).routineTitle).toBe(
+      'Seduta Live'
+    );
+  });
+});
