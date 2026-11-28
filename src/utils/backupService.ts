@@ -462,6 +462,12 @@ function validateVariantWeightsMap(value: unknown, path: string): string | null 
 
 function validateHeartRateSessionData(value: unknown, path: string): string | null {
   if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto HeartRateSessionData');
+  if (value.sessionId !== undefined && typeof value.sessionId !== 'string') {
+    return failValidation(`${path}.sessionId`, 'attesa stringa sessionId');
+  }
+  if (value.isSimulated !== undefined && typeof value.isSimulated !== 'boolean') {
+    return failValidation(`${path}.isSimulated`, 'atteso booleano isSimulated');
+  }
   if (!isNonNegativeFinite(value.avgBpm)) return failValidation(`${path}.avgBpm`, 'numero non valido');
   if (!isNonNegativeFinite(value.maxBpm)) return failValidation(`${path}.maxBpm`, 'numero non valido');
   if (!isNonNegativeFinite(value.minBpm)) return failValidation(`${path}.minBpm`, 'numero non valido');
@@ -475,6 +481,12 @@ function validateHeartRateSessionData(value: unknown, path: string): string | nu
       !isNonNegativeFinite(s.bpm)
     ) {
       return failValidation(`${path}.samples[${i}]`, 'valori campione FC non validi');
+    }
+    if (s.sessionId !== undefined && typeof s.sessionId !== 'string') {
+      return failValidation(`${path}.samples[${i}].sessionId`, 'attesa stringa sessionId');
+    }
+    if (s.isSimulated !== undefined && typeof s.isSimulated !== 'boolean') {
+      return failValidation(`${path}.samples[${i}].isSimulated`, 'atteso booleano isSimulated');
     }
   }
   if (value.zones !== undefined) {
@@ -538,7 +550,8 @@ function validateSessionLog(value: unknown, path: string): string | null {
       !isFiniteNumber(rp.timestamp) ||
       !isNonNegativeFinite(rp.targetSec) ||
       !isNonNegativeFinite(rp.durationSec) ||
-      typeof rp.label !== 'string'
+      typeof rp.label !== 'string' ||
+      (rp.restId !== undefined && !isNonEmptyString(rp.restId))
     ) {
       return failValidation(`${path}.restPeriods[${i}]`, 'valori recupero non validi');
     }
@@ -605,6 +618,49 @@ function validateSessionLog(value: unknown, path: string): string | null {
 
   if (value.estimatedCaloriesKcal !== undefined && !isNonNegativeFinite(value.estimatedCaloriesKcal)) {
     return failValidation(`${path}.estimatedCaloriesKcal`, 'calorie stimate non valide');
+  }
+
+  if (value.activeRestTimer !== undefined && value.activeRestTimer !== null) {
+    const rt = value.activeRestTimer;
+    const rtPath = `${path}.activeRestTimer`;
+    if (!isPlainObject(rt)) return failValidation(rtPath, 'atteso oggetto PersistedRestTimerState');
+    if (!isNonEmptyString(rt.id)) return failValidation(`${rtPath}.id`, 'id timer mancante');
+    if (rt.status !== 'running' && rt.status !== 'paused') {
+      return failValidation(`${rtPath}.status`, 'stato timer non valido');
+    }
+    if (!isNonNegativeFinite(rt.startedAt) || rt.startedAt <= 0) {
+      return failValidation(`${rtPath}.startedAt`, 'startedAt non valido');
+    }
+    if (!isNonNegativeFinite(rt.targetDurationSeconds)) {
+      return failValidation(`${rtPath}.targetDurationSeconds`, 'targetDurationSeconds non valido');
+    }
+    if (!isNonNegativeFinite(rt.endsAt)) {
+      return failValidation(`${rtPath}.endsAt`, 'endsAt non valido');
+    }
+    if (!isNonNegativeFinite(rt.totalPausedMs)) {
+      return failValidation(`${rtPath}.totalPausedMs`, 'totalPausedMs non valido');
+    }
+    if (typeof rt.label !== 'string') {
+      return failValidation(`${rtPath}.label`, 'label non valida');
+    }
+    if (rt.nextUp !== undefined && typeof rt.nextUp !== 'string') {
+      return failValidation(`${rtPath}.nextUp`, 'nextUp non valido');
+    }
+    if (rt.status === 'paused') {
+      if (!isNonNegativeFinite(rt.pausedAt) || rt.pausedAt <= 0) {
+        return failValidation(`${rtPath}.pausedAt`, 'pausedAt non valido');
+      }
+      if (!isNonNegativeFinite(rt.pausedRemainingMs)) {
+        return failValidation(`${rtPath}.pausedRemainingMs`, 'pausedRemainingMs non valido');
+      }
+    } else {
+      if (rt.pausedAt !== undefined && rt.pausedAt !== null) {
+        return failValidation(`${rtPath}.pausedAt`, 'atteso null su timer in esecuzione');
+      }
+      if (rt.pausedRemainingMs !== undefined && rt.pausedRemainingMs !== null) {
+        return failValidation(`${rtPath}.pausedRemainingMs`, 'atteso null su timer in esecuzione');
+      }
+    }
   }
 
   return null;

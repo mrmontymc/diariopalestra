@@ -6,6 +6,11 @@ import { HeartRateModal } from './HeartRateModal';
 import { CardioSessionConfig } from '../types/workout';
 import { calculateCardioCalories } from '../utils/calorieCalculator';
 import {
+  HEART_RATE_ZONES,
+  getHeartRateZoneInfo,
+  isValidHeartRateBpm,
+} from '../utils/heartRateZones';
+import {
   Play,
   Pause,
   CheckCircle2,
@@ -18,55 +23,50 @@ import {
   FastForward,
   Plus,
   Minus,
-  Sparkles,
-  Trophy,
-  Zap,
   Battery,
-  User,
   Moon,
-  Layers
+  Layers,
 } from 'lucide-react';
 import { playShortBeep, playTimerFinishBeep, playCountdownWarningBeep } from '../utils/audio';
 
 export const ActiveCardioWorkoutView: React.FC = () => {
   const {
     activeSession,
-    updateActiveSession,
     finishWorkout,
     discardActiveWorkout,
-    userProfile
+    userProfile,
   } = useWorkout();
   const { isApple3D, toggleUiTheme } = useTheme();
 
   const {
     isConnected: isHrConnected,
+    isSimulated: isHrSimulated,
     deviceName,
     currentBpm,
     avgBpm,
     maxBpm,
     batteryLevel,
-    getSessionData
+    samples: hrSamples,
+    zoneBreakdown,
+    getSessionData,
+    resetSessionData,
   } = useHeartRate();
 
-  // Guard: if no active session
-  if (!activeSession) return null;
-
-  const config: CardioSessionConfig = activeSession.cardioSessionConfig || {
+  const config: CardioSessionConfig = activeSession?.cardioSessionConfig || {
     activity: 'vogatore',
     activityLabel: 'Vogatore',
     mode: 'steady',
-    targetDurationMin: 20
+    targetDurationMin: 20,
   };
 
   const isIntervals = config.mode === 'intervals';
   const intervalConfig = config.intervals || { rounds: 8, workSec: 20, restSec: 10 };
 
-  // Timer starts AUTOMATICALLY when component mounts (isPaused = false)
+  // All React hooks MUST be declared unconditionally before any early return
   const [isPaused, setIsPaused] = useState<boolean>(false);
 
-  // Compute initial elapsed seconds from activeSession.startTime
   const [elapsedSec, setElapsedSec] = useState<number>(() => {
-    if (activeSession.startTime) {
+    if (activeSession?.startTime) {
       return Math.max(0, Math.floor((Date.now() - activeSession.startTime) / 1000));
     }
     return 0;
@@ -81,82 +81,96 @@ export const ActiveCardioWorkoutView: React.FC = () => {
   const [phase, setPhase] = useState<'work' | 'rest'>('work');
   const [phaseSecondsLeft, setPhaseSecondsLeft] = useState<number>(intervalConfig.workSec);
 
-  // Time spent in each of the 5 cardio zones
-  const [zoneSeconds, setZoneSeconds] = useState<{
-    z1: number;
-    z2: number;
-    z3: number;
-    z4: number;
-    z5: number;
-  }>({ z1: 0, z2: 0, z3: 0, z4: 0, z5: 0 });
-
-  // Stable refs to prevent resetting the interval timer on each heart rate packet
-  const currentBpmRef = useRef(currentBpm);
-  currentBpmRef.current = currentBpm;
-
+  // Stable refs for interval engine (avoids side effects inside React state updaters)
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
 
   const currentRoundRef = useRef(currentRound);
   currentRoundRef.current = currentRound;
 
+  const phaseSecondsLeftRef = useRef(phaseSecondsLeft);
+  phaseSecondsLeftRef.current = phaseSecondsLeft;
+
   const intervalConfigRef = useRef(intervalConfig);
   intervalConfigRef.current = intervalConfig;
 
+  const activeSessionId = activeSession?.id ?? null;
+  const activeSessionStartTime = activeSession?.startTime ?? null;
+  const initialWorkSec = intervalConfig.workSec;
+  const prevSessionIdRef = useRef<string | null>(activeSessionId);
+
+  useEffect(() => {
+    if (prevSessionIdRef.current !== activeSessionId) {
+      prevSessionIdRef.current = activeSessionId;
+      setIsPaused(false);
+      setElapsedSec(
+        activeSessionStartTime
+          ? Math.max(0, Math.floor((Date.now() - activeSessionStartTime) / 1000))
+          : 0
+      );
+      setCurrentRound(1);
+      currentRoundRef.current = 1;
+      setPhase('work');
+      phaseRef.current = 'work';
+      setPhaseSecondsLeft(initialWorkSec);
+      phaseSecondsLeftRef.current = initialWorkSec;
+      setShowFinishConfirm(false);
+      setShowDiscardConfirm(false);
+    }
+  }, [activeSessionId, activeSessionStartTime, initialWorkSec]);
+
   // Main 1-second workout timer tick (runs continuously, independent of BLE updates)
   useEffect(() => {
-    if (isPaused) return;
+    if (!activeSessionId || isPaused) return;
 
     const interval = window.setInterval(() => {
       // 1. Advance elapsed workout time
       setElapsedSec(prev => prev + 1);
 
-      // 2. Accumulate time in active cardio zone using ref
-      const bpm = currentBpmRef.current;
-      if (bpm && bpm > 30) {
-        setZoneSeconds(prev => {
-          if (bpm < 115) return { ...prev, z1: prev.z1 + 1 };
-          if (bpm < 135) return { ...prev, z2: prev.z2 + 1 };
-          if (bpm < 155) return { ...prev, z3: prev.z3 + 1 };
-          if (bpm < 175) return { ...prev, z4: prev.z4 + 1 };
-          return { ...prev, z5: prev.z5 + 1 };
-        });
-      }
-
-      // 3. Interval mode countdown
+      // 2. Interval mode countdown using pure state updates
       if (isIntervals) {
-        setPhaseSecondsLeft(prevSec => {
-          if (prevSec <= 4 && prevSec > 1) {
-            playCountdownWarningBeep();
+        const prevSec = phaseSecondsLeftRef.current;
+        if (prevSec <= 4 && prevSec > 1) {
+          playCountdownWarningBeep();
+        }
+
+        if (prevSec <= 1) {
+          playTimerFinishBeep();
+          const curPhase = phaseRef.current;
+          const curRound = currentRoundRef.current;
+          const cfg = intervalConfigRef.current;
+
+          if (curPhase === 'work') {
+            phaseRef.current = 'rest';
+            phaseSecondsLeftRef.current = cfg.restSec;
+            setPhase('rest');
+            setPhaseSecondsLeft(cfg.restSec);
+          } else if (curRound >= cfg.rounds) {
+            phaseSecondsLeftRef.current = 0;
+            setPhaseSecondsLeft(0);
+            setIsPaused(true);
+          } else {
+            const nextRound = curRound + 1;
+            currentRoundRef.current = nextRound;
+            phaseRef.current = 'work';
+            phaseSecondsLeftRef.current = cfg.workSec;
+            setCurrentRound(nextRound);
+            setPhase('work');
+            setPhaseSecondsLeft(cfg.workSec);
           }
-
-          if (prevSec <= 1) {
-            playTimerFinishBeep();
-            const curPhase = phaseRef.current;
-            const curRound = currentRoundRef.current;
-            const cfg = intervalConfigRef.current;
-
-            if (curPhase === 'work') {
-              setPhase('rest');
-              return cfg.restSec;
-            } else {
-              if (curRound >= cfg.rounds) {
-                setIsPaused(true);
-                return 0;
-              }
-              setCurrentRound(r => r + 1);
-              setPhase('work');
-              return cfg.workSec;
-            }
-          }
-
-          return prevSec - 1;
-        });
+        } else {
+          const nextSec = prevSec - 1;
+          phaseSecondsLeftRef.current = nextSec;
+          setPhaseSecondsLeft(nextSec);
+        }
       }
     }, 1000);
 
     return () => window.clearInterval(interval);
-  }, [isPaused, isIntervals]);
+  }, [activeSessionId, isPaused, isIntervals]);
+
+  // Guard: if no active session
+  if (!activeSession) return null;
 
   // Format mm:ss
   const formatTime = (totalSeconds: number) => {
@@ -177,13 +191,19 @@ export const ActiveCardioWorkoutView: React.FC = () => {
   const handleSkipPhase = () => {
     playShortBeep(784, 0.15);
     if (phase === 'work') {
+      phaseRef.current = 'rest';
+      phaseSecondsLeftRef.current = intervalConfig.restSec;
       setPhase('rest');
       setPhaseSecondsLeft(intervalConfig.restSec);
     } else {
       if (currentRound >= intervalConfig.rounds) {
         setIsPaused(true);
       } else {
-        setCurrentRound(r => r + 1);
+        const nextRound = currentRound + 1;
+        currentRoundRef.current = nextRound;
+        phaseRef.current = 'work';
+        phaseSecondsLeftRef.current = intervalConfig.workSec;
+        setCurrentRound(nextRound);
         setPhase('work');
         setPhaseSecondsLeft(intervalConfig.workSec);
       }
@@ -194,112 +214,44 @@ export const ActiveCardioWorkoutView: React.FC = () => {
   const targetTotalSec = (config.targetDurationMin || 20) * 60;
   const steadyProgressPercent = Math.min(100, Math.round((elapsedSec / targetTotalSec) * 100));
 
-  // Scientific calories estimation using User Profile (gender, weight, height, age) and HR / MET
+  // Exclude simulated (Demo) BPM from real caloric estimates
+  const hasRealHrSamples = hrSamples.some(
+    s => s.isSimulated !== true && isValidHeartRateBpm(s.bpm)
+  );
+  const realBpmForCalories =
+    hasRealHrSamples
+      ? isValidHeartRateBpm(avgBpm)
+        ? avgBpm
+        : isValidHeartRateBpm(currentBpm) && !isHrSimulated
+        ? currentBpm
+        : undefined
+      : !isHrSimulated && isHrConnected
+      ? isValidHeartRateBpm(currentBpm)
+        ? currentBpm
+        : isValidHeartRateBpm(avgBpm)
+        ? avgBpm
+        : undefined
+      : undefined;
+
   const effectiveProfile = config.userProfile || userProfile;
   const estimatedCalories = calculateCardioCalories(
     elapsedSec,
-    currentBpm || avgBpm,
+    realBpmForCalories,
     config.activity,
     effectiveProfile
   );
 
-  // Current Cardio Zone Definition
-  const getZone = (bpm: number | null) => {
-    if (!bpm || bpm <= 0) {
-      return {
-        key: 'z0',
-        label: 'In attesa segnale',
-        short: 'FC Assente',
-        range: '--',
-        badge: 'bg-zinc-800 text-zinc-400 border-zinc-700',
-        text: 'text-zinc-400',
-        border: 'border-zinc-800',
-        bgGlow: 'from-zinc-900 to-zinc-950',
-        percentMax: 0
-      };
-    }
-    if (bpm < 115) {
-      return {
-        key: 'z1',
-        label: 'Zona 1 • Recupero / Warm-up',
-        short: 'Z1 • Recupero',
-        range: '< 115 BPM',
-        badge: 'bg-blue-500/20 text-blue-400 border-blue-500/40',
-        text: 'text-blue-400',
-        border: 'border-blue-500/40',
-        bgGlow: 'from-blue-950/40 to-zinc-950',
-        percentMax: Math.round((bpm / 190) * 100)
-      };
-    }
-    if (bpm < 135) {
-      return {
-        key: 'z2',
-        label: 'Zona 2 • Fondo Aerobico (Fat Burn)',
-        short: 'Z2 • Fondo Aerobico',
-        range: '115 - 134 BPM',
-        badge: 'bg-cyan-500/20 text-cyan-400 border-cyan-500/40',
-        text: 'text-cyan-400',
-        border: 'border-cyan-500/40',
-        bgGlow: 'from-cyan-950/40 to-zinc-950',
-        percentMax: Math.round((bpm / 190) * 100)
-      };
-    }
-    if (bpm < 155) {
-      return {
-        key: 'z3',
-        label: 'Zona 3 • Aerobico Moderato / Tempo',
-        short: 'Z3 • Tempo / Aerobico',
-        range: '135 - 154 BPM',
-        badge: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40',
-        text: 'text-emerald-400',
-        border: 'border-emerald-500/40',
-        bgGlow: 'from-emerald-950/40 to-zinc-950',
-        percentMax: Math.round((bpm / 190) * 100)
-      };
-    }
-    if (bpm < 175) {
-      return {
-        key: 'z4',
-        label: 'Zona 4 • Soglia Anaerobica',
-        short: 'Z4 • Soglia',
-        range: '155 - 174 BPM',
-        badge: 'bg-amber-500/20 text-amber-400 border-amber-500/40',
-        text: 'text-amber-400',
-        border: 'border-amber-500/40',
-        bgGlow: 'from-amber-950/40 to-zinc-950',
-        percentMax: Math.round((bpm / 190) * 100)
-      };
-    }
-    return {
-      key: 'z5',
-      label: 'Zona 5 • Massimale / VO2 Max',
-      short: 'Z5 • Massimale',
-      range: '≥ 175 BPM',
-      badge: 'bg-red-500/20 text-red-400 border-red-500/40',
-      text: 'text-red-400',
-      border: 'border-red-500/40',
-      bgGlow: 'from-red-950/40 to-zinc-950',
-      percentMax: Math.min(100, Math.round((bpm / 190) * 100))
-    };
-  };
-
-  const currentZone = getZone(currentBpm);
+  const currentZone = getHeartRateZoneInfo(currentBpm);
 
   // Terminate & Save
   const handleConfirmFinish = () => {
-    const rawHrData = getSessionData();
-    const hrData = rawHrData
-      ? {
-          ...rawHrData,
-          zones: {
-            zone1RecoverySec: zoneSeconds.z1 || rawHrData.zones?.zone1RecoverySec || 0,
-            zone2AerobicSec: zoneSeconds.z2 || rawHrData.zones?.zone2AerobicSec || 0,
-            zone3TempoSec: zoneSeconds.z3 || rawHrData.zones?.zone3TempoSec || 0,
-            zone4ThresholdSec: zoneSeconds.z4 || rawHrData.zones?.zone4ThresholdSec || 0,
-            zone5AnaerobicSec: zoneSeconds.z5 || rawHrData.zones?.zone5AnaerobicSec || 0
-          }
-        }
-      : undefined;
+    const hrData = getSessionData();
+    const hasRealSessionHr = Boolean(
+      hrData &&
+        !hrData.isSimulated &&
+        (hrData.samples.some(s => s.isSimulated !== true && isValidHeartRateBpm(s.bpm)) ||
+          isValidHeartRateBpm(realBpmForCalories))
+    );
 
     const minsFloat = elapsedSec / 60;
     const durationMinRounded = Math.max(1, Math.round(minsFloat));
@@ -313,15 +265,16 @@ export const ActiveCardioWorkoutView: React.FC = () => {
           : `Sessione ${config.activityLabel} a tempo completata.`,
       mode: config.mode,
       intervalsCompleted: isIntervals ? currentRound : undefined,
-      totalIntervals: isIntervals ? intervalConfig.rounds : undefined
+      totalIntervals: isIntervals ? intervalConfig.rounds : undefined,
     };
 
     finishWorkout(hrData, {
       durationSec: elapsedSec,
       cardioLog: cardioLogPayload,
       estimatedCaloriesKcal: estimatedCalories,
-      calorieSource: currentBpm || avgBpm ? 'heart_rate' : 'exercises'
+      calorieSource: hasRealSessionHr ? 'heart_rate' : 'exercises',
     });
+    resetSessionData();
     setShowFinishConfirm(false);
   };
 
@@ -407,19 +360,19 @@ export const ActiveCardioWorkoutView: React.FC = () => {
           <div className="flex items-center gap-2 min-w-0">
             <div
               className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
-                isHrConnected
-                  ? 'bg-rose-500/20 text-rose-400'
-                  : 'bg-zinc-800 text-zinc-400'
+                isHrConnected ? 'bg-rose-500/20 text-rose-400' : 'bg-zinc-800 text-zinc-400'
               }`}
             >
               <Bluetooth className="w-3.5 h-3.5" />
             </div>
             <div className="text-left truncate">
               <span className="text-xs font-bold text-white block truncate">
-                {isHrConnected ? (deviceName || 'Fascia Cardio') : 'Fascia Cardio non connessa'}
+                {isHrConnected ? deviceName || 'Fascia Cardio' : 'Fascia Cardio non connessa'}
               </span>
               <span className="text-[10px] text-zinc-400 block truncate">
-                {isHrConnected ? 'Tocca per dettagli o disconnessione' : 'Tocca per connettere via Bluetooth'}
+                {isHrConnected
+                  ? 'Tocca per dettagli o disconnessione'
+                  : 'Tocca per connettere via Bluetooth'}
               </span>
             </div>
           </div>
@@ -427,13 +380,20 @@ export const ActiveCardioWorkoutView: React.FC = () => {
           <div className="flex items-center gap-2 shrink-0 ml-2">
             {isHrConnected ? (
               <>
+                {isHrSimulated && (
+                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-bold uppercase border border-amber-500/30">
+                    Demo
+                  </span>
+                )}
                 {batteryLevel !== null && (
                   <span className="text-[10px] font-mono text-zinc-400 flex items-center gap-0.5">
                     <Battery className="w-3 h-3 text-emerald-400" />
                     {batteryLevel}%
                   </span>
                 )}
-                <span className={`px-2 py-0.5 rounded-lg text-xs font-mono font-black border ${currentZone.badge}`}>
+                <span
+                  className={`px-2 py-0.5 rounded-lg text-xs font-mono font-black border ${currentZone.badge}`}
+                >
                   {currentBpm || '--'} BPM
                 </span>
               </>
@@ -530,7 +490,10 @@ export const ActiveCardioWorkoutView: React.FC = () => {
 
             {/* Target remaining */}
             <div className="text-xs text-zinc-400 tabular-nums">
-              Rimanente: <span className="font-mono font-bold text-zinc-200">{formatTime(Math.max(0, targetTotalSec - elapsedSec))}</span>
+              Rimanente:{' '}
+              <span className="font-mono font-bold text-zinc-200">
+                {formatTime(Math.max(0, targetTotalSec - elapsedSec))}
+              </span>
             </div>
 
             {/* Progress bar */}
@@ -579,7 +542,7 @@ export const ActiveCardioWorkoutView: React.FC = () => {
               }`}
             />
             <span className="text-xs uppercase font-extrabold tracking-wider text-zinc-300">
-              FC Live
+              {isHrSimulated ? 'FC Demo' : 'FC Live'}
             </span>
           </div>
 
@@ -598,9 +561,7 @@ export const ActiveCardioWorkoutView: React.FC = () => {
           >
             {currentBpm && currentBpm > 0 ? currentBpm : '--'}
           </span>
-          <span className="text-base font-bold text-zinc-400 uppercase tracking-wider">
-            BPM
-          </span>
+          <span className="text-base font-bold text-zinc-400 uppercase tracking-wider">BPM</span>
         </div>
 
         {/* Detailed Zone Description Centered */}
@@ -617,60 +578,32 @@ export const ActiveCardioWorkoutView: React.FC = () => {
 
           {/* Segmented bar */}
           <div className="grid grid-cols-5 gap-1.5 h-2.5">
-            <div
-              className={`rounded-full transition-all ${
-                currentZone.key === 'z1' ? 'bg-blue-500 ring-2 ring-blue-400 animate-pulse' : 'bg-blue-500/25'
-              }`}
-              title="Zona 1: <115 BPM"
-            />
-            <div
-              className={`rounded-full transition-all ${
-                currentZone.key === 'z2' ? 'bg-cyan-500 ring-2 ring-cyan-400 animate-pulse' : 'bg-cyan-500/25'
-              }`}
-              title="Zona 2: 115-134 BPM"
-            />
-            <div
-              className={`rounded-full transition-all ${
-                currentZone.key === 'z3' ? 'bg-emerald-500 ring-2 ring-emerald-400 animate-pulse' : 'bg-emerald-500/25'
-              }`}
-              title="Zona 3: 135-154 BPM"
-            />
-            <div
-              className={`rounded-full transition-all ${
-                currentZone.key === 'z4' ? 'bg-amber-500 ring-2 ring-amber-400 animate-pulse' : 'bg-amber-500/25'
-              }`}
-              title="Zona 4: 155-174 BPM"
-            />
-            <div
-              className={`rounded-full transition-all ${
-                currentZone.key === 'z5' ? 'bg-red-500 ring-2 ring-red-400 animate-pulse' : 'bg-red-500/25'
-              }`}
-              title="Zona 5: >=175 BPM"
-            />
+            {HEART_RATE_ZONES.map(z => (
+              <div
+                key={z.key}
+                className={`rounded-full transition-all ${
+                  currentZone.key === z.key ? z.barActiveClass : z.barInactiveClass
+                }`}
+                title={`${z.label}: ${z.range}`}
+              />
+            ))}
           </div>
 
           {/* Zone time spent chips */}
           <div className="grid grid-cols-5 gap-1 text-center pt-0.5">
-            <div className={`p-1 rounded-lg border ${currentZone.key === 'z1' ? 'border-blue-500/60 bg-blue-500/10' : 'border-zinc-800 bg-zinc-950/60'}`}>
-              <div className="text-[9px] font-bold text-blue-400">Z1</div>
-              <div className="text-[10px] font-mono text-zinc-300">{formatZoneSec(zoneSeconds.z1)}</div>
-            </div>
-            <div className={`p-1 rounded-lg border ${currentZone.key === 'z2' ? 'border-cyan-500/60 bg-cyan-500/10' : 'border-zinc-800 bg-zinc-950/60'}`}>
-              <div className="text-[9px] font-bold text-cyan-400">Z2</div>
-              <div className="text-[10px] font-mono text-zinc-300">{formatZoneSec(zoneSeconds.z2)}</div>
-            </div>
-            <div className={`p-1 rounded-lg border ${currentZone.key === 'z3' ? 'border-emerald-500/60 bg-emerald-500/10' : 'border-zinc-800 bg-zinc-950/60'}`}>
-              <div className="text-[9px] font-bold text-emerald-400">Z3</div>
-              <div className="text-[10px] font-mono text-zinc-300">{formatZoneSec(zoneSeconds.z3)}</div>
-            </div>
-            <div className={`p-1 rounded-lg border ${currentZone.key === 'z4' ? 'border-amber-500/60 bg-amber-500/10' : 'border-zinc-800 bg-zinc-950/60'}`}>
-              <div className="text-[9px] font-bold text-amber-400">Z4</div>
-              <div className="text-[10px] font-mono text-zinc-300">{formatZoneSec(zoneSeconds.z4)}</div>
-            </div>
-            <div className={`p-1 rounded-lg border ${currentZone.key === 'z5' ? 'border-red-500/60 bg-red-500/10' : 'border-zinc-800 bg-zinc-950/60'}`}>
-              <div className="text-[9px] font-bold text-red-400">Z5</div>
-              <div className="text-[10px] font-mono text-zinc-300">{formatZoneSec(zoneSeconds.z5)}</div>
-            </div>
+            {HEART_RATE_ZONES.map(z => (
+              <div
+                key={z.zone}
+                className={`p-1 rounded-lg border ${
+                  currentZone.key === z.key ? z.chipActiveClass : 'border-zinc-800 bg-zinc-950/60'
+                }`}
+              >
+                <div className={`text-[9px] font-bold ${z.text}`}>{z.zone}</div>
+                <div className="text-[10px] font-mono text-zinc-300">
+                  {formatZoneSec(zoneBreakdown[z.breakdownKey])}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
 
@@ -700,10 +633,7 @@ export const ActiveCardioWorkoutView: React.FC = () => {
       </div>
 
       {/* Heart Rate Connection Modal */}
-      <HeartRateModal
-        isOpen={showHeartRateModal}
-        onClose={() => setShowHeartRateModal(false)}
-      />
+      <HeartRateModal isOpen={showHeartRateModal} onClose={() => setShowHeartRateModal(false)} />
 
       {/* Confirmation Finish Modal */}
       {showFinishConfirm && (
@@ -714,11 +644,11 @@ export const ActiveCardioWorkoutView: React.FC = () => {
             </div>
 
             <div>
-              <h3 className="text-base font-bold text-white">
-                Terminare la Seduta Cardio?
-              </h3>
+              <h3 className="text-base font-bold text-white">Terminare la Seduta Cardio?</h3>
               <p className="text-xs text-zinc-400 mt-1">
-                Hai completato {formatTime(elapsedSec)} su {config.activityLabel} ({estimatedCalories} kcal). I dati della frequenza cardiaca, calorie e zone verranno salvati nello storico.
+                Hai completato {formatTime(elapsedSec)} su {config.activityLabel} (
+                {estimatedCalories} kcal). I dati della frequenza cardiaca, calorie e zone verranno
+                salvati nello storico.
               </p>
             </div>
 
@@ -751,9 +681,7 @@ export const ActiveCardioWorkoutView: React.FC = () => {
             </div>
 
             <div>
-              <h3 className="text-base font-bold text-white">
-                Annullare questo allenamento?
-              </h3>
+              <h3 className="text-base font-bold text-white">Annullare questo allenamento?</h3>
               <p className="text-xs text-zinc-400 mt-1">
                 La sessione corrente verrà cancellata senza essere registrata nello storico.
               </p>
@@ -771,6 +699,7 @@ export const ActiveCardioWorkoutView: React.FC = () => {
                 type="button"
                 onClick={() => {
                   discardActiveWorkout();
+                  resetSessionData();
                   setShowDiscardConfirm(false);
                 }}
                 className="py-2.5 px-3 bg-red-500 hover:bg-red-400 text-white text-xs font-bold rounded-xl"

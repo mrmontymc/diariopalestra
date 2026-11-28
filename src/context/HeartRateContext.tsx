@@ -1,11 +1,23 @@
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from 'react';
-import { HeartRateSample, HeartRateSessionData, HeartRateZoneBreakdown } from '../types/workout';
-
-// Standard Bluetooth GATT Heart Rate Service and Characteristics
-const HEART_RATE_SERVICE_UUID = 'heart_rate';
-const HEART_RATE_MEASUREMENT_UUID = 'heart_rate_measurement';
-const BATTERY_SERVICE_UUID = 'battery_service';
-const BATTERY_LEVEL_UUID = 'battery_level';
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  useMemo,
+  ReactNode,
+} from 'react';
+import {
+  HeartRateSample,
+  HeartRateSessionData,
+  HeartRateZoneBreakdown,
+} from '../types/workout';
+import { useOptionalWorkout } from './WorkoutContext';
+import {
+  computeHeartRateZonesFromSamples,
+  isValidHeartRateBpm,
+} from '../utils/heartRateZones';
 
 export interface HeartRateContextType {
   isConnected: boolean;
@@ -51,6 +63,11 @@ export function parseHeartRateValue(dataView: DataView): { hr: number; contactDe
 }
 
 export const HeartRateProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const workoutContext = useOptionalWorkout();
+  const activeSession = workoutContext?.activeSession ?? null;
+  const activeSessionId = activeSession?.id ?? null;
+  const activeSessionStartTime = activeSession?.startTime ?? null;
+
   const [isConnected, setIsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [deviceName, setDeviceName] = useState<string | null>(null);
@@ -63,256 +80,450 @@ export const HeartRateProvider: React.FC<{ children: ReactNode }> = ({ children 
   // Detect whether we are running embedded inside an iframe (like AI Studio preview)
   const isInsideIframe = typeof window !== 'undefined' && window.self !== window.top;
 
-  // Live session samples
-  const [samples, setSamples] = useState<HeartRateSample[]>([]);
+  // Separate real BLE samples and simulated (Demo) samples, permanently scoped by sessionId & provenance
+  const [realSamples, setRealSamples] = useState<HeartRateSample[]>([]);
+  const [simulatedSamples, setSimulatedSamples] = useState<HeartRateSample[]>([]);
 
   // BLE device and characteristic references
   const deviceRef = useRef<BluetoothDevice | null>(null);
   const characteristicRef = useRef<BluetoothRemoteGATTCharacteristic | null>(null);
-  const sessionStartTimeRef = useRef<number>(Date.now());
+  const sessionStartTimeRef = useRef<number>(activeSessionStartTime ?? Date.now());
   const simulationIntervalRef = useRef<number | null>(null);
+  const connectionAttemptRef = useRef<number>(0);
+
+  // Synchronously track active session ID so BLE / interval callbacks see immediate session transitions
+  const activeSessionIdRef = useRef<string | null>(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+  const prevSessionIdRef = useRef<string | null>(activeSessionId);
 
   // Check Web Bluetooth support
-  const isSupported = typeof window !== 'undefined' && typeof navigator !== 'undefined' && 'bluetooth' in navigator;
+  const isSupported =
+    typeof window !== 'undefined' && typeof navigator !== 'undefined' && 'bluetooth' in navigator;
 
-  // Cleanup on unmount
-  useEffect(() => {
-    return () => {
-      if (simulationIntervalRef.current) {
-        window.clearInterval(simulationIntervalRef.current);
-      }
-      if (deviceRef.current && deviceRef.current.gatt && deviceRef.current.gatt.connected) {
-        deviceRef.current.gatt.disconnect();
-      }
-    };
-  }, []);
-
-  // Compute calculated metrics
-  const validSamples = samples.filter(s => s.bpm > 30 && s.bpm < 240);
-  const avgBpm = validSamples.length > 0
-    ? Math.round(validSamples.reduce((sum, s) => sum + s.bpm, 0) / validSamples.length)
-    : (currentBpm || 0);
-
-  const maxBpm = validSamples.length > 0
-    ? Math.max(...validSamples.map(s => s.bpm))
-    : (currentBpm || 0);
-
-  const minBpm = validSamples.length > 0
-    ? Math.min(...validSamples.map(s => s.bpm))
-    : (currentBpm || 0);
-
-  // Heart rate zones breakdown (Zone 1 to 5)
-  const zoneBreakdown: HeartRateZoneBreakdown = {
-    zone1RecoverySec: 0,
-    zone2AerobicSec: 0,
-    zone3TempoSec: 0,
-    zone4ThresholdSec: 0,
-    zone5AnaerobicSec: 0
-  };
-
-  validSamples.forEach(s => {
-    if (s.bpm < 115) zoneBreakdown.zone1RecoverySec += 1;
-    else if (s.bpm < 135) zoneBreakdown.zone2AerobicSec += 1;
-    else if (s.bpm < 155) zoneBreakdown.zone3TempoSec += 1;
-    else if (s.bpm < 175) zoneBreakdown.zone4ThresholdSec += 1;
-    else zoneBreakdown.zone5AnaerobicSec += 1;
-  });
-
-  const recordSample = useCallback((bpm: number) => {
-    if (bpm <= 30 || bpm > 240) return;
-    const now = Date.now();
-    const workoutSec = Math.max(0, Math.floor((now - sessionStartTimeRef.current) / 1000));
-    setSamples(prev => {
-      if (prev.length > 0) {
-        const last = prev[prev.length - 1];
-        if (now - last.timestamp < 900) {
-          return prev;
-        }
-      }
-      return [...prev, { timestamp: now, workoutSecond: workoutSec, bpm }];
-    });
-  }, []);
-
-  const handleCharacteristicValueChanged = useCallback((event: Event) => {
-    const target = event.target as BluetoothRemoteGATTCharacteristic;
-    if (target && target.value) {
-      try {
-        const { hr } = parseHeartRateValue(target.value);
-        if (hr > 30 && hr < 240) {
-          setCurrentBpm(hr);
-          recordSample(hr);
-        }
-      } catch (err) {
-        console.warn('Error parsing BLE heart rate value:', err);
-      }
-    }
-  }, [recordSample]);
-
-  const onDisconnected = useCallback(() => {
-    console.log('Fascia cardio BLE disconnessa');
-    setIsConnected(false);
-    setCurrentBpm(null);
-    setDeviceName(null);
-  }, []);
-
-  // Connect via Web Bluetooth (with optional broad filter)
-  const connect = useCallback(async (acceptAllDevices: boolean = false): Promise<boolean> => {
-    setErrorMessage(null);
-    setIsPermissionsPolicyBlocked(false);
-
-    if (!isSupported) {
-      setErrorMessage(
-        'Web Bluetooth non supportato su questo browser. Usa Google Chrome su Android, PC o Mac.'
-      );
-      return false;
-    }
-
-    try {
-      setIsConnecting(true);
-
-      const optionalServices: BluetoothServiceUUID[] = [
-        'heart_rate',
-        0x180D,
-        '0000180d-0000-1000-8000-00805f9b34fb',
-        'battery_service',
-        0x180F,
-        '0000180f-0000-1000-8000-00805f9b34fb'
-      ];
-
-      let device: BluetoothDevice;
-
-      if (acceptAllDevices) {
-        device = await navigator.bluetooth!.requestDevice({
-          acceptAllDevices: true,
-          optionalServices
-        });
-      } else {
-        device = await navigator.bluetooth!.requestDevice({
-          filters: [
-            { services: ['heart_rate'] }
-          ],
-          optionalServices
-        });
-      }
-
-      deviceRef.current = device;
-      setDeviceName(device.name || 'Fascia Cardio BLE');
-
-      device.addEventListener('gattserverdisconnected', onDisconnected);
-
-      // Connect GATT server
-      const server = await device.gatt!.connect();
-
-      // Get Heart Rate Service with dual fallback
-      let hrService: BluetoothRemoteGATTService;
-      try {
-        hrService = await server.getPrimaryService('heart_rate');
-      } catch {
-        hrService = await server.getPrimaryService(0x180D);
-      }
-
-      // Get Heart Rate Measurement Characteristic with dual fallback
-      let hrChar: BluetoothRemoteGATTCharacteristic;
-      try {
-        hrChar = await hrService.getCharacteristic('heart_rate_measurement');
-      } catch {
-        hrChar = await hrService.getCharacteristic(0x2A37);
-      }
-      characteristicRef.current = hrChar;
-
-      // Start notifications
-      await hrChar.startNotifications();
-      hrChar.addEventListener('characteristicvaluechanged', handleCharacteristicValueChanged);
-
-      // Optional: try to read battery level
-      try {
-        let batteryService: BluetoothRemoteGATTService | undefined;
-        try {
-          batteryService = await server.getPrimaryService('battery_service');
-        } catch {
-          batteryService = await server.getPrimaryService(0x180F);
-        }
-        if (batteryService) {
-          const batteryChar = await batteryService.getCharacteristic('battery_level');
-          const batteryData = await batteryChar.readValue();
-          const level = batteryData.getUint8(0);
-          setBatteryLevel(level);
-        }
-      } catch {
-        // Battery service optional
-      }
-
-      setIsConnected(true);
-      setIsConnecting(false);
-      setIsSimulated(false);
-      return true;
-    } catch (err: unknown) {
-      console.warn('BLE connection error:', err);
-      setIsConnecting(false);
-      const msg = err instanceof Error ? err.message : String(err);
-
-      // Inspect for common mobile Chrome issues:
-      if (msg.includes('permissions policy') || msg.includes('disallowed by permissions policy')) {
-        setIsPermissionsPolicyBlocked(true);
-        setErrorMessage(
-          'Il browser blocca il Bluetooth all\'interno dell\'anteprima (iFrame). Apri l\'app direttamente in Google Chrome o dalla schermata Home per connettere la fascia.'
-        );
-      } else if (msg.includes('User cancelled') || msg.includes('User cancelled the requestDevice() chooser')) {
-        setErrorMessage('Ricerca dispositivo annullata.');
-      } else if (msg.includes('GATT') || msg.includes('Connection failed') || msg.includes('NetworkError')) {
-        setErrorMessage(
-          'Connessione fallita. Se la fascia risulta collegata nelle impostazioni Bluetooth del telefono o a un\'altra app, DISSOCIALA dalle impostazioni del telefono per liberarla e riprova!'
-        );
-      } else {
-        setErrorMessage(`Impossibile connettere la fascia: ${msg}`);
-      }
-      return false;
-    }
-  }, [isSupported, handleCharacteristicValueChanged, onDisconnected]);
-
-  // Disconnect device
-  const disconnect = useCallback(() => {
-    if (simulationIntervalRef.current) {
+  const stopSimulationTimer = useCallback(() => {
+    if (simulationIntervalRef.current !== null) {
       window.clearInterval(simulationIntervalRef.current);
       simulationIntervalRef.current = null;
     }
+  }, []);
 
-    if (characteristicRef.current) {
+  const recordSample = useCallback((bpm: number, simulatedSample: boolean) => {
+    if (!isValidHeartRateBpm(bpm)) return;
+
+    const sessionId = activeSessionIdRef.current;
+    if (!sessionId) {
+      // Packets outside an active session may still update live currentBpm,
+      // but must never accumulate into session history.
+      return;
+    }
+
+    const now = Date.now();
+    const workoutSec = Math.max(0, Math.floor((now - sessionStartTimeRef.current) / 1000));
+    const setter = simulatedSample ? setSimulatedSamples : setRealSamples;
+
+    setter(prev => {
+      const currentTargetId = activeSessionIdRef.current;
+      if (!currentTargetId || currentTargetId !== sessionId) {
+        return [];
+      }
+
+      const scopedPrev = prev.filter(s => s.sessionId === currentTargetId);
+      if (scopedPrev.length > 0) {
+        const last = scopedPrev[scopedPrev.length - 1];
+        if (now - last.timestamp < 900) {
+          return scopedPrev;
+        }
+      }
+
+      return [
+        ...scopedPrev,
+        {
+          timestamp: now,
+          workoutSecond: workoutSec,
+          bpm,
+          sessionId: currentTargetId,
+          isSimulated: simulatedSample,
+        },
+      ];
+    });
+  }, []);
+
+  // Forward-declared listener refs so addEventListener/removeEventListener always share exact identities
+  const characteristicHandlerRef = useRef<(event: Event) => void>(() => {});
+  const disconnectedHandlerRef = useRef<(event: Event) => void>(() => {});
+
+  const characteristicListenerRef = useRef<EventListener>((event: Event) => {
+    characteristicHandlerRef.current(event);
+  });
+  const disconnectedListenerRef = useRef<EventListener>((event: Event) => {
+    disconnectedHandlerRef.current(event);
+  });
+
+  const cleanupBleResources = useCallback((invalidatePendingAttempt = true) => {
+    if (invalidatePendingAttempt) {
+      connectionAttemptRef.current += 1;
+    }
+
+    const currentChar = characteristicRef.current;
+    if (currentChar) {
       try {
-        characteristicRef.current.removeEventListener(
+        currentChar.removeEventListener(
           'characteristicvaluechanged',
-          handleCharacteristicValueChanged
+          characteristicListenerRef.current
         );
-        characteristicRef.current.stopNotifications().catch(() => {});
+        currentChar.stopNotifications().catch(() => {});
       } catch (e) {
         console.warn('Error stopping notifications:', e);
       }
       characteristicRef.current = null;
     }
 
-    if (deviceRef.current && deviceRef.current.gatt && deviceRef.current.gatt.connected) {
-      deviceRef.current.gatt.disconnect();
+    const currentDevice = deviceRef.current;
+    if (currentDevice) {
+      try {
+        currentDevice.removeEventListener(
+          'gattserverdisconnected',
+          disconnectedListenerRef.current
+        );
+        if (currentDevice.gatt && currentDevice.gatt.connected) {
+          currentDevice.gatt.disconnect();
+        }
+      } catch (e) {
+        console.warn('Error disconnecting BLE device:', e);
+      }
+      deviceRef.current = null;
     }
-    deviceRef.current = null;
+  }, []);
+
+  characteristicHandlerRef.current = (event: Event) => {
+    const target = event.target as BluetoothRemoteGATTCharacteristic | null;
+    if (!target || target !== characteristicRef.current || !target.value) {
+      return;
+    }
+    try {
+      const { hr } = parseHeartRateValue(target.value);
+      if (isValidHeartRateBpm(hr)) {
+        setCurrentBpm(hr);
+        recordSample(hr, false);
+      }
+    } catch (err) {
+      console.warn('Error parsing BLE heart rate value:', err);
+    }
+  };
+
+  disconnectedHandlerRef.current = (event: Event) => {
+    const targetDevice = event.target as BluetoothDevice | null;
+    if (targetDevice && deviceRef.current && targetDevice !== deviceRef.current) {
+      return;
+    }
+    console.log('Fascia cardio BLE disconnessa');
+    cleanupBleResources(true);
+    setIsConnected(false);
+    setIsConnecting(false);
+    setIsSimulated(false);
+    setCurrentBpm(null);
+    setDeviceName(null);
+    setBatteryLevel(null);
+  };
+
+  // Automatically reset session HR samples whenever activeSessionId changes
+  useEffect(() => {
+    if (prevSessionIdRef.current !== activeSessionId) {
+      prevSessionIdRef.current = activeSessionId;
+      setRealSamples([]);
+      setSimulatedSamples([]);
+      sessionStartTimeRef.current = activeSessionStartTime ?? Date.now();
+    }
+  }, [activeSessionId, activeSessionStartTime]);
+
+  // Cleanup all BLE listeners, GATT connection & simulation interval on unmount
+  useEffect(() => {
+    return () => {
+      stopSimulationTimer();
+      cleanupBleResources(true);
+    };
+  }, [stopSimulationTimer, cleanupBleResources]);
+
+  // Derive strictly session-isolated sample sets
+  const sessionRealSamples = useMemo(
+    () =>
+      activeSessionId
+        ? realSamples.filter(
+            s =>
+              s.sessionId === activeSessionId &&
+              s.isSimulated !== true &&
+              isValidHeartRateBpm(s.bpm)
+          )
+        : [],
+    [activeSessionId, realSamples]
+  );
+
+  const sessionSimulatedSamples = useMemo(
+    () =>
+      activeSessionId
+        ? simulatedSamples.filter(
+            s =>
+              s.sessionId === activeSessionId &&
+              s.isSimulated === true &&
+              isValidHeartRateBpm(s.bpm)
+          )
+        : [],
+    [activeSessionId, simulatedSamples]
+  );
+
+  const hasRealSamples = sessionRealSamples.length > 0;
+  const hasSimulatedOnlySamples = !hasRealSamples && sessionSimulatedSamples.length > 0;
+
+  // In mixed sessions, real BLE samples always take exclusive precedence and simulated samples are excluded
+  const samples = hasRealSamples ? sessionRealSamples : sessionSimulatedSamples;
+
+  const avgBpm =
+    samples.length > 0
+      ? Math.round(samples.reduce((sum, s) => sum + s.bpm, 0) / samples.length)
+      : 0;
+
+  const maxBpm = samples.length > 0 ? Math.max(...samples.map(s => s.bpm)) : 0;
+
+  const minBpm = samples.length > 0 ? Math.min(...samples.map(s => s.bpm)) : 0;
+
+  const realZoneBreakdown = useMemo(
+    () => computeHeartRateZonesFromSamples(sessionRealSamples),
+    [sessionRealSamples]
+  );
+
+  const demoZoneBreakdown = useMemo(
+    () =>
+      computeHeartRateZonesFromSamples(sessionSimulatedSamples, {
+        includeSimulated: true,
+      }),
+    [sessionSimulatedSamples]
+  );
+
+  const zoneBreakdown = hasRealSamples ? realZoneBreakdown : demoZoneBreakdown;
+
+  // Connect via Web Bluetooth (with optional broad filter)
+  const connect = useCallback(
+    async (acceptAllDevices: boolean = false): Promise<boolean> => {
+      setErrorMessage(null);
+      setIsPermissionsPolicyBlocked(false);
+
+      if (!isSupported) {
+        setErrorMessage(
+          'Web Bluetooth non supportato su questo browser. Usa Google Chrome su Android, PC o Mac.'
+        );
+        return false;
+      }
+
+      // Stop simulation and clean up any previous BLE connection before attempting a new one
+      stopSimulationTimer();
+      cleanupBleResources(true);
+      setIsSimulated(false);
+      setIsConnected(false);
+      setCurrentBpm(null);
+      setDeviceName(null);
+      setBatteryLevel(null);
+
+      const attemptId = ++connectionAttemptRef.current;
+      let localDevice: BluetoothDevice | null = null;
+      let localChar: BluetoothRemoteGATTCharacteristic | null = null;
+
+      const rollbackLocalConnection = () => {
+        if (localChar) {
+          try {
+            localChar.removeEventListener(
+              'characteristicvaluechanged',
+              characteristicListenerRef.current
+            );
+            localChar.stopNotifications().catch(() => {});
+          } catch {
+            // ignore rollback cleanup errors
+          }
+          if (characteristicRef.current === localChar) {
+            characteristicRef.current = null;
+          }
+          localChar = null;
+        }
+        if (localDevice) {
+          try {
+            localDevice.removeEventListener(
+              'gattserverdisconnected',
+              disconnectedListenerRef.current
+            );
+            if (localDevice.gatt && localDevice.gatt.connected) {
+              localDevice.gatt.disconnect();
+            }
+          } catch {
+            // ignore rollback cleanup errors
+          }
+          if (deviceRef.current === localDevice) {
+            deviceRef.current = null;
+          }
+          localDevice = null;
+        }
+      };
+
+      try {
+        setIsConnecting(true);
+
+        const optionalServices: BluetoothServiceUUID[] = [
+          'heart_rate',
+          0x180d,
+          '0000180d-0000-1000-8000-00805f9b34fb',
+          'battery_service',
+          0x180f,
+          '0000180f-0000-1000-8000-00805f9b34fb',
+        ];
+
+        const device = acceptAllDevices
+          ? await navigator.bluetooth!.requestDevice({
+              acceptAllDevices: true,
+              optionalServices,
+            })
+          : await navigator.bluetooth!.requestDevice({
+              filters: [{ services: ['heart_rate'] }],
+              optionalServices,
+            });
+
+        if (attemptId !== connectionAttemptRef.current) {
+          return false;
+        }
+
+        localDevice = device;
+        deviceRef.current = device;
+        device.addEventListener('gattserverdisconnected', disconnectedListenerRef.current);
+
+        // Connect GATT server
+        const server = await device.gatt!.connect();
+
+        if (attemptId !== connectionAttemptRef.current) {
+          rollbackLocalConnection();
+          return false;
+        }
+
+        // Get Heart Rate Service with dual fallback
+        let hrService: BluetoothRemoteGATTService;
+        try {
+          hrService = await server.getPrimaryService('heart_rate');
+        } catch {
+          hrService = await server.getPrimaryService(0x180d);
+        }
+
+        // Get Heart Rate Measurement Characteristic with dual fallback
+        let hrChar: BluetoothRemoteGATTCharacteristic;
+        try {
+          hrChar = await hrService.getCharacteristic('heart_rate_measurement');
+        } catch {
+          hrChar = await hrService.getCharacteristic(0x2a37);
+        }
+
+        if (attemptId !== connectionAttemptRef.current) {
+          rollbackLocalConnection();
+          return false;
+        }
+
+        localChar = hrChar;
+        characteristicRef.current = hrChar;
+
+        // Start notifications
+        await hrChar.startNotifications();
+
+        if (attemptId !== connectionAttemptRef.current) {
+          rollbackLocalConnection();
+          return false;
+        }
+
+        hrChar.addEventListener('characteristicvaluechanged', characteristicListenerRef.current);
+
+        // Optional: try to read battery level
+        try {
+          let batteryService: BluetoothRemoteGATTService | undefined;
+          try {
+            batteryService = await server.getPrimaryService('battery_service');
+          } catch {
+            batteryService = await server.getPrimaryService(0x180f);
+          }
+          if (batteryService && attemptId === connectionAttemptRef.current) {
+            const batteryChar = await batteryService.getCharacteristic('battery_level');
+            const batteryData = await batteryChar.readValue();
+            const level = batteryData.getUint8(0);
+            if (attemptId === connectionAttemptRef.current) {
+              setBatteryLevel(level);
+            }
+          }
+        } catch {
+          // Battery service optional
+        }
+
+        if (attemptId !== connectionAttemptRef.current) {
+          rollbackLocalConnection();
+          return false;
+        }
+
+        setDeviceName(device.name || 'Fascia Cardio BLE');
+        setIsConnected(true);
+        setIsConnecting(false);
+        setIsSimulated(false);
+        return true;
+      } catch (err: unknown) {
+        rollbackLocalConnection();
+        console.warn('BLE connection error:', err);
+        setIsConnected(false);
+        setIsConnecting(false);
+        setCurrentBpm(null);
+        setDeviceName(null);
+        setBatteryLevel(null);
+        const msg = err instanceof Error ? err.message : String(err);
+
+        // Inspect for common mobile Chrome issues:
+        if (msg.includes('permissions policy') || msg.includes('disallowed by permissions policy')) {
+          setIsPermissionsPolicyBlocked(true);
+          setErrorMessage(
+            "Il browser blocca il Bluetooth all'interno dell'anteprima (iFrame). Apri l'app direttamente in Google Chrome o dalla schermata Home per connettere la fascia."
+          );
+        } else if (
+          msg.includes('User cancelled') ||
+          msg.includes('User cancelled the requestDevice() chooser')
+        ) {
+          setErrorMessage('Ricerca dispositivo annullata.');
+        } else if (
+          msg.includes('GATT') ||
+          msg.includes('Connection failed') ||
+          msg.includes('NetworkError')
+        ) {
+          setErrorMessage(
+            "Connessione fallita. Se la fascia risulta collegata nelle impostazioni Bluetooth del telefono o a un'altra app, DISSOCIALA dalle impostazioni del telefono per liberarla e riprova!"
+          );
+        } else {
+          setErrorMessage(`Impossibile connettere la fascia: ${msg}`);
+        }
+        return false;
+      }
+    },
+    [isSupported, stopSimulationTimer, cleanupBleResources]
+  );
+
+  // Disconnect device or simulation cleanly
+  const disconnect = useCallback(() => {
+    stopSimulationTimer();
+    cleanupBleResources(true);
 
     setIsConnected(false);
     setIsConnecting(false);
     setIsSimulated(false);
     setCurrentBpm(null);
     setDeviceName(null);
-  }, [handleCharacteristicValueChanged]);
+    setBatteryLevel(null);
+  }, [stopSimulationTimer, cleanupBleResources]);
 
   // Simulation mode (for testing without physical chest strap)
   const toggleSimulation = useCallback(() => {
     if (isSimulated) {
-      if (simulationIntervalRef.current) {
-        window.clearInterval(simulationIntervalRef.current);
-        simulationIntervalRef.current = null;
-      }
+      stopSimulationTimer();
       setIsSimulated(false);
       setIsConnected(false);
       setCurrentBpm(null);
       setDeviceName(null);
+      setBatteryLevel(null);
     } else {
       // Stop real device if connected
       disconnect();
@@ -325,37 +536,74 @@ export const HeartRateProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       let currentSimBpm = 132;
       setCurrentBpm(currentSimBpm);
-      recordSample(currentSimBpm);
+      recordSample(currentSimBpm, true);
 
       simulationIntervalRef.current = window.setInterval(() => {
-        // Natural heart rate drift simulation between 120 and 165
+        // Natural heart rate drift simulation between 115 and 178
         const delta = Math.floor(Math.random() * 5) - 2;
         currentSimBpm = Math.min(178, Math.max(115, currentSimBpm + delta));
         setCurrentBpm(currentSimBpm);
-        recordSample(currentSimBpm);
+        recordSample(currentSimBpm, true);
       }, 1000);
     }
-  }, [isSimulated, disconnect, recordSample]);
+  }, [isSimulated, stopSimulationTimer, disconnect, recordSample]);
 
   const resetSessionData = useCallback(() => {
-    setSamples([]);
+    setRealSamples([]);
+    setSimulatedSamples([]);
     sessionStartTimeRef.current = Date.now();
+    setCurrentBpm(null);
   }, []);
 
   const getSessionData = useCallback((): HeartRateSessionData | undefined => {
-    if (samples.length === 0 && !currentBpm) return undefined;
+    if (!activeSessionId || (!hasRealSamples && !hasSimulatedOnlySamples)) {
+      return undefined;
+    }
+
+    if (hasRealSamples) {
+      return {
+        sessionId: activeSessionId,
+        connectedDeviceName: !isSimulated ? deviceName || undefined : undefined,
+        currentBpm:
+          !isSimulated && isValidHeartRateBpm(currentBpm) ? currentBpm : undefined,
+        avgBpm,
+        maxBpm,
+        minBpm,
+        samples: sessionRealSamples,
+        zones: realZoneBreakdown,
+        batteryLevel: !isSimulated && batteryLevel !== null ? batteryLevel : undefined,
+        isSimulated: false,
+      };
+    }
+
     return {
-      connectedDeviceName: deviceName || undefined,
-      currentBpm: currentBpm || undefined,
+      sessionId: activeSessionId,
+      connectedDeviceName: deviceName || 'Fascia Cardio (Simulazione)',
+      currentBpm: isValidHeartRateBpm(currentBpm) ? currentBpm : undefined,
       avgBpm,
       maxBpm,
       minBpm,
-      samples,
-      zones: zoneBreakdown,
-      batteryLevel: batteryLevel || undefined,
-      isSimulated
+      samples: sessionSimulatedSamples,
+      zones: demoZoneBreakdown,
+      batteryLevel: batteryLevel !== null ? batteryLevel : undefined,
+      isSimulated: true,
     };
-  }, [samples, currentBpm, deviceName, avgBpm, maxBpm, minBpm, zoneBreakdown, batteryLevel, isSimulated]);
+  }, [
+    activeSessionId,
+    hasRealSamples,
+    hasSimulatedOnlySamples,
+    isSimulated,
+    deviceName,
+    currentBpm,
+    avgBpm,
+    maxBpm,
+    minBpm,
+    sessionRealSamples,
+    realZoneBreakdown,
+    sessionSimulatedSamples,
+    demoZoneBreakdown,
+    batteryLevel,
+  ]);
 
   return (
     <HeartRateContext.Provider
@@ -379,7 +627,7 @@ export const HeartRateProvider: React.FC<{ children: ReactNode }> = ({ children 
         disconnect,
         toggleSimulation,
         resetSessionData,
-        getSessionData
+        getSessionData,
       }}
     >
       {children}

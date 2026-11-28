@@ -8,6 +8,7 @@ import {
 } from '../types/workout';
 import { getSavedUserProfile } from './calorieCalculator';
 import { getBodyweightBiomechanics, getEffectiveSetVolumeKg, isBodyweightVariant } from './bodyweight';
+import { getRealHeartRateSessionMetrics } from './heartRateZones';
 
 interface PdfExportOptions {
   sessionLogs: WorkoutSessionLog[];
@@ -362,9 +363,11 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
 
   const allExercises = Object.values(exerciseMap).sort((a, b) => b.totalVolumeKg - a.totalVolumeKg);
 
-  const hrSessions = sessionLogs.filter(s => s.heartRateData && s.heartRateData.avgBpm > 0);
+  const hrSessions = sessionLogs
+    .map(s => getRealHeartRateSessionMetrics(s.heartRateData))
+    .filter((m): m is NonNullable<typeof m> => m !== null && m.avgBpm > 0);
   const avgBpmOverall = hrSessions.length > 0
-    ? Math.round(hrSessions.reduce((sum: number, s) => sum + (s.heartRateData?.avgBpm || 0), 0) / hrSessions.length)
+    ? Math.round(hrSessions.reduce((sum: number, m) => sum + m.avgBpm, 0) / hrSessions.length)
     : 0;
 
   // Helper for adding footer

@@ -288,7 +288,7 @@ describe('calorieCalculator — calculateSessionCalories', () => {
     expect(hybridStrength.totalKcal).toBeGreaterThan(hybridStrength.hrMeasuredKcal);
   });
 
-  it('rilievo baseline (Prompt 06): attualmente non esclude campioni contrassegnati isSimulated', () => {
+  it('esclude i campioni e le sessioni contrassegnate isSimulated dal calcolo calorico HR reale', () => {
     const simulatedSamples = makeLinearSamples(20, 150, 5);
     const simulatedSession = calculateSessionCalories(
       makeEmptySession({
@@ -306,9 +306,57 @@ describe('calorieCalculator — calculateSessionCalories', () => {
       baseVariants,
       maleProfile
     );
-    // Comportamento attuale rilevato in audit (da correggere nel Prompt 06):
-    // isSimulated non viene ancora filtrato e produce source: 'heart_rate'.
-    expect(simulatedSession.hrMonitoredSec).toBe(96);
-    expect(simulatedSession.source).toBe('heart_rate');
+    expect(simulatedSession.hrMonitoredSec).toBe(0);
+    expect(simulatedSession.hrMeasuredKcal).toBe(0);
+    expect(simulatedSession.avgBpmUsed).toBeUndefined();
+    expect(simulatedSession.source).toBe('exercises');
+
+    const withLiveSimulated = calculateSessionCalories(
+      makeEmptySession({
+        routineId: 'cardio_standalone',
+        durationSec: 120,
+        cardioLog: { equipment: 'vogatore', durationMin: 2, sensations: '' },
+      }),
+      baseVariants,
+      maleProfile,
+      {
+        isConnected: true,
+        isSimulated: true,
+        currentBpm: 160,
+        avgBpm: 155,
+        samples: simulatedSamples.map(s => ({ ...s, isSimulated: true })),
+      }
+    );
+    expect(withLiveSimulated.hrMonitoredSec).toBe(0);
+    expect(withLiveSimulated.hrMeasuredKcal).toBe(0);
+    expect(withLiveSimulated.avgBpmUsed).toBeUndefined();
+    expect(withLiveSimulated.source).toBe('exercises');
+
+    const mixedStoredSamples: HeartRateSample[] = [
+      ...makeLinearSamples(5, 175, 5).map(s => ({ ...s, isSimulated: true })),
+      ...makeLinearSamples(5, 130, 5).map((s, idx) => ({
+        ...s,
+        timestamp: 1_700_000_100_000 + idx * 5000,
+        isSimulated: false,
+      })),
+    ];
+    const mixedSession = calculateSessionCalories(
+      makeEmptySession({
+        routineId: 'cardio_standalone',
+        durationSec: 120,
+        cardioLog: { equipment: 'vogatore', durationMin: 2, sensations: '' },
+        heartRateData: {
+          avgBpm: 153,
+          maxBpm: 175,
+          minBpm: 130,
+          samples: mixedStoredSamples,
+          isSimulated: false,
+        },
+      }),
+      baseVariants,
+      maleProfile
+    );
+    expect(mixedSession.avgBpmUsed).toBe(130);
+    expect(mixedSession.source).toBe('heart_rate');
   });
 });

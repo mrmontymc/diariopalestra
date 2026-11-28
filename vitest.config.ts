@@ -28,6 +28,8 @@ export default defineConfig({
         'src/utils/calorieCalculator.ts',
         'src/utils/storagePersistence.ts',
         'src/utils/backupService.ts',
+        'src/utils/restTimerEngine.ts',
+        'src/utils/heartRateZones.ts',
       ],
     },
   },

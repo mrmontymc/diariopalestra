@@ -120,6 +120,7 @@ export const ActiveWorkoutView: React.FC = () => {
   // Heart Rate telemetry
   const {
     isConnected: isHrConnected,
+    isSimulated: isHrSimulated,
     currentBpm,
     avgBpm,
     samples: hrSamples,
@@ -127,6 +128,9 @@ export const ActiveWorkoutView: React.FC = () => {
     getSessionData: getHrSessionData,
     resetSessionData: resetHrSessionData
   } = useHeartRate();
+
+  const realLiveBpm =
+    !isHrSimulated && isHrConnected ? currentBpm || avgBpm || undefined : undefined;
 
   // Active workout duration ticker
   const [now, setNow] = useState(Date.now());
@@ -147,7 +151,7 @@ export const ActiveWorkoutView: React.FC = () => {
         const nextElapsed = live.elapsedSec + 1;
         const nextKcal = calculateCardioCalories(
           nextElapsed,
-          currentBpm || avgBpm || undefined,
+          realLiveBpm,
           cardioLiveEquipment || live.equipment,
           userProfile
         );
@@ -237,7 +241,7 @@ export const ActiveWorkoutView: React.FC = () => {
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [cardioLiveStatus, cardioLiveEquipment, currentBpm, avgBpm, userProfile]);
+  }, [cardioLiveStatus, cardioLiveEquipment, realLiveBpm, userProfile]);
 
   // Navigation and round mode states
   const [activeTab, setActiveTab] = useState<string>(() => {
@@ -271,11 +275,12 @@ export const ActiveWorkoutView: React.FC = () => {
     }
     return calculateSessionCalories(activeSession, variants, userProfile, {
       isConnected: isHrConnected,
-      currentBpm,
-      avgBpm,
+      isSimulated: isHrSimulated,
+      currentBpm: isHrSimulated ? null : currentBpm,
+      avgBpm: isHrSimulated ? 0 : avgBpm,
       samples: hrSamples
     });
-  }, [activeSession, variants, userProfile, isHrConnected, currentBpm, avgBpm, hrSamples, now]);
+  }, [activeSession, variants, userProfile, isHrConnected, isHrSimulated, currentBpm, avgBpm, hrSamples, now]);
 
   // Early return if no session
   if (!activeSession) return null;
@@ -291,9 +296,8 @@ export const ActiveWorkoutView: React.FC = () => {
     return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
   };
 
-  const currentRestRunningSec = restTimer.isRunning
-    ? Math.max(0, restTimer.totalSeconds - restTimer.secondsRemaining)
-    : 0;
+  const currentRestRunningSec =
+    restTimer.isRunning || restTimer.isPaused ? restTimer.elapsedSeconds : 0;
   const totalActualRestSec = (activeSession.totalActualRestSec || 0) + currentRestRunningSec;
 
   // Partition exercise logs cleanly: Super Set pairs vs Standalone single exercises
@@ -2995,7 +2999,7 @@ export const ActiveWorkoutView: React.FC = () => {
               const mins = Math.max(1, Math.round(live.elapsedSec / 60));
               const finalKcal = calculateCardioCalories(
                 live.elapsedSec,
-                currentBpm || avgBpm || undefined,
+                realLiveBpm,
                 live.equipment,
                 userProfile
               );
@@ -3245,7 +3249,7 @@ export const ActiveWorkoutView: React.FC = () => {
                           durationMin: Math.max(1, Math.round(live.elapsedSec / 60)),
                           caloriesKcal: calculateCardioCalories(
                             live.elapsedSec,
-                            currentBpm || avgBpm || undefined,
+                            realLiveBpm,
                             live.equipment,
                             userProfile
                           ),
@@ -3279,6 +3283,7 @@ export const ActiveWorkoutView: React.FC = () => {
                     estimatedCaloriesKcal: calorieEstimate.totalKcal,
                     calorieSource: calorieEstimate.source
                   });
+                  resetHrSessionData();
                   setShowFinishConfirm(false);
                 }}
                 className="flex-1 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-xs rounded-xl shadow-lg shadow-emerald-500/20"

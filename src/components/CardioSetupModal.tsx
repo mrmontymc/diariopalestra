@@ -3,6 +3,7 @@ import { useWorkout } from '../context/WorkoutContext';
 import { useHeartRate } from '../context/HeartRateContext';
 import { CardioMode, CardioSessionConfig, CardioIntervalConfig, CardioUserProfile } from '../types/workout';
 import { CARDIO_ACTIVITY_OPTIONS } from '../utils/calorieCalculator';
+import { HEART_RATE_ZONES, getHeartRateZoneInfo } from '../utils/heartRateZones';
 import { HeartRateModal } from './HeartRateModal';
 import { EditableNumberInput } from './EditableNumberInput';
 import {
@@ -139,14 +140,7 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
     onClose();
   };
 
-  // Quick cardio zone preview
-  const getZoneColor = (bpm: number) => {
-    if (bpm < 115) return 'text-blue-400 bg-blue-500/20 border-blue-500/30';
-    if (bpm < 135) return 'text-cyan-400 bg-cyan-500/20 border-cyan-500/30';
-    if (bpm < 155) return 'text-emerald-400 bg-emerald-500/20 border-emerald-500/30';
-    if (bpm < 175) return 'text-amber-400 bg-amber-500/20 border-amber-500/30';
-    return 'text-red-400 bg-red-500/20 border-red-500/30';
-  };
+  const liveZoneBadge = getHeartRateZoneInfo(currentBpm).badge;
 
   return (
     <>
@@ -207,7 +201,7 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
                 </div>
 
                 {isConnected && currentBpm ? (
-                  <div className={`px-2.5 py-1 rounded-xl text-xs font-mono font-black border flex items-center gap-1.5 ${getZoneColor(currentBpm)}`}>
+                  <div className={`px-2.5 py-1 rounded-xl text-xs font-mono font-black border flex items-center gap-1.5 ${liveZoneBadge}`}>
                     <Heart className="w-3.5 h-3.5 fill-current animate-pulse text-rose-500" />
                     <span>{currentBpm} BPM</span>
                   </div>
@@ -665,31 +659,13 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
 
               {/* 5 colored strips */}
               <div className="grid grid-cols-5 gap-1 text-center">
-                <div className="p-1.5 rounded-lg bg-blue-500/15 border border-blue-500/40 text-blue-400">
-                  <div className="text-[10px] font-black">Z1</div>
-                  <div className="text-[9px] font-bold">&lt; 115</div>
-                  <div className="text-[8px] text-blue-300/80 truncate">Recupero</div>
-                </div>
-                <div className="p-1.5 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-400">
-                  <div className="text-[10px] font-black">Z2</div>
-                  <div className="text-[9px] font-bold">115-134</div>
-                  <div className="text-[8px] text-cyan-300/80 truncate">Fondo</div>
-                </div>
-                <div className="p-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-400">
-                  <div className="text-[10px] font-black">Z3</div>
-                  <div className="text-[9px] font-bold">135-154</div>
-                  <div className="text-[8px] text-emerald-300/80 truncate">Aerobico</div>
-                </div>
-                <div className="p-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-400">
-                  <div className="text-[10px] font-black">Z4</div>
-                  <div className="text-[9px] font-bold">155-174</div>
-                  <div className="text-[8px] text-amber-300/80 truncate">Soglia</div>
-                </div>
-                <div className="p-1.5 rounded-lg bg-red-500/15 border border-red-500/40 text-red-400">
-                  <div className="text-[10px] font-black">Z5</div>
-                  <div className="text-[9px] font-bold">&ge; 175</div>
-                  <div className="text-[8px] text-red-300/80 truncate">Massimale</div>
-                </div>
+                {HEART_RATE_ZONES.map(z => (
+                  <div key={z.zone} className={`p-1.5 rounded-lg border ${z.previewStripClass}`}>
+                    <div className="text-[10px] font-black">{z.zone}</div>
+                    <div className="text-[9px] font-bold">{z.shortRange}</div>
+                    <div className={`text-[8px] truncate ${z.previewSubtitleClass}`}>{z.shortTitle}</div>
+                  </div>
+                ))}
               </div>
             </div>
           </div>

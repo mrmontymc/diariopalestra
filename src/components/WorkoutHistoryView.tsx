@@ -11,6 +11,10 @@ import {
   isBodyweightLog
 } from '../utils/bodyweight';
 import {
+  HEART_RATE_ZONES,
+  getRealHeartRateSessionMetrics
+} from '../utils/heartRateZones';
+import {
   Dumbbell,
   Flame,
   Download,
@@ -384,10 +388,11 @@ export const WorkoutHistoryView: React.FC = () => {
         calculateSessionCalories(s, variants, userProfile).totalKcal;
       totalEstimatedKcal += sessionKcal;
 
-      if (s.heartRateData && s.heartRateData.avgBpm > 0) {
+      const realHrMetrics = getRealHeartRateSessionMetrics(s.heartRateData);
+      if (realHrMetrics && realHrMetrics.avgBpm > 0) {
         hrSessionsCount++;
-        totalHrSum += s.heartRateData.avgBpm;
-        overallMaxBpm = Math.max(overallMaxBpm, s.heartRateData.maxBpm || 0);
+        totalHrSum += realHrMetrics.avgBpm;
+        overallMaxBpm = Math.max(overallMaxBpm, realHrMetrics.maxBpm || 0);
       }
 
       if (s.cardioLog) {
@@ -773,7 +778,22 @@ export const WorkoutHistoryView: React.FC = () => {
                       (log.routineId === 'metcon_standalone' && log.exerciseLogs.length === 0) ||
                       (log.exerciseLogs.length === 0 && Boolean(log.metconLog));
 
-                    const hrZones = log.heartRateData?.zones;
+                    const realHrMetrics = getRealHeartRateSessionMetrics(log.heartRateData);
+                    const displayedHrAvg = log.heartRateData?.isSimulated
+                      ? log.heartRateData.avgBpm
+                      : realHrMetrics?.avgBpm ?? 0;
+                    const displayedHrMin = log.heartRateData?.isSimulated
+                      ? log.heartRateData.minBpm
+                      : realHrMetrics?.minBpm ?? 0;
+                    const displayedHrMax = log.heartRateData?.isSimulated
+                      ? log.heartRateData.maxBpm
+                      : realHrMetrics?.maxBpm ?? 0;
+                    const displayedHrSampleCount = log.heartRateData?.isSimulated
+                      ? log.heartRateData.samples.length
+                      : realHrMetrics?.sampleCount ?? 0;
+                    const hrZones = log.heartRateData?.isSimulated
+                      ? log.heartRateData.zones
+                      : realHrMetrics?.zones;
                     const totalHrZoneSec = hrZones
                       ? hrZones.zone1RecoverySec +
                         hrZones.zone2AerobicSec +
@@ -988,11 +1008,11 @@ export const WorkoutHistoryView: React.FC = () => {
                               <div className="flex items-center gap-1.5 min-w-0 tabular-nums">
                                 <Heart className="w-3.5 h-3.5 fill-current text-rose-400 shrink-0" />
                                 <span className="font-semibold text-zinc-100 whitespace-nowrap">
-                                  {log.heartRateData.avgBpm || '—'} BPM
+                                  {displayedHrAvg || '—'} BPM
                                 </span>
                                 <span className="text-zinc-500 truncate">
-                                  · Min {log.heartRateData.minBpm || '—'} · Max{' '}
-                                  {log.heartRateData.maxBpm || '—'}
+                                  · Min {displayedHrMin || '—'} · Max{' '}
+                                  {displayedHrMax || '—'}
                                 </span>
                               </div>
                               {log.heartRateData.isSimulated && (
@@ -1004,46 +1024,19 @@ export const WorkoutHistoryView: React.FC = () => {
 
                             {hrZones && totalHrZoneSec > 0 && (
                               <div className="flex h-1.5 w-full rounded-full overflow-hidden bg-zinc-800/90 gap-px">
-                                {hrZones.zone1RecoverySec > 0 && (
-                                  <div
-                                    className="bg-blue-500 h-full"
-                                    style={{
-                                      width: `${(hrZones.zone1RecoverySec / totalHrZoneSec) * 100}%`
-                                    }}
-                                  />
-                                )}
-                                {hrZones.zone2AerobicSec > 0 && (
-                                  <div
-                                    className="bg-cyan-500 h-full"
-                                    style={{
-                                      width: `${(hrZones.zone2AerobicSec / totalHrZoneSec) * 100}%`
-                                    }}
-                                  />
-                                )}
-                                {hrZones.zone3TempoSec > 0 && (
-                                  <div
-                                    className="bg-emerald-500 h-full"
-                                    style={{
-                                      width: `${(hrZones.zone3TempoSec / totalHrZoneSec) * 100}%`
-                                    }}
-                                  />
-                                )}
-                                {hrZones.zone4ThresholdSec > 0 && (
-                                  <div
-                                    className="bg-amber-500 h-full"
-                                    style={{
-                                      width: `${(hrZones.zone4ThresholdSec / totalHrZoneSec) * 100}%`
-                                    }}
-                                  />
-                                )}
-                                {hrZones.zone5AnaerobicSec > 0 && (
-                                  <div
-                                    className="bg-rose-500 h-full"
-                                    style={{
-                                      width: `${(hrZones.zone5AnaerobicSec / totalHrZoneSec) * 100}%`
-                                    }}
-                                  />
-                                )}
+                                {HEART_RATE_ZONES.map(z => {
+                                  const sec = hrZones[z.breakdownKey];
+                                  if (sec <= 0) return null;
+                                  return (
+                                    <div
+                                      key={z.zone}
+                                      className={`${z.dotClass} h-full`}
+                                      style={{
+                                        width: `${(sec / totalHrZoneSec) * 100}%`
+                                      }}
+                                    />
+                                  );
+                                })}
                               </div>
                             )}
                           </div>
@@ -1199,48 +1192,23 @@ export const WorkoutHistoryView: React.FC = () => {
                                   <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
                                     <span className="truncate">
                                       {log.heartRateData.connectedDeviceName || 'Fascia Cardio'}
+                                      {log.heartRateData.isSimulated ? ' · Demo' : ''}
                                     </span>
                                     <span className="tabular-nums shrink-0">
-                                      {log.heartRateData.samples.length} campioni
+                                      {displayedHrSampleCount} campioni
                                     </span>
                                   </div>
 
                                   {hrZones && totalHrZoneSec > 0 && (
                                     <div className="grid grid-cols-5 gap-1 text-center tabular-nums">
-                                      {[
-                                        {
-                                          label: 'Z1',
-                                          sec: hrZones.zone1RecoverySec,
-                                          dot: 'bg-blue-500'
-                                        },
-                                        {
-                                          label: 'Z2',
-                                          sec: hrZones.zone2AerobicSec,
-                                          dot: 'bg-cyan-500'
-                                        },
-                                        {
-                                          label: 'Z3',
-                                          sec: hrZones.zone3TempoSec,
-                                          dot: 'bg-emerald-500'
-                                        },
-                                        {
-                                          label: 'Z4',
-                                          sec: hrZones.zone4ThresholdSec,
-                                          dot: 'bg-amber-500'
-                                        },
-                                        {
-                                          label: 'Z5',
-                                          sec: hrZones.zone5AnaerobicSec,
-                                          dot: 'bg-rose-500'
-                                        }
-                                      ].map(z => (
-                                        <div key={z.label} className="space-y-0.5">
+                                      {HEART_RATE_ZONES.map(z => (
+                                        <div key={z.zone} className="space-y-0.5">
                                           <div className="flex items-center justify-center gap-1 text-[10px] text-zinc-400">
-                                            <span className={`w-1.5 h-1.5 rounded-full ${z.dot}`} />
-                                            <span>{z.label}</span>
+                                            <span className={`w-1.5 h-1.5 rounded-full ${z.dotClass}`} />
+                                            <span>{z.zone}</span>
                                           </div>
                                           <div className="text-[11px] font-mono text-zinc-300">
-                                            {formatCompactZoneTime(z.sec)}
+                                            {formatCompactZoneTime(hrZones[z.breakdownKey])}
                                           </div>
                                         </div>
                                       ))}

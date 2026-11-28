@@ -201,27 +201,46 @@ export interface CardioResultLog {
 }
 
 export interface RestPeriodLog {
+  restId?: string;
   timestamp: number;
   targetSec: number;
   durationSec: number;
   label: string;
 }
 
+export type PersistedRestTimerStatus = 'running' | 'paused';
+
+export interface PersistedRestTimerState {
+  id: string;
+  status: PersistedRestTimerStatus;
+  startedAt: number;
+  targetDurationSeconds: number;
+  endsAt: number;
+  pausedAt: number | null;
+  pausedRemainingMs: number | null;
+  totalPausedMs: number;
+  label: string;
+  nextUp?: string;
+}
+
 export interface HeartRateSample {
   timestamp: number;
   workoutSecond: number;
   bpm: number;
+  sessionId?: string;
+  isSimulated?: boolean;
 }
 
 export interface HeartRateZoneBreakdown {
-  zone1RecoverySec: number; // < 60% HR max (< 115 bpm)
-  zone2AerobicSec: number;  // 60-70% HR max (115-135 bpm)
-  zone3TempoSec: number;    // 70-80% HR max (135-155 bpm)
-  zone4ThresholdSec: number;// 80-90% HR max (155-175 bpm)
-  zone5AnaerobicSec: number;// > 90% HR max (> 175 bpm)
+  zone1RecoverySec: number; // < 115 bpm
+  zone2AerobicSec: number;  // 115-134 bpm
+  zone3TempoSec: number;    // 135-154 bpm
+  zone4ThresholdSec: number;// 155-174 bpm
+  zone5AnaerobicSec: number;// >= 175 bpm
 }
 
 export interface HeartRateSessionData {
+  sessionId?: string;
   connectedDeviceName?: string;
   currentBpm?: number;
   avgBpm: number;
@@ -270,6 +289,7 @@ export interface WorkoutSessionLog {
   totalActualRestSec: number;
   averageRestSec: number;
   restPeriods: RestPeriodLog[];
+  activeRestTimer?: PersistedRestTimerState | null;
 
   // Heart rate monitor & cardio telemetry
   heartRateData?: HeartRateSessionData;

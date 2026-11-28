@@ -162,6 +162,7 @@ export function calculateCardioCalories(
 
 export interface LiveHeartRateInput {
   isConnected?: boolean;
+  isSimulated?: boolean;
   currentBpm?: number | null;
   avgBpm?: number;
   samples?: HeartRateSample[];
@@ -213,22 +214,39 @@ export function calculateSessionCalories(
   const profile = userProfile || session.cardioSessionConfig?.userProfile || getSavedUserProfile();
   const bmrPerMin = calculateBmrPerMin(profile);
 
-  // Merge stored session HR data with live strap telemetry if currently connected
+  // Merge stored session HR data with live strap telemetry if currently connected,
+  // strictly excluding simulated (Demo) samples and simulated session summaries.
   const storedHr: HeartRateSessionData | undefined = session.heartRateData;
-  const rawSamples: HeartRateSample[] =
-    liveHr?.samples && liveHr.samples.length > 0
-      ? liveHr.samples
-      : storedHr?.samples || [];
-  const validSamples = rawSamples.filter(s => s.bpm > 45 && s.bpm < 240);
+  const usableLiveSamples: HeartRateSample[] =
+    liveHr && !liveHr.isSimulated && Array.isArray(liveHr.samples)
+      ? liveHr.samples.filter(s => Boolean(s) && s.isSimulated !== true && s.bpm > 45 && s.bpm < 240)
+      : [];
+  const usableStoredSamples: HeartRateSample[] =
+    storedHr && !storedHr.isSimulated && Array.isArray(storedHr.samples)
+      ? storedHr.samples.filter(s => Boolean(s) && s.isSimulated !== true && s.bpm > 45 && s.bpm < 240)
+      : [];
+  const validSamples = usableLiveSamples.length > 0 ? usableLiveSamples : usableStoredSamples;
+
+  const liveScalarAllowed = Boolean(
+    liveHr &&
+      !liveHr.isSimulated &&
+      liveHr.isConnected &&
+      !(Array.isArray(liveHr.samples) && liveHr.samples.length > 0 && usableLiveSamples.length === 0)
+  );
+  const storedScalarAllowed = Boolean(
+    storedHr &&
+      !storedHr.isSimulated &&
+      (!Array.isArray(storedHr.samples) || storedHr.samples.length === 0)
+  );
 
   const avgBpmCandidate =
     validSamples.length > 0
       ? Math.round(validSamples.reduce((sum, s) => sum + s.bpm, 0) / validSamples.length)
-      : liveHr?.isConnected && liveHr.avgBpm && liveHr.avgBpm > 45
+      : liveScalarAllowed && liveHr?.avgBpm && liveHr.avgBpm > 45 && liveHr.avgBpm < 240
       ? liveHr.avgBpm
-      : liveHr?.isConnected && liveHr.currentBpm && liveHr.currentBpm > 45
+      : liveScalarAllowed && liveHr?.currentBpm && liveHr.currentBpm > 45 && liveHr.currentBpm < 240
       ? liveHr.currentBpm
-      : storedHr?.avgBpm && storedHr.avgBpm > 45
+      : storedScalarAllowed && storedHr?.avgBpm && storedHr.avgBpm > 45 && storedHr.avgBpm < 240
       ? storedHr.avgBpm
       : undefined;
 

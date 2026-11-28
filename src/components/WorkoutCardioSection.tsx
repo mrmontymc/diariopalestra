@@ -65,7 +65,7 @@ export const WorkoutCardioSection: React.FC<WorkoutCardioSectionProps> = ({
   onOpenHeartRateModal
 }) => {
   const { userProfile } = useWorkout();
-  const { isConnected: isHrConnected, currentBpm, avgBpm } = useHeartRate();
+  const { isConnected: isHrConnected, isSimulated: isHrSimulated, currentBpm, avgBpm } = useHeartRate();
 
   const [setupStage, setSetupStage] = useState<CardioSetupStage>('choice');
 
@@ -91,7 +91,8 @@ export const WorkoutCardioSection: React.FC<WorkoutCardioSectionProps> = ({
     }
   }, [cardioLog, cardioLiveState]);
 
-  const effectiveBpm = currentBpm || avgBpm || undefined;
+  const effectiveBpm =
+    !isHrSimulated && isHrConnected ? currentBpm || avgBpm || undefined : undefined;
   const autoEstimatedManualKcal = calculateCardioCalories(
     manualDurationMin * 60,
     effectiveBpm,

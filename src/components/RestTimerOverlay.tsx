@@ -9,18 +9,23 @@ export const RestTimerOverlay: React.FC = () => {
 
   const [isExpanded, setIsExpanded] = useState(false);
   const [justFinished, setJustFinished] = useState(false);
-  const lastStartedAtRef = useRef<number | undefined>(undefined);
+  const lastTimerKeyRef = useRef<string | undefined>(undefined);
   const wasRunningCountdownRef = useRef(false);
 
-  // Auto-open full-focus rest overlay whenever a NEW rest timer starts
+  const currentTimerKey =
+    restTimer.timerId ?? (restTimer.startedAt !== undefined ? String(restTimer.startedAt) : undefined);
+
+  // Auto-open full-focus rest overlay whenever a NEW rest timer starts with positive remaining time
   useEffect(() => {
-    if (restTimer.startedAt && restTimer.startedAt !== lastStartedAtRef.current && restTimer.secondsRemaining > 0) {
-      lastStartedAtRef.current = restTimer.startedAt;
+    if (currentTimerKey && currentTimerKey !== lastTimerKeyRef.current && restTimer.secondsRemaining > 0) {
+      lastTimerKeyRef.current = currentTimerKey;
       wasRunningCountdownRef.current = true;
       setJustFinished(false);
       setIsExpanded(true);
+    } else if (!currentTimerKey && restTimer.secondsRemaining === 0) {
+      lastTimerKeyRef.current = undefined;
     }
-  }, [restTimer.startedAt, restTimer.secondsRemaining]);
+  }, [currentTimerKey, restTimer.secondsRemaining]);
 
   // Track active countdown and smoothly return to next round when rest hits 0 naturally
   useEffect(() => {

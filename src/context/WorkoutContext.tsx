@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback, ReactNode } from 'react';
 import {
   WorkoutRoutine,
   ExerciseVariant,
@@ -14,7 +14,8 @@ import {
   ActiveProgressionPlan,
   ProgressionApproachId,
   ProgressionLiftGoal,
-  ProgressionLiftSessionSummary
+  ProgressionLiftSessionSummary,
+  PersistedRestTimerState
 } from '../types/workout';
 import { DEFAULT_WEEKLY_ROUTINES } from '../data/defaultProgram';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
@@ -53,6 +54,19 @@ import {
   executeBackupRestore,
   validateAndParseBackup
 } from '../utils/backupService';
+import {
+  INTERRUPTED_REST_MIN_RECORD_SEC,
+  adjustRestTimerState,
+  applyRestOutcomeToSession,
+  buildClosureOutcomeForTimer,
+  createRestTimerState,
+  deriveRestTimerSnapshot,
+  finalizeSessionRestForArchive,
+  pauseRestTimerState,
+  reconcileRestTimerState,
+  reconcileSessionRestOnHydration,
+  resumeRestTimerState
+} from '../utils/restTimerEngine';
 import { useOptionalTheme } from './ThemeContext';
 
 // Initial default weights for common exercises to provide a great out-of-the-box experience
@@ -291,10 +305,13 @@ const INITIAL_VARIANT_WEIGHTS: Record<string, ExerciseVariantStats> = {
   }
 };
 
-interface RestTimerState {
+export interface RestTimerState {
+  timerId?: string;
   totalSeconds: number;
   secondsRemaining: number;
+  elapsedSeconds: number;
   isRunning: boolean;
+  isPaused: boolean;
   label: string;
   nextUp?: string;
   startedAt?: number;
@@ -476,22 +493,20 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [activeSession, setActiveSession] = useState<WorkoutSessionLog | null>(() => {
     try {
       const readRes = safeGetStorageItem(STORAGE_KEYS.ACTIVE_SESSION);
-      if (readRes.ok && readRes.value) return JSON.parse(readRes.value);
+      if (readRes.ok && readRes.value) {
+        const parsed = JSON.parse(readRes.value) as WorkoutSessionLog | null;
+        const reconciled = reconcileSessionRestOnHydration(parsed, Date.now());
+        return reconciled.session;
+      }
     } catch (e) {
       console.error('Failed to load active session:', e);
     }
     return null;
   });
 
-  // 6. Rest Timer
-  const [restTimer, setRestTimer] = useState<RestTimerState>(() => {
-    return {
-      totalSeconds: 90,
-      secondsRemaining: 0,
-      isRunning: false,
-      label: 'Recupero Super Serie'
-    };
-  });
+  // 6. Rest Timer (stato persistito dentro activeSession.activeRestTimer; fallback in-memory solo se nessuna sessione attiva)
+  const [orphanRestTimer, setOrphanRestTimer] = useState<PersistedRestTimerState | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   // 7. Volleyball toggle
   const [playedVolleyballFriday, setPlayedVolleyballFridayState] = useState<boolean>(() => {
@@ -579,39 +594,115 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
   }, [activeProgression, reportStorageError]);
 
-  // Reference to track rest period start time and target
-  const currentRestRef = React.useRef<{ startTime: number; targetSec: number; label: string } | null>(null);
+  const activeSessionRef = useRef<WorkoutSessionLog | null>(activeSession);
+  activeSessionRef.current = activeSession;
+  const orphanRestTimerRef = useRef<PersistedRestTimerState | null>(orphanRestTimer);
+  orphanRestTimerRef.current = orphanRestTimer;
 
-  // Rest Timer Interval
-  useEffect(() => {
-    let interval: NodeJS.Timeout | null = null;
-    if (restTimer.isRunning && restTimer.secondsRemaining > 0) {
-      interval = setInterval(() => {
-        setRestTimer(prev => {
-          if (prev.secondsRemaining <= 1) {
-            playTimerFinishBeep();
-            return { ...prev, secondsRemaining: 0, isRunning: false };
-          }
-          if (prev.secondsRemaining <= 4 && prev.secondsRemaining >= 2) {
-            playCountdownWarningBeep();
-          }
-          return { ...prev, secondsRemaining: prev.secondsRemaining - 1 };
-        });
-      }, 1000);
+  const suppressedBeepIdsRef = useRef<Set<string>>(new Set());
+  const announcedFinishIdsRef = useRef<Set<string>>(new Set());
+  const lastWarnedSecRef = useRef<{ timerId: string; sec: number } | null>(null);
+
+  const currentPersistedTimer: PersistedRestTimerState | null =
+    activeSession !== null ? (activeSession.activeRestTimer ?? null) : orphanRestTimer;
+
+  const restTimer: RestTimerState = useMemo(
+    () => deriveRestTimerSnapshot(currentPersistedTimer, nowMs),
+    [currentPersistedTimer, nowMs]
+  );
+
+  const reconcileExpiredAt = useCallback((atMs: number) => {
+    const liveActive = activeSessionRef.current;
+    if (liveActive) {
+      const timer = liveActive.activeRestTimer;
+      if (!timer) return;
+      const result = reconcileRestTimerState(timer, atMs);
+      if (result.kind !== 'completed') return;
+
+      if (
+        !suppressedBeepIdsRef.current.has(timer.id) &&
+        !announcedFinishIdsRef.current.has(timer.id)
+      ) {
+        announcedFinishIdsRef.current.add(timer.id);
+        playTimerFinishBeep();
+      }
+
+      setActiveSession(prev => {
+        if (!prev || !prev.activeRestTimer || prev.activeRestTimer.id !== timer.id) {
+          return prev;
+        }
+        const check = reconcileRestTimerState(prev.activeRestTimer, atMs);
+        if (check.kind !== 'completed') return prev;
+        return applyRestOutcomeToSession(prev, check.outcome, null);
+      });
+      return;
     }
-    return () => {
-      if (interval) clearInterval(interval);
+
+    const orphan = orphanRestTimerRef.current;
+    if (!orphan) return;
+    const orphanRes = reconcileRestTimerState(orphan, atMs);
+    if (orphanRes.kind === 'completed') {
+      if (
+        !suppressedBeepIdsRef.current.has(orphan.id) &&
+        !announcedFinishIdsRef.current.has(orphan.id)
+      ) {
+        announcedFinishIdsRef.current.add(orphan.id);
+        playTimerFinishBeep();
+      }
+      setOrphanRestTimer(null);
+    }
+  }, []);
+
+  // Ticker leggero e risincronizzazione su visibilità/focus senza mai scrivere su localStorage ad ogni secondo
+  useEffect(() => {
+    if (!currentPersistedTimer || currentPersistedTimer.status !== 'running') {
+      return;
+    }
+
+    const syncNow = () => {
+      const t = Date.now();
+      setNowMs(t);
+      reconcileExpiredAt(t);
     };
-  }, [restTimer.isRunning, restTimer.secondsRemaining]);
 
-  // When timer completes cleanly, record the rest period in a separate effect
-  useEffect(() => {
-    if (restTimer.secondsRemaining === 0 && currentRestRef.current) {
-      const rest = currentRestRef.current;
-      currentRestRef.current = null;
-      recordActualRestPeriod(rest.targetSec, rest.targetSec, rest.label);
+    syncNow();
+    const intervalId = window.setInterval(syncNow, 250);
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        syncNow();
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleVisibilityOrFocus);
     }
-  }, [restTimer.secondsRemaining]);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    }
+
+    return () => {
+      window.clearInterval(intervalId);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleVisibilityOrFocus);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      }
+    };
+  }, [currentPersistedTimer?.id, currentPersistedTimer?.status, currentPersistedTimer?.endsAt, reconcileExpiredAt]);
+
+  // Segnale acustico conto alla rovescia (3-2-1) gestito fuori dagli state updater
+  useEffect(() => {
+    if (!currentPersistedTimer || currentPersistedTimer.status !== 'running') return;
+    if (restTimer.secondsRemaining >= 1 && restTimer.secondsRemaining <= 3) {
+      const prevWarn = lastWarnedSecRef.current;
+      if (!prevWarn || prevWarn.timerId !== currentPersistedTimer.id || prevWarn.sec !== restTimer.secondsRemaining) {
+        lastWarnedSecRef.current = { timerId: currentPersistedTimer.id, sec: restTimer.secondsRemaining };
+        playCountdownWarningBeep();
+      }
+    }
+  }, [currentPersistedTimer?.id, currentPersistedTimer?.status, restTimer.secondsRemaining]);
 
   const recordActualRestPeriod = (durationSec: number, targetSec: number, label: string) => {
     if (durationSec <= 0) return;
@@ -636,57 +727,157 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   };
 
   const startRestTimer = (seconds: number, label = 'Recupero', nextUp?: string) => {
+    const now = Date.now();
     playShortBeep(700, 0.08);
-    currentRestRef.current = {
-      startTime: Date.now(),
-      targetSec: seconds,
-      label
-    };
-    setRestTimer({
-      totalSeconds: seconds,
-      secondsRemaining: seconds,
-      isRunning: true,
+    const nextTimer = createRestTimerState({
+      durationSeconds: seconds,
       label,
       nextUp,
-      startedAt: Date.now()
+      now
     });
+    setNowMs(now);
+
+    const prevTimerId = activeSessionRef.current?.activeRestTimer?.id ?? orphanRestTimerRef.current?.id;
+    if (prevTimerId) {
+      suppressedBeepIdsRef.current.add(prevTimerId);
+    }
+
+    if (activeSessionRef.current) {
+      setActiveSession(prev => {
+        if (!prev) return null;
+        const previousTimer = prev.activeRestTimer;
+        if (!previousTimer) {
+          return {
+            ...prev,
+            activeRestTimer: nextTimer
+          };
+        }
+        const prevOutcome = buildClosureOutcomeForTimer(
+          previousTimer,
+          now,
+          INTERRUPTED_REST_MIN_RECORD_SEC
+        );
+        return applyRestOutcomeToSession(prev, prevOutcome, nextTimer);
+      });
+      return;
+    }
+
+    setOrphanRestTimer(nextTimer);
   };
 
   const pauseRestTimer = () => {
-    setRestTimer(prev => ({ ...prev, isRunning: false }));
+    const now = Date.now();
+    setNowMs(now);
+
+    if (activeSessionRef.current) {
+      const current = activeSessionRef.current.activeRestTimer;
+      const preview = pauseRestTimerState(current, now);
+      if (
+        preview.kind === 'completed' &&
+        current &&
+        !suppressedBeepIdsRef.current.has(current.id) &&
+        !announcedFinishIdsRef.current.has(current.id)
+      ) {
+        announcedFinishIdsRef.current.add(current.id);
+        playTimerFinishBeep();
+      }
+      setActiveSession(prev => {
+        if (!prev || !prev.activeRestTimer) return prev;
+        const res = pauseRestTimerState(prev.activeRestTimer, now);
+        if (res.kind === 'noop') return prev;
+        if (res.kind === 'completed') {
+          return applyRestOutcomeToSession(prev, res.outcome, null);
+        }
+        return { ...prev, activeRestTimer: res.timer };
+      });
+      return;
+    }
+
+    setOrphanRestTimer(prev => {
+      const res = pauseRestTimerState(prev, now);
+      if (res.kind === 'noop') return prev;
+      if (res.kind === 'completed') return null;
+      return res.timer;
+    });
   };
 
   const resumeRestTimer = () => {
-    setRestTimer(prev => ({ ...prev, isRunning: true }));
+    const now = Date.now();
+    setNowMs(now);
+
+    if (activeSessionRef.current) {
+      setActiveSession(prev => {
+        if (!prev || !prev.activeRestTimer) return prev;
+        const resumed = resumeRestTimerState(prev.activeRestTimer, now);
+        return { ...prev, activeRestTimer: resumed };
+      });
+      return;
+    }
+
+    setOrphanRestTimer(prev => resumeRestTimerState(prev, now));
   };
 
   const addTimeRestTimer = (extraSeconds: number) => {
-    if (currentRestRef.current) {
-      currentRestRef.current.targetSec = Math.max(5, currentRestRef.current.targetSec + extraSeconds);
-    }
-    setRestTimer(prev => {
-      const nextRemaining = Math.max(0, prev.secondsRemaining + extraSeconds);
-      if (nextRemaining === 0 && prev.secondsRemaining > 0) {
+    const now = Date.now();
+    setNowMs(now);
+
+    const current = activeSessionRef.current?.activeRestTimer ?? orphanRestTimerRef.current;
+    if (current) {
+      const preview = adjustRestTimerState(current, extraSeconds, now);
+      if (
+        preview.kind === 'completed' &&
+        !suppressedBeepIdsRef.current.has(current.id) &&
+        !announcedFinishIdsRef.current.has(current.id)
+      ) {
+        announcedFinishIdsRef.current.add(current.id);
         playTimerFinishBeep();
       }
-      return {
-        ...prev,
-        totalSeconds: Math.max(nextRemaining, prev.totalSeconds + (extraSeconds > 0 ? extraSeconds : 0)),
-        secondsRemaining: nextRemaining,
-        isRunning: nextRemaining > 0
-      };
+    }
+
+    if (activeSessionRef.current) {
+      setActiveSession(prev => {
+        if (!prev || !prev.activeRestTimer) return prev;
+        const res = adjustRestTimerState(prev.activeRestTimer, extraSeconds, now);
+        if (res.kind === 'noop') return prev;
+        if (res.kind === 'completed') {
+          return applyRestOutcomeToSession(prev, res.outcome, null);
+        }
+        return { ...prev, activeRestTimer: res.timer };
+      });
+      return;
+    }
+
+    setOrphanRestTimer(prev => {
+      const res = adjustRestTimerState(prev, extraSeconds, now);
+      if (res.kind === 'noop') return prev;
+      if (res.kind === 'completed') return null;
+      return res.timer;
     });
   };
 
   const stopRestTimer = () => {
-    if (currentRestRef.current && restTimer.isRunning) {
-      const actualElapsed = Math.max(0, restTimer.totalSeconds - restTimer.secondsRemaining);
-      if (actualElapsed > 3) {
-        recordActualRestPeriod(actualElapsed, currentRestRef.current.targetSec, `${currentRestRef.current.label} (interrotto)`);
-      }
-      currentRestRef.current = null;
+    const now = Date.now();
+    setNowMs(now);
+
+    const currentId = activeSessionRef.current?.activeRestTimer?.id ?? orphanRestTimerRef.current?.id;
+    if (currentId) {
+      suppressedBeepIdsRef.current.add(currentId);
     }
-    setRestTimer(prev => ({ ...prev, secondsRemaining: 0, isRunning: false }));
+
+    if (activeSessionRef.current) {
+      setActiveSession(prev => {
+        if (!prev || !prev.activeRestTimer) return prev;
+        const outcome = buildClosureOutcomeForTimer(
+          prev.activeRestTimer,
+          now,
+          INTERRUPTED_REST_MIN_RECORD_SEC
+        );
+        return applyRestOutcomeToSession(prev, outcome, null);
+      });
+      return;
+    }
+
+    setOrphanRestTimer(null);
   };
 
   // Routine management
@@ -1079,6 +1270,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         : undefined
     };
 
+    setOrphanRestTimer(null);
     setActiveSession(newSession);
   };
 
@@ -1097,6 +1289,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       restPeriods: [],
       metconLog: metcon
     };
+    setOrphanRestTimer(null);
     setActiveSession(newSession);
   };
 
@@ -1128,6 +1321,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         totalIntervals: config.mode === 'intervals' ? config.intervals?.rounds : undefined
       }
     };
+    setOrphanRestTimer(null);
     setActiveSession(newSession);
   };
 
@@ -1159,6 +1353,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       restPeriods: []
     };
 
+    setOrphanRestTimer(null);
     setActiveSession(newSession);
   };
 
@@ -1424,6 +1619,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       }
     };
 
+    setOrphanRestTimer(null);
     setActiveSession(newSession);
   };
 
@@ -1441,25 +1637,34 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     heartRateData?: HeartRateSessionData,
     sessionOverrides?: Partial<WorkoutSessionLog>
   ) => {
-    if (!activeSession) return;
+    const currentActive = activeSessionRef.current;
+    if (!currentActive) return;
 
     const now = Date.now();
-    const duration = Math.round((now - activeSession.startTime) / 1000);
-    const finalAvgRest = (activeSession.restPeriods && activeSession.restPeriods.length > 0)
-      ? Math.round((activeSession.totalActualRestSec || 0) / activeSession.restPeriods.length)
-      : (activeSession.totalActualRestSec || 0);
+    if (currentActive.activeRestTimer?.id) {
+      suppressedBeepIdsRef.current.add(currentActive.activeRestTimer.id);
+    }
 
-    const baseSession: WorkoutSessionLog = {
-      ...activeSession,
+    // 1. Finalizza prima l'eventuale recupero attivo o in pausa e rimuove activeRestTimer
+    const finalizedSession = finalizeSessionRestForArchive(currentActive, now);
+    const duration = Math.round((now - finalizedSession.startTime) / 1000);
+    const finalAvgRest = (finalizedSession.restPeriods && finalizedSession.restPeriods.length > 0)
+      ? Math.round((finalizedSession.totalActualRestSec || 0) / finalizedSession.restPeriods.length)
+      : (finalizedSession.totalActualRestSec || 0);
+
+    // 2. Costruisci lo snapshot definitivo soltanto dopo l'aggiornamento del recupero
+    const mergedSession: WorkoutSessionLog = {
+      ...finalizedSession,
       ...sessionOverrides,
       endTime: now,
       durationSec: sessionOverrides?.durationSec ?? duration,
       completed: true,
-      totalActualRestSec: activeSession.totalActualRestSec || 0,
+      totalActualRestSec: finalizedSession.totalActualRestSec || 0,
       averageRestSec: finalAvgRest,
-      restPeriods: activeSession.restPeriods || [],
-      heartRateData: heartRateData || sessionOverrides?.heartRateData || activeSession.heartRateData
+      restPeriods: finalizedSession.restPeriods || [],
+      heartRateData: heartRateData || sessionOverrides?.heartRateData || finalizedSession.heartRateData
     };
+    const { activeRestTimer: _removedTimer, ...baseSession } = mergedSession;
 
     const calorieEstimate = calculateSessionCalories(baseSession, variants, userProfile);
     const completedSession: WorkoutSessionLog = {
@@ -1704,14 +1909,22 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       });
     }
 
+    activeSessionRef.current = null;
+    orphanRestTimerRef.current = null;
     setSessionLogs(prev => [completedSession, ...prev]);
     setActiveSession(null);
-    stopRestTimer();
+    setOrphanRestTimer(null);
   };
 
   const discardActiveWorkout = () => {
+    const activeTimerId = activeSessionRef.current?.activeRestTimer?.id ?? orphanRestTimerRef.current?.id;
+    if (activeTimerId) {
+      suppressedBeepIdsRef.current.add(activeTimerId);
+    }
+    activeSessionRef.current = null;
+    orphanRestTimerRef.current = null;
     setActiveSession(null);
-    stopRestTimer();
+    setOrphanRestTimer(null);
   };
 
   const deleteSessionLog = (id: string) => {
@@ -1780,7 +1993,30 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     setVariantWeights(restoredData.variantWeights);
     setSessionLogs(restoredData.sessionLogs);
     if (!preserved.has('activeSession')) {
-      setActiveSession(restoredData.activeSession);
+      const now = Date.now();
+      const reconciled = reconcileSessionRestOnHydration(restoredData.activeSession, now);
+      if (reconciled.session) {
+        (reconciled.session.restPeriods || []).forEach(p => {
+          if (p.restId) suppressedBeepIdsRef.current.add(p.restId);
+        });
+      }
+      if (
+        restoredData.activeSession?.activeRestTimer?.id &&
+        !reconciled.session?.activeRestTimer
+      ) {
+        suppressedBeepIdsRef.current.add(restoredData.activeSession.activeRestTimer.id);
+      }
+      if (reconciled.didChange) {
+        if (reconciled.session) {
+          safeSetJson(STORAGE_KEYS.ACTIVE_SESSION, reconciled.session);
+        } else {
+          safeRemoveStorageItem(STORAGE_KEYS.ACTIVE_SESSION);
+        }
+      }
+      activeSessionRef.current = reconciled.session;
+      setActiveSession(reconciled.session);
+      setOrphanRestTimer(null);
+      setNowMs(now);
     }
     if (!preserved.has('activeProgression')) {
       setActiveProgression(restoredData.progressions.activeProgression);
@@ -1892,3 +2128,5 @@ export const useWorkout = () => {
   }
   return context;
 };
+
+export const useOptionalWorkout = () => useContext(WorkoutContext);

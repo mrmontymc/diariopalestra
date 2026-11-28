@@ -1,5 +1,6 @@
 import React from 'react';
 import { useHeartRate } from '../context/HeartRateContext';
+import { getHeartRateZoneInfo } from '../utils/heartRateZones';
 import {
   Heart,
   Bluetooth,
@@ -43,27 +44,7 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
 
   if (!isOpen) return null;
 
-  // Calculate cardio zone label and color
-  const getZoneInfo = (bpm: number | null) => {
-    if (!bpm || bpm <= 0) {
-      return { label: 'In attesa segnale', color: 'text-zinc-500', bg: 'bg-zinc-800 border-zinc-700', zone: 'Z0' };
-    }
-    if (bpm < 115) {
-      return { label: 'Zona 1 • Recupero / Warm-up', color: 'text-blue-400', bg: 'bg-blue-500/10 border-blue-500/30', zone: 'Z1' };
-    }
-    if (bpm < 135) {
-      return { label: 'Zona 2 • Aerobico Leggero', color: 'text-cyan-400', bg: 'bg-cyan-500/10 border-cyan-500/30', zone: 'Z2' };
-    }
-    if (bpm < 155) {
-      return { label: 'Zona 3 • Aerobico / Tempo', color: 'text-emerald-400', bg: 'bg-emerald-500/10 border-emerald-500/30', zone: 'Z3' };
-    }
-    if (bpm < 175) {
-      return { label: 'Zona 4 • Soglia Anaerobica', color: 'text-amber-400', bg: 'bg-amber-500/10 border-amber-500/30', zone: 'Z4' };
-    }
-    return { label: 'Zona 5 • Massimale / VO2 Max', color: 'text-red-400', bg: 'bg-red-500/10 border-red-500/30', zone: 'Z5' };
-  };
-
-  const zoneInfo = getZoneInfo(currentBpm);
+  const zoneInfo = getHeartRateZoneInfo(currentBpm);
   const recentSamples = samples.slice(-20);
 
   return (
@@ -213,7 +194,7 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
               </div>
 
               <div className="text-xs font-semibold text-zinc-300 mt-1">
-                {zoneInfo.label}
+                {zoneInfo.modalLabel}
               </div>
 
               {/* Live Sparkline of last 20 readings */}
