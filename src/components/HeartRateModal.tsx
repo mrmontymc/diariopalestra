@@ -16,6 +16,8 @@ import {
   Search
 } from 'lucide-react';
 
+import { getBleStatusLabel } from '../utils/bleLifecycle';
+
 interface HeartRateModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -25,6 +27,10 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
   const {
     isConnected,
     isConnecting,
+    connectionStatus,
+    canReconnect,
+    hasUnresolvedTransports,
+    isSelectedDeviceBlocked,
     deviceName,
     currentBpm,
     avgBpm,
@@ -38,12 +44,23 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
     errorMessage,
     samples,
     connect,
+    reconnect,
     disconnect,
     toggleSimulation
   } = useHeartRate();
 
   if (!isOpen) return null;
 
+  const isDisconnecting = connectionStatus === 'disconnecting';
+  const isReconnecting = connectionStatus === 'reconnecting';
+  const isInterrupted = connectionStatus === 'disconnected';
+  const isError = connectionStatus === 'error';
+  const isBusy = isConnecting || isDisconnecting;
+  const isReconnectDisabled = isBusy || isSelectedDeviceBlocked;
+  const statusLabel =
+    isSelectedDeviceBlocked && !isConnected && !isDisconnecting
+      ? 'Chiusura BLE in corso...'
+      : getBleStatusLabel(connectionStatus, isSimulated);
   const zoneInfo = getHeartRateZoneInfo(currentBpm);
   const recentSamples = samples.slice(-20);
 
@@ -103,8 +120,12 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
                 className={`w-2 h-2 rounded-full ${
                   isConnected
                     ? 'bg-rose-400 animate-ping'
-                    : isConnecting
+                    : isConnecting || isDisconnecting
                     ? 'bg-amber-400 animate-pulse'
+                    : isInterrupted
+                    ? 'bg-orange-400'
+                    : isError
+                    ? 'bg-red-400'
                     : 'bg-zinc-600'
                 }`}
               />
@@ -112,26 +133,26 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
                 className={`text-xs font-bold ${
                   isConnected
                     ? 'text-rose-400'
-                    : isConnecting
+                    : isConnecting || isDisconnecting
                     ? 'text-amber-400'
+                    : isInterrupted
+                    ? 'text-orange-400'
+                    : isError
+                    ? 'text-red-400'
                     : 'text-zinc-400'
                 }`}
               >
-                {isConnected
-                  ? 'Connessa'
-                  : isConnecting
-                  ? 'Ricerca...'
-                  : 'Non connessa'}
+                {statusLabel}
               </span>
             </div>
           </div>
 
-          {isConnected && deviceName && (
+          {deviceName && (isConnected || canReconnect || isReconnecting || isInterrupted) && (
             <div className="flex items-center justify-between text-xs pt-1 border-t border-zinc-800/60">
               <span className="text-zinc-300 font-medium truncate max-w-[180px]">
                 {deviceName}
               </span>
-              {batteryLevel !== null && (
+              {isConnected && batteryLevel !== null && (
                 <span className="text-[11px] font-mono text-zinc-400 flex items-center gap-1">
                   <Battery className="w-3.5 h-3.5 text-emerald-400" />
                   {batteryLevel}%
@@ -142,6 +163,14 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
                   Demo
                 </span>
               )}
+            </div>
+          )}
+
+          {(isSelectedDeviceBlocked || hasUnresolvedTransports) && !isConnected && (
+            <div className="text-[11px] text-amber-300 pt-1 border-t border-zinc-800/60">
+              {isSelectedDeviceBlocked
+                ? 'Dispositivo temporaneamente bloccato in attesa di chiusura GATT.'
+                : 'Chiusura BLE precedente in attesa su altro dispositivo.'}
             </div>
           )}
         </div>
@@ -254,8 +283,9 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
             {/* Disconnect button */}
             <button
               type="button"
-              onClick={disconnect}
-              className="w-full py-2.5 bg-zinc-800 hover:bg-zinc-700 active:scale-98 text-zinc-200 hover:text-white font-bold rounded-2xl text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all border border-zinc-700/60"
+              disabled={isDisconnecting}
+              onClick={() => void disconnect()}
+              className="w-full py-2.5 bg-zinc-800 hover:bg-zinc-700 active:scale-98 text-zinc-200 hover:text-white font-bold rounded-2xl text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all border border-zinc-700/60 disabled:opacity-50"
             >
               <BluetoothOff className="w-3.5 h-3.5" />
               <span>Disconnetti Fascia Cardio</span>
@@ -291,17 +321,32 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
               </p>
             </div>
 
+            {/* Fast Reconnect button when an authorized device was interrupted */}
+            {canReconnect && (
+              <button
+                type="button"
+                disabled={isReconnectDisabled}
+                onClick={() => void reconnect()}
+                className="w-full py-3.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 active:scale-98 text-zinc-950 font-black rounded-2xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition-all disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${isReconnecting ? 'animate-spin' : ''}`} />
+                <span>Riconnetti {deviceName || 'Fascia Cardio'}</span>
+              </button>
+            )}
+
             {/* Connect Primary Button */}
             <button
               type="button"
-              disabled={isConnecting}
-              onClick={() => connect(false)}
+              disabled={isBusy}
+              onClick={() => void connect(false)}
               className="w-full py-3.5 bg-gradient-to-r from-rose-500 to-rose-600 hover:from-rose-400 hover:to-rose-500 active:scale-98 text-white font-black rounded-2xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-rose-500/25 transition-all disabled:opacity-50"
             >
               {isConnecting ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>Ricerca Dispositivo BLE...</span>
+                  <span>
+                    {isReconnecting ? 'Riconnessione in corso...' : 'Connessione BLE in corso...'}
+                  </span>
                 </>
               ) : (
                 <>
@@ -314,9 +359,9 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
             {/* Broad Scan Fallback Button */}
             <button
               type="button"
-              disabled={isConnecting}
-              onClick={() => connect(true)}
-              className="w-full py-2 bg-zinc-800 hover:bg-zinc-700 active:scale-98 text-zinc-300 hover:text-white font-bold rounded-2xl text-[11px] flex items-center justify-center gap-1.5 border border-zinc-700/60 transition-all"
+              disabled={isBusy}
+              onClick={() => void connect(true)}
+              className="w-full py-2 bg-zinc-800 hover:bg-zinc-700 active:scale-98 text-zinc-300 hover:text-white font-bold rounded-2xl text-[11px] flex items-center justify-center gap-1.5 border border-zinc-700/60 transition-all disabled:opacity-50"
             >
               <Search className="w-3.5 h-3.5 text-zinc-400" />
               <span>Non trovi la fascia? Cerca tutti i dispositivi</span>
@@ -325,8 +370,9 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
             {/* Quick Demo Mode Button */}
             <button
               type="button"
+              disabled={isDisconnecting}
               onClick={toggleSimulation}
-              className="w-full py-2.5 bg-zinc-800 hover:bg-zinc-700 active:scale-98 text-amber-300 font-bold rounded-2xl text-xs flex items-center justify-center gap-1.5 border border-amber-500/30 transition-all"
+              className="w-full py-2.5 bg-zinc-800 hover:bg-zinc-700 active:scale-98 text-amber-300 font-bold rounded-2xl text-xs flex items-center justify-center gap-1.5 border border-amber-500/30 transition-all disabled:opacity-50"
             >
               <Zap className="w-3.5 h-3.5 fill-current" />
               <span>Attiva Simulazione Battiti (Demo)</span>

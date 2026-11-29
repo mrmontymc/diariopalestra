@@ -433,6 +433,12 @@ describe('HeartRateContext — Lifecycle, sessionId, BLE cleanup e isolamento De
     view.unmount();
     expect(devUnmount.charControl.getListenerCount('characteristicvaluechanged')).toBe(0);
     expect(devUnmount.getDeviceListenerCount('gattserverdisconnected')).toBe(0);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(devUnmount.charControl.stopNotificationsMock).toHaveBeenCalled();
     expect(devUnmount.gattDisconnectMock).toHaveBeenCalled();
   });

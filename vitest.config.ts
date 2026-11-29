@@ -30,6 +30,7 @@ export default defineConfig({
         'src/utils/backupService.ts',
         'src/utils/restTimerEngine.ts',
         'src/utils/heartRateZones.ts',
+        'src/utils/bleLifecycle.ts',
       ],
     },
   },

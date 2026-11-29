@@ -78,12 +78,18 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
   const { startCardioWorkout, userProfile, updateUserProfile } = useWorkout();
   const {
     isConnected,
+    isConnecting,
+    connectionStatus,
+    canReconnect,
+    hasUnresolvedTransports,
+    isSelectedDeviceBlocked,
     deviceName,
     currentBpm,
     batteryLevel,
     isSimulated,
     isInsideIframe,
     connect,
+    reconnect,
     toggleSimulation
   } = useHeartRate();
 
@@ -195,6 +201,20 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
                     <div className="text-[10px] text-zinc-400">
                       {isConnected
                         ? `Connessa: ${deviceName || 'Dispositivo BLE'}`
+                        : connectionStatus === 'disconnecting'
+                        ? 'Disconnessione BLE in corso...'
+                        : connectionStatus === 'reconnecting'
+                        ? `Riconnessione in corso: ${deviceName || 'Dispositivo BLE'}...`
+                        : isConnecting
+                        ? 'Connessione BLE in corso...'
+                        : isSelectedDeviceBlocked
+                        ? `Chiusura GATT precedente in corso (${deviceName || 'Fascia BLE'})`
+                        : connectionStatus === 'error'
+                        ? `Errore BLE (${deviceName || 'Fascia Cardio'})`
+                        : canReconnect
+                        ? `Connessione interrotta (${deviceName || 'Fascia BLE'})`
+                        : hasUnresolvedTransports
+                        ? 'Chiusura dispositivo precedente in corso; puoi collegarne un altro'
                         : 'Collega la tua fascia cardio per monitorare la FC live'}
                     </div>
                   </div>
@@ -225,19 +245,38 @@ export const CardioSetupModal: React.FC<CardioSetupModalProps> = ({ isOpen, onCl
                   </button>
                 ) : (
                   <>
+                    {canReconnect ? (
+                      <button
+                        type="button"
+                        disabled={isConnecting || connectionStatus === 'disconnecting' || isSelectedDeviceBlocked}
+                        onClick={() => void reconnect()}
+                        className="flex-1 py-2 px-3 bg-amber-500 hover:bg-amber-400 active:scale-98 text-zinc-950 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-md shadow-amber-500/20 transition-all disabled:opacity-50"
+                      >
+                        <Bluetooth className="w-3.5 h-3.5" />
+                        <span>Riconnetti</span>
+                      </button>
+                    ) : null}
                     <button
                       type="button"
+                      disabled={isConnecting || connectionStatus === 'disconnecting'}
                       onClick={() => setShowHrDetailsModal(true)}
-                      className="flex-1 py-2 px-3 bg-rose-600 hover:bg-rose-500 active:scale-98 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-md shadow-rose-600/25 transition-all"
+                      className="flex-1 py-2 px-3 bg-rose-600 hover:bg-rose-500 active:scale-98 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-md shadow-rose-600/25 transition-all disabled:opacity-50"
                     >
                       <Bluetooth className="w-3.5 h-3.5" />
-                      <span>Connetti Fascia (BLE)</span>
+                      <span>
+                        {isConnecting
+                          ? 'Connessione...'
+                          : canReconnect
+                          ? 'Altro BLE'
+                          : 'Connetti Fascia (BLE)'}
+                      </span>
                     </button>
 
                     <button
                       type="button"
+                      disabled={connectionStatus === 'disconnecting'}
                       onClick={toggleSimulation}
-                      className="py-2 px-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-[11px] font-semibold flex items-center gap-1 border border-zinc-700 shrink-0"
+                      className="py-2 px-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-[11px] font-semibold flex items-center gap-1 border border-zinc-700 shrink-0 disabled:opacity-50"
                       title="Attiva simulazione battiti (Demo)"
                     >
                       <Zap className="w-3.5 h-3.5 text-amber-400" />

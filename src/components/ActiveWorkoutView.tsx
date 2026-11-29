@@ -120,6 +120,8 @@ export const ActiveWorkoutView: React.FC = () => {
   // Heart Rate telemetry
   const {
     isConnected: isHrConnected,
+    isConnecting: isHrConnecting,
+    canReconnect: canHrReconnect,
     isSimulated: isHrSimulated,
     currentBpm,
     avgBpm,
@@ -1042,11 +1044,17 @@ export const ActiveWorkoutView: React.FC = () => {
               className={`h-7 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition-colors shrink-0 ${
                 isHrConnected
                   ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                  : isHrConnecting || canHrReconnect
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
                   : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-400 hover:text-rose-400'
               }`}
               title={
                 isHrConnected
                   ? `Fascia collegata: ${hrDeviceName || 'BLE'} (${currentBpm || '--'} BPM)`
+                  : isHrConnecting
+                  ? 'Connessione fascia cardio in corso...'
+                  : canHrReconnect
+                  ? `Connessione interrotta (${hrDeviceName || 'BLE'}) — tocca per riconnettere`
                   : 'Connetti Fascia Cardio BLE'
               }
             >
@@ -1056,7 +1064,7 @@ export const ActiveWorkoutView: React.FC = () => {
                 }`}
               />
               <span className="font-mono tabular-nums">
-                {isHrConnected ? (currentBpm ?? '--') : 'FC'}
+                {isHrConnected ? (currentBpm ?? '--') : isHrConnecting ? '...' : 'FC'}
               </span>
             </button>
 

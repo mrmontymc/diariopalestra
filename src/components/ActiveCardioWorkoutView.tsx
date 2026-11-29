@@ -40,6 +40,9 @@ export const ActiveCardioWorkoutView: React.FC = () => {
 
   const {
     isConnected: isHrConnected,
+    isConnecting: isHrConnecting,
+    connectionStatus: hrConnectionStatus,
+    canReconnect: canHrReconnect,
     isSimulated: isHrSimulated,
     deviceName,
     currentBpm,
@@ -48,6 +51,7 @@ export const ActiveCardioWorkoutView: React.FC = () => {
     batteryLevel,
     samples: hrSamples,
     zoneBreakdown,
+    reconnect: reconnectHr,
     getSessionData,
     resetSessionData,
   } = useHeartRate();
@@ -367,11 +371,21 @@ export const ActiveCardioWorkoutView: React.FC = () => {
             </div>
             <div className="text-left truncate">
               <span className="text-xs font-bold text-white block truncate">
-                {isHrConnected ? deviceName || 'Fascia Cardio' : 'Fascia Cardio non connessa'}
+                {isHrConnected
+                  ? deviceName || 'Fascia Cardio'
+                  : hrConnectionStatus === 'reconnecting'
+                  ? `Riconnessione: ${deviceName || 'Fascia Cardio'}...`
+                  : isHrConnecting
+                  ? 'Connessione BLE in corso...'
+                  : canHrReconnect
+                  ? `${deviceName || 'Fascia Cardio'} · Interrotta`
+                  : 'Fascia Cardio non connessa'}
               </span>
               <span className="text-[10px] text-zinc-400 block truncate">
                 {isHrConnected
                   ? 'Tocca per dettagli o disconnessione'
+                  : canHrReconnect
+                  ? 'Tocca Riconnetti o apri dettagli'
                   : 'Tocca per connettere via Bluetooth'}
               </span>
             </div>
@@ -397,9 +411,21 @@ export const ActiveCardioWorkoutView: React.FC = () => {
                   {currentBpm || '--'} BPM
                 </span>
               </>
+            ) : canHrReconnect ? (
+              <button
+                type="button"
+                disabled={isHrConnecting}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void reconnectHr();
+                }}
+                className="px-2.5 py-1 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold disabled:opacity-50"
+              >
+                {isHrConnecting ? 'Riconnessione...' : 'Riconnetti'}
+              </button>
             ) : (
               <span className="px-2.5 py-1 rounded-xl bg-rose-500/15 text-rose-400 border border-rose-500/30 text-[10px] font-bold">
-                Connetti
+                {isHrConnecting ? 'Connessione...' : 'Connetti'}
               </span>
             )}
           </div>
