@@ -8,7 +8,11 @@ import {
 } from '../types/workout';
 import {
   CARDIO_ACTIVITY_OPTIONS,
-  calculateCardioCalories
+  appendActiveInterval,
+  calculateCardioCalories,
+  closeActiveIntervals,
+  filterHeartRateSamplesToIntervals,
+  isLiveCardioTargetCompleted
 } from '../utils/calorieCalculator';
 import { EditableNumberInput } from './EditableNumberInput';
 import {
@@ -65,7 +69,13 @@ export const WorkoutCardioSection: React.FC<WorkoutCardioSectionProps> = ({
   onOpenHeartRateModal
 }) => {
   const { userProfile } = useWorkout();
-  const { isConnected: isHrConnected, isSimulated: isHrSimulated, currentBpm, avgBpm } = useHeartRate();
+  const {
+    isConnected: isHrConnected,
+    isSimulated: isHrSimulated,
+    currentBpm,
+    avgBpm,
+    samples: hrSamples
+  } = useHeartRate();
 
   const [setupStage, setSetupStage] = useState<CardioSetupStage>('choice');
 
@@ -114,26 +124,58 @@ export const WorkoutCardioSection: React.FC<WorkoutCardioSectionProps> = ({
     const targetTotalSec = Math.max(60, cardioLiveState.targetDurationSec);
     const remainingSec = Math.max(0, targetTotalSec - cardioLiveState.elapsedSec);
     const progressPct = Math.min(100, Math.round((cardioLiveState.elapsedSec / targetTotalSec) * 100));
+    const targetReached = isLiveCardioTargetCompleted(cardioLiveState);
 
-    const liveKcal = calculateCardioCalories(
-      cardioLiveState.elapsedSec,
-      effectiveBpm,
-      cardioLiveState.equipment,
-      userProfile
-    );
+    const isolatedCardioSamples =
+      !isHrSimulated && cardioLiveState.activeIntervals?.length
+        ? filterHeartRateSamplesToIntervals(hrSamples, cardioLiveState.activeIntervals)
+        : [];
+    const isolatedCardioBpm =
+      isolatedCardioSamples.length >= 2
+        ? Math.round(
+            isolatedCardioSamples.reduce((sum, s) => sum + s.bpm, 0) /
+              isolatedCardioSamples.length
+          )
+        : !cardioLiveState.activeIntervals?.length
+        ? effectiveBpm
+        : undefined;
+
+    const liveKcal =
+      cardioLiveState.caloriesKcal > 0
+        ? cardioLiveState.caloriesKcal
+        : calculateCardioCalories(
+            cardioLiveState.elapsedSec,
+            isolatedCardioBpm,
+            cardioLiveState.equipment,
+            userProfile
+          );
 
     const handleTogglePause = () => {
       playShortBeep(620, 0.05);
-      onUpdateLiveCardio(curr => ({
-        ...curr,
-        status: curr.status === 'running' ? 'paused' : 'running',
-        lastResumedAt: curr.status === 'running' ? undefined : Date.now()
-      }));
+      const nowMs = Date.now();
+      onUpdateLiveCardio(curr => {
+        if (curr.status === 'running') {
+          return {
+            ...curr,
+            status: 'paused',
+            lastResumedAt: undefined,
+            activeIntervals: closeActiveIntervals(curr.activeIntervals, nowMs)
+          };
+        }
+        return {
+          ...curr,
+          status: 'running',
+          lastResumedAt: nowMs,
+          startedAtMs: curr.startedAtMs ?? nowMs,
+          activeIntervals: appendActiveInterval(curr.activeIntervals, nowMs)
+        };
+      });
     };
 
     const handleSkipIntervalPhase = () => {
       if (!isIntervals || !cardioLiveState.intervals) return;
       playShortBeep(780, 0.1);
+      const nowMs = Date.now();
       onUpdateLiveCardio(curr => {
         const cfg = curr.intervals!;
         const curPhase = curr.phase || 'work';
@@ -150,7 +192,8 @@ export const WorkoutCardioSection: React.FC<WorkoutCardioSectionProps> = ({
           return {
             ...curr,
             status: 'completed',
-            phaseSecondsLeft: 0
+            phaseSecondsLeft: 0,
+            activeIntervals: closeActiveIntervals(curr.activeIntervals, nowMs)
           };
         }
         return {
@@ -348,7 +391,9 @@ export const WorkoutCardioSection: React.FC<WorkoutCardioSectionProps> = ({
               className="flex-1 h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-emerald-500/20 transition-all"
             >
               <CheckCircle2 className="w-4 h-4 stroke-[2.5] shrink-0" />
-              <span className="truncate">Completa & Registra</span>
+              <span className="truncate">
+                {targetReached ? 'Completa & Registra' : 'Salva Parziale & Chiudi'}
+              </span>
             </button>
 
             <button
@@ -381,17 +426,23 @@ export const WorkoutCardioSection: React.FC<WorkoutCardioSectionProps> = ({
 
     const handleLaunchLiveFromExisting = () => {
       const targetMins = Math.max(1, cardioLog.durationMin || 20);
+      const nowMs = Date.now();
       onStartLiveCardio({
         status: 'running',
         equipment: cardioLog.equipment || 'vogatore',
         mode: 'steady',
         targetDurationSec: targetMins * 60,
         elapsedSec: 0,
-        lastResumedAt: Date.now(),
+        lastResumedAt: nowMs,
+        startedAtMs: nowMs,
+        activeIntervals: [{ startMs: nowMs }],
         caloriesKcal: 0,
         distanceMeters: cardioLog.distanceMeters || 0
       });
     };
+
+    const isPlanned = cardioLog.executionStatus === 'planned';
+    const isStarted = cardioLog.executionStatus === 'started';
 
     return (
       <div className="space-y-3 animate-in fade-in duration-150 w-full">
@@ -402,9 +453,26 @@ export const WorkoutCardioSection: React.FC<WorkoutCardioSectionProps> = ({
                 <span>{actObj.icon}</span>
               </div>
               <div className="min-w-0">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400 block">
-                  Cardio Aerobico
-                </span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400">
+                    Cardio Aerobico
+                  </span>
+                  <span
+                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md border ${
+                      isPlanned
+                        ? 'bg-zinc-800 border-zinc-700 text-zinc-400'
+                        : isStarted
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    }`}
+                  >
+                    {isPlanned
+                      ? 'Pianificato'
+                      : isStarted
+                      ? 'Parziale / Avviato'
+                      : 'Completato'}
+                  </span>
+                </div>
                 <h3 className="text-sm font-bold text-white truncate">{actObj.label}</h3>
               </div>
             </div>
@@ -504,18 +572,39 @@ export const WorkoutCardioSection: React.FC<WorkoutCardioSectionProps> = ({
             />
           </div>
 
-          {/* Actions: Launch Live Timer for Scheduled Cardio or Remove */}
-          <div className="flex items-center gap-2 pt-1 border-t border-zinc-800/70">
+          {/* Actions: Launch Live Timer for Scheduled Cardio, Mark Completed, or Remove */}
+          <div className="flex items-center gap-2 pt-1 border-t border-zinc-800/70 flex-wrap">
             <button
               type="button"
               onClick={handleLaunchLiveFromExisting}
-              className="flex-1 h-10 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+              className="flex-1 min-w-[160px] h-10 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
             >
               <Play className="w-3.5 h-3.5 fill-current shrink-0" />
               <span className="truncate">
                 Avvia rilevazione live ({Math.max(1, cardioLog.durationMin || 20)}')
               </span>
             </button>
+
+            {(isPlanned || isStarted) && (cardioLog.durationMin || 0) > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateCardioLog(curr => ({
+                    ...curr,
+                    caloriesKcal:
+                      curr.caloriesKcal && curr.caloriesKcal > 0
+                        ? curr.caloriesKcal
+                        : autoKcalForLog,
+                    executionStatus: 'completed'
+                  }))
+                }
+                className="h-10 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0 transition-colors"
+                title="Segna questo blocco cardio come già svolto"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Segna svolta</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -879,6 +968,7 @@ export const WorkoutCardioSection: React.FC<WorkoutCardioSectionProps> = ({
           type="button"
           onClick={() => {
             playShortBeep(740, 0.08);
+            const nowMs = Date.now();
             onStartLiveCardio({
               status: 'running',
               equipment,
@@ -888,7 +978,9 @@ export const WorkoutCardioSection: React.FC<WorkoutCardioSectionProps> = ({
                   ? Math.max(1, liveDurationMin) * 60
                   : Math.max(10, totalIntervalSec),
               elapsedSec: 0,
-              lastResumedAt: Date.now(),
+              lastResumedAt: nowMs,
+              startedAtMs: nowMs,
+              activeIntervals: [{ startMs: nowMs }],
               intervals:
                 liveMode === 'intervals'
                   ? { rounds: intervalRounds, workSec, restSec }

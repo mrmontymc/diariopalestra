@@ -173,6 +173,8 @@ export interface ExerciseLogItem {
   notes?: string;
 }
 
+export type ActivityExecutionStatus = 'planned' | 'started' | 'completed' | 'skipped';
+
 export interface MetconResultLog {
   title: string;
   type: 'amrap' | 'for_time' | 'rounds_cap' | 'emom' | 'tabata' | 'free';
@@ -186,6 +188,8 @@ export interface MetconResultLog {
   targetRounds?: number;
   timeCapSec?: number;
   emomIntervalSec?: number; // default 60s per exercise minute
+  executionStatus?: ActivityExecutionStatus;
+  activeTimerStartedAt?: number; // transient timestamp when timer is running; cleared on pause/finish
 }
 
 export interface CardioResultLog {
@@ -198,6 +202,7 @@ export interface CardioResultLog {
   mode?: CardioMode;
   intervalsCompleted?: number;
   totalIntervals?: number;
+  executionStatus?: ActivityExecutionStatus;
 }
 
 export interface RestPeriodLog {
@@ -252,6 +257,11 @@ export interface HeartRateSessionData {
   isSimulated?: boolean;
 }
 
+export interface ActiveTimeInterval {
+  startMs: number;
+  endMs?: number;
+}
+
 export interface ActiveCardioBlockState {
   status: 'running' | 'paused' | 'completed';
   equipment: string;
@@ -259,6 +269,8 @@ export interface ActiveCardioBlockState {
   targetDurationSec: number;
   elapsedSec: number;
   lastResumedAt?: number;
+  startedAtMs?: number;
+  activeIntervals?: ActiveTimeInterval[];
   intervals?: CardioIntervalConfig;
   currentRound?: number;
   phase?: 'work' | 'rest';

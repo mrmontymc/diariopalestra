@@ -11,8 +11,15 @@ import { UserBiometricsModal } from './UserBiometricsModal';
 import { WorkoutCardioSection } from './WorkoutCardioSection';
 import {
   calculateCardioCalories,
-  calculateSessionCalories
+  calculateSessionCalories,
+  closeActiveIntervals,
+  filterHeartRateSamplesToIntervals,
+  finalizeLiveCardioIntervals,
+  hasMetconExecutionProgress,
+  isLiveCardioTargetCompleted,
+  resolveMetconExecutionStatus
 } from '../utils/calorieCalculator';
+import { isValidHeartRateBpm } from '../utils/heartRateZones';
 import { evaluateProgression } from '../utils/progression';
 import {
   estimate1RM,
@@ -20,7 +27,7 @@ import {
   roundToGymIncrement,
   computeWorkingReferenceMax
 } from '../data/progressionPrograms';
-import { MetconResultLog } from '../types/workout';
+import { ActivityExecutionStatus, MetconResultLog } from '../types/workout';
 import { MUSCLE_GROUPS } from '../utils/muscleGroups';
 import { getBodyweightBiomechanics, isBodyweightLog } from '../utils/bodyweight';
 import { EditableNumberInput } from './EditableNumberInput';
@@ -131,8 +138,19 @@ export const ActiveWorkoutView: React.FC = () => {
     resetSessionData: resetHrSessionData
   } = useHeartRate();
 
-  const realLiveBpm =
-    !isHrSimulated && isHrConnected ? currentBpm || avgBpm || undefined : undefined;
+  const validRealLiveSamples = useMemo(
+    () =>
+      !isHrSimulated
+        ? hrSamples.filter(
+            s =>
+              Boolean(s) &&
+              s.isSimulated !== true &&
+              Number.isFinite(s.timestamp) &&
+              isValidHeartRateBpm(s.bpm)
+          )
+        : [],
+    [hrSamples, isHrSimulated]
+  );
 
   // Active workout duration ticker
   const [now, setNow] = useState(Date.now());
@@ -147,13 +165,23 @@ export const ActiveWorkoutView: React.FC = () => {
   useEffect(() => {
     if (cardioLiveStatus !== 'running') return;
     const timer = window.setInterval(() => {
+      const tickMs = Date.now();
       updateActiveSession(prev => {
         const live = prev.cardioLiveState;
         if (!live || live.status !== 'running') return prev;
         const nextElapsed = live.elapsedSec + 1;
+        const isolatedSamples = live.activeIntervals?.length
+          ? filterHeartRateSamplesToIntervals(validRealLiveSamples, live.activeIntervals, tickMs)
+          : validRealLiveSamples;
+        const isolatedCardioBpm =
+          isolatedSamples.length >= 2
+            ? Math.round(
+                isolatedSamples.reduce((sum, s) => sum + s.bpm, 0) / isolatedSamples.length
+              )
+            : undefined;
         const nextKcal = calculateCardioCalories(
           nextElapsed,
-          realLiveBpm,
+          isolatedCardioBpm,
           cardioLiveEquipment || live.equipment,
           userProfile
         );
@@ -187,7 +215,8 @@ export const ActiveWorkoutView: React.FC = () => {
                   status: 'completed',
                   elapsedSec: nextElapsed,
                   caloriesKcal: nextKcal,
-                  phaseSecondsLeft: 0
+                  phaseSecondsLeft: 0,
+                  activeIntervals: closeActiveIntervals(live.activeIntervals, tickMs)
                 }
               };
             }
@@ -227,7 +256,8 @@ export const ActiveWorkoutView: React.FC = () => {
               ...live,
               status: 'completed',
               elapsedSec: nextElapsed,
-              caloriesKcal: nextKcal
+              caloriesKcal: nextKcal,
+              activeIntervals: closeActiveIntervals(live.activeIntervals, tickMs)
             }
           };
         }
@@ -243,7 +273,7 @@ export const ActiveWorkoutView: React.FC = () => {
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [cardioLiveStatus, cardioLiveEquipment, realLiveBpm, userProfile]);
+  }, [cardioLiveStatus, cardioLiveEquipment, validRealLiveSamples, userProfile]);
 
   // Navigation and round mode states
   const [activeTab, setActiveTab] = useState<string>(() => {
@@ -262,7 +292,9 @@ export const ActiveWorkoutView: React.FC = () => {
   const [showSecondaryDetails, setShowSecondaryDetails] = useState(false);
   const [showProgressionNote, setShowProgressionNote] = useState(false);
 
-  const calorieEstimate = useMemo(() => {
+  const [lastLiveCardioEstimate, setLastLiveCardioEstimate] = useState<ReturnType<typeof calculateSessionCalories> | null>(null);
+
+  const calorieEstimate = useMemo<ReturnType<typeof calculateSessionCalories>>(() => {
     if (!activeSession) {
       return {
         totalKcal: 0,
@@ -272,7 +304,51 @@ export const ActiveWorkoutView: React.FC = () => {
         hrMeasuredKcal: 0,
         hrMonitoredSec: 0,
         completedSetsCount: 0,
-        source: 'exercises' as const
+        source: 'exercises'
+      };
+    }
+    const hasStrengthSetsDone = activeSession.exerciseLogs.some(l => l.sets.some(s => s.completed));
+    const hasMetconDone = Boolean(
+      activeSession.metconLog &&
+        activeSession.metconLog.executionStatus !== 'skipped' &&
+        hasMetconExecutionProgress(activeSession.metconLog, now)
+    );
+    const isCardioOnlyExecuted =
+      !activeSession.cardioLiveState &&
+      Boolean(
+        activeSession.cardioLog &&
+          activeSession.cardioLog.executionStatus !== 'planned' &&
+          activeSession.cardioLog.executionStatus !== 'skipped'
+      ) &&
+      !hasStrengthSetsDone &&
+      !hasMetconDone;
+    if (isCardioOnlyExecuted && lastLiveCardioEstimate) {
+      return lastLiveCardioEstimate;
+    }
+    const precomputedKcal = activeSession.estimatedCaloriesKcal;
+    const precomputedCardioKcal = activeSession.cardioLog?.caloriesKcal;
+    const precomputedSource = activeSession.calorieSource;
+    if (
+      isCardioOnlyExecuted &&
+      activeSession.cardioLog &&
+      typeof precomputedCardioKcal === 'number' &&
+      precomputedCardioKcal > 0 &&
+      precomputedKcal === precomputedCardioKcal &&
+      precomputedSource
+    ) {
+      return {
+        totalKcal: precomputedKcal,
+        strengthKcal: 0,
+        metconKcal: 0,
+        cardioKcal: precomputedCardioKcal,
+        hrMeasuredKcal: precomputedSource === 'exercises' ? 0 : precomputedKcal,
+        hrMonitoredSec:
+          precomputedSource === 'exercises'
+            ? 0
+            : Math.max(0, (activeSession.cardioLog.durationMin || 0) * 60),
+        avgBpmUsed: undefined,
+        completedSetsCount: 0,
+        source: precomputedSource
       };
     }
     return calculateSessionCalories(activeSession, variants, userProfile, {
@@ -282,7 +358,7 @@ export const ActiveWorkoutView: React.FC = () => {
       avgBpm: isHrSimulated ? 0 : avgBpm,
       samples: hrSamples
     });
-  }, [activeSession, variants, userProfile, isHrConnected, isHrSimulated, currentBpm, avgBpm, hrSamples, now]);
+  }, [activeSession, variants, userProfile, isHrConnected, isHrSimulated, currentBpm, avgBpm, hrSamples, now, lastLiveCardioEstimate]);
 
   // Early return if no session
   if (!activeSession) return null;
@@ -983,9 +1059,16 @@ export const ActiveWorkoutView: React.FC = () => {
   };
 
   const handleApplyCustomMetcon = (newMetcon: MetconResultLog) => {
+    const resolvedStatus =
+      newMetcon.executionStatus === 'skipped'
+        ? 'skipped'
+        : resolveMetconExecutionStatus(newMetcon);
     updateActiveSession(prev => ({
       ...prev,
-      metconLog: newMetcon
+      metconLog: {
+        ...newMetcon,
+        executionStatus: resolvedStatus
+      }
     }));
     setActiveTab('metcon');
   };
@@ -1289,39 +1372,70 @@ export const ActiveWorkoutView: React.FC = () => {
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('metcon')}
-            className={`h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
-              activeTab === 'metcon'
-                ? 'bg-orange-500/15 border-orange-500/70 text-white'
-                : activeSession.metconLog?.roundsCompleted
-                ? 'bg-zinc-900 border-orange-500/30 text-orange-400'
-                : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <Flame className="w-3 h-3 text-orange-400" />
-            <span>Metcon</span>
-          </button>
+          {(() => {
+            const metconStatus = activeSession.metconLog
+              ? resolveMetconExecutionStatus(activeSession.metconLog, now)
+              : undefined;
+            const isMetconCompleted = metconStatus === 'completed';
+            const isMetconStarted = metconStatus === 'started';
+            return (
+              <button
+                type="button"
+                onClick={() => setActiveTab('metcon')}
+                className={`h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
+                  activeTab === 'metcon'
+                    ? 'bg-orange-500/15 border-orange-500/70 text-white'
+                    : isMetconCompleted
+                    ? 'bg-zinc-900 border-emerald-500/40 text-emerald-300'
+                    : isMetconStarted
+                    ? 'bg-zinc-900 border-orange-500/40 text-orange-400'
+                    : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Flame className="w-3 h-3 text-orange-400" />
+                <span>Metcon</span>
+                {isMetconCompleted && <Check className="w-3 h-3 text-emerald-400 stroke-[3] shrink-0" />}
+              </button>
+            );
+          })()}
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('cardio')}
-            className={`h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
-              activeTab === 'cardio'
-                ? 'bg-cyan-500/15 border-cyan-500/70 text-white'
-                : activeSession.cardioLiveState?.status === 'running'
-                ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
-                : activeSession.cardioLog?.durationMin
-                ? 'bg-zinc-900 border-cyan-500/30 text-cyan-400'
-                : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <Activity className="w-3 h-3 text-cyan-400" />
-            <span>
-              {activeSession.cardioLiveState?.status === 'running' ? 'Cardio · Live' : 'Cardio'}
-            </span>
-          </button>
+          {(() => {
+            const cardioLive = activeSession.cardioLiveState;
+            const cardioStatus = activeSession.cardioLog?.executionStatus;
+            const isCardioRunning = cardioLive?.status === 'running';
+            const isCardioCompleted =
+              !cardioLive &&
+              (cardioStatus === 'completed' ||
+                (cardioStatus === undefined && Boolean(activeSession.cardioLog?.durationMin)));
+            const isCardioStarted = Boolean(cardioLive) || cardioStatus === 'started';
+            return (
+              <button
+                type="button"
+                onClick={() => setActiveTab('cardio')}
+                className={`h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
+                  activeTab === 'cardio'
+                    ? 'bg-cyan-500/15 border-cyan-500/70 text-white'
+                    : isCardioRunning
+                    ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                    : isCardioCompleted
+                    ? 'bg-zinc-900 border-cyan-500/40 text-cyan-300'
+                    : isCardioStarted
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                    : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Activity className="w-3 h-3 text-cyan-400" />
+                <span>
+                  {isCardioRunning
+                    ? 'Cardio · Live'
+                    : isCardioStarted && !isCardioCompleted
+                    ? 'Cardio · In corso'
+                    : 'Cardio'}
+                </span>
+                {isCardioCompleted && <Check className="w-3 h-3 text-cyan-400 stroke-[3] shrink-0" />}
+              </button>
+            );
+          })()}
         </div>
       </nav>
 
@@ -2876,10 +2990,23 @@ export const ActiveWorkoutView: React.FC = () => {
             <MetconSection
               metconLog={activeSession.metconLog}
               onUpdate={updater =>
-                updateActiveSession(prev => ({
-                  ...prev,
-                  metconLog: prev.metconLog ? updater(prev.metconLog) : undefined
-                }))
+                updateActiveSession(prev => {
+                  if (!prev.metconLog) return prev;
+                  const next = updater(prev.metconLog);
+                  const isResetOrSkipped =
+                    next.executionStatus === 'skipped' &&
+                    !hasMetconExecutionProgress(next);
+                  const nextStatus: ActivityExecutionStatus = isResetOrSkipped
+                    ? 'skipped'
+                    : resolveMetconExecutionStatus(next);
+                  return {
+                    ...prev,
+                    metconLog: {
+                      ...next,
+                      executionStatus: nextStatus
+                    }
+                  };
+                })
               }
               onOpenCustomizer={() => setShowMetconModal(true)}
             />
@@ -2905,6 +3032,7 @@ export const ActiveWorkoutView: React.FC = () => {
                       partialReps: 0,
                       elapsedTimeSec: 0,
                       sensations: '',
+                      executionStatus: 'planned',
                       movements: [
                         { name: 'Thruster con bilanciere', repsOrDist: '10 reps', weightKg: 30 },
                         { name: 'Air bike', repsOrDist: '12 cal', caloriesKcal: 12 },
@@ -2961,74 +3089,201 @@ export const ActiveWorkoutView: React.FC = () => {
         <WorkoutCardioSection
           cardioLog={activeSession.cardioLog}
           cardioLiveState={activeSession.cardioLiveState}
-          onSaveManualCardio={log =>
+          onSaveManualCardio={log => {
+            setLastLiveCardioEstimate(null);
             updateActiveSession(prev => ({
               ...prev,
-              cardioLog: log,
-              cardioLiveState: undefined
-            }))
-          }
-          onUpdateCardioLog={updater =>
-            updateActiveSession(prev => ({
-              ...prev,
-              cardioLog: prev.cardioLog ? updater(prev.cardioLog) : undefined
-            }))
-          }
-          onRemoveCardio={() =>
+              cardioLog: {
+                ...log,
+                executionStatus: 'completed'
+              },
+              cardioLiveState: undefined,
+              estimatedCaloriesKcal: undefined,
+              calorieSource: undefined
+            }));
+          }}
+          onUpdateCardioLog={updater => {
+            const prevCardioSnapshot = activeSession.cardioLog;
+            if (prevCardioSnapshot) {
+              const previewNext = updater(prevCardioSnapshot);
+              if (
+                previewNext.caloriesKcal !== prevCardioSnapshot.caloriesKcal ||
+                previewNext.durationMin !== prevCardioSnapshot.durationMin ||
+                previewNext.executionStatus === 'planned' ||
+                previewNext.executionStatus === 'skipped'
+              ) {
+                setLastLiveCardioEstimate(null);
+              }
+            }
+            updateActiveSession(prev => {
+              if (!prev.cardioLog) return prev;
+              const prevCardio = prev.cardioLog;
+              const next = updater(prevCardio);
+
+              const hasAnyMetrics =
+                (next.durationMin || 0) > 0 ||
+                (next.caloriesKcal || 0) > 0 ||
+                (next.distanceMeters || 0) > 0;
+
+              let nextStatus: ActivityExecutionStatus;
+              if (next.executionStatus !== prevCardio.executionStatus && next.executionStatus) {
+                nextStatus = next.executionStatus;
+              } else if (prevCardio.executionStatus === 'planned') {
+                const loggedExecutionMetric =
+                  (next.caloriesKcal || 0) > (prevCardio.caloriesKcal || 0) ||
+                  (next.distanceMeters || 0) > (prevCardio.distanceMeters || 0);
+                nextStatus = loggedExecutionMetric ? 'started' : 'planned';
+              } else if (!hasAnyMetrics) {
+                nextStatus = 'planned';
+              } else if (prevCardio.executionStatus === 'started') {
+                nextStatus = 'started';
+              } else {
+                nextStatus = 'completed';
+              }
+
+              const shouldInvalidatePrecomputed =
+                next.caloriesKcal !== prevCardio.caloriesKcal ||
+                next.durationMin !== prevCardio.durationMin ||
+                nextStatus === 'planned' ||
+                nextStatus === 'skipped';
+
+              return {
+                ...prev,
+                cardioLog: {
+                  ...next,
+                  executionStatus: nextStatus
+                },
+                ...(shouldInvalidatePrecomputed
+                  ? { estimatedCaloriesKcal: undefined, calorieSource: undefined }
+                  : {})
+              };
+            });
+          }}
+          onRemoveCardio={() => {
+            setLastLiveCardioEstimate(null);
             updateActiveSession(prev => ({
               ...prev,
               cardioLog: undefined,
-              cardioLiveState: undefined
-            }))
-          }
-          onStartLiveCardio={liveState =>
+              cardioLiveState: undefined,
+              estimatedCaloriesKcal: undefined,
+              calorieSource: undefined
+            }));
+          }}
+          onStartLiveCardio={liveState => {
+            setLastLiveCardioEstimate(null);
+            const nowMs = Date.now();
             updateActiveSession(prev => ({
               ...prev,
-              cardioLiveState: liveState
-            }))
-          }
+              estimatedCaloriesKcal: undefined,
+              calorieSource: undefined,
+              cardioLiveState: {
+                ...liveState,
+                startedAtMs: liveState.startedAtMs ?? nowMs,
+                activeIntervals:
+                  liveState.activeIntervals && liveState.activeIntervals.length > 0
+                    ? liveState.activeIntervals
+                    : [{ startMs: nowMs }]
+              }
+            }));
+          }}
           onUpdateLiveCardio={updater =>
             updateActiveSession(prev => ({
               ...prev,
               cardioLiveState: prev.cardioLiveState ? updater(prev.cardioLiveState) : undefined
             }))
           }
-          onCancelLiveCardio={() =>
+          onCancelLiveCardio={() => {
+            setLastLiveCardioEstimate(null);
             updateActiveSession(prev => ({
               ...prev,
-              cardioLiveState: undefined
-            }))
-          }
+              cardioLiveState: undefined,
+              estimatedCaloriesKcal: undefined,
+              calorieSource: undefined
+            }));
+          }}
           onCompleteLiveCardio={() => {
-            playTimerFinishBeep();
-            updateActiveSession(prev => {
-              const live = prev.cardioLiveState;
-              if (!live) return prev;
-              const mins = Math.max(1, Math.round(live.elapsedSec / 60));
-              const finalKcal = calculateCardioCalories(
-                live.elapsedSec,
-                realLiveBpm,
-                live.equipment,
-                userProfile
+            const currentLive = activeSession.cardioLiveState;
+            const nowMs = Date.now();
+            if (currentLive && isLiveCardioTargetCompleted(currentLive)) {
+              playTimerFinishBeep();
+            } else {
+              playShortBeep(740, 0.08);
+            }
+            const live = activeSession.cardioLiveState;
+            if (live && live.elapsedSec > 0) {
+              const finalLive = finalizeLiveCardioIntervals(live, nowMs);
+              const completedTarget = isLiveCardioTargetCompleted(finalLive);
+              const mins = Math.max(1, Math.round(finalLive.elapsedSec / 60));
+              const liveCardioEstimate = calculateSessionCalories(
+                {
+                  ...activeSession,
+                  routineId: 'cardio_standalone',
+                  durationSec: finalLive.elapsedSec,
+                  exerciseLogs: [],
+                  metconLog: undefined,
+                  cardioLog: undefined,
+                  cardioLiveState: finalLive
+                },
+                variants,
+                userProfile,
+                {
+                  isConnected: isHrConnected,
+                  isSimulated: isHrSimulated,
+                  currentBpm: isHrSimulated ? null : currentBpm,
+                  avgBpm: isHrSimulated ? 0 : avgBpm,
+                  samples: hrSamples
+                }
               );
-              return {
+              setLastLiveCardioEstimate(liveCardioEstimate);
+              updateActiveSession(prev => {
+                const hasStrengthSetsDone = prev.exerciseLogs.some(l =>
+                  l.sets.some(s => s.completed)
+                );
+                const hasMetconDone = Boolean(
+                  prev.metconLog &&
+                    prev.metconLog.executionStatus !== 'skipped' &&
+                    hasMetconExecutionProgress(prev.metconLog, nowMs)
+                );
+                const isCardioOnly = !hasStrengthSetsDone && !hasMetconDone;
+                return {
+                  ...prev,
+                  cardioLiveState: undefined,
+                  estimatedCaloriesKcal: isCardioOnly ? liveCardioEstimate.totalKcal : undefined,
+                  calorieSource: isCardioOnly ? liveCardioEstimate.source : undefined,
+                  cardioLog: {
+                    equipment: finalLive.equipment,
+                    durationMin: mins,
+                    caloriesKcal: liveCardioEstimate.totalKcal,
+                    distanceMeters:
+                      finalLive.distanceMeters && finalLive.distanceMeters > 0
+                        ? finalLive.distanceMeters
+                        : undefined,
+                    sensations:
+                      finalLive.mode === 'intervals' && finalLive.intervals
+                        ? completedTarget
+                          ? `Rilevazione live intervalli completata (${finalLive.currentRound || 1}/${finalLive.intervals.rounds} giri)`
+                          : `Rilevazione live intervalli parziale (${finalLive.currentRound || 1}/${finalLive.intervals.rounds} giri)`
+                        : completedTarget
+                        ? `Rilevazione cardio live completata (${formatSecs(finalLive.elapsedSec)})`
+                        : `Rilevazione cardio live parziale (${formatSecs(finalLive.elapsedSec)})`,
+                    mode: finalLive.mode,
+                    intervalsCompleted:
+                      finalLive.mode === 'intervals' ? finalLive.currentRound : undefined,
+                    totalIntervals:
+                      finalLive.mode === 'intervals' ? finalLive.intervals?.rounds : undefined,
+                    executionStatus: completedTarget ? 'completed' : 'started'
+                  }
+                };
+              });
+            } else {
+              setLastLiveCardioEstimate(null);
+              updateActiveSession(prev => ({
                 ...prev,
                 cardioLiveState: undefined,
-                cardioLog: {
-                  equipment: live.equipment,
-                  durationMin: mins,
-                  caloriesKcal: finalKcal,
-                  distanceMeters: live.distanceMeters && live.distanceMeters > 0 ? live.distanceMeters : undefined,
-                  sensations:
-                    live.mode === 'intervals' && live.intervals
-                      ? `Rilevazione live intervalli (${live.currentRound || 1}/${live.intervals.rounds} giri)`
-                      : `Rilevazione cardio live (${formatSecs(live.elapsedSec)})`,
-                  mode: live.mode,
-                  intervalsCompleted: live.mode === 'intervals' ? live.currentRound : undefined,
-                  totalIntervals: live.mode === 'intervals' ? live.intervals?.rounds : undefined
-                }
-              };
-            });
+                estimatedCaloriesKcal: undefined,
+                calorieSource: undefined
+              }));
+            }
           }}
           onOpenHeartRateModal={() => setShowHeartRateModal(true)}
         />
@@ -3248,27 +3503,56 @@ export const ActiveWorkoutView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  const nowMs = Date.now();
                   const finalTitle = (saveRoutineTitle || activeSession.routineTitle || 'Scheda Personalizzata').trim();
                   const live = activeSession.cardioLiveState;
+                  const finalLive = live && live.elapsedSec > 0
+                    ? finalizeLiveCardioIntervals(live, nowMs)
+                    : undefined;
+                  const liveCardioEstimate = finalLive
+                    ? calculateSessionCalories(
+                        {
+                          ...activeSession,
+                          routineId: 'cardio_standalone',
+                          durationSec: finalLive.elapsedSec,
+                          exerciseLogs: [],
+                          metconLog: undefined,
+                          cardioLog: undefined,
+                          cardioLiveState: finalLive
+                        },
+                        variants,
+                        userProfile,
+                        {
+                          isConnected: isHrConnected,
+                          isSimulated: isHrSimulated,
+                          currentBpm: isHrSimulated ? null : currentBpm,
+                          avgBpm: isHrSimulated ? 0 : avgBpm,
+                          samples: hrSamples
+                        }
+                      )
+                    : undefined;
+
                   const finalizedCardioLog =
-                    live && live.elapsedSec > 0
+                    finalLive && liveCardioEstimate
                       ? {
-                          equipment: live.equipment,
-                          durationMin: Math.max(1, Math.round(live.elapsedSec / 60)),
-                          caloriesKcal: calculateCardioCalories(
-                            live.elapsedSec,
-                            realLiveBpm,
-                            live.equipment,
-                            userProfile
-                          ),
+                          equipment: finalLive.equipment,
+                          durationMin: Math.max(1, Math.round(finalLive.elapsedSec / 60)),
+                          caloriesKcal: liveCardioEstimate.totalKcal,
                           distanceMeters:
-                            live.distanceMeters && live.distanceMeters > 0
-                              ? live.distanceMeters
+                            finalLive.distanceMeters && finalLive.distanceMeters > 0
+                              ? finalLive.distanceMeters
                               : undefined,
-                          sensations: `Rilevazione cardio live (${formatSecs(live.elapsedSec)})`,
-                          mode: live.mode,
-                          intervalsCompleted: live.mode === 'intervals' ? live.currentRound : undefined,
-                          totalIntervals: live.mode === 'intervals' ? live.intervals?.rounds : undefined
+                          sensations: isLiveCardioTargetCompleted(finalLive)
+                            ? `Rilevazione cardio live completata (${formatSecs(finalLive.elapsedSec)})`
+                            : `Rilevazione cardio live parziale (${formatSecs(finalLive.elapsedSec)})`,
+                          mode: finalLive.mode,
+                          intervalsCompleted:
+                            finalLive.mode === 'intervals' ? finalLive.currentRound : undefined,
+                          totalIntervals:
+                            finalLive.mode === 'intervals' ? finalLive.intervals?.rounds : undefined,
+                          executionStatus: isLiveCardioTargetCompleted(finalLive)
+                            ? ('completed' as const)
+                            : ('started' as const)
                         }
                       : activeSession.cardioLog;
 
@@ -3283,14 +3567,54 @@ export const ActiveWorkoutView: React.FC = () => {
                     });
                   }
 
+                  const hasExecutedMetcon = Boolean(
+                    activeSession.metconLog &&
+                      activeSession.metconLog.executionStatus !== 'skipped' &&
+                      hasMetconExecutionProgress(activeSession.metconLog, nowMs)
+                  );
+                  const isCardioOnlyExecuted =
+                    completedSets === 0 &&
+                    !hasExecutedMetcon &&
+                    Boolean(
+                      finalizedCardioLog &&
+                        finalizedCardioLog.executionStatus !== 'planned' &&
+                        finalizedCardioLog.executionStatus !== 'skipped'
+                    );
+
+                  const precomputedCardioOnlyEstimate =
+                    !activeSession.cardioLiveState &&
+                    activeSession.cardioLog &&
+                    activeSession.cardioLog.executionStatus !== 'planned' &&
+                    activeSession.cardioLog.executionStatus !== 'skipped' &&
+                    (activeSession.cardioLog.caloriesKcal ?? 0) > 0 &&
+                    activeSession.estimatedCaloriesKcal === activeSession.cardioLog.caloriesKcal &&
+                    activeSession.calorieSource
+                      ? {
+                          totalKcal: activeSession.estimatedCaloriesKcal,
+                          source: activeSession.calorieSource
+                        }
+                      : null;
+
+                  const effectiveCardioEstimate =
+                    liveCardioEstimate ||
+                    (!activeSession.cardioLiveState
+                      ? lastLiveCardioEstimate || precomputedCardioOnlyEstimate
+                      : null);
                   finishWorkout(getHrSessionData(), {
                     ...(isCustomEmptySession && finalTitle !== activeSession.routineTitle
                       ? { routineTitle: finalTitle }
                       : {}),
-                    ...(finalizedCardioLog ? { cardioLog: finalizedCardioLog, cardioLiveState: undefined } : {}),
-                    estimatedCaloriesKcal: calorieEstimate.totalKcal,
-                    calorieSource: calorieEstimate.source
+                    ...(finalizedCardioLog
+                      ? { cardioLog: finalizedCardioLog, cardioLiveState: undefined }
+                      : {}),
+                    ...(isCardioOnlyExecuted && effectiveCardioEstimate
+                      ? {
+                          estimatedCaloriesKcal: effectiveCardioEstimate.totalKcal,
+                          calorieSource: effectiveCardioEstimate.source
+                        }
+                      : {})
                   });
+                  setLastLiveCardioEstimate(null);
                   resetHrSessionData();
                   setShowFinishConfirm(false);
                 }}

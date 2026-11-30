@@ -1,8 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { MetconResultLog, MetconMovementItem } from '../types/workout';
 import { generateRandomMetcon } from '../utils/metconGenerator';
 import { isBodyweightVariant } from '../utils/bodyweight';
+import {
+  resolveMetconElapsedSec,
+  resolveMetconExecutionStatus
+} from '../utils/calorieCalculator';
 import {
   ALL_CROSSFIT_WODS,
   NAVY_SEAL_WORKOUTS,
@@ -64,6 +68,22 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       { name: 'Burpees over the bar', repsOrDist: '8 ripetizioni' }
     ];
   });
+
+  useEffect(() => {
+    if (!isOpen || !currentMetcon) return;
+    setTitle(currentMetcon.title || "AMRAP 10' Funzionale");
+    setType(currentMetcon.type || 'amrap');
+    setTimeCapMin(currentMetcon.timeCapSec ? Math.round(currentMetcon.timeCapSec / 60) : 10);
+    setTargetRounds(currentMetcon.targetRounds || 3);
+    setEmomIntervalSec(currentMetcon.emomIntervalSec || 60);
+    setInstructions(
+      currentMetcon.sensations ??
+        'Lavoro metabolico costante a RPE 8. Gestisci il ritmo senza andare a cedimento nei primi giri.'
+    );
+    if (currentMetcon.movements && currentMetcon.movements.length > 0) {
+      setMovements(currentMetcon.movements);
+    }
+  }, [isOpen]);
 
   // Adding single movement state & filters
   const [wodFilter, setWodFilter] = useState<'all' | 'corpo_libero'>('all');
@@ -147,21 +167,54 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   };
 
   const handleApply = () => {
-    const timeCapSec = type === 'emom' 
-      ? movements.length * targetRounds * emomIntervalSec 
-      : timeCapMin * 60;
+    const nowMs = Date.now();
+    const preservedElapsed = currentMetcon
+      ? resolveMetconElapsedSec(currentMetcon, nowMs)
+      : 0;
+    const timeCapSec =
+      type === 'emom'
+        ? Math.max(1, movements.length) * targetRounds * emomIntervalSec
+        : type === 'free'
+        ? undefined
+        : timeCapMin * 60;
+    const nextTargetRounds =
+      type === 'rounds_cap' || type === 'for_time' || type === 'emom'
+        ? targetRounds
+        : undefined;
+    const sameType = Boolean(currentMetcon && currentMetcon.type === type);
 
-    const finalLog: MetconResultLog = {
+    let preservedFinishedBeforeCap = false;
+    if (currentMetcon && sameType && currentMetcon.finishedBeforeCap) {
+      if (type === 'for_time' || type === 'rounds_cap') {
+        preservedFinishedBeforeCap = nextTargetRounds
+          ? (currentMetcon.roundsCompleted || 0) >= nextTargetRounds
+          : true;
+      } else if (type === 'amrap' || type === 'emom' || type === 'tabata') {
+        preservedFinishedBeforeCap = timeCapSec ? preservedElapsed >= timeCapSec : true;
+      } else {
+        preservedFinishedBeforeCap = true;
+      }
+    }
+
+    const draftLog: MetconResultLog = {
       title: title.trim() || 'Metcon Personalizzato',
       type,
       movements,
       roundsCompleted: currentMetcon?.roundsCompleted || 0,
       partialReps: currentMetcon?.partialReps || 0,
-      elapsedTimeSec: currentMetcon?.elapsedTimeSec || 0,
+      elapsedTimeSec: preservedElapsed,
       sensations: instructions,
+      rpe: currentMetcon?.rpe,
+      finishedBeforeCap: preservedFinishedBeforeCap,
       timeCapSec,
-      targetRounds: type === 'rounds_cap' || type === 'for_time' || type === 'emom' ? targetRounds : undefined,
-      emomIntervalSec: type === 'emom' ? emomIntervalSec : undefined
+      targetRounds: nextTargetRounds,
+      emomIntervalSec: type === 'emom' ? emomIntervalSec : undefined,
+      activeTimerStartedAt: currentMetcon?.activeTimerStartedAt ? nowMs : undefined
+    };
+
+    const finalLog: MetconResultLog = {
+      ...draftLog,
+      executionStatus: resolveMetconExecutionStatus(draftLog, nowMs)
     };
 
     onApply(finalLog);
@@ -416,7 +469,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
               </select>
             </div>
 
-            {type !== 'emom' ? (
+            {type !== 'emom' && type !== 'free' ? (
               <div>
                 <label className="block text-xs font-semibold text-zinc-400 mb-1">
                   {type === 'amrap' ? 'Durata (Minuti)' : 'Time Cap (Minuti)'}
@@ -431,7 +484,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                   className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold focus:outline-none focus:border-orange-500"
                 />
               </div>
-            ) : (
+            ) : type === 'emom' ? (
               <div>
                 <label className="block text-xs font-semibold text-zinc-400 mb-1">
                   Frazione Intervallo
@@ -447,6 +500,12 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                   <option value={90}>1m 30s (90s)</option>
                   <option value={120}>2 minuti (120s - E2MOM)</option>
                 </select>
+              </div>
+            ) : (
+              <div className="flex items-end pb-2">
+                <span className="text-[11px] text-zinc-400 italic">
+                  Nessun limite di tempo fisso
+                </span>
               </div>
             )}
 

@@ -232,6 +232,8 @@ describe('heartRateZones — getRealHeartRateSessionMetrics (Demo vs Reale vs Mi
     const metrics = getRealHeartRateSessionMetrics(mixedData);
     expect(metrics).not.toBeNull();
     expect(metrics?.sampleCount).toBe(2);
+    expect(metrics?.metricsSource).toBe('samples');
+    expect(metrics?.hasSufficientSamplesForZones).toBe(true);
     expect(metrics?.avgBpm).toBe(123);
     expect(metrics?.minBpm).toBe(120);
     expect(metrics?.maxBpm).toBe(126);
@@ -242,5 +244,108 @@ describe('heartRateZones — getRealHeartRateSessionMetrics (Demo vs Reale vs Mi
       zone4ThresholdSec: 0,
       zone5AnaerobicSec: 0,
     });
+  });
+
+  it('ricalcola sempre avg/min/max/zone dai campioni reali (>=2) ignorando aggregati salvati incoerenti o stantii', () => {
+    const staleAggregatesData: HeartRateSessionData = {
+      avgBpm: 175,
+      maxBpm: 192,
+      minBpm: 158,
+      isSimulated: false,
+      zones: {
+        zone1RecoverySec: 0,
+        zone2AerobicSec: 0,
+        zone3TempoSec: 0,
+        zone4ThresholdSec: 600,
+        zone5AnaerobicSec: 300,
+      },
+      samples: [
+        sample(0, 120, { isSimulated: false }),
+        sample(5000, 130, { isSimulated: false }),
+      ],
+    };
+
+    const metrics = getRealHeartRateSessionMetrics(staleAggregatesData);
+    expect(metrics).not.toBeNull();
+    expect(metrics?.metricsSource).toBe('samples');
+    expect(metrics?.hasSufficientSamplesForZones).toBe(true);
+    expect(metrics?.avgBpm).toBe(125);
+    expect(metrics?.minBpm).toBe(120);
+    expect(metrics?.maxBpm).toBe(130);
+    expect(metrics?.zones).toEqual({
+      zone1RecoverySec: 0,
+      zone2AerobicSec: 5,
+      zone3TempoSec: 0,
+      zone4ThresholdSec: 0,
+      zone5AnaerobicSec: 0,
+    });
+  });
+
+  it('non inventa copertura temporale delle zone con 1 solo campione e rifiuta riepiloghi incoerenti', () => {
+    const contradictorySingle: HeartRateSessionData = {
+      avgBpm: 178,
+      maxBpm: 185,
+      minBpm: 165,
+      isSimulated: false,
+      zones: {
+        zone1RecoverySec: 0,
+        zone2AerobicSec: 0,
+        zone3TempoSec: 0,
+        zone4ThresholdSec: 300,
+        zone5AnaerobicSec: 0,
+      },
+      samples: [sample(0, 128, { isSimulated: false })],
+    };
+
+    const rejected = getRealHeartRateSessionMetrics(contradictorySingle);
+    expect(rejected).not.toBeNull();
+    expect(rejected?.metricsSource).toBe('samples');
+    expect(rejected?.hasSufficientSamplesForZones).toBe(false);
+    expect(rejected?.avgBpm).toBe(128);
+    expect(rejected?.minBpm).toBe(128);
+    expect(rejected?.maxBpm).toBe(128);
+    expect(rejected?.zones).toEqual(emptyHeartRateZoneBreakdown());
+
+    const consistentLegacySingle: HeartRateSessionData = {
+      avgBpm: 130,
+      maxBpm: 145,
+      minBpm: 112,
+      isSimulated: false,
+      zones: {
+        zone1RecoverySec: 0,
+        zone2AerobicSec: 120,
+        zone3TempoSec: 0,
+        zone4ThresholdSec: 0,
+        zone5AnaerobicSec: 0,
+      },
+      samples: [sample(0, 130, { isSimulated: false })],
+    };
+
+    const legacySingle = getRealHeartRateSessionMetrics(consistentLegacySingle);
+    expect(legacySingle).not.toBeNull();
+    expect(legacySingle?.metricsSource).toBe('legacy_summary');
+    expect(legacySingle?.hasSufficientSamplesForZones).toBe(false);
+    expect(legacySingle?.avgBpm).toBe(130);
+    expect(legacySingle?.maxBpm).toBe(145);
+    expect(legacySingle?.minBpm).toBe(112);
+    expect(legacySingle?.zones).toEqual(emptyHeartRateZoneBreakdown());
+  });
+
+  it('distingue i record legacy privi di campioni con metricsSource = legacy_summary', () => {
+    const legacyNoSamples: HeartRateSessionData = {
+      avgBpm: 142,
+      maxBpm: 160,
+      minBpm: 118,
+      samples: [],
+      isSimulated: false,
+    };
+
+    const metrics = getRealHeartRateSessionMetrics(legacyNoSamples);
+    expect(metrics).not.toBeNull();
+    expect(metrics?.metricsSource).toBe('legacy_summary');
+    expect(metrics?.hasSufficientSamplesForZones).toBe(false);
+    expect(metrics?.sampleCount).toBe(0);
+    expect(metrics?.avgBpm).toBe(142);
+    expect(metrics?.zones).toEqual(emptyHeartRateZoneBreakdown());
   });
 });

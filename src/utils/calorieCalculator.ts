@@ -1,9 +1,13 @@
 import {
+  ActiveCardioBlockState,
+  ActiveTimeInterval,
+  ActivityExecutionStatus,
   CardioUserProfile,
   ExerciseCategory,
   ExerciseVariant,
   HeartRateSample,
   HeartRateSessionData,
+  MetconResultLog,
   WorkoutSessionLog
 } from '../types/workout';
 import {
@@ -17,6 +21,10 @@ import {
   safeGetStorageItem,
   safeSetJson
 } from './storagePersistence';
+import {
+  MAX_VALID_SAMPLE_GAP_MS,
+  isValidHeartRateBpm
+} from './heartRateZones';
 
 export interface CardioActivityOption {
   id: string;
@@ -146,7 +154,7 @@ export function calculateCardioCalories(
   const profile = userProfile || getSavedUserProfile();
   const durationMin = elapsedSeconds / 60;
 
-  if (currentOrAvgBpm && currentOrAvgBpm > 45 && currentOrAvgBpm < 240) {
+  if (isValidHeartRateBpm(currentOrAvgBpm)) {
     const calPerMin = calculateKeytelCalPerMin(currentOrAvgBpm, profile);
     return Math.max(1, Math.round(calPerMin * durationMin));
   }
@@ -198,6 +206,161 @@ const getCategoryMet = (category: ExerciseCategory): number => {
   }
 };
 
+export function filterHeartRateSamplesToIntervals(
+  samples: HeartRateSample[] | undefined,
+  intervals: ActiveTimeInterval[] | undefined,
+  referenceNowMs = Date.now()
+): HeartRateSample[] {
+  if (!Array.isArray(samples) || samples.length === 0) return [];
+  const valid = samples.filter(
+    s =>
+      Boolean(s) &&
+      s.isSimulated !== true &&
+      Number.isFinite(s.timestamp) &&
+      isValidHeartRateBpm(s.bpm)
+  );
+  if (!intervals || intervals.length === 0) return valid;
+  return valid.filter(s =>
+    intervals.some(iv => {
+      const end = iv.endMs ?? referenceNowMs;
+      return s.timestamp >= iv.startMs && s.timestamp <= end;
+    })
+  );
+}
+
+export function closeActiveIntervals(
+  intervals: ActiveTimeInterval[] | undefined,
+  endMs: number
+): ActiveTimeInterval[] {
+  if (!intervals || intervals.length === 0) return [];
+  return intervals.map((iv, idx) =>
+    idx === intervals.length - 1 && iv.endMs === undefined
+      ? { ...iv, endMs: Math.max(iv.startMs, endMs) }
+      : iv
+  );
+}
+
+export function appendActiveInterval(
+  intervals: ActiveTimeInterval[] | undefined,
+  startMs: number
+): ActiveTimeInterval[] {
+  const closed = closeActiveIntervals(intervals, startMs);
+  return [...closed, { startMs }];
+}
+
+export function finalizeLiveCardioIntervals(
+  live: ActiveCardioBlockState,
+  endMs = Date.now()
+): ActiveCardioBlockState {
+  if (!live.activeIntervals || live.activeIntervals.length === 0) {
+    return live.startedAtMs
+      ? { ...live, activeIntervals: [{ startMs: live.startedAtMs, endMs: Math.max(live.startedAtMs, endMs) }] }
+      : live;
+  }
+  return {
+    ...live,
+    activeIntervals: closeActiveIntervals(live.activeIntervals, endMs)
+  };
+}
+
+export function isLiveCardioTargetCompleted(live: ActiveCardioBlockState): boolean {
+  if (live.status === 'completed') return true;
+  if (live.mode === 'intervals' && live.intervals) {
+    return (
+      (live.currentRound || 1) >= live.intervals.rounds &&
+      live.phase === 'rest' &&
+      (live.phaseSecondsLeft ?? 1) <= 0
+    );
+  }
+  return live.targetDurationSec > 0 && live.elapsedSec >= live.targetDurationSec;
+}
+
+export function getMetconEmomTotalDurationSec(metcon: MetconResultLog): number {
+  const exerciseCount = Math.max(1, metcon.movements?.length || 0);
+  const targetRounds = metcon.targetRounds || 3;
+  const intervalSec = metcon.emomIntervalSec || 60;
+  return exerciseCount * targetRounds * intervalSec;
+}
+
+export function getEffectiveMetconTimeCapSec(metcon: MetconResultLog): number | undefined {
+  if (metcon.type === 'emom') {
+    return getMetconEmomTotalDurationSec(metcon);
+  }
+  if (metcon.type === 'free') {
+    return undefined;
+  }
+  if (metcon.timeCapSec && metcon.timeCapSec > 0) {
+    return metcon.timeCapSec;
+  }
+  if (metcon.type === 'amrap') return 480;
+  if (metcon.type === 'for_time' || metcon.type === 'rounds_cap') return 600;
+  return metcon.timeCapSec;
+}
+
+export function resolveMetconElapsedSec(metcon: MetconResultLog, nowMs = Date.now()): number {
+  const base = Math.max(0, Math.round(metcon.elapsedTimeSec || 0));
+  if (!metcon.activeTimerStartedAt || !Number.isFinite(metcon.activeTimerStartedAt)) {
+    return base;
+  }
+  const deltaSec = Math.max(0, Math.floor((nowMs - metcon.activeTimerStartedAt) / 1000));
+  const rawElapsed = base + deltaSec;
+  const effectiveCap = getEffectiveMetconTimeCapSec(metcon);
+  if (effectiveCap && effectiveCap > 0 && metcon.type !== 'free') {
+    return Math.min(effectiveCap, rawElapsed);
+  }
+  return rawElapsed;
+}
+
+export function hasMetconExecutionProgress(metcon: MetconResultLog, nowMs = Date.now()): boolean {
+  const effectiveElapsed = resolveMetconElapsedSec(metcon, nowMs);
+  return (
+    effectiveElapsed > 0 ||
+    (metcon.roundsCompleted || 0) > 0 ||
+    (metcon.partialReps || 0) > 0 ||
+    Boolean(metcon.finishedBeforeCap) ||
+    Boolean(metcon.activeTimerStartedAt)
+  );
+}
+
+export function isMetconExecutionCompleted(metcon: MetconResultLog, nowMs = Date.now()): boolean {
+  if (metcon.finishedBeforeCap) return true;
+  const effectiveElapsed = resolveMetconElapsedSec(metcon, nowMs);
+  const effectiveCap = getEffectiveMetconTimeCapSec(metcon);
+
+  if (metcon.type === 'for_time' || metcon.type === 'rounds_cap') {
+    if (metcon.targetRounds && (metcon.roundsCompleted || 0) >= metcon.targetRounds) {
+      return true;
+    }
+    if (effectiveCap && effectiveElapsed >= effectiveCap) {
+      return true;
+    }
+    return false;
+  }
+
+  if (metcon.type === 'emom') {
+    const totalEmom = getMetconEmomTotalDurationSec(metcon);
+    return totalEmom > 0 && effectiveElapsed >= totalEmom;
+  }
+
+  if (metcon.type === 'amrap' || metcon.type === 'tabata') {
+    return Boolean(effectiveCap && effectiveElapsed >= effectiveCap);
+  }
+
+  return false;
+}
+
+export function resolveMetconExecutionStatus(
+  metcon: MetconResultLog,
+  nowMs = Date.now()
+): ActivityExecutionStatus {
+  if (metcon.executionStatus === 'skipped') return 'skipped';
+  if (isMetconExecutionCompleted(metcon, nowMs)) return 'completed';
+  if (hasMetconExecutionProgress(metcon, nowMs) || metcon.executionStatus === 'started') {
+    return 'started';
+  }
+  return 'planned';
+}
+
 /**
  * Estimates total energy expenditure (kcal) for ANY started workout session,
  * integrating:
@@ -215,40 +378,49 @@ export function calculateSessionCalories(
   const bmrPerMin = calculateBmrPerMin(profile);
 
   // Merge stored session HR data with live strap telemetry if currently connected,
-  // strictly excluding simulated (Demo) samples and simulated session summaries.
+  // strictly excluding simulated (Demo) samples, simulated summaries, and invalid BPMs/timestamps.
   const storedHr: HeartRateSessionData | undefined = session.heartRateData;
   const usableLiveSamples: HeartRateSample[] =
     liveHr && !liveHr.isSimulated && Array.isArray(liveHr.samples)
-      ? liveHr.samples.filter(s => Boolean(s) && s.isSimulated !== true && s.bpm > 45 && s.bpm < 240)
+      ? liveHr.samples.filter(
+          s =>
+            Boolean(s) &&
+            s.isSimulated !== true &&
+            Number.isFinite(s.timestamp) &&
+            isValidHeartRateBpm(s.bpm)
+        )
       : [];
   const usableStoredSamples: HeartRateSample[] =
     storedHr && !storedHr.isSimulated && Array.isArray(storedHr.samples)
-      ? storedHr.samples.filter(s => Boolean(s) && s.isSimulated !== true && s.bpm > 45 && s.bpm < 240)
+      ? storedHr.samples.filter(
+          s =>
+            Boolean(s) &&
+            s.isSimulated !== true &&
+            Number.isFinite(s.timestamp) &&
+            isValidHeartRateBpm(s.bpm)
+        )
       : [];
-  const validSamples = usableLiveSamples.length > 0 ? usableLiveSamples : usableStoredSamples;
+  const rawValidSamples = usableLiveSamples.length > 0 ? usableLiveSamples : usableStoredSamples;
+  const sortedValidSamples = rawValidSamples
+    .slice()
+    .sort((a, b) => a.timestamp - b.timestamp);
 
-  const liveScalarAllowed = Boolean(
-    liveHr &&
-      !liveHr.isSimulated &&
-      liveHr.isConnected &&
-      !(Array.isArray(liveHr.samples) && liveHr.samples.length > 0 && usableLiveSamples.length === 0)
+  const hasAnyLiveSamplesArray = Boolean(
+    liveHr && Array.isArray(liveHr.samples) && liveHr.samples.length > 0
   );
+  const hasAnyStoredSamplesArray = Boolean(
+    storedHr && Array.isArray(storedHr.samples) && storedHr.samples.length > 0
+  );
+  // Solo record legacy salvati senza array samples possono usare avgBpm storico come fallback scalare;
+  // una sessione live o con 1 solo campione non estrapola mai BPM scalari sull'intera seduta.
   const storedScalarAllowed = Boolean(
     storedHr &&
       !storedHr.isSimulated &&
-      (!Array.isArray(storedHr.samples) || storedHr.samples.length === 0)
+      !liveHr &&
+      !hasAnyStoredSamplesArray &&
+      !hasAnyLiveSamplesArray &&
+      isValidHeartRateBpm(storedHr.avgBpm)
   );
-
-  const avgBpmCandidate =
-    validSamples.length > 0
-      ? Math.round(validSamples.reduce((sum, s) => sum + s.bpm, 0) / validSamples.length)
-      : liveScalarAllowed && liveHr?.avgBpm && liveHr.avgBpm > 45 && liveHr.avgBpm < 240
-      ? liveHr.avgBpm
-      : liveScalarAllowed && liveHr?.currentBpm && liveHr.currentBpm > 45 && liveHr.currentBpm < 240
-      ? liveHr.currentBpm
-      : storedScalarAllowed && storedHr?.avgBpm && storedHr.avgBpm > 45 && storedHr.avgBpm < 240
-      ? storedHr.avgBpm
-      : undefined;
 
   // 1. Resistance & Accessory Exercises Performed
   let strengthKcalFloat = 0;
@@ -302,16 +474,20 @@ export function calculateSessionCalories(
     });
   });
 
-  // 2. Metcon / CrossFit WOD Performed
+  // 2. Metcon / CrossFit WOD Performed (exclude unstarted planned/skipped blocks)
   let metconKcalFloat = 0;
   let estimatedMetconMinutes = 0;
-  if (session.metconLog) {
+  const metconSkippedOrPlanned =
+    (session.metconLog?.executionStatus === 'planned' && !session.metconLog?.activeTimerStartedAt) ||
+    session.metconLog?.executionStatus === 'skipped';
+  if (session.metconLog && !metconSkippedOrPlanned) {
     const m = session.metconLog;
+    const effectiveMetconElapsed = resolveMetconElapsedSec(m);
     const hasActivity =
-      (m.elapsedTimeSec || 0) > 0 || (m.roundsCompleted || 0) > 0 || (m.partialReps || 0) > 0;
+      effectiveMetconElapsed > 0 || (m.roundsCompleted || 0) > 0 || (m.partialReps || 0) > 0;
     if (hasActivity) {
-      if (m.elapsedTimeSec && m.elapsedTimeSec > 0) {
-        estimatedMetconMinutes = m.elapsedTimeSec / 60;
+      if (effectiveMetconElapsed > 0) {
+        estimatedMetconMinutes = effectiveMetconElapsed / 60;
       } else {
         const capMin = m.timeCapSec ? m.timeCapSec / 60 : 20;
         estimatedMetconMinutes = Math.min(
@@ -330,28 +506,34 @@ export function calculateSessionCalories(
     }
   }
 
-  // 3. Cardio Section (Live timer state takes precedence while active)
+  // 3. Cardio Section (Live timer state takes precedence while active; MET-only baseline without HR shortcut)
   let cardioKcalFloat = 0;
+  let cardioMetKcalFloat = 0;
   let estimatedCardioMinutes = 0;
+  const cardioSkippedOrPlanned =
+    session.cardioLog?.executionStatus === 'planned' ||
+    session.cardioLog?.executionStatus === 'skipped';
   if (session.cardioLiveState && session.cardioLiveState.elapsedSec > 0) {
     estimatedCardioMinutes = session.cardioLiveState.elapsedSec / 60;
-    cardioKcalFloat = calculateCardioCalories(
+    cardioMetKcalFloat = calculateCardioCalories(
       session.cardioLiveState.elapsedSec,
-      avgBpmCandidate,
+      undefined,
       session.cardioLiveState.equipment,
       profile
     );
-  } else if (session.cardioLog && session.cardioLog.durationMin > 0) {
+    cardioKcalFloat = cardioMetKcalFloat;
+  } else if (session.cardioLog && !cardioSkippedOrPlanned && session.cardioLog.durationMin > 0) {
     estimatedCardioMinutes = session.cardioLog.durationMin;
+    cardioMetKcalFloat = calculateCardioCalories(
+      session.cardioLog.durationMin * 60,
+      undefined,
+      session.cardioLog.equipment,
+      profile
+    );
     if (session.cardioLog.caloriesKcal && session.cardioLog.caloriesKcal > 0) {
       cardioKcalFloat = session.cardioLog.caloriesKcal;
     } else {
-      cardioKcalFloat = calculateCardioCalories(
-        session.cardioLog.durationMin * 60,
-        avgBpmCandidate,
-        session.cardioLog.equipment,
-        profile
-      );
+      cardioKcalFloat = cardioMetKcalFloat;
     }
   }
 
@@ -360,24 +542,93 @@ export function calculateSessionCalories(
   const cardioKcal = Math.round(cardioKcalFloat);
   const exerciseTotalKcal = strengthKcal + metconKcal + cardioKcal;
 
-  // 4. Heart Rate Strap Integration (sample-by-sample Keytel integration when available)
+  const hasPerformedCardioActivity = Boolean(
+    (session.cardioLiveState && session.cardioLiveState.elapsedSec > 0) ||
+      (session.cardioLog && !cardioSkippedOrPlanned && session.cardioLog.durationMin > 0)
+  );
+  const hasPerformedMetconActivity = Boolean(
+    session.metconLog && !metconSkippedOrPlanned && estimatedMetconMinutes > 0
+  );
+
+  // If a standalone cardio session was skipped / had 0 work performed, it must always yield 0 kcal
+  // regardless of connected BLE HR samples.
+  if (session.routineId === 'cardio_standalone' && !hasPerformedCardioActivity && !hasPerformedMetconActivity && completedSetsCount === 0) {
+    return {
+      totalKcal: 0,
+      strengthKcal: 0,
+      metconKcal: 0,
+      cardioKcal: 0,
+      hrMeasuredKcal: 0,
+      hrMonitoredSec: 0,
+      completedSetsCount: 0,
+      source: 'exercises',
+      avgBpmUsed: undefined
+    };
+  }
+
+  // 4. Heart Rate Strap Integration (real-delta temporal Keytel integration on sorted samples >= 2)
   let hrMeasuredKcalFloat = 0;
   let hrMonitoredSec = 0;
+  let hrAvgBpmCandidate: number | undefined;
 
-  if (validSamples.length >= 2) {
-    for (let i = 0; i < validSamples.length; i++) {
-      const sample = validSamples[i];
-      let dtSec = 1;
-      if (i > 0) {
-        const diff = (sample.timestamp - validSamples[i - 1].timestamp) / 1000;
-        dtSec = diff > 0 ? Math.min(15, Math.max(0.5, diff)) : 1;
+  const scopedIntervals =
+    session.routineId === 'cardio_standalone' &&
+    session.cardioLiveState?.activeIntervals &&
+    session.cardioLiveState.activeIntervals.length > 0
+      ? session.cardioLiveState.activeIntervals
+      : undefined;
+
+  if (scopedIntervals) {
+    const nowRefMs = Date.now();
+    const usedSamplesForAvg: HeartRateSample[] = [];
+    for (const iv of scopedIntervals) {
+      const endMs = iv.endMs ?? nowRefMs;
+      const inInterval = sortedValidSamples.filter(
+        s => s.timestamp >= iv.startMs && s.timestamp <= endMs
+      );
+      if (inInterval.length > 0) {
+        usedSamplesForAvg.push(...inInterval);
       }
+      if (inInterval.length >= 2) {
+        for (let i = 1; i < inInterval.length; i++) {
+          const prev = inInterval[i - 1];
+          const curr = inInterval[i];
+          const deltaMs = curr.timestamp - prev.timestamp;
+          if (deltaMs <= 0 || deltaMs > MAX_VALID_SAMPLE_GAP_MS) {
+            continue;
+          }
+          const dtSec = deltaMs / 1000;
+          hrMonitoredSec += dtSec;
+          const kcalPerMin = calculateKeytelCalPerMin(prev.bpm, profile);
+          hrMeasuredKcalFloat += kcalPerMin * (dtSec / 60);
+        }
+      }
+    }
+    if (hrMonitoredSec > 0 && usedSamplesForAvg.length > 0) {
+      hrAvgBpmCandidate = Math.round(
+        usedSamplesForAvg.reduce((sum, s) => sum + s.bpm, 0) / usedSamplesForAvg.length
+      );
+    }
+  } else if (sortedValidSamples.length >= 2) {
+    for (let i = 1; i < sortedValidSamples.length; i++) {
+      const prev = sortedValidSamples[i - 1];
+      const curr = sortedValidSamples[i];
+      const deltaMs = curr.timestamp - prev.timestamp;
+      if (deltaMs <= 0 || deltaMs > MAX_VALID_SAMPLE_GAP_MS) {
+        continue;
+      }
+      const dtSec = deltaMs / 1000;
       hrMonitoredSec += dtSec;
-      const kcalPerMin = calculateKeytelCalPerMin(sample.bpm, profile);
+      const kcalPerMin = calculateKeytelCalPerMin(prev.bpm, profile);
       hrMeasuredKcalFloat += kcalPerMin * (dtSec / 60);
     }
-  } else if (avgBpmCandidate && avgBpmCandidate > 45) {
-    // Fallback when HR data only holds summary avgBpm without dense samples
+    if (hrMonitoredSec > 0) {
+      hrAvgBpmCandidate = Math.round(
+        sortedValidSamples.reduce((sum, s) => sum + s.bpm, 0) / sortedValidSamples.length
+      );
+    }
+  } else if (storedScalarAllowed && isValidHeartRateBpm(storedHr?.avgBpm)) {
+    // Fallback compatibile solo per record legacy senza campioni salvati
     const liveElapsedSec =
       session.durationSec > 0
         ? session.durationSec
@@ -387,10 +638,16 @@ export function calculateSessionCalories(
     const fallbackSec =
       session.routineId === 'cardio_standalone'
         ? Math.max(liveElapsedSec, Math.round(estimatedCardioMinutes * 60))
-        : Math.max(liveElapsedSec, Math.round((estimatedStrengthMinutes + estimatedMetconMinutes + estimatedCardioMinutes) * 60));
+        : Math.max(
+            liveElapsedSec,
+            Math.round(
+              (estimatedStrengthMinutes + estimatedMetconMinutes + estimatedCardioMinutes) * 60
+            )
+          );
     if (fallbackSec > 0) {
       hrMonitoredSec = fallbackSec;
-      hrMeasuredKcalFloat = calculateKeytelCalPerMin(avgBpmCandidate, profile) * (fallbackSec / 60);
+      hrMeasuredKcalFloat = calculateKeytelCalPerMin(storedHr.avgBpm, profile) * (fallbackSec / 60);
+      hrAvgBpmCandidate = Math.round(storedHr.avgBpm);
     }
   }
 
@@ -400,14 +657,31 @@ export function calculateSessionCalories(
     Math.round((estimatedStrengthMinutes + estimatedMetconMinutes + estimatedCardioMinutes) * 60)
   );
 
-  // Pure standalone cardio with HR or full-workout HR coverage
+  // Combina spesa HR reale e fallback MET/esercizi con classificazione coerente della sorgente
   let totalKcal = exerciseTotalKcal;
   let source: WorkoutCalorieEstimate['source'] = 'exercises';
 
   if (hrMonitoredSec >= 5 && hrMeasuredKcal > 0) {
     if (session.routineId === 'cardio_standalone') {
-      totalKcal = Math.max(hrMeasuredKcal, cardioKcal);
-      source = 'heart_rate';
+      const cardioTargetSec =
+        session.cardioLiveState && session.cardioLiveState.elapsedSec > 0
+          ? session.cardioLiveState.elapsedSec
+          : Math.max(session.durationSec || 0, Math.round(estimatedCardioMinutes * 60));
+
+      if (cardioTargetSec > 0) {
+        const coverage = Math.min(1, hrMonitoredSec / cardioTargetSec);
+        if (coverage >= 0.8) {
+          totalKcal = hrMeasuredKcal;
+          source = 'heart_rate';
+        } else {
+          const uncoveredRatio = 1 - coverage;
+          totalKcal = Math.round(hrMeasuredKcalFloat + cardioMetKcalFloat * uncoveredRatio);
+          source = 'hybrid';
+        }
+      } else {
+        totalKcal = hrMeasuredKcal;
+        source = 'heart_rate';
+      }
     } else {
       const coverage = Math.min(1, hrMonitoredSec / totalEstimatedActiveSec);
       const anaerobicCorrection = Math.round(mechanicalTonnageBonus * 0.45);
@@ -435,6 +709,6 @@ export function calculateSessionCalories(
     hrMonitoredSec: Math.round(hrMonitoredSec),
     completedSetsCount,
     source,
-    avgBpmUsed: avgBpmCandidate
+    avgBpmUsed: source !== 'exercises' ? hrAvgBpmCandidate : undefined
   };
 }

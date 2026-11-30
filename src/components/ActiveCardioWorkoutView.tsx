@@ -3,12 +3,16 @@ import { useWorkout } from '../context/WorkoutContext';
 import { useHeartRate } from '../context/HeartRateContext';
 import { useTheme } from '../context/ThemeContext';
 import { HeartRateModal } from './HeartRateModal';
-import { CardioSessionConfig } from '../types/workout';
-import { calculateCardioCalories } from '../utils/calorieCalculator';
+import { ActiveTimeInterval, CardioSessionConfig } from '../types/workout';
+import {
+  appendActiveInterval,
+  calculateSessionCalories,
+  closeActiveIntervals,
+  isLiveCardioTargetCompleted
+} from '../utils/calorieCalculator';
 import {
   HEART_RATE_ZONES,
   getHeartRateZoneInfo,
-  isValidHeartRateBpm,
 } from '../utils/heartRateZones';
 import {
   Play,
@@ -102,10 +106,15 @@ export const ActiveCardioWorkoutView: React.FC = () => {
   const activeSessionStartTime = activeSession?.startTime ?? null;
   const initialWorkSec = intervalConfig.workSec;
   const prevSessionIdRef = useRef<string | null>(activeSessionId);
+  const activeIntervalsRef = useRef<ActiveTimeInterval[]>([
+    { startMs: activeSessionStartTime || Date.now() }
+  ]);
 
   useEffect(() => {
     if (prevSessionIdRef.current !== activeSessionId) {
       prevSessionIdRef.current = activeSessionId;
+      const initMs = activeSessionStartTime || Date.now();
+      activeIntervalsRef.current = [{ startMs: initMs }];
       setIsPaused(false);
       setElapsedSec(
         activeSessionStartTime
@@ -152,6 +161,10 @@ export const ActiveCardioWorkoutView: React.FC = () => {
           } else if (curRound >= cfg.rounds) {
             phaseSecondsLeftRef.current = 0;
             setPhaseSecondsLeft(0);
+            activeIntervalsRef.current = closeActiveIntervals(
+              activeIntervalsRef.current,
+              Date.now()
+            );
             setIsPaused(true);
           } else {
             const nextRound = curRound + 1;
@@ -201,6 +214,12 @@ export const ActiveCardioWorkoutView: React.FC = () => {
       setPhaseSecondsLeft(intervalConfig.restSec);
     } else {
       if (currentRound >= intervalConfig.rounds) {
+        phaseSecondsLeftRef.current = 0;
+        setPhaseSecondsLeft(0);
+        activeIntervalsRef.current = closeActiveIntervals(
+          activeIntervalsRef.current,
+          Date.now()
+        );
         setIsPaused(true);
       } else {
         const nextRound = currentRound + 1;
@@ -218,55 +237,125 @@ export const ActiveCardioWorkoutView: React.FC = () => {
   const targetTotalSec = (config.targetDurationMin || 20) * 60;
   const steadyProgressPercent = Math.min(100, Math.round((elapsedSec / targetTotalSec) * 100));
 
-  // Exclude simulated (Demo) BPM from real caloric estimates
-  const hasRealHrSamples = hrSamples.some(
-    s => s.isSimulated !== true && isValidHeartRateBpm(s.bpm)
-  );
-  const realBpmForCalories =
-    hasRealHrSamples
-      ? isValidHeartRateBpm(avgBpm)
-        ? avgBpm
-        : isValidHeartRateBpm(currentBpm) && !isHrSimulated
-        ? currentBpm
-        : undefined
-      : !isHrSimulated && isHrConnected
-      ? isValidHeartRateBpm(currentBpm)
-        ? currentBpm
-        : isValidHeartRateBpm(avgBpm)
-        ? avgBpm
-        : undefined
-      : undefined;
-
   const effectiveProfile = config.userProfile || userProfile;
-  const estimatedCalories = calculateCardioCalories(
-    elapsedSec,
-    realBpmForCalories,
-    config.activity,
-    effectiveProfile
+  const liveCardioSnapshot = {
+    ...activeSession,
+    durationSec: elapsedSec,
+    cardioLog: undefined,
+    cardioLiveState:
+      elapsedSec > 0
+        ? {
+            status: isPaused ? ('paused' as const) : ('running' as const),
+            equipment: config.activity,
+            mode: config.mode,
+            targetDurationSec: targetTotalSec,
+            elapsedSec,
+            activeIntervals: activeIntervalsRef.current,
+            caloriesKcal: 0,
+            intervals: config.intervals,
+            currentRound: isIntervals ? currentRound : undefined,
+            phase: isIntervals ? phase : undefined,
+            phaseSecondsLeft: isIntervals ? phaseSecondsLeft : undefined,
+          }
+        : undefined,
+  };
+  const liveEstimate = calculateSessionCalories(
+    liveCardioSnapshot,
+    [],
+    effectiveProfile,
+    {
+      isConnected: isHrConnected,
+      isSimulated: isHrSimulated,
+      currentBpm: isHrSimulated ? null : currentBpm,
+      avgBpm: isHrSimulated ? 0 : avgBpm,
+      samples: hrSamples,
+    }
   );
+  const estimatedCalories = liveEstimate.totalKcal;
 
   const currentZone = getHeartRateZoneInfo(currentBpm);
 
+  const handleTogglePause = () => {
+    const nowMs = Date.now();
+    setIsPaused(prev => {
+      const nextPaused = !prev;
+      if (nextPaused) {
+        activeIntervalsRef.current = closeActiveIntervals(activeIntervalsRef.current, nowMs);
+      } else {
+        activeIntervalsRef.current = appendActiveInterval(activeIntervalsRef.current, nowMs);
+      }
+      return nextPaused;
+    });
+  };
+
   // Terminate & Save
   const handleConfirmFinish = () => {
+    const nowMs = Date.now();
     const hrData = getSessionData();
-    const hasRealSessionHr = Boolean(
-      hrData &&
-        !hrData.isSimulated &&
-        (hrData.samples.some(s => s.isSimulated !== true && isValidHeartRateBpm(s.bpm)) ||
-          isValidHeartRateBpm(realBpmForCalories))
-    );
 
-    const minsFloat = elapsedSec / 60;
-    const durationMinRounded = Math.max(1, Math.round(minsFloat));
+    if (elapsedSec <= 0) {
+      finishWorkout(hrData, {
+        durationSec: 0,
+        cardioLog: {
+          equipment: config.activity,
+          durationMin: 0,
+          caloriesKcal: 0,
+          executionStatus: 'skipped',
+          sensations: `Sessione ${config.activityLabel} saltata.`,
+          mode: config.mode,
+          intervalsCompleted: isIntervals ? 0 : undefined,
+          totalIntervals: isIntervals ? intervalConfig.rounds : undefined,
+        },
+        estimatedCaloriesKcal: 0,
+        calorieSource: 'exercises',
+      });
+      resetSessionData();
+      setShowFinishConfirm(false);
+      return;
+    }
+
+    const durationMinRounded = Math.max(1, Math.round(elapsedSec / 60));
+    const finalizedIntervals = closeActiveIntervals(activeIntervalsRef.current, nowMs);
+    const provisionalLiveState = {
+      status: 'paused' as const,
+      equipment: config.activity,
+      mode: config.mode,
+      targetDurationSec: targetTotalSec,
+      elapsedSec,
+      activeIntervals: finalizedIntervals,
+      caloriesKcal: 0,
+      intervals: config.intervals,
+      currentRound: isIntervals ? currentRound : undefined,
+      phase: isIntervals ? phase : undefined,
+      phaseSecondsLeft: isIntervals ? phaseSecondsLeft : undefined,
+    };
+    const isCompletedTarget = isLiveCardioTargetCompleted(provisionalLiveState);
+
+    const finalSnapshot = {
+      ...activeSession,
+      durationSec: elapsedSec,
+      heartRateData: hrData,
+      cardioLog: undefined,
+      cardioLiveState: {
+        ...provisionalLiveState,
+        status: isCompletedTarget ? ('completed' as const) : ('paused' as const),
+      },
+    };
+    const finalEstimate = calculateSessionCalories(finalSnapshot, [], effectiveProfile);
+
     const cardioLogPayload = {
       equipment: config.activity,
       durationMin: durationMinRounded,
-      caloriesKcal: estimatedCalories,
+      caloriesKcal: finalEstimate.totalKcal,
+      executionStatus: isCompletedTarget ? ('completed' as const) : ('started' as const),
       sensations:
         config.mode === 'intervals'
-          ? `Sessione ${config.activityLabel} ad intervalli (${currentRound}/${intervalConfig.rounds} giri, ${intervalConfig.workSec}"/${intervalConfig.restSec}").`
-          : `Sessione ${config.activityLabel} a tempo completata.`,
+          ? isCompletedTarget
+            ? `Sessione ${config.activityLabel} ad intervalli completata (${currentRound}/${intervalConfig.rounds} giri, ${intervalConfig.workSec}"/${intervalConfig.restSec}").`
+            : `Sessione ${config.activityLabel} ad intervalli parziale (${currentRound}/${intervalConfig.rounds} giri, ${intervalConfig.workSec}"/${intervalConfig.restSec}").`
+          : isCompletedTarget
+          ? `Sessione ${config.activityLabel} a tempo completata.`
+          : `Sessione ${config.activityLabel} a tempo interrotta prima del target.`,
       mode: config.mode,
       intervalsCompleted: isIntervals ? currentRound : undefined,
       totalIntervals: isIntervals ? intervalConfig.rounds : undefined,
@@ -275,8 +364,8 @@ export const ActiveCardioWorkoutView: React.FC = () => {
     finishWorkout(hrData, {
       durationSec: elapsedSec,
       cardioLog: cardioLogPayload,
-      estimatedCaloriesKcal: estimatedCalories,
-      calorieSource: hasRealSessionHr ? 'heart_rate' : 'exercises',
+      estimatedCaloriesKcal: finalEstimate.totalKcal,
+      calorieSource: finalEstimate.source,
     });
     resetSessionData();
     setShowFinishConfirm(false);
@@ -321,7 +410,7 @@ export const ActiveCardioWorkoutView: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setIsPaused(p => !p)}
+              onClick={handleTogglePause}
               className={`p-2 rounded-xl text-xs font-bold flex items-center justify-center border transition-all ${
                 isPaused
                   ? 'bg-emerald-500 text-zinc-950 border-emerald-400 shadow-md shadow-emerald-500/20 animate-pulse'

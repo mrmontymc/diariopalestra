@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { MetconResultLog, MetconMovementItem } from '../types/workout';
+import { MetconResultLog } from '../types/workout';
 import {
   Play,
   Pause,
@@ -7,19 +7,18 @@ import {
   Flame,
   CheckCircle2,
   SlidersHorizontal,
-  ChevronRight,
-  Sparkles,
-  Trophy,
-  Zap,
-  Timer as TimerIcon,
   Plus,
   Minus,
   Check,
   FastForward,
-  Clock,
-  Volume2
+  AlertTriangle
 } from 'lucide-react';
 import { playShortBeep, playTimerFinishBeep, playCountdownWarningBeep } from '../utils/audio';
+import {
+  getEffectiveMetconTimeCapSec,
+  hasMetconExecutionProgress,
+  resolveMetconElapsedSec
+} from '../utils/calorieCalculator';
 
 interface MetconSectionProps {
   metconLog: MetconResultLog;
@@ -32,96 +31,180 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   onUpdate,
   onOpenCustomizer
 }) => {
-  const [isRunning, setIsRunning] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(() => metconLog.elapsedTimeSec || 0);
+  const isRunning = Boolean(metconLog.activeTimerStartedAt);
+  const [tickNow, setTickNow] = useState(() => Date.now());
+  const [confirmReset, setConfirmReset] = useState(false);
 
   const movements = metconLog.movements || [];
   const exerciseCount = Math.max(1, movements.length);
   const targetRounds = metconLog.targetRounds || 3;
-  const timeCapSec = metconLog.timeCapSec || (metconLog.type === 'amrap' ? 480 : 600);
+  const effectiveCapSec = getEffectiveMetconTimeCapSec(metconLog);
+  const timeCapSec = effectiveCapSec ?? (metconLog.type === 'amrap' ? 480 : 600);
   const intervalSec = metconLog.emomIntervalSec || 60; // default 60s per EMOM
 
   // Total EMOM intervals is strictly a multiple of the number of selected exercises (N exercises * M rounds)
   const totalEmomIntervals = exerciseCount * targetRounds;
   const totalEmomDurationSec = totalEmomIntervals * intervalSec;
 
-  // Sync elapsedSec ticker cleanly in local state
-  useEffect(() => {
-    let interval: NodeJS.Timeout | null = null;
-    if (isRunning) {
-      interval = setInterval(() => {
-        setElapsedSec(prev => {
-          const next = prev + 1;
+  const elapsedSec = resolveMetconElapsedSec(metconLog, tickNow);
 
-          // Sound cues depending on type
-          if (metconLog.type === 'amrap') {
-            const remaining = timeCapSec - next;
-            if (remaining <= 3 && remaining >= 1) {
-              playCountdownWarningBeep();
-            } else if (remaining === 0) {
-              playTimerFinishBeep();
-            }
-          } else if (metconLog.type === 'emom') {
-            const secInInterval = next % intervalSec;
-            const remainingInInterval = (intervalSec - secInInterval) % intervalSec;
-            if (remainingInInterval <= 3 && remainingInInterval >= 1) {
-              playCountdownWarningBeep();
-            } else if (secInInterval === 0 && next > 0) {
-              playShortBeep(1046, 0.15); // C6 start of new interval
-            }
-            if (next >= totalEmomDurationSec) {
-              playTimerFinishBeep();
-            }
-          } else if (metconLog.type === 'rounds_cap' || metconLog.type === 'for_time') {
-            if (timeCapSec && next >= timeCapSec) {
-              playTimerFinishBeep();
-            }
-          }
+  const latestMetconRef = useRef(metconLog);
+  latestMetconRef.current = metconLog;
 
-          return next;
-        });
-      }, 1000);
-    }
-    return () => {
-      if (interval) clearInterval(interval);
-    };
-  }, [isRunning, metconLog.type, timeCapSec, intervalSec, totalEmomDurationSec]);
+  const onUpdateRef = useRef(onUpdate);
+  onUpdateRef.current = onUpdate;
 
-  // Stop running cleanly when cap or total duration is reached
+  const prevSoundElapsedRef = useRef(elapsedSec);
+  if (!isRunning) {
+    prevSoundElapsedRef.current = elapsedSec;
+  }
+
+  // Local 1s visual ticker when running (zero localStorage writes per second; discrete onUpdate only on completion)
   useEffect(() => {
     if (!isRunning) return;
-    if (metconLog.type === 'amrap' && timeCapSec && elapsedSec >= timeCapSec) {
-      setIsRunning(false);
-    } else if (metconLog.type === 'emom' && elapsedSec >= totalEmomDurationSec) {
-      setIsRunning(false);
-    } else if ((metconLog.type === 'rounds_cap' || metconLog.type === 'for_time') && timeCapSec && elapsedSec >= timeCapSec) {
-      setIsRunning(false);
-    }
-  }, [elapsedSec, isRunning, metconLog.type, timeCapSec, totalEmomDurationSec]);
 
-  // Sync elapsed seconds to metconLog when paused or changed
+    const interval = setInterval(() => {
+      const nowMs = Date.now();
+      setTickNow(nowMs);
+
+      const current = latestMetconRef.current;
+      if (!current.activeTimerStartedAt) return;
+
+      const next = resolveMetconElapsedSec(current, nowMs);
+      const prev = prevSoundElapsedRef.current;
+      if (next <= prev) return;
+      prevSoundElapsedRef.current = next;
+
+      const curCap = getEffectiveMetconTimeCapSec(current);
+      const curIntervalSec = current.emomIntervalSec || 60;
+      const curTotalEmom =
+        Math.max(1, current.movements?.length || 0) *
+        (current.targetRounds || 3) *
+        curIntervalSec;
+
+      if (current.type === 'amrap' && curCap) {
+        const remaining = curCap - next;
+        if (remaining <= 3 && remaining >= 1) {
+          playCountdownWarningBeep();
+        } else if (remaining <= 0) {
+          playTimerFinishBeep();
+        }
+      } else if (current.type === 'emom') {
+        const secInInterval = next % curIntervalSec;
+        const remainingInInterval = (curIntervalSec - secInInterval) % curIntervalSec;
+        if (remainingInInterval <= 3 && remainingInInterval >= 1) {
+          playCountdownWarningBeep();
+        } else if (secInInterval === 0 && next > 0 && next < curTotalEmom) {
+          playShortBeep(1046, 0.15);
+        }
+        if (next >= curTotalEmom) {
+          playTimerFinishBeep();
+        }
+      } else if (
+        (current.type === 'rounds_cap' ||
+          current.type === 'for_time' ||
+          current.type === 'tabata') &&
+        curCap &&
+        next >= curCap
+      ) {
+        playTimerFinishBeep();
+      }
+
+      const capToReach =
+        current.type === 'emom'
+          ? curTotalEmom
+          : current.type === 'free'
+          ? undefined
+          : curCap;
+
+      if (capToReach && next >= capToReach) {
+        onUpdateRef.current(curr => ({
+          ...curr,
+          elapsedTimeSec: capToReach,
+          activeTimerStartedAt: undefined
+        }));
+      }
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [isRunning]);
+
+  // Persist accumulated elapsed time cleanly on tab switch or unmount if timer was running
+  useEffect(() => {
+    return () => {
+      const current = latestMetconRef.current;
+      if (current.activeTimerStartedAt) {
+        const nowMs = Date.now();
+        onUpdateRef.current(prev => {
+          if (!prev.activeTimerStartedAt) return prev;
+          return {
+            ...prev,
+            elapsedTimeSec: resolveMetconElapsedSec(prev, nowMs),
+            activeTimerStartedAt: undefined
+          };
+        });
+      }
+    };
+  }, []);
+
+  // Sync elapsed seconds to metconLog on discrete Start / Pause
   const toggleTimer = () => {
+    const nowMs = Date.now();
+    setTickNow(nowMs);
+    setConfirmReset(false);
+
     if (isRunning) {
       onUpdate(prev => ({
         ...prev,
-        elapsedTimeSec: elapsedSec
+        elapsedTimeSec: resolveMetconElapsedSec(prev, nowMs),
+        activeTimerStartedAt: undefined
       }));
-      setIsRunning(false);
     } else {
-      setIsRunning(true);
+      const currentCap = effectiveCapSec;
+      const alreadyAtCap =
+        metconLog.type !== 'free' &&
+        Boolean(currentCap && elapsedSec >= currentCap);
+      if (alreadyAtCap) return;
+      if (
+        (metconLog.type === 'for_time' || metconLog.type === 'rounds_cap') &&
+        (metconLog.finishedBeforeCap || metconLog.roundsCompleted >= targetRounds)
+      ) {
+        return;
+      }
+
+      onUpdate(prev => ({
+        ...prev,
+        activeTimerStartedAt: nowMs,
+        executionStatus: 'started'
+      }));
     }
   };
 
-  const resetTimer = () => {
-    setIsRunning(false);
-    setElapsedSec(0);
+  const executeReset = () => {
+    setConfirmReset(false);
+    setTickNow(Date.now());
     onUpdate(prev => ({
       ...prev,
       elapsedTimeSec: 0,
       roundsCompleted: 0,
       partialReps: 0,
-      finishedBeforeCap: false
+      finishedBeforeCap: false,
+      activeTimerStartedAt: undefined,
+      executionStatus: 'planned'
     }));
+  };
+
+  const hasExecutedWork =
+    hasMetconExecutionProgress(metconLog, tickNow) ||
+    metconLog.executionStatus === 'started' ||
+    metconLog.executionStatus === 'completed';
+
+  const resetTimer = () => {
+    if (!hasExecutedWork) {
+      executeReset();
+      return;
+    }
+    setConfirmReset(v => !v);
   };
 
   const formatMinSec = (secs: number) => {
@@ -150,16 +233,31 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
 
   // Skip to next interval in EMOM
   const handleSkipToNextEmomInterval = () => {
-    playShortBeep(880, 0.1);
-    const currentIntervalIdx = Math.floor(elapsedSec / intervalSec);
-    const nextIntervalStartSec = (currentIntervalIdx + 1) * intervalSec;
-    if (nextIntervalStartSec < totalEmomDurationSec) {
-      setElapsedSec(nextIntervalStartSec);
-    } else {
-      setElapsedSec(totalEmomDurationSec);
-      setIsRunning(false);
+    const nowMs = Date.now();
+    setTickNow(nowMs);
+    const currentElapsed = resolveMetconElapsedSec(metconLog, nowMs);
+    const currentIntervalIdx = Math.floor(currentElapsed / intervalSec);
+    const nextIntervalStartSec = Math.min(
+      totalEmomDurationSec,
+      (currentIntervalIdx + 1) * intervalSec
+    );
+    const reachedEnd = nextIntervalStartSec >= totalEmomDurationSec;
+
+    if (reachedEnd) {
       playTimerFinishBeep();
+    } else {
+      playShortBeep(880, 0.1);
     }
+
+    onUpdate(prev => ({
+      ...prev,
+      elapsedTimeSec: nextIntervalStartSec,
+      activeTimerStartedAt: reachedEnd
+        ? undefined
+        : prev.activeTimerStartedAt
+        ? nowMs
+        : undefined
+    }));
   };
 
   // Set EMOM interval fraction (e.g. 30s, 45s, 60s, 90s, 120s)
@@ -177,29 +275,48 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   const isForTimeDone = metconLog.finishedBeforeCap || metconLog.roundsCompleted >= targetRounds;
 
   const handleForTimeRoundComplete = () => {
-    playShortBeep(880, 0.1);
+    const nowMs = Date.now();
+    setTickNow(nowMs);
+    const currentElapsed = resolveMetconElapsedSec(metconLog, nowMs);
     const nextRounds = metconLog.roundsCompleted + 1;
     const isDone = nextRounds >= targetRounds;
 
-    onUpdate(prev => ({
-      ...prev,
-      roundsCompleted: nextRounds,
-      finishedBeforeCap: isDone,
-      elapsedTimeSec: elapsedSec,
-      sensations: isDone
-        ? `Tutti i ${targetRounds} giri chiusi in ${formatMinSec(elapsedSec)}!`
-        : prev.sensations
-    }));
-
     if (isDone) {
       playTimerFinishBeep();
-      setIsRunning(false);
+    } else {
+      playShortBeep(880, 0.1);
     }
+
+    onUpdate(prev => {
+      const target = prev.targetRounds || 3;
+      const resolvedElapsed = resolveMetconElapsedSec(prev, nowMs);
+      const updatedRounds = prev.roundsCompleted + 1;
+      const done = updatedRounds >= target;
+      return {
+        ...prev,
+        roundsCompleted: updatedRounds,
+        finishedBeforeCap: done,
+        elapsedTimeSec: resolvedElapsed,
+        activeTimerStartedAt: done
+          ? undefined
+          : prev.activeTimerStartedAt
+          ? nowMs
+          : undefined,
+        sensations: done
+          ? `Tutti i ${target} giri chiusi in ${formatMinSec(resolvedElapsed)}!`
+          : prev.sensations
+      };
+    });
   };
 
   const adjustForTimeRounds = (delta: number) => {
     const newRounds = Math.max(1, targetRounds + delta);
-    onUpdate(prev => ({ ...prev, targetRounds: newRounds }));
+    onUpdate(prev => ({
+      ...prev,
+      targetRounds: newRounds,
+      finishedBeforeCap:
+        prev.roundsCompleted >= newRounds && Boolean(prev.finishedBeforeCap)
+    }));
   };
 
   return (
@@ -218,8 +335,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <span className="text-[10px] text-zinc-400">
                 {metconLog.type === 'emom'
                   ? `${totalEmomIntervals} intervalli (${targetRounds} giri × ${exerciseCount} es.)`
-                  : metconLog.timeCapSec
-                  ? `Cap ${Math.round(metconLog.timeCapSec / 60)}'`
+                  : effectiveCapSec
+                  ? `Cap ${Math.round(effectiveCapSec / 60)}'`
                   : ''}
               </span>
             </div>
@@ -250,6 +367,33 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
           </button>
         </div>
       </div>
+
+      {confirmReset && (
+        <div className="mb-3 p-2.5 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="text-[11px] font-semibold text-amber-200 truncate">
+              Azzerare il Metcon e i dati registrati?
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConfirmReset(false)}
+              className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-zinc-300"
+            >
+              Annulla
+            </button>
+            <button
+              type="button"
+              onClick={executeReset}
+              className="px-2 py-1 rounded-lg bg-red-500 hover:bg-red-400 text-[11px] font-bold text-white"
+            >
+              Conferma azzeramento
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ======================================================== */}
       {/* 1. AMRAP: TIMER COUNTDOWN + CONTAGIRI COMPLETO E PARZIALE */}
@@ -657,11 +801,16 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
           <div className="bg-zinc-950/80 rounded-2xl p-3 border border-orange-500/30 flex items-center justify-between">
             <div>
               <span className="text-[10px] uppercase font-bold text-orange-400 tracking-wider block">
-                Timer Circuito
+                {metconLog.type === 'tabata' ? 'Timer Tabata' : 'Timer Circuito'}
               </span>
               <div className="text-3xl font-black font-mono text-white tracking-tight">
                 {formatMinSec(elapsedSec)}
               </div>
+              {metconLog.type === 'tabata' && effectiveCapSec && (
+                <span className="text-[10px] text-zinc-400">
+                  Target: {formatMinSec(effectiveCapSec)}
+                </span>
+              )}
             </div>
 
             <button
@@ -677,6 +826,14 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               {isRunning ? 'Pausa' : 'Avvia'}
             </button>
           </div>
+          {metconLog.type === 'tabata' && effectiveCapSec && elapsedSec >= effectiveCapSec && (
+            <div className="p-2.5 bg-emerald-500/20 border border-emerald-500/40 rounded-xl text-center">
+              <span className="text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                Tabata completato!
+              </span>
+            </div>
+          )}
         </div>
       )}
 

@@ -345,14 +345,18 @@ export interface RealHeartRateSessionMetrics {
   samples: HeartRateSample[];
   zones: HeartRateZoneBreakdown;
   sampleCount: number;
+  metricsSource: 'samples' | 'legacy_summary';
+  hasSufficientSamplesForZones: boolean;
 }
 
 /**
  * Estrae le metriche fisiologiche reali da un record HeartRateSessionData salvato.
  * - Restituisce null se la sessione è esclusivamente simulata (`isSimulated: true`)
  *   o se contiene campioni ma nessuno reale valido.
- * - Per sessioni miste (contengono sia campioni reali sia simulati),
- *   ricalcola avg/min/max e zone esclusivamente dai campioni reali.
+ * - Con >= 2 campioni reali validi, ricalcola SEMPRE avg/min/max e zone dai campioni reali
+ *   ignorando eventuali aggregati salvati incoerenti o stantii.
+ * - Con 0 o 1 campione reale (< 2 campioni temporali validi), non inventa copertura
+ *   temporale delle zone e distingue il fallback su riepilogo legacy compatibile.
  */
 export function getRealHeartRateSessionMetrics(
   hrData: HeartRateSessionData | undefined
@@ -366,13 +370,20 @@ export function getRealHeartRateSessionMetrics(
     if (!isValidHeartRateBpm(hrData.avgBpm)) {
       return null;
     }
+    const avgBpm = hrData.avgBpm;
+    const maxBpm =
+      isValidHeartRateBpm(hrData.maxBpm) && hrData.maxBpm >= avgBpm ? hrData.maxBpm : avgBpm;
+    const minBpm =
+      isValidHeartRateBpm(hrData.minBpm) && hrData.minBpm <= avgBpm ? hrData.minBpm : avgBpm;
     return {
-      avgBpm: hrData.avgBpm,
-      maxBpm: isValidHeartRateBpm(hrData.maxBpm) ? hrData.maxBpm : hrData.avgBpm,
-      minBpm: isValidHeartRateBpm(hrData.minBpm) ? hrData.minBpm : hrData.avgBpm,
+      avgBpm,
+      maxBpm,
+      minBpm,
       samples: [],
       zones: hrData.zones || emptyHeartRateZoneBreakdown(),
       sampleCount: 0,
+      metricsSource: 'legacy_summary',
+      hasSufficientSamplesForZones: false,
     };
   }
 
@@ -381,30 +392,63 @@ export function getRealHeartRateSessionMetrics(
     return null;
   }
 
+  if (realSamples.length >= 2) {
+    const avgBpm = Math.round(
+      realSamples.reduce((sum, s) => sum + s.bpm, 0) / realSamples.length
+    );
+    const maxBpm = Math.max(...realSamples.map(s => s.bpm));
+    const minBpm = Math.min(...realSamples.map(s => s.bpm));
+    const zones = computeHeartRateZonesFromSamples(realSamples);
+    const hasSufficientSamplesForZones =
+      realSamples.filter(s => Number.isFinite(s.timestamp)).length >= 2;
+
+    return {
+      avgBpm,
+      maxBpm,
+      minBpm,
+      samples: realSamples,
+      zones,
+      sampleCount: realSamples.length,
+      metricsSource: 'samples',
+      hasSufficientSamplesForZones,
+    };
+  }
+
+  // Caso con esattamente 1 campione reale: mai inventare zone temporali.
+  const sampleBpm = realSamples[0].bpm;
   const hasMixedOrInvalid = realSamples.length !== rawSamples.length;
-  const avgBpm =
-    !hasMixedOrInvalid && isValidHeartRateBpm(hrData.avgBpm)
-      ? hrData.avgBpm
-      : Math.round(realSamples.reduce((sum, s) => sum + s.bpm, 0) / realSamples.length);
-  const maxBpm =
-    !hasMixedOrInvalid && isValidHeartRateBpm(hrData.maxBpm)
-      ? hrData.maxBpm
-      : Math.max(...realSamples.map(s => s.bpm));
-  const minBpm =
-    !hasMixedOrInvalid && isValidHeartRateBpm(hrData.minBpm)
-      ? hrData.minBpm
-      : Math.min(...realSamples.map(s => s.bpm));
-  const zones =
-    !hasMixedOrInvalid && hrData.zones
-      ? hrData.zones
-      : computeHeartRateZonesFromSamples(realSamples);
+  const savedAvgValid = isValidHeartRateBpm(hrData.avgBpm);
+  const resolvedMin = isValidHeartRateBpm(hrData.minBpm) ? hrData.minBpm : sampleBpm;
+  const resolvedMax = isValidHeartRateBpm(hrData.maxBpm) ? hrData.maxBpm : sampleBpm;
+  const summaryConsistentWithSingleSample =
+    !hasMixedOrInvalid &&
+    savedAvgValid &&
+    resolvedMin <= hrData.avgBpm &&
+    hrData.avgBpm <= resolvedMax &&
+    resolvedMin <= sampleBpm &&
+    sampleBpm <= resolvedMax;
+
+  if (summaryConsistentWithSingleSample) {
+    return {
+      avgBpm: hrData.avgBpm,
+      maxBpm: resolvedMax,
+      minBpm: resolvedMin,
+      samples: realSamples,
+      zones: emptyHeartRateZoneBreakdown(),
+      sampleCount: 1,
+      metricsSource: 'legacy_summary',
+      hasSufficientSamplesForZones: false,
+    };
+  }
 
   return {
-    avgBpm,
-    maxBpm,
-    minBpm,
+    avgBpm: sampleBpm,
+    maxBpm: sampleBpm,
+    minBpm: sampleBpm,
     samples: realSamples,
-    zones,
-    sampleCount: realSamples.length,
+    zones: emptyHeartRateZoneBreakdown(),
+    sampleCount: 1,
+    metricsSource: 'samples',
+    hasSufficientSamplesForZones: false,
   };
 }

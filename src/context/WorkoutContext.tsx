@@ -8,6 +8,7 @@ import {
   SetEntry,
   MetconConfig,
   MetconResultLog,
+  ActivityExecutionStatus,
   HeartRateSessionData,
   CardioSessionConfig,
   CardioUserProfile,
@@ -31,7 +32,11 @@ import { playTimerFinishBeep, playShortBeep, playCountdownWarningBeep } from '..
 import {
   getSavedUserProfile,
   saveUserProfile,
-  calculateSessionCalories
+  calculateSessionCalories,
+  finalizeLiveCardioIntervals,
+  isLiveCardioTargetCompleted,
+  resolveMetconElapsedSec,
+  resolveMetconExecutionStatus
 } from '../utils/calorieCalculator';
 import {
   estimateBodyweightAware1RM,
@@ -1256,7 +1261,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
             sensations: routine.metcon.instructions || '',
             finishedBeforeCap: false,
             timeCapSec: routine.metcon.timeCapSec || routine.metcon.durationSec,
-            targetRounds: routine.metcon.targetRounds
+            targetRounds: routine.metcon.targetRounds,
+            executionStatus: 'planned'
           }
         : undefined,
       cardioLog: routine.cardio
@@ -1265,7 +1271,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
             durationMin: routine.cardio.durationMin,
             distanceMeters: routine.cardio.distanceMeters || 0,
             caloriesKcal: routine.cardio.caloriesKcal || 0,
-            sensations: ''
+            sensations: '',
+            executionStatus: 'planned'
           }
         : undefined
     };
@@ -1275,6 +1282,18 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   };
 
   const startMetconWorkout = (metcon: MetconResultLog, sessionTitle?: string) => {
+    const nowMs = Date.now();
+    const resolvedElapsed = resolveMetconElapsedSec(metcon, nowMs);
+    const normalizedMetcon: MetconResultLog = {
+      ...metcon,
+      elapsedTimeSec: resolvedElapsed,
+      activeTimerStartedAt: metcon.activeTimerStartedAt ? nowMs : undefined
+    };
+    const executionStatus: ActivityExecutionStatus =
+      metcon.executionStatus === 'skipped'
+        ? 'skipped'
+        : resolveMetconExecutionStatus(normalizedMetcon, nowMs);
+
     const newSession: WorkoutSessionLog = {
       id: `session_${Date.now()}`,
       routineId: 'metcon_standalone',
@@ -1287,7 +1306,10 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       totalActualRestSec: 0,
       averageRestSec: 0,
       restPeriods: [],
-      metconLog: metcon
+      metconLog: {
+        ...normalizedMetcon,
+        executionStatus
+      }
     };
     setOrphanRestTimer(null);
     setActiveSession(newSession);
@@ -1318,7 +1340,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         sensations: '',
         mode: config.mode,
         intervalsCompleted: 0,
-        totalIntervals: config.mode === 'intervals' ? config.intervals?.rounds : undefined
+        totalIntervals: config.mode === 'intervals' ? config.intervals?.rounds : undefined,
+        executionStatus: 'planned'
       }
     };
     setOrphanRestTimer(null);
@@ -1664,9 +1687,108 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       restPeriods: finalizedSession.restPeriods || [],
       heartRateData: heartRateData || sessionOverrides?.heartRateData || finalizedSession.heartRateData
     };
-    const { activeRestTimer: _removedTimer, ...baseSession } = mergedSession;
+    let resolvedCardioLog = mergedSession.cardioLog;
+    let liveCardioOnlyEstimate: ReturnType<typeof calculateSessionCalories> | undefined;
+    if (
+      mergedSession.cardioLiveState &&
+      mergedSession.cardioLiveState.elapsedSec > 0 &&
+      !sessionOverrides?.cardioLog
+    ) {
+      const finalLive = finalizeLiveCardioIntervals(mergedSession.cardioLiveState, now);
+      const targetCompleted = isLiveCardioTargetCompleted(finalLive);
+      const liveCardioEstimate = calculateSessionCalories(
+        {
+          ...mergedSession,
+          routineId: 'cardio_standalone',
+          durationSec: finalLive.elapsedSec,
+          exerciseLogs: [],
+          metconLog: undefined,
+          cardioLog: undefined,
+          cardioLiveState: finalLive
+        },
+        variants,
+        userProfile
+      );
+      liveCardioOnlyEstimate = liveCardioEstimate;
+      resolvedCardioLog = {
+        equipment: finalLive.equipment,
+        durationMin: Math.max(1, Math.round(finalLive.elapsedSec / 60)),
+        caloriesKcal: liveCardioEstimate.totalKcal,
+        distanceMeters:
+          finalLive.distanceMeters && finalLive.distanceMeters > 0
+            ? finalLive.distanceMeters
+            : undefined,
+        sensations: targetCompleted
+          ? `Rilevazione cardio live completata (${Math.floor(finalLive.elapsedSec / 60)}m ${finalLive.elapsedSec % 60}s)`
+          : `Rilevazione cardio live parziale (${Math.floor(finalLive.elapsedSec / 60)}m ${finalLive.elapsedSec % 60}s)`,
+        mode: finalLive.mode,
+        intervalsCompleted: finalLive.mode === 'intervals' ? finalLive.currentRound : undefined,
+        totalIntervals: finalLive.mode === 'intervals' ? finalLive.intervals?.rounds : undefined,
+        executionStatus: targetCompleted ? 'completed' : 'started'
+      };
+    } else if (
+      resolvedCardioLog &&
+      (resolvedCardioLog.executionStatus === 'planned' ||
+        resolvedCardioLog.executionStatus === 'skipped')
+    ) {
+      resolvedCardioLog = undefined;
+    }
 
-    const calorieEstimate = calculateSessionCalories(baseSession, variants, userProfile);
+    let resolvedMetconLog: MetconResultLog | undefined;
+    if (mergedSession.metconLog) {
+      const { activeTimerStartedAt: _removedTimerStartedAt, ...metconBase } =
+        mergedSession.metconLog;
+      const effectiveElapsed = resolveMetconElapsedSec(mergedSession.metconLog, now);
+      const finalizedMetcon: MetconResultLog = {
+        ...metconBase,
+        elapsedTimeSec: effectiveElapsed
+      };
+      const resolvedStatus =
+        mergedSession.metconLog.executionStatus === 'skipped'
+          ? 'skipped'
+          : resolveMetconExecutionStatus(finalizedMetcon, now);
+      if (resolvedStatus !== 'planned' && resolvedStatus !== 'skipped') {
+        resolvedMetconLog = {
+          ...finalizedMetcon,
+          executionStatus: resolvedStatus
+        };
+      }
+    }
+
+    const {
+      activeRestTimer: _removedTimer,
+      cardioLiveState: _removedCardioLive,
+      ...baseSessionRaw
+    } = mergedSession;
+    const baseSession: WorkoutSessionLog = {
+      ...baseSessionRaw,
+      cardioLog: resolvedCardioLog,
+      metconLog: resolvedMetconLog
+    };
+
+    const hasCompletedStrengthSets = baseSession.exerciseLogs.some(l =>
+      l.sets.some(s => s.completed)
+    );
+    const hasPrecomputedCardioOnly = Boolean(
+      !liveCardioOnlyEstimate &&
+        !hasCompletedStrengthSets &&
+        !resolvedMetconLog &&
+        resolvedCardioLog &&
+        resolvedCardioLog.executionStatus !== 'planned' &&
+        resolvedCardioLog.executionStatus !== 'skipped' &&
+        (resolvedCardioLog.caloriesKcal ?? 0) > 0 &&
+        mergedSession.estimatedCaloriesKcal === resolvedCardioLog.caloriesKcal &&
+        mergedSession.calorieSource
+    );
+    const calorieEstimate =
+      liveCardioOnlyEstimate && !hasCompletedStrengthSets && !resolvedMetconLog
+        ? liveCardioOnlyEstimate
+        : hasPrecomputedCardioOnly
+          ? {
+              totalKcal: mergedSession.estimatedCaloriesKcal!,
+              source: mergedSession.calorieSource!
+            }
+          : calculateSessionCalories(baseSession, variants, userProfile);
     const completedSession: WorkoutSessionLog = {
       ...baseSession,
       estimatedCaloriesKcal: sessionOverrides?.estimatedCaloriesKcal ?? calorieEstimate.totalKcal,
