@@ -1,6 +1,12 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
-import { ExerciseCategory, ExerciseLogItem, WorkoutSessionLog } from '../types/workout';
+import {
+  CardioUserProfile,
+  ExerciseCategory,
+  ExerciseLogItem,
+  ExerciseVariant,
+  WorkoutSessionLog
+} from '../types/workout';
 import type { ValidatedBackupPayload } from '../utils/backupService';
 import { generateWorkoutStatisticsPdf } from '../utils/pdfExport';
 import { calculateSessionCalories } from '../utils/calorieCalculator';
@@ -41,6 +47,7 @@ type ExerciseTypeFilterOption =
   | 'metabolico'
   | 'braccia'
   | 'core'
+  | 'accessorio'
   | 'funzionale'
   | 'cardio';
 
@@ -59,6 +66,7 @@ const TYPE_OPTIONS: { id: ExerciseTypeFilterOption; label: string }[] = [
   { id: 'metabolico', label: 'Metabolici' },
   { id: 'braccia', label: 'Braccia' },
   { id: 'core', label: 'Core' },
+  { id: 'accessorio', label: 'Accessorio' },
   { id: 'funzionale', label: 'Funzionali' },
   { id: 'cardio', label: 'Cardio' }
 ];
@@ -104,6 +112,44 @@ const formatCompactZoneTime = (seconds: number): string => {
   if (mins === 0) return `${secs}s`;
   return secs > 0 ? `${mins}m${secs < 10 ? '0' : ''}${secs}s` : `${mins}m`;
 };
+
+const isExecutedCardioLog = (
+  c?: WorkoutSessionLog['cardioLog'] | null
+): c is NonNullable<WorkoutSessionLog['cardioLog']> =>
+  Boolean(
+    c &&
+      c.executionStatus !== 'planned' &&
+      c.executionStatus !== 'skipped' &&
+      ((c.durationMin || 0) > 0 ||
+        (c.caloriesKcal || 0) > 0 ||
+        (c.distanceMeters || 0) > 0 ||
+        c.executionStatus === 'completed' ||
+        c.executionStatus === 'started')
+  );
+
+const isExecutedMetconLog = (
+  m?: WorkoutSessionLog['metconLog'] | null
+): m is NonNullable<WorkoutSessionLog['metconLog']> =>
+  Boolean(
+    m &&
+      ((m.executionStatus === 'planned' && !m.activeTimerStartedAt) ||
+      m.executionStatus === 'skipped'
+        ? false
+        : (m.elapsedTimeSec || 0) > 0 ||
+          (m.roundsCompleted || 0) > 0 ||
+          (m.partialReps || 0) > 0 ||
+          Boolean(m.finishedBeforeCap) ||
+          m.executionStatus === 'completed' ||
+          m.executionStatus === 'started')
+  );
+
+const resolveSessionCaloriesKcal = (
+  session: WorkoutSessionLog,
+  variants: ExerciseVariant[],
+  userProfile: CardioUserProfile
+): number =>
+  session.estimatedCaloriesKcal ??
+  calculateSessionCalories(session, variants, userProfile).totalKcal;
 
 export const WorkoutHistoryView: React.FC = () => {
   const {
@@ -301,7 +347,7 @@ export const WorkoutHistoryView: React.FC = () => {
     });
   }, [sessionLogs, timeFilter]);
 
-  // Sessions filtered by both time and activity type for the Diary view
+  // Sessions filtered by both time and activity type for the Diary view and Statistics
   const displayedSessions = useMemo(() => {
     if (exerciseTypeFilter === 'all') return timeFilteredSessions;
     return timeFilteredSessions.filter(s => {
@@ -310,16 +356,34 @@ export const WorkoutHistoryView: React.FC = () => {
           const v = variants.find(
             item => item.id === ex.variantId || item.name.toLowerCase() === ex.variantName.toLowerCase()
           );
-          return isBodyweightLog(ex, v);
+          return isBodyweightLog(ex, v) && ex.sets.some(set => set.completed);
         });
-        const hasBwMetcon = s.metconLog?.movements?.some(m => isBodyweightExerciseName(m.name)) ?? false;
+        const hasBwMetcon =
+          isExecutedMetconLog(s.metconLog) &&
+          (s.metconLog.movements?.some(m => isBodyweightExerciseName(m.name)) ?? false);
         return hasBwExercise || hasBwMetcon;
       }
-      if (exerciseTypeFilter === 'cardio' && s.cardioLog) return true;
-      if (exerciseTypeFilter === 'funzionale' && s.metconLog) return true;
-      return s.exerciseLogs.some(ex => getCategoryForExercise(ex) === exerciseTypeFilter);
-    });
-  }, [timeFilteredSessions, exerciseTypeFilter, variants]);
+      if (exerciseTypeFilter === 'cardio') {
+        return (
+          isExecutedCardioLog(s.cardioLog) ||
+          s.exerciseLogs.some(
+            ex => ex.sets.some(set => set.completed) && getCategoryForExercise(ex) === 'cardio'
+          )
+        );
+      }
+      if (exerciseTypeFilter === 'funzionale') {
+        return (
+          isExecutedMetconLog(s.metconLog) ||
+          s.exerciseLogs.some(
+            ex => ex.sets.some(set => set.completed) && getCategoryForExercise(ex) === 'funzionale'
+          )
+        );
+      }
+    return s.exerciseLogs.some(
+      ex => ex.sets.some(set => set.completed) && getCategoryForExercise(ex) === exerciseTypeFilter
+    );
+  });
+}, [timeFilteredSessions, exerciseTypeFilter, variants]);
 
   // Group displayed sessions by Month & Year
   const groupedSessions = useMemo(() => {
@@ -346,7 +410,7 @@ export const WorkoutHistoryView: React.FC = () => {
     return groups;
   }, [displayedSessions]);
 
-  // Aggregated statistics
+  // Aggregated statistics (aligned with displayedSessions)
   const filteredStats = useMemo(() => {
     let totalVolumeKg = 0;
     let totalSetsCompleted = 0;
@@ -375,17 +439,19 @@ export const WorkoutHistoryView: React.FC = () => {
         totalReps: number;
         maxWeightKg: number;
         maxExtraWeightKg: number;
-        lastWeightKg: number;
       }
     > = {};
 
-    timeFilteredSessions.forEach(s => {
+    const includeCardioContrib =
+      exerciseTypeFilter === 'all' || exerciseTypeFilter === 'cardio';
+    const includeMetconContrib =
+      exerciseTypeFilter === 'all' || exerciseTypeFilter === 'funzionale';
+
+    displayedSessions.forEach(s => {
       totalDurationSec += s.durationSec || 0;
       totalActualRestSec += s.totalActualRestSec || 0;
       totalRestPeriodsCount += s.restPeriods?.length || 0;
-      const sessionKcal =
-        s.estimatedCaloriesKcal ??
-        calculateSessionCalories(s, variants, userProfile).totalKcal;
+      const sessionKcal = resolveSessionCaloriesKcal(s, variants, userProfile);
       totalEstimatedKcal += sessionKcal;
 
       const realHrMetrics = getRealHeartRateSessionMetrics(s.heartRateData);
@@ -395,14 +461,21 @@ export const WorkoutHistoryView: React.FC = () => {
         overallMaxBpm = Math.max(overallMaxBpm, realHrMetrics.maxBpm || 0);
       }
 
-      if (s.cardioLog) {
+      const hasExecutedCardio = isExecutedCardioLog(s.cardioLog);
+      const hasExecutedMetcon = isExecutedMetconLog(s.metconLog);
+      const isPureCardioSession =
+        s.exerciseLogs.length === 0 && hasExecutedCardio && !hasExecutedMetcon;
+
+      if (includeCardioContrib && hasExecutedCardio && s.cardioLog) {
         cardioSessionsCount++;
         totalCardioMin += s.cardioLog.durationMin || 0;
-        totalCardioKcal += s.cardioLog.caloriesKcal || 0;
+        totalCardioKcal += isPureCardioSession
+          ? sessionKcal
+          : (s.cardioLog.caloriesKcal || 0);
         totalCardioMeters += s.cardioLog.distanceMeters || 0;
       }
 
-      if (s.metconLog) {
+      if (includeMetconContrib && hasExecutedMetcon && s.metconLog) {
         metconSessionsCount++;
         totalMetconRounds += s.metconLog.roundsCompleted || 0;
       }
@@ -443,8 +516,7 @@ export const WorkoutHistoryView: React.FC = () => {
                 completedSets: 0,
                 totalReps: 0,
                 maxWeightKg: 0,
-                maxExtraWeightKg: 0,
-                lastWeightKg: 0
+                maxExtraWeightKg: 0
               };
             }
 
@@ -454,7 +526,6 @@ export const WorkoutHistoryView: React.FC = () => {
             agg.totalReps += set.actualReps || 0;
             agg.maxWeightKg = Math.max(agg.maxWeightKg, effectiveLoad);
             agg.maxExtraWeightKg = Math.max(agg.maxExtraWeightKg, set.actualWeight || 0);
-            agg.lastWeightKg = effectiveLoad;
           }
         });
       });
@@ -464,8 +535,8 @@ export const WorkoutHistoryView: React.FC = () => {
       totalRestPeriodsCount > 0 ? Math.round(totalActualRestSec / totalRestPeriodsCount) : 0;
     const avgHrOverall = hrSessionsCount > 0 ? Math.round(totalHrSum / hrSessionsCount) : 0;
     const avgDurationMin =
-      timeFilteredSessions.length > 0
-        ? Math.round(totalDurationSec / timeFilteredSessions.length / 60)
+      displayedSessions.length > 0
+        ? Math.round(totalDurationSec / displayedSessions.length / 60)
         : 0;
 
     const rankedExercises = Object.values(exerciseAggregates).sort(
@@ -473,7 +544,7 @@ export const WorkoutHistoryView: React.FC = () => {
     );
 
     return {
-      sessionsCount: timeFilteredSessions.length,
+      sessionsCount: displayedSessions.length,
       totalVolumeKg,
       totalSetsCompleted,
       totalActualRestSec,
@@ -493,7 +564,7 @@ export const WorkoutHistoryView: React.FC = () => {
       overallMaxBpm,
       rankedExercises
     };
-  }, [timeFilteredSessions, exerciseTypeFilter, variants, userProfile]);
+  }, [displayedSessions, exerciseTypeFilter, variants, userProfile]);
 
   const hasActiveFilters = timeFilter !== 'all' || exerciseTypeFilter !== 'all';
   const activeTimeLabel =
@@ -771,12 +842,12 @@ export const WorkoutHistoryView: React.FC = () => {
                       log.averageRestSec ||
                       (log.restPeriods?.length ? Math.round(actualRestSec / log.restPeriods.length) : 0);
 
+                    const hasExecutedCardio = isExecutedCardioLog(log.cardioLog);
+                    const hasExecutedMetcon = isExecutedMetconLog(log.metconLog);
                     const isPureCardio =
-                      log.routineId === 'cardio_standalone' ||
-                      (log.exerciseLogs.length === 0 && Boolean(log.cardioLog) && !log.metconLog);
+                      log.exerciseLogs.length === 0 && hasExecutedCardio && !hasExecutedMetcon;
                     const isPureMetcon =
-                      (log.routineId === 'metcon_standalone' && log.exerciseLogs.length === 0) ||
-                      (log.exerciseLogs.length === 0 && Boolean(log.metconLog));
+                      log.exerciseLogs.length === 0 && hasExecutedMetcon && !hasExecutedCardio;
 
                     const realHrMetrics = getRealHeartRateSessionMetrics(log.heartRateData);
                     const displayedHrAvg = log.heartRateData?.isSimulated
@@ -804,8 +875,8 @@ export const WorkoutHistoryView: React.FC = () => {
 
                     const hasExpandableDetails =
                       log.exerciseLogs.length > 0 ||
-                      Boolean(log.metconLog) ||
-                      Boolean(log.cardioLog) ||
+                      hasExecutedMetcon ||
+                      hasExecutedCardio ||
                       Boolean(log.generalNotes) ||
                       (Boolean(log.heartRateData) &&
                         (totalHrZoneSec > 0 || Boolean(log.heartRateData?.connectedDeviceName)));
@@ -816,12 +887,15 @@ export const WorkoutHistoryView: React.FC = () => {
                       month: 'short'
                     });
 
-                    const cardioEquipmentName = log.cardioLog
-                      ? CARDIO_EQUIPMENT_LABELS[log.cardioLog.equipment] || log.cardioLog.equipment
-                      : '';
-                    const sessionCaloriesKcal =
-                      log.estimatedCaloriesKcal ??
-                      calculateSessionCalories(log, variants, userProfile).totalKcal;
+                    const cardioEquipmentName =
+                      hasExecutedCardio && log.cardioLog
+                        ? CARDIO_EQUIPMENT_LABELS[log.cardioLog.equipment] || log.cardioLog.equipment
+                        : '';
+                    const sessionCaloriesKcal = resolveSessionCaloriesKcal(
+                      log,
+                      variants,
+                      userProfile
+                    );
 
                     return (
                       <article
@@ -921,7 +995,7 @@ export const WorkoutHistoryView: React.FC = () => {
 
                         {/* Hairline-Divided Key Metrics Row (Zero Nested Boxes) */}
                         <div className="border-t border-zinc-800/70 grid grid-cols-3 divide-x divide-zinc-800/70">
-                          {isPureCardio && log.cardioLog ? (
+                          {isPureCardio && hasExecutedCardio && log.cardioLog ? (
                             <>
                               <div className="px-3 py-2.5 text-center">
                                 <div className="text-[11px] text-zinc-500">Durata</div>
@@ -932,8 +1006,8 @@ export const WorkoutHistoryView: React.FC = () => {
                               <div className="px-3 py-2.5 text-center">
                                 <div className="text-[11px] text-zinc-500">Calorie</div>
                                 <div className="text-sm font-semibold text-white tabular-nums mt-0.5">
-                                  {log.cardioLog.caloriesKcal || sessionCaloriesKcal
-                                    ? `${log.cardioLog.caloriesKcal || sessionCaloriesKcal} kcal`
+                                  {sessionCaloriesKcal > 0
+                                    ? `${sessionCaloriesKcal} kcal`
                                     : '—'}
                                 </div>
                               </div>
@@ -950,7 +1024,7 @@ export const WorkoutHistoryView: React.FC = () => {
                                 ) : null}
                               </div>
                             </>
-                          ) : isPureMetcon && log.metconLog ? (
+                          ) : isPureMetcon && hasExecutedMetcon && log.metconLog ? (
                             <>
                               <div className="px-3 py-2.5 text-center">
                                 <div className="text-[11px] text-zinc-500">Durata</div>
@@ -1117,7 +1191,7 @@ export const WorkoutHistoryView: React.FC = () => {
                             )}
 
                             {/* Metcon Details */}
-                            {log.metconLog && (
+                            {hasExecutedMetcon && log.metconLog && (
                               <div className="px-4 py-3 space-y-2">
                                 <div className="flex items-baseline justify-between gap-2">
                                   <span className="text-xs font-semibold text-amber-400 truncate">
@@ -1159,7 +1233,7 @@ export const WorkoutHistoryView: React.FC = () => {
                             )}
 
                             {/* Cardio Details */}
-                            {log.cardioLog && (
+                            {hasExecutedCardio && log.cardioLog && (
                               <div className="px-4 py-3 space-y-1.5">
                                 <div className="flex items-baseline justify-between gap-2 text-xs">
                                   <span className="font-semibold text-zinc-200 truncate">
@@ -1263,6 +1337,9 @@ export const WorkoutHistoryView: React.FC = () => {
                 </div>
                 <div className="text-[11px] text-zinc-500 tabular-nums mt-0.5">
                   Ø {filteredStats.avgDurationMin} min / seduta
+                  {exerciseTypeFilter !== 'all' && filteredStats.sessionsCount > 0
+                    ? ' (intere sedute)'
+                    : ''}
                 </div>
               </div>
             </div>
@@ -1284,7 +1361,10 @@ export const WorkoutHistoryView: React.FC = () => {
                 <div className="text-xl font-semibold text-zinc-100 tabular-nums mt-1">
                   {filteredStats.sessionsCount}
                 </div>
-                <div className="text-[11px] text-zinc-500 truncate mt-0.5">{activeTimeLabel}</div>
+                <div className="text-[11px] text-zinc-500 truncate mt-0.5">
+                  {activeTimeLabel}
+                  {exerciseTypeFilter !== 'all' ? ` · ${activeTypeLabel}` : ''}
+                </div>
               </div>
             </div>
           </section>
@@ -1308,7 +1388,9 @@ export const WorkoutHistoryView: React.FC = () => {
                       <div className="min-w-0">
                         <div className="text-sm font-medium text-white">Consumo Calorico Stimato</div>
                         <div className="text-xs text-zinc-500 tabular-nums">
-                          Profilo {userProfile.weightKg}kg · esercizi &amp; FC
+                          {exerciseTypeFilter !== 'all'
+                            ? `Totale sedute filtrate · profilo ${userProfile.weightKg}kg`
+                            : `Profilo ${userProfile.weightKg}kg · esercizi & FC`}
                         </div>
                       </div>
                     </div>
@@ -1416,9 +1498,22 @@ export const WorkoutHistoryView: React.FC = () => {
 
             <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl overflow-hidden">
               {filteredStats.rankedExercises.length === 0 ? (
-                <p className="text-xs text-zinc-500 py-8 px-4 text-center">
-                  Nessun esercizio registrato con i filtri selezionati.
-                </p>
+                <div className="py-8 px-4 text-center space-y-3">
+                  <p className="text-xs text-zinc-500">
+                    {filteredStats.sessionsCount === 0
+                      ? 'Nessuna seduta corrisponde ai filtri selezionati.'
+                      : 'Nessun esercizio registrato con i filtri selezionati.'}
+                  </p>
+                  {filteredStats.sessionsCount === 0 && hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      className="px-3.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-white rounded-xl transition-colors"
+                    >
+                      Mostra tutto lo storico
+                    </button>
+                  )}
+                </div>
               ) : (
                 <>
                   <div className="divide-y divide-zinc-800/60">
