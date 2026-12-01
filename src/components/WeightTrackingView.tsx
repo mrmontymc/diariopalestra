@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
-import { estimate1RM } from '../utils/progression';
+import { getBodyweightBiomechanics } from '../utils/bodyweight';
+import { getBestEstimated1RMFromStats } from '../utils/weightStats';
 import {
-  estimateBodyweightAware1RM,
-  getBodyweightBiomechanics,
-  isBodyweightVariant
-} from '../utils/bodyweight';
+  buildVariantPresentation,
+  formatExpandedHistoryPrimaryValue,
+  formatHistoryDateLabel,
+  isBodyweightStrengthVariant,
+  isCardioWeightVariant
+} from '../utils/weightTrackingPresentation';
 import { EditableNumberInput } from './EditableNumberInput';
 import {
   Trophy,
@@ -20,7 +23,7 @@ import {
 } from 'lucide-react';
 
 export const WeightTrackingView: React.FC = () => {
-  const { variants, variantWeights, recordExerciseSetWeight, resetAllPRs, userProfile } = useWorkout();
+  const { variants, variantWeights, recordExerciseSetWeight, resetAllPRs, prsResetAt, userProfile } = useWorkout();
   const [selectedMuscle, setSelectedMuscle] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedVariantId, setExpandedVariantId] = useState<string | null>(null);
@@ -60,9 +63,19 @@ export const WeightTrackingView: React.FC = () => {
 
     if (!matchesSearch) return false;
     if (selectedMuscle === 'all') return true;
-    if (selectedMuscle === 'corpo_libero') return isBodyweightVariant(v);
-    if (selectedMuscle === 'funzionale') return v.category === 'funzionale' || v.parentPattern === 'thruster' || v.parentPattern === 'functional';
-    if (selectedMuscle === 'cardio') return v.category === 'cardio' || v.equipment === 'air_bike' || v.equipment === 'skierg' || v.equipment === 'vogatore' || v.equipment === 'tapis_roulant';
+    if (selectedMuscle === 'corpo_libero') return isBodyweightStrengthVariant(v);
+    if (selectedMuscle === 'funzionale') {
+      return v.category === 'funzionale' || v.parentPattern === 'thruster' || v.parentPattern === 'functional';
+    }
+    if (selectedMuscle === 'cardio') {
+      return (
+        isCardioWeightVariant(v) ||
+        v.equipment === 'air_bike' ||
+        v.equipment === 'skierg' ||
+        v.equipment === 'vogatore' ||
+        v.equipment === 'tapis_roulant'
+      );
+    }
     if (selectedMuscle === 'core') return v.muscleGroup === 'core' || v.parentPattern === 'core';
     if (selectedMuscle === 'glutei') return v.muscleGroup === 'glutei' || v.muscleGroup === 'catena_posteriore';
     return v.muscleGroup === selectedMuscle;
@@ -101,7 +114,7 @@ export const WeightTrackingView: React.FC = () => {
           type="button"
           onClick={() => setShowResetPRsModal(true)}
           className="h-8 px-2.5 rounded-lg bg-zinc-900 hover:bg-red-500/10 border border-zinc-800 hover:border-red-500/30 text-zinc-400 hover:text-red-400 text-xs font-medium flex items-center gap-1.5 transition-colors shrink-0"
-          title="Azzera tutti i PR a zero"
+          title="Azzera tutti i PR correnti"
         >
           <RotateCcw className="w-3.5 h-3.5" />
           <span>Azzera PR</span>
@@ -111,7 +124,7 @@ export const WeightTrackingView: React.FC = () => {
       {resetSuccessBanner && (
         <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl flex items-center gap-2 text-xs text-emerald-300">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>Tutti i PR e carichi sono stati azzerati a 0 kg.</span>
+          <span>Tutti i PR e carichi correnti sono stati azzerati. Lo storico precedente resta archiviato.</span>
         </div>
       )}
 
@@ -159,272 +172,368 @@ export const WeightTrackingView: React.FC = () => {
 
       {/* Streamlined Single-Elevation Exercise Cards */}
       <div className="space-y-2.5">
-        {filteredVariants.map(variant => {
-          const stats = variantWeights[variant.id];
-          const prWeight = stats?.maxWeightKg || 0;
-          const lastWeight = stats?.lastUsedWeightKg || 0;
-          const lastReps = stats?.lastUsedReps || 0;
-          const isBw = isBodyweightVariant(variant);
-          const bioLast = isBw ? getBodyweightBiomechanics(variant, lastWeight, userProfile) : null;
-          const bioPr = isBw ? getBodyweightBiomechanics(variant, prWeight, userProfile) : null;
-          const estimated1RM = isBw
-            ? lastReps > 0
-              ? estimateBodyweightAware1RM(variant, lastWeight, lastReps, userProfile)
-              : 0
-            : estimate1RM(lastWeight, lastReps);
-          const isExpanded = expandedVariantId === variant.id;
-          const hasHistory = stats && stats.history && stats.history.length > 0;
-          const unitLabel =
-            variant.defaultUnit === 'secondi'
-              ? 's'
-              : variant.defaultUnit === 'calorie'
-              ? 'cal'
-              : variant.defaultUnit === 'metri'
-              ? 'm'
-              : variant.defaultUnit === 'kg_lato'
-              ? 'kg/l'
-              : 'kg';
-
-          return (
-            <div
-              key={variant.id}
-              className="bg-zinc-900 border border-zinc-800/90 rounded-2xl p-3.5 transition-colors"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <h2 className="text-sm font-semibold text-white truncate">
-                    {variant.name}
-                  </h2>
-                  <p className="text-[11px] text-zinc-500 capitalize truncate mt-0.5">
-                    <span className={variant.category === 'fondamentale' ? 'text-emerald-400/90' : 'text-amber-400/90'}>
-                      {variant.category}
-                    </span>
-                    {' · '}
-                    {isBw
-                      ? `Corpo libero (~${bioLast?.bodyMassMovedKg}kg su ${userProfile.weightKg}kg)`
-                      : variant.equipment.replace('_', ' ')}
-                    {' · '}
-                    {variant.muscleGroup.replace('_', ' ')}
-                  </p>
-                </div>
-
+        {filteredVariants.length === 0 ? (
+          <div className="bg-zinc-900 border border-zinc-800/90 rounded-2xl p-6 text-center space-y-3">
+            <p className="text-xs text-zinc-300 font-medium">
+              {searchQuery.trim().length > 0 && selectedMuscle !== 'all'
+                ? `Nessun esercizio trovato per "${searchQuery.trim()}" nel filtro selezionato.`
+                : searchQuery.trim().length > 0
+                ? `Nessun esercizio corrispondente alla ricerca "${searchQuery.trim()}".`
+                : 'Nessun esercizio disponibile per il filtro selezionato.'}
+            </p>
+            <div className="flex items-center justify-center gap-2">
+              {searchQuery.trim().length > 0 && (
                 <button
                   type="button"
-                  onClick={() =>
-                    setManualLogModal({
-                      variantId: variant.id,
-                      variantName: variant.name,
-                      weight: isBw ? lastWeight : (lastWeight || 20),
-                      reps: lastReps || (isBw ? 10 : 5)
-                    })
-                  }
-                  className="h-8 px-2.5 text-zinc-300 hover:text-emerald-400 bg-zinc-800/80 hover:bg-zinc-800 rounded-lg text-xs font-medium flex items-center gap-1 shrink-0 transition-colors"
-                  title="Aggiorna carico"
+                  onClick={() => setSearchQuery('')}
+                  className="h-8 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition-colors"
                 >
-                  <Edit2 className="w-3 h-3" />
-                  <span>Modifica</span>
+                  Cancella ricerca
                 </button>
-              </div>
-
-              {/* Clean Hairline 3-Column KPI Strip */}
-              <div className="grid grid-cols-3 divide-x divide-zinc-800 mt-3 pt-2.5 border-t border-zinc-800/80 text-center tabular-nums">
-                <div className="px-1">
-                  <div className="text-[10px] text-amber-400/90 font-medium flex items-center justify-center gap-1">
-                    <Trophy className="w-2.5 h-2.5" />
-                    <span>{isBw ? 'Max Tot.' : 'PR'}</span>
-                  </div>
-                  <div className="text-sm font-bold font-mono text-white mt-0.5">
-                    {isBw
-                      ? prWeight > 0
-                        ? `${bioPr?.effectiveLoadKg} kg`
-                        : hasHistory
-                        ? `${bioPr?.bodyMassMovedKg} kg`
-                        : `${bioPr?.bodyMassMovedKg} kg`
-                      : prWeight > 0
-                      ? `${prWeight} ${unitLabel}`
-                      : '--'}
-                  </div>
-                </div>
-
-                <div className="px-1">
-                  <div className="text-[10px] text-zinc-500 font-medium">
-                    {isBw ? 'Zavorra / Tot.' : 'Ultimo'}
-                  </div>
-                  <div className="text-sm font-bold font-mono text-emerald-400 mt-0.5">
-                    {isBw
-                      ? lastWeight > 0
-                        ? `+${lastWeight}kg (${bioLast?.effectiveLoadKg}kg)`
-                        : `0kg (${bioLast?.bodyMassMovedKg}kg)`
-                      : lastWeight > 0
-                      ? `${lastWeight} ${unitLabel}`
-                      : '--'}
-                  </div>
-                </div>
-
-                <div className="px-1">
-                  <div className="text-[10px] text-zinc-500 font-medium">
-                    {variant.defaultUnit === 'kg' || variant.defaultUnit === 'kg_lato' || (isBw && !bioLast?.isIsometric && variant.category !== 'cardio')
-                      ? '1RM stim.'
-                      : 'Ripetizioni'}
-                  </div>
-                  <div className="text-sm font-bold font-mono text-zinc-300 mt-0.5">
-                    {variant.defaultUnit === 'kg' || variant.defaultUnit === 'kg_lato' || (isBw && !bioLast?.isIsometric && variant.category !== 'cardio')
-                      ? (estimated1RM > 0 ? `${estimated1RM} kg` : '--')
-                      : (lastReps > 0 ? `${lastReps} rip` : '--')}
-                  </div>
-                </div>
-              </div>
-
-              {/* Collapsible Details & History */}
-              <button
-                type="button"
-                onClick={() => setExpandedVariantId(isExpanded ? null : variant.id)}
-                className="w-full mt-2.5 pt-2 border-t border-zinc-800/70 flex items-center justify-between text-[11px] text-zinc-500 hover:text-zinc-300 transition-colors"
-              >
-                <span className="truncate">
-                  Dettagli & storico ({stats?.history?.length || 0})
-                </span>
-                {isExpanded ? <ChevronUp className="w-3.5 h-3.5 shrink-0" /> : <ChevronDown className="w-3.5 h-3.5 shrink-0" />}
-              </button>
-
-              {isExpanded && (
-                <div className="mt-2.5 pt-2.5 border-t border-zinc-800/60 space-y-2.5">
-                  <p className="text-xs text-zinc-400 leading-relaxed">
-                    <span className="text-zinc-200 font-medium">Regola: </span>
-                    {variant.progressionRule}
-                  </p>
-
-                  {hasHistory ? (
-                    <div className="divide-y divide-zinc-800/60">
-                      {stats.history.map((h, i) => (
-                        <div
-                          key={i}
-                          className="py-1.5 first:pt-0 last:pb-0 flex items-center justify-between text-xs tabular-nums"
-                        >
-                          <span className="text-zinc-400 flex items-center gap-1.5">
-                            <Calendar className="w-3 h-3 text-zinc-600" />
-                            {new Date(h.date).toLocaleDateString('it-IT')}
-                          </span>
-                          <div className="flex items-center gap-3 font-mono">
-                            <span className="font-semibold text-emerald-400">
-                              {h.maxWeight} kg
-                            </span>
-                            <span className="text-zinc-500 text-[11px]">
-                              Vol {h.volumeKg}
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="text-xs text-zinc-500 py-1">
-                      Nessuna seduta ancora registrata.
-                    </div>
-                  )}
-                </div>
+              )}
+              {selectedMuscle !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedMuscle('all')}
+                  className="h-8 px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-medium text-emerald-300 transition-colors"
+                >
+                  Mostra tutti i filtri
+                </button>
               )}
             </div>
-          );
-        })}
+          </div>
+        ) : (
+          filteredVariants.map(variant => {
+            const stats = variantWeights[variant.id];
+            const estimated1RM = getBestEstimated1RMFromStats(stats, variant, userProfile, prsResetAt);
+            const model = buildVariantPresentation({
+              variant,
+              stats,
+              userProfile,
+              prsResetAt,
+              estimated1RM
+            });
+            const isExpanded = expandedVariantId === variant.id;
+            const totalStoredHistoryCount = stats?.history?.length || 0;
+
+            return (
+              <article
+                key={variant.id}
+                aria-label={variant.name}
+                className="bg-zinc-900 border border-zinc-800/90 rounded-2xl p-3.5 transition-colors"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <h2 className="text-sm font-semibold text-white truncate">
+                      {variant.name}
+                    </h2>
+                    <p className="text-[11px] text-zinc-500 truncate mt-0.5">
+                      <span
+                        className={`capitalize ${
+                          variant.category === 'fondamentale' ? 'text-emerald-400/90' : 'text-amber-400/90'
+                        }`}
+                      >
+                        {variant.category}
+                      </span>
+                      {' · '}
+                      {model.subtitleText.slice(variant.category.length + 3)}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setManualLogModal({
+                        variantId: variant.id,
+                        variantName: variant.name,
+                        weight: model.manualModalConfig.initialWeight,
+                        reps: model.manualModalConfig.initialReps
+                      })
+                    }
+                    className="h-8 px-2.5 text-zinc-300 hover:text-emerald-400 bg-zinc-800/80 hover:bg-zinc-800 rounded-lg text-xs font-medium flex items-center gap-1 shrink-0 transition-colors"
+                    title="Aggiorna carico"
+                  >
+                    <Edit2 className="w-3 h-3" />
+                    <span>Modifica</span>
+                  </button>
+                </div>
+
+                {/* Clean Hairline 3-Column KPI Strip */}
+                <div className="grid grid-cols-3 divide-x divide-zinc-800 mt-3 pt-2.5 border-t border-zinc-800/80 text-center tabular-nums">
+                  <div className="px-1">
+                    <div className="text-[10px] text-amber-400/90 font-medium flex items-center justify-center gap-1">
+                      <Trophy className="w-2.5 h-2.5" />
+                      <span>{model.kpi1Label}</span>
+                    </div>
+                    <div className="text-sm font-bold font-mono text-white mt-0.5">
+                      {model.kpi1Value}
+                    </div>
+                    {model.kpi1SubLabel && (
+                      <div className="text-[10px] text-zinc-500 mt-0.5">{model.kpi1SubLabel}</div>
+                    )}
+                  </div>
+
+                  <div className="px-1">
+                    <div className="text-[10px] text-zinc-500 font-medium">
+                      {model.kpi2Label}
+                    </div>
+                    <div className="text-sm font-bold font-mono text-emerald-400 mt-0.5">
+                      {model.kpi2Value}
+                    </div>
+                    {model.kpi2SubLabel && (
+                      <div className="text-[10px] text-zinc-500 mt-0.5">{model.kpi2SubLabel}</div>
+                    )}
+                  </div>
+
+                  <div className="px-1">
+                    <div className="text-[10px] text-zinc-500 font-medium">
+                      {model.kpi3Label}
+                    </div>
+                    <div className="text-sm font-bold font-mono text-zinc-300 mt-0.5">
+                      {model.kpi3Value}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Explicit Performance Status & Last Session Context */}
+                {(model.statusMessage || model.lastPerformanceLine) && (
+                  <div className="mt-2 pt-2 border-t border-zinc-800/50 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] tabular-nums">
+                    {model.lastPerformanceLine && (
+                      <span className="text-zinc-400">{model.lastPerformanceLine}</span>
+                    )}
+                    {model.statusMessage && (
+                      <span
+                        className={
+                          model.state === 'preserved_only'
+                            ? 'text-amber-400/90 font-medium'
+                            : model.state === 'recorded_no_1rm'
+                            ? 'text-zinc-400'
+                            : 'text-zinc-500'
+                        }
+                      >
+                        {model.statusMessage}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {/* Collapsible Details & History */}
+                <button
+                  type="button"
+                  onClick={() => setExpandedVariantId(isExpanded ? null : variant.id)}
+                  className="w-full mt-2.5 pt-2 border-t border-zinc-800/70 flex items-center justify-between text-[11px] text-zinc-500 hover:text-zinc-300 transition-colors"
+                >
+                  <span className="truncate">
+                    {model.preservedHistoryCount > 0 && model.activeHistoryCount > 0
+                      ? `Dettagli & storico (${totalStoredHistoryCount} · ${model.preservedHistoryCount} escluse dai PR)`
+                      : model.preservedHistoryCount > 0
+                      ? `Dettagli & storico (${totalStoredHistoryCount} pre-reset/arch.)`
+                      : model.isLegacyAggregateOnly
+                      ? 'Dettagli & storico (legacy)'
+                      : `Dettagli & storico (${totalStoredHistoryCount})`}
+                  </span>
+                  {isExpanded ? (
+                    <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                </button>
+
+                {isExpanded && (
+                  <div className="mt-2.5 pt-2.5 border-t border-zinc-800/60 space-y-2.5">
+                    <p className="text-xs text-zinc-400 leading-relaxed">
+                      <span className="text-zinc-200 font-medium">Regola: </span>
+                      {variant.progressionRule}
+                    </p>
+
+                    {model.isBwStrength && totalStoredHistoryCount > 0 && (
+                      <p className="text-[11px] text-zinc-500">
+                        I valori nello storico riportano il carico esterno registrato, separato dal carico totale stimato.
+                      </p>
+                    )}
+
+                    {model.classifiedHistory.length > 0 ? (
+                      <div className="divide-y divide-zinc-800/60">
+                        {model.classifiedHistory.map((item, i) => (
+                          <div
+                            key={i}
+                            className={`py-1.5 first:pt-0 last:pb-0 space-y-0.5 text-xs tabular-nums ${
+                              !item.countsTowardCurrentKpis ? 'opacity-70' : ''
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-zinc-400 flex items-center gap-1.5">
+                                <Calendar className="w-3 h-3 text-zinc-600 shrink-0" />
+                                <span>{item.dateLabel}</span>
+                              </span>
+                              <div className="flex items-center gap-3 font-mono">
+                                <span
+                                  className={`font-semibold ${
+                                    item.countsTowardCurrentKpis ? 'text-emerald-400' : 'text-zinc-400'
+                                  }`}
+                                >
+                                  {formatExpandedHistoryPrimaryValue(variant, item.entry)}
+                                </span>
+                                <span className="text-zinc-500 text-[11px]">
+                                  Vol {item.entry.volumeKg}
+                                </span>
+                              </div>
+                            </div>
+                            {item.noteLabel && (
+                              <div className="text-[10px] text-amber-400/85 pl-4">
+                                {item.noteLabel}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : model.isLegacyAggregateOnly && stats ? (
+                      <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800/80 space-y-1 text-xs text-zinc-400">
+                        <div className="font-medium text-amber-400/90">
+                          Storico aggregato legacy (senza dettaglio singole sedute)
+                        </div>
+                        <div className="font-mono text-[11px] text-zinc-300 tabular-nums">
+                          PR: {model.kpi1Value} · Ultimo: {model.kpi2Value}
+                          {model.lastReps !== null && model.lastReps > 0
+                            ? ` × ${model.lastReps} ${model.isIsometric ? 's' : 'rip'}`
+                            : ''}
+                          {' · '}
+                          {formatHistoryDateLabel(stats.lastTrainedDate)}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-xs text-zinc-500 py-1">
+                        Nessuna prestazione registrata.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </article>
+            );
+          })
+        )}
       </div>
 
       {/* Manual Weight Update Modal */}
       {manualLogModal && (() => {
         const modalVar = variants.find(v => v.id === manualLogModal.variantId);
-        const modalIsBw = modalVar ? isBodyweightVariant(modalVar) : false;
-        const modalBio = modalIsBw && modalVar
+        if (!modalVar) return null;
+        const modalStats = variantWeights[modalVar.id];
+        const modalEst1RM = getBestEstimated1RMFromStats(modalStats, modalVar, userProfile, prsResetAt);
+        const modalModel = buildVariantPresentation({
+          variant: modalVar,
+          stats: modalStats,
+          userProfile,
+          prsResetAt,
+          estimated1RM: modalEst1RM
+        });
+        const modalBio = modalModel.isBwStrength
           ? getBodyweightBiomechanics(modalVar, manualLogModal.weight, userProfile)
           : null;
-        return (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm shadow-2xl">
-            <h3 className="text-base font-bold text-white mb-1">
-              Aggiorna Carico & PR
-            </h3>
-            <p className="text-xs text-zinc-400 mb-4">
-              {manualLogModal.variantName}
-            </p>
+        const step = modalModel.manualModalConfig.weightStep;
+        const roundStep = (val: number) =>
+          modalModel.manualModalConfig.allowDecimalWeight
+            ? Math.round(val * 100) / 100
+            : Math.round(val);
 
-            <form onSubmit={handleSaveManualLog} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-zinc-400 mb-1">
-                  {modalIsBw ? 'Zavorra aggiuntiva (kg · 0 = solo corpo libero)' : 'Carico sollevato (kg)'}
-                </label>
-                {modalIsBw && modalBio && (
-                  <p className="text-[11px] text-emerald-400/90 mb-2 font-mono tabular-nums">
-                    Carico atleta ~{modalBio.bodyMassMovedKg}kg → Tot. effettivo {modalBio.effectiveLoadKg} kg
-                  </p>
-                )}
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setManualLogModal(prev => (prev ? { ...prev, weight: Math.max(0, prev.weight - 2.5) } : null))
-                    }
-                    className="w-10 h-10 rounded-xl bg-zinc-800 hover:bg-zinc-700 font-bold text-white"
-                  >
-                    -
-                  </button>
+        return (
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+            <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm shadow-2xl">
+              <h3 className="text-base font-bold text-white mb-1">
+                Aggiorna Carico & PR
+              </h3>
+              <p className="text-xs text-zinc-400 mb-4">
+                {manualLogModal.variantName}
+              </p>
+
+              <form onSubmit={handleSaveManualLog} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-400 mb-1">
+                    {modalModel.manualModalConfig.weightLabel}
+                  </label>
+                  {modalModel.isBwStrength && modalBio && (
+                    <p className="text-[11px] text-emerald-400/90 mb-2 font-mono tabular-nums">
+                      {modalModel.hasValidProfileWeight
+                        ? `Stima su profilo ${userProfile.weightKg} kg (~${modalBio.bodyMassMovedKg} kg)`
+                        : `Stima su peso di riferimento 75 kg (~${modalBio.bodyMassMovedKg} kg)`}{' '}
+                      → Tot. effettivo {modalBio.effectiveLoadKg} kg
+                    </p>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setManualLogModal(prev =>
+                          prev ? { ...prev, weight: Math.max(0, roundStep(prev.weight - step)) } : null
+                        )
+                      }
+                      aria-label="Diminuisci valore"
+                      className="w-10 h-10 rounded-xl bg-zinc-800 hover:bg-zinc-700 font-bold text-white"
+                    >
+                      -
+                    </button>
+                    <EditableNumberInput
+                      min={0}
+                      max={modalModel.isCardio && modalVar.defaultUnit === 'metri' ? 50000 : 500}
+                      allowDecimal={modalModel.manualModalConfig.allowDecimalWeight}
+                      fallbackValue={0}
+                      value={manualLogModal.weight}
+                      onChange={val =>
+                        setManualLogModal(prev => (prev ? { ...prev, weight: val } : null))
+                      }
+                      ariaLabel={modalModel.manualModalConfig.weightLabel}
+                      className="flex-1 bg-zinc-800 border border-zinc-700 rounded-xl py-2 px-3 text-center text-lg font-bold font-mono text-white focus:outline-none focus:border-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setManualLogModal(prev =>
+                          prev ? { ...prev, weight: roundStep(prev.weight + step) } : null
+                        )
+                      }
+                      aria-label="Aumenta valore"
+                      className="w-10 h-10 rounded-xl bg-zinc-800 hover:bg-zinc-700 font-bold text-white"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-400 mb-1">
+                    {modalModel.manualModalConfig.repsLabel}
+                  </label>
                   <EditableNumberInput
-                    min={0}
-                    max={500}
-                    allowDecimal={true}
-                    allowEmptyZero={true}
-                    autoFocus={true}
-                    value={manualLogModal.weight}
+                    min={1}
+                    max={modalModel.isIsometric ? 3600 : 200}
+                    fallbackValue={modalModel.manualModalConfig.initialReps}
+                    value={manualLogModal.reps}
                     onChange={val =>
-                      setManualLogModal(prev => (prev ? { ...prev, weight: val } : null))
+                      setManualLogModal(prev => (prev ? { ...prev, reps: val } : null))
                     }
-                    ariaLabel="Carico sollevato in kg"
-                    className="flex-1 bg-zinc-800 border border-zinc-700 rounded-xl py-2 px-3 text-center text-lg font-bold font-mono text-white focus:outline-none focus:border-emerald-500"
+                    ariaLabel={modalModel.manualModalConfig.repsLabel}
+                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl py-2 px-3 text-center text-sm font-bold font-mono text-white focus:outline-none focus:border-emerald-500"
                   />
+                </div>
+
+                <div className="flex gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() =>
-                      setManualLogModal(prev => (prev ? { ...prev, weight: prev.weight + 2.5 } : null))
-                    }
-                    className="w-10 h-10 rounded-xl bg-zinc-800 hover:bg-zinc-700 font-bold text-white"
+                    onClick={() => setManualLogModal(null)}
+                    className="flex-1 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-xs font-bold"
                   >
-                    +
+                    Annulla
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 rounded-xl text-xs font-bold"
+                  >
+                    Salva nel Tracker
                   </button>
                 </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-zinc-400 mb-1">
-                  Ripetizioni eseguite
-                </label>
-                <EditableNumberInput
-                  min={1}
-                  max={200}
-                  fallbackValue={5}
-                  value={manualLogModal.reps}
-                  onChange={val =>
-                    setManualLogModal(prev => (prev ? { ...prev, reps: val } : null))
-                  }
-                  ariaLabel="Ripetizioni eseguite"
-                  className="w-full bg-zinc-800 border border-zinc-700 rounded-xl py-2 px-3 text-center text-sm font-bold font-mono text-white focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <div className="flex gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setManualLogModal(null)}
-                  className="flex-1 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-xs font-bold"
-                >
-                  Annulla
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 rounded-xl text-xs font-bold"
-                >
-                  Salva nel Tracker
-                </button>
-              </div>
-            </form>
+              </form>
+            </div>
           </div>
-        </div>
         );
       })()}
 
@@ -441,11 +550,11 @@ export const WeightTrackingView: React.FC = () => {
                 Azzera Tutti i Record (PR)?
               </h3>
               <p className="text-xs text-zinc-400 mt-1.5 leading-relaxed">
-                Questa operazione imposterà a <strong className="text-red-400">0 kg</strong> tutti i massimali (PR) e i carichi salvati per ogni esercizio nel database.
+                Questa operazione azzererà tutti i massimali (PR) e i carichi correnti visualizzati, mantenendo archiviato lo storico delle sedute.
               </p>
               <div className="mt-3 p-2.5 bg-zinc-950/80 rounded-2xl border border-zinc-800 text-[11px] text-zinc-400 text-left">
                 <span className="text-zinc-200 font-semibold block mb-0.5">• I nuovi allenamenti</span>
-                partiranno da zero (o dal solo bilanciere vuoto da 20 kg).
+                ripartiranno senza PR correnti precompilati.
                 <span className="text-zinc-200 font-semibold block mt-1">• Lo storico sedute</span>
                 precedenti resta archiviato per consultazione.
               </div>
@@ -464,7 +573,7 @@ export const WeightTrackingView: React.FC = () => {
                 onClick={handleConfirmResetAllPRs}
                 className="flex-1 py-3 bg-red-500 hover:bg-red-400 text-white font-bold rounded-2xl text-xs shadow-lg shadow-red-500/20"
               >
-                Sì, Azzera PR a Zero
+                Sì, Azzera PR
               </button>
             </div>
           </div>

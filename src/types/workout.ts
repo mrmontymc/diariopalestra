@@ -50,6 +50,7 @@ export interface SetEntry {
   rpe?: number;
   targetPercent?: number;
   setLabel?: string;
+  isExtra?: boolean;
 }
 
 export interface SuperSetPair {
@@ -420,6 +421,19 @@ export interface ActiveSessionProgressionMeta {
   restSec: number;
 }
 
+export type VariantWeightHistorySource = 'session' | 'manual' | 'legacy';
+
+export interface VariantWeightHistoryEntry {
+  date: string;
+  sets: { weight: number; reps: number; completed: boolean }[];
+  maxWeight: number;
+  volumeKg: number;
+  source?: VariantWeightHistorySource;
+  sessionId?: string;
+  timestampMs?: number;
+  targetHit?: boolean;
+}
+
 export interface ExerciseVariantStats {
   variantId: string;
   variantName: string;
@@ -427,11 +441,6 @@ export interface ExerciseVariantStats {
   lastUsedWeightKg: number;
   lastUsedReps: number;
   lastTrainedDate: string;
-  history: {
-    date: string;
-    sets: { weight: number; reps: number; completed: boolean }[];
-    maxWeight: number;
-    volumeKg: number;
-  }[];
+  history: VariantWeightHistoryEntry[];
   progressionStreak: number; // sessions closed with target reps
 }

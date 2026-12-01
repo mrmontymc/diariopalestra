@@ -261,6 +261,9 @@ function validateSetEntry(value: unknown, path: string): string | null {
   if (value.setLabel !== undefined && typeof value.setLabel !== 'string') {
     return failValidation(`${path}.setLabel`, 'attesa stringa');
   }
+  if (value.isExtra !== undefined && typeof value.isExtra !== 'boolean') {
+    return failValidation(`${path}.isExtra`, 'atteso booleano');
+  }
   return null;
 }
 
@@ -448,6 +451,23 @@ function validateVariantWeightsMap(value: unknown, path: string): string | null 
       if (!isNonNegativeFinite(h.maxWeight)) return failValidation(`${hPath}.maxWeight`, 'numero non valido');
       if (!isNonNegativeFinite(h.volumeKg)) return failValidation(`${hPath}.volumeKg`, 'numero non valido');
       if (!Array.isArray(h.sets)) return failValidation(`${hPath}.sets`, 'atteso array');
+      if (
+        h.source !== undefined &&
+        h.source !== 'session' &&
+        h.source !== 'manual' &&
+        h.source !== 'legacy'
+      ) {
+        return failValidation(`${hPath}.source`, 'sorgente history non valida');
+      }
+      if (h.sessionId !== undefined && !isNonEmptyString(h.sessionId)) {
+        return failValidation(`${hPath}.sessionId`, 'sessionId non valido');
+      }
+      if (h.timestampMs !== undefined && !isNonNegativeFinite(h.timestampMs)) {
+        return failValidation(`${hPath}.timestampMs`, 'timestampMs non valido');
+      }
+      if (h.targetHit !== undefined && typeof h.targetHit !== 'boolean') {
+        return failValidation(`${hPath}.targetHit`, 'atteso booleano');
+      }
       for (let j = 0; j < h.sets.length; j++) {
         const s = h.sets[j];
         if (!isPlainObject(s)) return failValidation(`${hPath}.sets[${j}]`, 'atteso oggetto');

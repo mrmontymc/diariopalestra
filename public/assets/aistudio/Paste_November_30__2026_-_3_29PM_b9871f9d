@@ -1,0 +1,604 @@
+# IRONTRACK — PROMPT C.2.2
+## Implementazione controllata: storico pesi, PR, progression streak, Estimated 1RM e cancellazione coerente
+
+### 1. Modalità operativa obbligatoria
+
+Questa è una fase di **implementazione controllata**, autorizzata esclusivamente per il perimetro descritto in questo prompt.
+
+Prima di modificare il codice:
+
+1. Analizza i file coinvolti e verifica che le criticità descritte siano ancora presenti.
+2. Verifica le interfacce e i flussi effettivi del codice corrente: non basarti soltanto sui riferimenti di riga del precedente audit.
+3. Controlla in particolare il modello delle serie prescritte, le serie aggiunte durante l'allenamento, le superserie, gli esercizi ripetuti e la gestione delle progressioni.
+4. Se trovi differenze sostanziali rispetto all'audit, documentale prima di procedere con una modifica che allarghi il perimetro.
+
+Non limitarti a correggere i singoli sintomi: realizza una soluzione coerente e deterministica.
+
+**Vincoli operativi:**
+- Non eseguire operazioni Git.
+- Non creare commit o tag.
+- Non eseguire migrazioni architetturali.
+- Non modificare dati utente al di fuori dei flussi previsti.
+- Non introdurre dipendenze esterne.
+- Non modificare componenti o funzionalità estranei al perimetro.
+- Non iniziare C.2.3 o altre fasi.
+- Non sostituire i test esistenti con test più deboli.
+
+### 2. Decisioni vincolanti
+
+Le seguenti decisioni sono già state approvate e non devono essere rimesse in discussione.
+
+| Decisione | Scelta | Vincolo |
+|---|---|---|
+| H1 — Formula Estimated 1RM | A | Formula Epley, precisione 0,1 kg per le stime storiche. Lasciare invariata la formula dedicata ai carichi percentuali delle progressioni. |
+| H2 — WeightTrackingView | A | Aggiornare in C.2.2 soltanto il calcolo Estimated 1RM della card, senza anticipare le modifiche UI di C.2.3. |
+| H3 — targetWeight = 0 | A | La serie può raggiungere il target con actualWeight >= 0 e actualReps >= targetReps. Non imporre un carico positivo. |
+| H4 — resetAllPRs | A | Dopo il reset, variantWeights deve essere {} e prsResetAt deve contenere il timestamp del reset. |
+| Gestione storico | A | Conservare lo storico completo per i calcoli; limitare eventualmente a 30 elementi soltanto la visualizzazione, mai i dati necessari alla ricostruzione. |
+
+### 3. Obiettivi funzionali
+
+La fase deve risolvere:
+
+- F-C02a — scritture premature su variantWeights durante la seduta.
+- F-C02b — dati derivati orfani dopo la cancellazione di una sessione.
+- F-C02d — progressionStreak calcolato in modo scorretto.
+- F-C02e — lastUsedWeightKg non cronologico e gestione errata dei carichi pari a zero.
+- F-C02f — stime Estimated 1RM incoerenti e selezione del risultato non migliore.
+- F-C02g — dati demo precaricati su installazione pulita.
+
+La soluzione deve garantire che i dati derivati siano ricostruibili, che i record abbiano una provenienza identificabile e che cancellazione e reset non producano risultati storici falsi.
+
+---
+
+## 4. Modello dati e provenienza
+
+### 4.1 Estensione retrocompatibile dello storico
+
+In `src/types/workout.ts`, estendere il modello della singola voce `ExerciseVariantStats.history` con campi opzionali:
+
+- `source?: 'session' | 'manual' | 'legacy'`
+- `sessionId?: string`
+- `timestampMs?: number`
+- `targetHit?: boolean`
+
+I campi devono essere opzionali per mantenere la compatibilità con i dati già presenti e con i backup v0/v1.
+
+Significato:
+
+- `session`: record prodotto esclusivamente dalla finalizzazione di una seduta salvata.
+- `manual`: record inserito esplicitamente dall'utente attraverso il Tracker.
+- `legacy`: record storico precedente alla nuova gestione della provenienza o record importato senza metadati sufficienti.
+
+Regole:
+
+1. Un record `session` deve avere `sessionId` e un timestamp attendibile.
+2. Un record `manual` deve avere un timestamp di registrazione attendibile e non deve avere un `sessionId` inventato.
+3. Un record `legacy` può avere un timestamp soltanto se derivabile in modo attendibile dai dati originali.
+4. Non assegnare timestamp artificiali ai record legacy.
+5. Non trasformare automaticamente un record legacy in un record `session` o `manual`.
+6. Non usare l'assenza di `source` per presumere una provenienza certa.
+
+La provenienza deve essere conservata durante export, import, clone e restore.
+
+### 4.2 Distinzione tra dati reali e aggregati
+
+Analizza il modello esistente e stabilisci quali campi di `ExerciseVariantStats` siano dati elementari e quali aggregati derivati.
+
+Non trattare `maxWeightKg`, `lastUsedWeightKg` o `progressionStreak` come se fossero record storici indipendenti quando è possibile ricostruirli dalle voci `history`.
+
+Evita che un aggiornamento manuale o una cancellazione lasci valori aggregati incoerenti rispetto alla provenienza dei record disponibili.
+
+---
+
+## 5. Nuovo modulo puro: weightStats.ts
+
+Creare `src/utils/weightStats.ts`.
+
+Il modulo deve contenere la logica pura necessaria a:
+
+- ottenere il timestamp canonico di una seduta;
+- normalizzare e ordinare gli eventi storici;
+- valutare il raggiungimento dei target;
+- calcolare progressionStreak;
+- ricostruire gli aggregati di `variantWeights`;
+- determinare il miglior Estimated 1RM;
+- riconciliare i dati di una progressione dopo la cancellazione di una seduta.
+
+Le funzioni non devono leggere o scrivere direttamente localStorage, React state o context.
+
+### 5.1 Timestamp canonico
+
+Implementare una funzione unica `getSessionTimestampMs(session)`.
+
+Ordine di priorità:
+
+1. `endTime`, se valido.
+2. `startTime`, se valido.
+3. `Date.parse(date)`, se valido.
+4. Se nessun valore è attendibile, restituire un risultato esplicito di timestamp non disponibile.
+
+Non generare timestamp sostitutivi usando `Date.now()` per sedute storiche prive di una data affidabile.
+
+Usare questo criterio in tutti i confronti cronologici della fase.
+
+### 5.2 Regole D1 — progressionStreak
+
+Lo streak rappresenta il numero di sedute consecutive in cui l'utente ha raggiunto tutti i target prescritti per quella variante.
+
+Regole:
+
+1. Calcolare lo streak per `variantId` e per seduta, mai per singola serie.
+2. Aggregare tutti i blocchi della stessa variante all'interno della stessa seduta, compresi esercizi ripetuti e superserie.
+3. Se la variante non è stata eseguita e non ha serie completate, lo streak resta invariato.
+4. Se la variante è stata eseguita ma almeno una serie prescritta manca o non raggiunge il target, lo streak diventa 0.
+5. Se tutte le serie prescritte raggiungono il target, incrementare lo streak di una sola unità.
+6. Una seduta può incrementare lo streak al massimo di +1 per variante, indipendentemente dal numero di blocchi o serie.
+7. I record manuali non incrementano e non azzerano progressionStreak.
+8. Non utilizzare soglie arbitrarie come `reps >= 5`.
+
+Una serie raggiunge il target quando:
+
+- `completed === true`;
+- `actualReps >= targetReps`;
+- se `targetWeight > 0`, `actualWeight >= targetWeight`;
+- se `targetWeight === 0`, è sufficiente `actualWeight >= 0`, insieme al raggiungimento delle ripetizioni.
+
+Non introdurre una regola che richieda un peso positivo per gli esercizi a corpo libero o per una prescrizione con target pari a zero.
+
+**Attenzione alle serie aggiunte dinamicamente:**
+
+Prima di implementare la valutazione D1, ispezionare come il codice distingue le serie originariamente prescritte dalle serie aggiunte dall'utente durante la seduta.
+
+Non assumere automaticamente che ogni elemento di `sets` sia una serie prescritta.
+
+Definire una regola coerente con il modello reale:
+
+- le serie previste dal programma o dalla configurazione dell'esercizio fanno parte del target;
+- le serie aggiunte dinamicamente entrano nel target soltanto se il modello le considera esplicitamente parte della prescrizione effettiva;
+- non permettere che una serie aggiunta dopo aver saltato una serie prescritta faccia apparire la seduta completata correttamente;
+- non ignorare una serie che il modello considera parte della prescrizione effettiva.
+
+Se il modello attuale non permette di distinguere i due casi, individuare la modifica minima e retrocompatibile necessaria. Non inventare una distinzione basata su indici o supposizioni non verificate.
+
+### 5.3 Regole D2 — carico più recente e PR
+
+Ricostruire gli aggregati considerando la cronologia attendibile degli eventi.
+
+- `lastUsedWeightKg`: carico dell'ultima serie completata nell'evento cronologicamente più recente.
+- `lastUsedReps`: ripetizioni della stessa serie.
+- `lastTrainedDate`: data dell'evento più recente attendibile.
+- `maxWeightKg`: massimo carico tra tutte le serie completate valide.
+- `history`: conservare tutte le voci utili, senza troncamento dei dati persistiti.
+
+Lo zero è un valore valido.
+
+In particolare, una trazione o un altro esercizio a corpo libero completato senza zavorra deve poter registrare e recuperare `0 kg`.
+
+Non usare condizioni come `weight > 0` per stabilire se un record esista.
+
+Non usare l'ordine dell'array `sessionLogs` come sostituto della cronologia effettiva.
+
+Non includere serie non completate.
+
+### 5.4 Record legacy senza timestamp affidabile
+
+Questa è una regola di sicurezza fondamentale.
+
+I record legacy privi di timestamp attendibile devono essere:
+
+- conservati;
+- esportabili;
+- importabili;
+- distinguibili dai record nuovi;
+- esclusi da qualsiasi ordinamento cronologico inventato.
+
+Non assegnare loro la data di importazione, la data corrente o una data ricostruita per supposizione.
+
+Quando `prsResetAt` è assente, i dati legacy possono essere conservati come storico preesistente e utilizzati con cautela per rappresentare informazioni storiche valide, purché non si attribuiscano loro una posizione cronologica certa.
+
+Quando `prsResetAt` è presente:
+
+- un record legacy con timestamp attendibile può essere considerato soltanto se il timestamp è successivo o uguale al reset;
+- un record legacy senza timestamp attendibile non può essere dimostrato successivo al reset: conservarlo nei dati, ma non utilizzarlo per ricostruire PR, lastUsed, streak o miglior 1RM post-reset;
+- non permettere che la cancellazione di una seduta successiva al reset faccia riemergere dati legacy potenzialmente precedenti al reset.
+
+Non cancellare definitivamente questi record soltanto perché non sono utilizzabili nei calcoli correnti.
+
+### 5.5 Gestione dei dati legacy aggregati
+
+Se esistono valori aggregati precedenti alla nuova struttura e non è possibile ricostruirli da `history`:
+
+- conservarli quando non è presente un reset che ne invalidi l'affidabilità;
+- non attribuire loro una provenienza certa;
+- non usarli per sovrascrivere un record nuovo con timestamp attendibile;
+- dopo un reset PR, non considerarli automaticamente validi come risultati post-reset;
+- evitare di trasformarli in nuove voci di history con dati inventati.
+
+Documentare chiaramente i casi in cui i dati pregressi non consentono una ricostruzione completa.
+
+### 5.6 Ricostruzione deterministica
+
+Implementare un helper puro, ad esempio:
+
+`rebuildVariantWeightsFromHistory(...)`
+
+La funzione deve ricevere i dati necessari esplicitamente, compreso `prsResetAt`, e produrre aggregati coerenti.
+
+La ricostruzione deve essere deterministica: stessi input, stesso output.
+
+Non deve dipendere dall'ordine casuale degli array.
+
+Gli eventi con timestamp attendibile devono essere ordinati cronologicamente. Per timestamp identici, usare un criterio di tie-break deterministico e documentato, senza inventare una cronologia non disponibile.
+
+Le voci legacy senza timestamp devono rimanere separate dagli eventi ordinabili.
+
+Non perdere record manuali durante la ricostruzione.
+
+Non attribuire agli eventi manuali un effetto sul progressionStreak.
+
+Non troncare lo storico utilizzato per i calcoli.
+
+---
+
+## 6. Estimated 1RM — H1 e H2
+
+### 6.1 Formula storica unica
+
+Per le stime storiche utilizzare la formula Epley:
+
+`estimated1RM = weightKg * (1 + reps / 30)`
+
+Regole:
+
+- `reps` deve essere maggiore di zero;
+- `weightKg` deve essere valido;
+- arrotondamento a 0,1 kg;
+- risultato non valido o non calcolabile: 0 o `undefined`, secondo il contratto del modulo, senza generare valori fittizi.
+
+Non applicare un cap arbitrario alle ripetizioni in questa funzione storica.
+
+### 6.2 Progression programs
+
+Non modificare la formula presente in `src/data/progressionPrograms.ts` per il calcolo dei carichi percentuali dei programmi.
+
+La formula con arrotondamento a 0,5 kg e cap a 15 ripetizioni rimane separata e conserva i test esistenti.
+
+Non confondere il calcolo del carico programmato con la stima storica della prestazione.
+
+### 6.3 Esercizi a corpo libero
+
+Per gli esercizi a corpo libero utilizzare la funzione bodyweight-aware già esistente, mantenendo la distinzione tra:
+
+- massa corporea effettivamente movimentata;
+- zavorra esterna;
+- ripetizioni.
+
+Non sostituire il calcolo bodyweight-aware con una semplice formula basata soltanto sulla zavorra.
+
+### 6.4 Miglior 1RM storico
+
+Implementare un helper puro:
+
+`getBestEstimated1RMFromStats(stats, variant, userProfile)`
+
+Deve:
+
+1. Esaminare tutte le serie completate valide dello storico.
+2. Calcolare la stima per ciascuna prestazione valida.
+3. Selezionare la migliore stima.
+4. Escludere record non validi, serie non completate e record che non possono essere considerati post-reset.
+5. Per gli esercizi a corpo libero usare la stima bodyweight-aware.
+6. Non associare mai `maxWeightKg` a `lastUsedReps` quando provengono da prestazioni diverse.
+7. Restituire un risultato coerente anche in assenza di storico.
+
+Il miglior 1RM e l'ultimo carico utilizzato sono indicatori diversi: non devono sovrascriversi.
+
+### 6.5 Componenti da aggiornare
+
+- `src/components/ProgressionModal.tsx`: aggiornare esclusivamente la logica di `buildLiftGoalFromVariant` per usare il miglior 1RM storico senza combinazioni incoerenti di dati.
+- `src/components/WeightTrackingView.tsx`: aggiornare esclusivamente il calcolo `estimated1RM` della card affinché utilizzi il nuovo helper.
+
+Non anticipare in `WeightTrackingView.tsx` modifiche a:
+- empty state;
+- layout;
+- unità di visualizzazione;
+- gestione grafica dello zero;
+- altre parti dell'interfaccia.
+
+Queste modifiche restano per C.2.3.
+
+---
+
+## 7. Isolamento della seduta attiva — F-C02a
+
+### 7.1 Nessuna scrittura prematura
+
+In `src/components/ActiveWorkoutView.tsx`, rimuovere le chiamate a `recordExerciseSetWeight` dai flussi di modifica della seduta, inclusi:
+
+- `handleWeightChange`;
+- `handleSetInlineWeight`;
+- `toggleStandaloneSetCompleted`;
+- `handleCompleteCurrentRound`;
+- `toggleSetCompleted`;
+- eventuali altri flussi equivalenti individuati durante l'ispezione.
+
+Durante una seduta attiva:
+
+- le modifiche ai carichi aggiornano soltanto `activeSession`;
+- le spunte e deselezioni aggiornano soltanto `activeSession`;
+- la creazione o modifica di una serie non produce PR;
+- l'abbandono della seduta non deve lasciare dati derivati.
+
+Non introdurre scritture alternative su variantWeights da componenti secondari.
+
+### 7.2 Consolidamento alla finalizzazione
+
+I record di seduta devono essere consolidati in `finishWorkout`, soltanto per le serie completate della seduta effettivamente archiviata.
+
+Ogni record generato deve contenere:
+
+- `source: 'session'`;
+- `sessionId` della seduta archiviata;
+- `timestampMs` attendibile;
+- `targetHit`, se valutabile secondo D1.
+
+Una seduta deve produrre record coerenti e non duplicati.
+
+La funzione `recordExerciseSetWeight` deve rimanere utilizzata per il flusso di registrazione manuale del Tracker, con `source: 'manual'`.
+
+I record manuali non devono simulare una seduta e non devono influenzare progressionStreak.
+
+### 7.3 Creazione di varianti
+
+In `addVariant`, eliminare la creazione di record sintetici quando viene impostato un peso iniziale.
+
+Un peso iniziale può essere utilizzato per precompilare l'interfaccia, ma non costituisce una prestazione completata.
+
+Non creare:
+- history fittizia;
+- ripetizioni fittizie;
+- progressionStreak iniziale;
+- PR non derivati da un'esecuzione o da una registrazione manuale esplicita.
+
+---
+
+## 8. Recupero dell'ultimo carico — getLastRecordedWeightForVariant
+
+Correggere `getLastRecordedWeightForVariant` in `WorkoutContext.tsx`.
+
+Priorità:
+
+1. Utilizzare un record reale e attendibile di variantWeights, rispettando `prsResetAt`.
+2. Se necessario, ricostruire il dato dalle sessioni salvate, ordinate cronologicamente.
+3. Considerare soltanto serie completate.
+4. Considerare soltanto sedute valide e successive o uguali a `prsResetAt`, quando il reset esiste.
+5. Gestire correttamente il carico pari a zero.
+6. Se non esiste uno storico reale, restituire 0.
+
+È consentito mantenere un valore neutro di default esclusivamente per la precompilazione UI, se già previsto dal flusso, ma tale valore non deve essere scritto in variantWeights né presentato come PR o ultimo carico realmente eseguito.
+
+Rimuovere i fallback demo arbitrari (50, 12, 16, 20 o equivalenti).
+
+---
+
+## 9. Reset PR — H4
+
+Correggere `resetAllPRs()`.
+
+Al reset:
+
+- impostare `variantWeights` a `{}`;
+- impostare `prsResetAt` al timestamp del reset;
+- non cancellare `sessionLogs`;
+- non cancellare il Diario;
+- non alterare le sessioni storiche archiviate;
+- non consentire che le sessioni antecedenti al reset rientrino nei nuovi aggregati.
+
+Il reset deve avere un comportamento coerente anche dopo reload e ricostruzione dei dati.
+
+---
+
+## 10. Cancellazione sessione e riconciliazione — F-C02b
+
+Correggere `deleteSessionLog(id)` affinché la cancellazione sia coerente con tutti i dati derivati.
+
+### 10.1 variantWeights
+
+Quando viene eliminata una seduta:
+
+1. Rimuoverla da `sessionLogs`.
+2. Rimuovere da variantWeights le voci `source: 'session'` con `sessionId === id`.
+3. Conservare i record manuali validi.
+4. Conservare i record legacy, rispettando le regole di reset e affidabilità temporale.
+5. Ricostruire gli aggregati dai record residui e dalle sedute valide.
+6. Rimuovere le chiavi variantWeights che non hanno più dati reali utilizzabili, evitando record fittizi a zero.
+7. Non far riemergere sedute precedenti a `prsResetAt`.
+
+La cancellazione deve aggiornare coerentemente:
+- `maxWeightKg`;
+- `lastUsedWeightKg`;
+- `lastUsedReps`;
+- `lastTrainedDate`;
+- `progressionStreak`;
+- `history`;
+- miglior Estimated 1RM ricavabile dallo storico.
+
+Non limitarti a cancellare la voce history e lasciare gli aggregati precedenti.
+
+### 10.2 activeProgression
+
+Se la sessione eliminata è presente in `activeProgression.completedSessions`:
+
+- rimuovere la voce collegata a `sessionId`;
+- ricalcolare `latestEstimated1RM` dai risultati residui;
+- rimuovere eventuali valori massimi ormai non più supportati;
+- ricalcolare `currentWeek` e `currentDayInWeek`;
+- ricalcolare `status`;
+- ricalcolare `lastFeedback`.
+
+Non usare `Math.max` monotono su un valore precedente senza possibilità di regressione dopo cancellazione.
+
+Se non rimangono sessioni completate, i campi derivati devono tornare a uno stato coerente con un ciclo non completato.
+
+Non cancellare progressioni non collegate alla sessione eliminata.
+
+### 10.3 Atomicità logica
+
+Gli aggiornamenti a `sessionLogs`, `variantWeights` e `activeProgression` devono derivare dalla stessa operazione di cancellazione.
+
+Evitare aggiornamenti indipendenti che possano lasciare uno stato intermedio incoerente.
+
+Seguire le convenzioni di aggiornamento state già utilizzate dal context.
+
+---
+
+## 11. Rimozione dei dati demo — F-C02g
+
+Rimuovere `INITIAL_VARIANT_WEIGHTS` come fonte di dati iniziali.
+
+Su installazione pulita, quando la chiave localStorage non esiste:
+
+`variantWeights = {}`
+
+Non devono comparire:
+- PR precompilati;
+- history fittizia;
+- lastTrainedDate inventate;
+- progressionStreak iniziali;
+- dati demo nei backup.
+
+Non cancellare o sovrascrivere i dati reali già presenti nel localStorage dell'utente.
+
+Non confondere la rimozione dei dati demo con la cancellazione dello storico reale.
+
+---
+
+## 12. Compatibilità backup v0/v1
+
+Aggiornare `src/utils/backupService.ts` soltanto quanto necessario per i nuovi campi opzionali.
+
+Requisiti:
+
+- i backup v0/v1 esistenti devono continuare a essere importabili;
+- i campi di provenienza devono essere opzionali;
+- se presenti, devono essere validati;
+- i valori ammessi per `source` sono soltanto `session`, `manual`, `legacy`;
+- `sessionId` deve essere una stringa valida, se presente;
+- `timestampMs` deve essere un numero finito e valido, se presente;
+- `targetHit` deve essere booleano, se presente;
+- campi opzionali assenti non devono causare il rifiuto di un backup legacy;
+- export e restore devono preservare i metadati;
+- non inventare metadati durante l'importazione.
+
+Non modificare il formato generale del backup o introdurre una nuova versione dello schema senza necessità dimostrata.
+
+---
+
+## 13. File autorizzati
+
+Perimetro previsto:
+
+1. `src/types/workout.ts`
+2. `src/utils/weightStats.ts` — nuovo
+3. `src/context/WorkoutContext.tsx`
+4. `src/components/ActiveWorkoutView.tsx`
+5. `src/components/ProgressionModal.tsx`
+6. `src/components/WeightTrackingView.tsx` — solo calcolo Estimated 1RM
+7. `src/utils/backupService.ts`
+8. `src/tests/weightStatsAndDeletion.test.tsx` — nuovo
+9. File di test esistenti direttamente coinvolti, se necessario.
+
+Non modificare altri file senza prima documentare la necessità e il motivo tecnico.
+
+Non modificare:
+- UI generale del Tracker;
+- layout e empty state di WeightTrackingView;
+- PDF;
+- filtri e statistiche dello storico;
+- timer;
+- BLE;
+- cardio;
+- METCON;
+- architettura di persistenza;
+- backend;
+- sistema di autenticazione;
+- PWA.
+
+---
+
+## 14. Test obbligatori
+
+Creare una suite dedicata e aggiornare i test esistenti quando necessario.
+
+I seguenti scenari devono essere verificati:
+
+1. **Modifica carico su serie non completata:** variantWeights resta invariato.
+2. **Spunta e successiva deselezione:** nessuna mutazione su variantWeights durante la seduta.
+3. **Discard della seduta:** nessuna modifica a variantWeights e sessionLogs.
+4. **Tutte le serie prescritte in target:** progressionStreak cresce di esattamente +1.
+5. **Serie mancante o sotto target:** progressionStreak si azzera a 0, ma i risultati realmente completati vengono registrati.
+6. **Esercizio non eseguito:** progressionStreak resta invariato.
+7. **Esercizio ripetuto o in superserie:** al massimo +1 per seduta, considerando tutti i blocchi.
+8. **Sedute archiviate fuori ordine cronologico:** lastUsedWeightKg e lastUsedReps riflettono l'evento realmente più recente.
+9. **Esercizio a corpo libero con zavorra 0 kg:** il valore viene registrato e recuperato correttamente.
+10. **Cancellazione di una seduta:** vengono rimossi i contributi derivati da quella seduta.
+11. **Cancellazione della seduta con PR più alto:** maxWeightKg e miglior Estimated 1RM vengono ricalcolati sui dati residui.
+12. **Cancellazione con record manuali, legacy e prsResetAt:** i record manuali validi vengono conservati; i record legacy senza timestamp affidabile non vengono falsamente considerati post-reset; le sedute pre-reset non vengono riesumate.
+13. **Cancellazione di una seduta collegata a activeProgression:** completedSessions, latestEstimated1RM, currentWeek, currentDayInWeek, status e lastFeedback risultano coerenti.
+14. **Miglior Estimated 1RM diverso dall'ultimo carico:** il miglior valore storico resta distinto dall'ultimo carico; cancellando la prestazione migliore, il risultato si aggiorna.
+15. **Installazione pulita e backup:** localStorage vuoto produce variantWeights `{}`; backup v0/v1 con e senza i nuovi campi opzionali supera validazione e restore.
+16. **Record manuale:** produce una voce con source `manual`, timestamp attendibile e nessun sessionId inventato; non modifica progressionStreak.
+17. **Record di seduta:** viene creato soltanto alla finalizzazione, con source `session`, sessionId corretto e nessun duplicato.
+18. **Legacy senza timestamp:** resta conservato e non riceve timestamp artificiale; non sovrascrive un evento nuovo con cronologia attendibile.
+19. **Reset seguito da cancellazione:** eliminando una seduta post-reset, non devono riemergere record antecedenti al reset.
+20. **Serie aggiunte dinamicamente:** il calcolo D1 rispetta la distinzione reale tra serie prescritte e serie aggiunte, senza considerare automaticamente completata una prescrizione incompleta.
+
+Aggiungere ulteriori test mirati se emergono casi limite durante l'implementazione.
+
+I test devono verificare il comportamento osservabile, non soltanto l'esistenza delle nuove funzioni.
+
+---
+
+## 15. Verifiche finali obbligatorie
+
+Eseguire:
+
+- `npx tsc --noEmit`
+- `npm run lint`
+- `npx vitest run`
+- `npm run build`
+
+Controllare inoltre:
+
+- assenza di scritture premature a variantWeights durante la seduta;
+- assenza di dati demo iniziali;
+- coerenza di reset e cancellazione;
+- compatibilità dei backup legacy;
+- assenza di modifiche fuori perimetro;
+- assenza di nuovi warning significativi;
+- assenza di errori nei test esistenti.
+
+Non dichiarare test E2E, browser o device se non sono stati realmente eseguiti.
+
+### 16. Report finale richiesto
+
+Restituire un report tecnico strutturato con:
+
+1. **Sintesi esecutiva** — cosa è stato risolto e cosa no.
+2. **Verifica iniziale** — quali criticità erano ancora presenti nel codice.
+3. **File modificati e aggiunti** — elenco esatto con motivazione.
+4. **Modello dati** — nuovi campi e compatibilità.
+5. **Provenienza** — gestione di session, manual e legacy.
+6. **Regole D1** — algoritmo effettivamente implementato, compresa la distinzione tra serie prescritte e dinamiche.
+7. **Regole D2** — cronologia, zero kg, PR e miglior 1RM.
+8. **Legacy e reset** — comportamento dei record senza timestamp e dei dati antecedenti a prsResetAt.
+9. **Cancellazione** — riconciliazione di variantWeights e activeProgression.
+10. **Test** — risultati per singolo scenario, totale test e suite.
+11. **Typecheck, lint e build** — comandi, esiti e warning.
+12. **Limiti residui** — casi non risolti o dati storici non ricostruibili con certezza.
+13. **Conferma perimetro** — dichiarare esplicitamente se sono stati modificati file non autorizzati.
+
+Non effettuare commit.
+
+**Al termine fermati.** Non iniziare C.2.3 e non proporre modifiche ulteriori da implementare automaticamente. Attendi la revisione e l'approvazione del report.

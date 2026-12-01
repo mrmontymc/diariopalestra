@@ -29,7 +29,7 @@ import {
 } from '../data/progressionPrograms';
 import { ActivityExecutionStatus, MetconResultLog } from '../types/workout';
 import { MUSCLE_GROUPS } from '../utils/muscleGroups';
-import { getBodyweightBiomechanics, isBodyweightLog } from '../utils/bodyweight';
+import { getBodyweightBiomechanics } from '../utils/bodyweight';
 import { EditableNumberInput } from './EditableNumberInput';
 import {
   Play,
@@ -90,7 +90,6 @@ export const ActiveWorkoutView: React.FC = () => {
     swapExerciseInRoutine,
     restTimer,
     getLastRecordedWeightForVariant,
-    recordExerciseSetWeight,
     userProfile
   } = useWorkout();
   const { isApple3D, toggleUiTheme } = useTheme();
@@ -453,7 +452,6 @@ export const ActiveWorkoutView: React.FC = () => {
     if (!targetLog) return;
     const oldWeight = targetLog.sets[setIdx]?.actualWeight || 0;
     const newWeight = Math.max(0, Math.round((oldWeight + delta) * 100) / 100);
-    const reps = targetLog.sets[setIdx]?.actualReps || 0;
 
     updateActiveSession(prev => {
       const logs = [...prev.exerciseLogs];
@@ -470,8 +468,6 @@ export const ActiveWorkoutView: React.FC = () => {
       logs[exerciseIdx] = tLog;
       return { ...prev, exerciseLogs: logs };
     });
-
-    recordExerciseSetWeight(targetLog.variantId, newWeight, reps);
   };
 
   const handleSetInlineWeight = (exerciseIdx: number, setIdx: number, newWeight: number) => {
@@ -479,7 +475,6 @@ export const ActiveWorkoutView: React.FC = () => {
     if (!targetLog) return;
     const cleanWeight = Math.max(0, Math.round(newWeight * 100) / 100);
     const oldWeight = targetLog.sets[setIdx]?.actualWeight ?? 0;
-    const reps = targetLog.sets[setIdx]?.actualReps || 0;
 
     updateActiveSession(prev => {
       const logs = [...prev.exerciseLogs];
@@ -495,11 +490,6 @@ export const ActiveWorkoutView: React.FC = () => {
       logs[exerciseIdx] = tLog;
       return { ...prev, exerciseLogs: logs };
     });
-
-    const matchedVar = variants.find(v => v.id === targetLog.variantId);
-    if (cleanWeight > 0 || isBodyweightLog(targetLog, matchedVar)) {
-      recordExerciseSetWeight(targetLog.variantId, cleanWeight, reps);
-    }
   };
 
   const handleRepsChange = (exerciseIdx: number, setIdx: number, delta: number) => {
@@ -582,8 +572,6 @@ export const ActiveWorkoutView: React.FC = () => {
     if (!targetSet) return;
 
     const isNowCompleted = !targetSet.completed;
-    const weightToRecord = targetSet.actualWeight || 0;
-    const repsToRecord = targetSet.actualReps || 0;
 
     updateActiveSession(prev => {
       const logs = [...prev.exerciseLogs];
@@ -597,10 +585,6 @@ export const ActiveWorkoutView: React.FC = () => {
 
     if (isNowCompleted) {
       playShortBeep(880, 0.08);
-      const matchedVar = variants.find(v => v.id === targetLog.variantId);
-      if (weightToRecord > 0 || isBodyweightLog(targetLog, matchedVar)) {
-        recordExerciseSetWeight(targetLog.variantId, weightToRecord, repsToRecord);
-      }
       const currentStandalonePos = standaloneItems.findIndex(i => i.logIndex === exerciseIdx);
       const nextStandaloneItem =
         currentStandalonePos !== -1 && currentStandalonePos + 1 < standaloneItems.length
@@ -642,7 +626,8 @@ export const ActiveWorkoutView: React.FC = () => {
         actualWeight: prevSet ? prevSet.actualWeight : 0,
         targetReps: prevSet ? prevSet.actualReps : 10,
         actualReps: prevSet ? prevSet.actualReps : 10,
-        completed: false
+        completed: false,
+        isExtra: true
       };
       tLog.sets = [...tLog.sets, newSet];
       logs[exerciseIdx] = tLog;
@@ -730,7 +715,8 @@ export const ActiveWorkoutView: React.FC = () => {
             actualWeight: prevSet ? prevSet.actualWeight : 0,
             targetReps: prevSet ? prevSet.actualReps : defaultReps,
             actualReps: prevSet ? prevSet.actualReps : defaultReps,
-            completed: false
+            completed: false,
+            isExtra: true
           }
         ];
         logs[exIdx] = ex;
@@ -757,8 +743,6 @@ export const ActiveWorkoutView: React.FC = () => {
     const sLog = pg.secondaryLogIndex !== undefined ? currentLogs[pg.secondaryLogIndex] : null;
     if (!pLog) return;
 
-    const pSet = pLog.sets[roundIdx];
-    const sSet = sLog?.sets[roundIdx];
     const totalRounds = Math.max(pLog.sets.length, sLog?.sets.length || 0);
 
     updateActiveSession(prev => {
@@ -778,15 +762,6 @@ export const ActiveWorkoutView: React.FC = () => {
       }
       return { ...prev, exerciseLogs: logs };
     });
-
-    const pMatchedVar = variants.find(v => v.id === pLog.variantId);
-    const sMatchedVar = sLog ? variants.find(v => v.id === sLog.variantId) : undefined;
-    if (pSet && (pSet.actualWeight > 0 || isBodyweightLog(pLog, pMatchedVar))) {
-      recordExerciseSetWeight(pLog.variantId, pSet.actualWeight, pSet.actualReps);
-    }
-    if (sLog && sSet && (sSet.actualWeight > 0 || isBodyweightLog(sLog, sMatchedVar))) {
-      recordExerciseSetWeight(sLog.variantId, sSet.actualWeight, sSet.actualReps);
-    }
 
     playTimerFinishBeep();
     const restTime = roundIdx === totalRounds - 1 ? 120 : 105;
@@ -816,8 +791,6 @@ export const ActiveWorkoutView: React.FC = () => {
     if (!targetSet) return;
 
     const isNowCompleted = !targetSet.completed;
-    const weightToRecord = targetSet.actualWeight || 0;
-    const repsToRecord = targetSet.actualReps || 0;
 
     const pg = pairGroups[pairIdx];
     let shouldTriggerRest = false;
@@ -855,10 +828,6 @@ export const ActiveWorkoutView: React.FC = () => {
 
     if (isNowCompleted) {
       playShortBeep(880, 0.08);
-      const matchedVar = variants.find(v => v.id === targetLog.variantId);
-      if (weightToRecord > 0 || isBodyweightLog(targetLog, matchedVar)) {
-        recordExerciseSetWeight(targetLog.variantId, weightToRecord, repsToRecord);
-      }
     }
 
     if (shouldTriggerRest) {

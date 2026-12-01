@@ -25,7 +25,6 @@ import {
   getWeekPrescription,
   getDayPrescription,
   expandDayPrescriptionToSets,
-  estimate1RM,
   roundToGymIncrement
 } from '../data/progressionPrograms';
 import { playTimerFinishBeep, playShortBeep, playCountdownWarningBeep } from '../utils/audio';
@@ -44,6 +43,13 @@ import {
   getEffectiveSetVolumeKg,
   isBodyweightVariant
 } from '../utils/bodyweight';
+import {
+  calculateHistoricalEpley1RM,
+  getHistoryEntryTimestampMs,
+  getLatestCompletedWeightFromSessions,
+  rebuildVariantWeightsFromHistory,
+  reconcileActiveProgressionAfterSessionDelete
+} from '../utils/weightStats';
 import {
   STORAGE_KEYS,
   safeGetStorageItem,
@@ -74,241 +80,6 @@ import {
 } from '../utils/restTimerEngine';
 import { useOptionalTheme } from './ThemeContext';
 
-// Initial default weights for common exercises to provide a great out-of-the-box experience
-const INITIAL_VARIANT_WEIGHTS: Record<string, ExerciseVariantStats> = {
-  back_squat: {
-    variantId: 'back_squat',
-    variantName: 'Back squat',
-    maxWeightKg: 80,
-    lastUsedWeightKg: 80,
-    lastUsedReps: 5,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: [
-      {
-        date: '2026-11-02',
-        sets: [
-          { weight: 80, reps: 5, completed: true },
-          { weight: 80, reps: 5, completed: true },
-          { weight: 80, reps: 5, completed: true },
-          { weight: 80, reps: 5, completed: true }
-        ],
-        maxWeight: 80,
-        volumeKg: 1600
-      }
-    ]
-  },
-  panca_piana: {
-    variantId: 'panca_piana',
-    variantName: 'Panca piana bilanciere',
-    maxWeightKg: 70,
-    lastUsedWeightKg: 70,
-    lastUsedReps: 5,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: [
-      {
-        date: '2026-11-02',
-        sets: [
-          { weight: 70, reps: 5, completed: true },
-          { weight: 70, reps: 5, completed: true },
-          { weight: 70, reps: 5, completed: true },
-          { weight: 70, reps: 5, completed: true }
-        ],
-        maxWeight: 70,
-        volumeKg: 1400
-      }
-    ]
-  },
-  rematore_panca_tbar: {
-    variantId: 'rematore_panca_tbar',
-    variantName: 'Rematore (petto poggiato o T-bar)',
-    maxWeightKg: 55,
-    lastUsedWeightKg: 55,
-    lastUsedReps: 8,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: [
-      {
-        date: '2026-11-02',
-        sets: [
-          { weight: 55, reps: 8, completed: true },
-          { weight: 55, reps: 8, completed: true },
-          { weight: 55, reps: 8, completed: true },
-          { weight: 55, reps: 8, completed: true }
-        ],
-        maxWeight: 55,
-        volumeKg: 1760
-      }
-    ]
-  },
-  military_press: {
-    variantId: 'military_press',
-    variantName: 'Military press',
-    maxWeightKg: 45,
-    lastUsedWeightKg: 45,
-    lastUsedReps: 5,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: [
-      {
-        date: '2026-11-02',
-        sets: [
-          { weight: 45, reps: 5, completed: true },
-          { weight: 45, reps: 5, completed: true },
-          { weight: 45, reps: 5, completed: true },
-          { weight: 45, reps: 5, completed: true }
-        ],
-        maxWeight: 45,
-        volumeKg: 900
-      }
-    ]
-  },
-  trazioni_sbarra: {
-    variantId: 'trazioni_sbarra',
-    variantName: 'Trazioni alla sbarra',
-    maxWeightKg: 0,
-    lastUsedWeightKg: 0,
-    lastUsedReps: 5,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: [
-      {
-        date: '2026-11-02',
-        sets: [
-          { weight: 0, reps: 5, completed: true },
-          { weight: 0, reps: 5, completed: true },
-          { weight: 0, reps: 5, completed: true },
-          { weight: 0, reps: 5, completed: true }
-        ],
-        maxWeight: 0,
-        volumeKg: 0
-      }
-    ]
-  },
-  hip_thrust: {
-    variantId: 'hip_thrust',
-    variantName: 'Hip thrust',
-    maxWeightKg: 95,
-    lastUsedWeightKg: 95,
-    lastUsedReps: 7,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: [
-      {
-        date: '2026-11-02',
-        sets: [
-          { weight: 95, reps: 7, completed: true },
-          { weight: 95, reps: 7, completed: true },
-          { weight: 95, reps: 7, completed: true },
-          { weight: 95, reps: 7, completed: true }
-        ],
-        maxWeight: 95,
-        volumeKg: 2660
-      }
-    ]
-  },
-  stacco_manubri: {
-    variantId: 'stacco_manubri',
-    variantName: 'Stacco con manubri',
-    maxWeightKg: 22,
-    lastUsedWeightKg: 22,
-    lastUsedReps: 9,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: []
-  },
-  push_press_manubri: {
-    variantId: 'push_press_manubri',
-    variantName: 'Push press con manubri',
-    maxWeightKg: 16,
-    lastUsedWeightKg: 16,
-    lastUsedReps: 10,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: []
-  },
-  push_up: {
-    variantId: 'push_up',
-    variantName: 'Push-up',
-    maxWeightKg: 0,
-    lastUsedWeightKg: 0,
-    lastUsedReps: 12,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: []
-  },
-  goblet_squat_pausa: {
-    variantId: 'goblet_squat_pausa',
-    variantName: 'Goblet squat con pausa',
-    maxWeightKg: 20,
-    lastUsedWeightKg: 20,
-    lastUsedReps: 10,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: []
-  },
-  farmer_walk: {
-    variantId: 'farmer_walk',
-    variantName: 'Farmer walk (manubri o kettlebell)',
-    maxWeightKg: 24,
-    lastUsedWeightKg: 24,
-    lastUsedReps: 40,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: []
-  },
-  kb_swing: {
-    variantId: 'kb_swing',
-    variantName: 'KB swing',
-    maxWeightKg: 20,
-    lastUsedWeightKg: 20,
-    lastUsedReps: 12,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: []
-  },
-  affondi_indietro_manubri: {
-    variantId: 'affondi_indietro_manubri',
-    variantName: 'Affondi indietro con manubri',
-    maxWeightKg: 16,
-    lastUsedWeightKg: 16,
-    lastUsedReps: 10,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: []
-  },
-  calf_raise_manubri: {
-    variantId: 'calf_raise_manubri',
-    variantName: 'Calf raise con manubri',
-    maxWeightKg: 16,
-    lastUsedWeightKg: 16,
-    lastUsedReps: 15,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: []
-  },
-  air_squat_fermo: {
-    variantId: 'air_squat_fermo',
-    variantName: 'Air squat con fermo in buca',
-    maxWeightKg: 0,
-    lastUsedWeightKg: 0,
-    lastUsedReps: 15,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: []
-  },
-  rematore_manubri_petto: {
-    variantId: 'rematore_manubri_petto',
-    variantName: 'Rematore con manubri, petto poggiato',
-    maxWeightKg: 16,
-    lastUsedWeightKg: 16,
-    lastUsedReps: 15,
-    lastTrainedDate: '2026-11-02',
-    progressionStreak: 1,
-    history: []
-  }
-};
 
 export interface RestTimerState {
   timerId?: string;
@@ -330,6 +101,7 @@ interface WorkoutContextType {
   activeSession: WorkoutSessionLog | null;
   restTimer: RestTimerState;
   playedVolleyballFriday: boolean;
+  prsResetAt: number | null;
   userProfile: CardioUserProfile;
   updateUserProfile: (patch: Partial<CardioUserProfile>) => void;
   
@@ -472,7 +244,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     return INITIAL_EXERCISE_VARIANTS;
   });
 
-  // 3. Variant weight tracking state
+  // 3. Variant weight tracking state (clean install starts empty with no demo PRs)
   const [variantWeights, setVariantWeights] = useState<Record<string, ExerciseVariantStats>>(() => {
     try {
       const readRes = safeGetStorageItem(STORAGE_KEYS.VARIANT_WEIGHTS);
@@ -480,7 +252,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     } catch (e) {
       console.error('Failed to load variant weights:', e);
     }
-    return INITIAL_VARIANT_WEIGHTS;
+    return {};
   });
 
   // 4. Session Logs
@@ -603,6 +375,14 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   activeSessionRef.current = activeSession;
   const orphanRestTimerRef = useRef<PersistedRestTimerState | null>(orphanRestTimer);
   orphanRestTimerRef.current = orphanRestTimer;
+  const variantWeightsRef = useRef<Record<string, ExerciseVariantStats>>(variantWeights);
+  variantWeightsRef.current = variantWeights;
+  const sessionLogsRef = useRef<WorkoutSessionLog[]>(sessionLogs);
+  sessionLogsRef.current = sessionLogs;
+  const activeProgressionRef = useRef<ActiveProgressionPlan | null>(activeProgression);
+  activeProgressionRef.current = activeProgression;
+  const prsResetAtRef = useRef<number | null>(prsResetAt);
+  prsResetAtRef.current = prsResetAt;
 
   const suppressedBeepIdsRef = useRef<Set<string>>(new Set());
   const announcedFinishIdsRef = useRef<Set<string>>(new Set());
@@ -975,17 +755,14 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     );
   };
 
-  // Variant management
-  const addVariant = (newVariantData: Omit<ExerciseVariant, 'id'>, initialWeightKg?: number): ExerciseVariant => {
+  // Variant management (initialWeightKg is UI-only and never creates synthetic history/PRs)
+  const addVariant = (newVariantData: Omit<ExerciseVariant, 'id'>, _initialWeightKg?: number): ExerciseVariant => {
     const id = `custom_${Date.now()}_${newVariantData.name.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
     const fullVariant: ExerciseVariant = {
       ...newVariantData,
       id
     };
     setVariants(prev => [...prev, fullVariant]);
-    if (initialWeightKg !== undefined && initialWeightKg > 0) {
-      recordExerciseSetWeight(id, initialWeightKg, 5, new Date().toISOString(), fullVariant.name);
-    }
     return fullVariant;
   };
 
@@ -1005,153 +782,155 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     return variantWeights[variantId];
   };
 
+  // Manual weight logging from Tracker only: provenance 'manual', never touches progressionStreak
   const recordExerciseSetWeight = (
     variantId: string,
     weightKg: number,
     reps: number,
-    dateIso = new Date().toISOString(),
+    dateIso?: string,
     explicitVariantName?: string
   ) => {
     const variant = variants.find(v => v.id === variantId);
     const variantName = explicitVariantName || (variant ? variant.name : variantId);
+    const cleanWeight = Math.max(0, Number.isFinite(weightKg) ? weightKg : 0);
+    const cleanReps = Math.max(0, Math.round(Number.isFinite(reps) ? reps : 0));
 
-    setVariantWeights(prev => {
-      const existing = prev[variantId] || {
-        variantId,
+    const prevMap = variantWeightsRef.current;
+    const prevEntry = prevMap[variantId];
+    let resolvedTs: number;
+    let resolvedDateIso: string;
+
+    if (typeof dateIso === 'string' && dateIso.trim().length > 0 && Number.isFinite(Date.parse(dateIso))) {
+      resolvedTs = Date.parse(dateIso);
+      resolvedDateIso = dateIso;
+    } else {
+      const clockNow = Date.now();
+      const maxManualTs = (prevEntry?.history || []).reduce((max, h) => {
+        if (h.source !== 'manual') return max;
+        const ts = getHistoryEntryTimestampMs(h);
+        return ts !== null && ts > max ? ts : max;
+      }, 0);
+      resolvedTs = maxManualTs >= clockNow && maxManualTs - clockNow < 1000 ? maxManualTs + 1 : clockNow;
+      resolvedDateIso = new Date(resolvedTs).toISOString();
+    }
+
+    const setVol = getEffectiveSetVolumeKg(
+      variant || variantName,
+      cleanWeight,
+      cleanReps,
+      userProfile,
+      variant
+    );
+
+    const existingStats: ExerciseVariantStats = prevEntry || {
+      variantId,
+      variantName,
+      maxWeightKg: 0,
+      lastUsedWeightKg: 0,
+      lastUsedReps: 0,
+      lastTrainedDate: resolvedDateIso,
+      progressionStreak: 0,
+      history: []
+    };
+
+    const manualEntry = {
+      date: resolvedDateIso,
+      sets: [{ weight: cleanWeight, reps: cleanReps, completed: true }],
+      maxWeight: cleanWeight,
+      volumeKg: setVol,
+      source: 'manual' as const,
+      timestampMs: resolvedTs
+    };
+
+    const nextExistingMap: Record<string, ExerciseVariantStats> = {
+      ...prevMap,
+      [variantId]: {
+        ...existingStats,
         variantName,
-        maxWeightKg: 0,
-        lastUsedWeightKg: 0,
-        lastUsedReps: 0,
-        lastTrainedDate: dateIso,
-        progressionStreak: 0,
-        history: []
-      };
+        history: [manualEntry, ...(existingStats.history || [])]
+      }
+    };
 
-      const newMax = Math.max(existing.maxWeightKg, weightKg);
-      const isTargetHit = reps >= 5;
-
-      const setVol = getEffectiveSetVolumeKg(
-        variant || variantName,
-        weightKg,
-        reps,
-        userProfile,
-        variant
-      );
-
-      return {
-        ...prev,
-        [variantId]: {
-          ...existing,
-          variantName,
-          lastUsedWeightKg: weightKg,
-          lastUsedReps: reps,
-          lastTrainedDate: dateIso,
-          maxWeightKg: newMax,
-          progressionStreak: isTargetHit ? existing.progressionStreak + 1 : existing.progressionStreak,
-          history: [
-            {
-              date: dateIso,
-              sets: [{ weight: weightKg, reps, completed: true }],
-              maxWeight: weightKg,
-              volumeKg: setVol
-            },
-            ...existing.history.slice(0, 30) // keep last 30 entries
-          ]
-        }
-      };
+    const rebuiltMap = rebuildVariantWeightsFromHistory({
+      sessionLogs: sessionLogsRef.current,
+      existingVariantWeights: nextExistingMap,
+      variants,
+      userProfile,
+      prsResetAt: prsResetAtRef.current
     });
+
+    variantWeightsRef.current = rebuiltMap;
+    setVariantWeights(rebuiltMap);
   };
 
-  // Reset all PRs, max loads and progression streaks to zero
+  // Reset all PRs cleanly per H4: variantWeights = {}, prsResetAt = timestamp, sessionLogs untouched
   const resetAllPRs = () => {
     const timestamp = Date.now();
+    prsResetAtRef.current = timestamp;
+    variantWeightsRef.current = {};
+
     setPrsResetAt(timestamp);
     const resetTsRes = safeSetJson(STORAGE_KEYS.PRS_RESET_AT, timestamp);
     if (!resetTsRes.ok) reportStorageError(resetTsRes.error.message);
 
-    const resetMap: Record<string, ExerciseVariantStats> = {};
-    variants.forEach(v => {
-      resetMap[v.id] = {
-        variantId: v.id,
-        variantName: v.name,
-        maxWeightKg: 0,
-        lastUsedWeightKg: 0,
-        lastUsedReps: 0,
-        lastTrainedDate: new Date().toISOString().slice(0, 10),
-        progressionStreak: 0,
-        history: []
-      };
-    });
-    setVariantWeights(resetMap);
-    const resetWeightsRes = safeSetJson(STORAGE_KEYS.VARIANT_WEIGHTS, resetMap);
+    setVariantWeights({});
+    const resetWeightsRes = safeSetJson(STORAGE_KEYS.VARIANT_WEIGHTS, {});
     if (!resetWeightsRes.ok) reportStorageError(resetWeightsRes.error.message);
   };
 
-  // Robust lookup: Default exercise weight MUST start from the last recorded weight
+  const hasUsableRecordedStats = (stats: ExerciseVariantStats | undefined): boolean => {
+    if (!stats) return false;
+    const history = stats.history || [];
+    if (history.length > 0) {
+      return history.some(entry => {
+        if (prsResetAt !== null) {
+          const ts = getHistoryEntryTimestampMs(entry);
+          if (ts === null || ts < prsResetAt) return false;
+        }
+        return (entry.sets || []).some(
+          s =>
+            s.completed === true &&
+            typeof s.weight === 'number' &&
+            Number.isFinite(s.weight) &&
+            s.weight >= 0
+        );
+      });
+    }
+    if (prsResetAt !== null) return false;
+    return (
+      Boolean(stats.lastTrainedDate?.trim()) &&
+      (stats.lastUsedReps > 0 || stats.lastUsedWeightKg > 0 || stats.maxWeightKg > 0)
+    );
+  };
+
+  // Lookup last recorded weight: respects prsResetAt, accepts 0 kg as valid, returns 0 if no real history
   const getLastRecordedWeightForVariant = (variantId: string, variantName?: string): number => {
-    // 1. Direct match in variantWeights
-    if (variantWeights[variantId] && variantWeights[variantId].lastUsedWeightKg !== undefined && variantWeights[variantId].lastUsedWeightKg > 0) {
-      return variantWeights[variantId].lastUsedWeightKg;
+    const directStats = variantWeights[variantId];
+    if (hasUsableRecordedStats(directStats) && directStats) {
+      return Math.max(0, directStats.lastUsedWeightKg || 0);
     }
 
-    // 2. Name-based match in variantWeights (case-insensitive and trimmed)
     if (variantName) {
       const normName = variantName.toLowerCase().trim();
       const match = Object.values(variantWeights).find(
-        s => s.variantName.toLowerCase().trim() === normName && s.lastUsedWeightKg > 0
+        s => s.variantName.toLowerCase().trim() === normName && hasUsableRecordedStats(s)
       );
-      if (match) return match.lastUsedWeightKg;
-    }
-
-    // 3. Search backwards through all sessionLogs (chronologically most recent, after any PR reset)
-    for (const session of sessionLogs) {
-      if (!session.exerciseLogs) continue;
-      const sTime = session.startTime || new Date(session.date).getTime();
-      if (prsResetAt && sTime < prsResetAt) continue;
-
-      for (const ex of session.exerciseLogs) {
-        const isIdMatch = ex.variantId === variantId;
-        const isNameMatch = variantName && ex.variantName.toLowerCase().trim() === variantName.toLowerCase().trim();
-        if (isIdMatch || isNameMatch) {
-          // Completed sets with positive weight
-          const completedWithWeight = ex.sets.filter(s => s.completed && (s.actualWeight || 0) > 0);
-          if (completedWithWeight.length > 0) {
-            return completedWithWeight[completedWithWeight.length - 1].actualWeight;
-          }
-          // Any set with positive actualWeight
-          const anySetWithWeight = ex.sets.slice().reverse().find(s => (s.actualWeight || 0) > 0);
-          if (anySetWithWeight) {
-            return anySetWithWeight.actualWeight;
-          }
-        }
+      if (match) {
+        return Math.max(0, match.lastUsedWeightKg || 0);
       }
     }
 
-    // 4. Default fallback: if PRs were explicitly reset to zero, return 0 (or empty barbell 20kg if barbell)
-    const variant = variants.find(
-      v => v.id === variantId || (variantName && v.name.toLowerCase().trim() === variantName.toLowerCase().trim())
+    const fromSessions = getLatestCompletedWeightFromSessions(
+      sessionLogs,
+      variantId,
+      variantName,
+      prsResetAt
     );
-    if (prsResetAt) {
-      return variant?.equipment === 'bilanciere' ? 20 : 0;
+    if (fromSessions.found) {
+      return fromSessions.weight;
     }
 
-    if (variant) {
-      if (isBodyweightVariant(variant)) {
-        return 0;
-      }
-      if (variant.category === 'fondamentale') {
-        return variant.suggestedStepKg ? variant.suggestedStepKg * 20 : 50;
-      }
-      if (variant.category === 'braccia' || variant.equipment === 'manubri') {
-        return 12;
-      }
-      if (variant.category === 'core') {
-        return variant.equipment === 'cavi' ? 15 : 0;
-      }
-      return variant.suggestedStepKg ? variant.suggestedStepKg * 4 : 16;
-    }
-
-    return 20;
+    return 0;
   };
 
   // Start workout from a routine
@@ -1795,66 +1574,17 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       calorieSource: sessionOverrides?.calorieSource ?? calorieEstimate.source
     };
 
-    // Update weights tracking for each completed exercise
-    const updatedWeights = { ...variantWeights };
-
-    completedSession.exerciseLogs.forEach(log => {
-      const completedSets = log.sets.filter(s => s.completed);
-      if (completedSets.length > 0) {
-        const matchedVar = variants.find(
-          v => v.id === log.variantId || v.name.toLowerCase() === log.variantName.toLowerCase()
-        );
-        const maxSetWeight = Math.max(...completedSets.map(s => s.actualWeight || 0));
-        const lastSet = completedSets[completedSets.length - 1];
-        const existing = updatedWeights[log.variantId] || {
-          variantId: log.variantId,
-          variantName: log.variantName,
-          maxWeightKg: 0,
-          lastUsedWeightKg: 0,
-          lastUsedReps: 0,
-          lastTrainedDate: completedSession.date,
-          progressionStreak: 0,
-          history: []
-        };
-
-        const totalVol = completedSets.reduce(
-          (sum, s) =>
-            sum +
-            getEffectiveSetVolumeKg(
-              log,
-              s.actualWeight || 0,
-              s.actualReps || 0,
-              userProfile,
-              matchedVar
-            ),
-          0
-        );
-
-        updatedWeights[log.variantId] = {
-          ...existing,
-          variantName: log.variantName,
-          lastUsedWeightKg: lastSet.actualWeight,
-          lastUsedReps: lastSet.actualReps,
-          lastTrainedDate: completedSession.date,
-          maxWeightKg: Math.max(existing.maxWeightKg, maxSetWeight),
-          progressionStreak: existing.progressionStreak + 1,
-          history: [
-            {
-              date: completedSession.date,
-              sets: completedSets.map(s => ({
-                weight: s.actualWeight,
-                reps: s.actualReps,
-                completed: true
-              })),
-              maxWeight: maxSetWeight,
-              volumeKg: totalVol
-            },
-            ...existing.history.slice(0, 30)
-          ]
-        };
-      }
+    // Rebuild variantWeights deterministically at session finalization (source: 'session', D1/D2 rules)
+    const nextSessionLogs = [completedSession, ...sessionLogsRef.current];
+    const updatedWeights = rebuildVariantWeightsFromHistory({
+      sessionLogs: nextSessionLogs,
+      existingVariantWeights: variantWeightsRef.current,
+      variants,
+      userProfile,
+      prsResetAt: prsResetAtRef.current
     });
 
+    variantWeightsRef.current = updatedWeights;
     setVariantWeights(updatedWeights);
 
     // If this was a guided progression session, record adherence, update estimated 1RMs, and advance cursor
@@ -1908,7 +1638,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
             ? estimateBodyweightAware1RM(matchedVar, s.actualWeight || 0, s.actualReps || 0, userProfile)
             : isBodyweightVariant({ id: log.variantId, name: log.variantName })
             ? estimateBodyweightAware1RM(log.variantName, s.actualWeight || 0, s.actualReps || 0, userProfile)
-            : estimate1RM(s.actualWeight || 0, s.actualReps || 0);
+            : calculateHistoricalEpley1RM(s.actualWeight || 0, s.actualReps || 0);
           return Math.max(best, est);
         }, 0);
 
@@ -2033,7 +1763,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
 
     activeSessionRef.current = null;
     orphanRestTimerRef.current = null;
-    setSessionLogs(prev => [completedSession, ...prev]);
+    sessionLogsRef.current = nextSessionLogs;
+    setSessionLogs(nextSessionLogs);
     setActiveSession(null);
     setOrphanRestTimer(null);
   };
@@ -2050,7 +1781,27 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   };
 
   const deleteSessionLog = (id: string) => {
-    setSessionLogs(prev => prev.filter(s => s.id !== id));
+    const nextSessionLogs = sessionLogsRef.current.filter(s => s.id !== id);
+    const nextWeights = rebuildVariantWeightsFromHistory({
+      sessionLogs: nextSessionLogs,
+      existingVariantWeights: variantWeightsRef.current,
+      variants,
+      userProfile,
+      prsResetAt: prsResetAtRef.current,
+      deletedSessionIds: new Set([id])
+    });
+    const prevProgression = activeProgressionRef.current;
+    const nextProgression = reconcileActiveProgressionAfterSessionDelete(prevProgression, id);
+
+    sessionLogsRef.current = nextSessionLogs;
+    variantWeightsRef.current = nextWeights;
+    activeProgressionRef.current = nextProgression;
+
+    setSessionLogs(nextSessionLogs);
+    setVariantWeights(nextWeights);
+    if (nextProgression !== prevProgression) {
+      setActiveProgression(nextProgression);
+    }
   };
 
   const createBackupExport = (): BackupExportResult => {
@@ -2110,6 +1861,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
     skipSyncKeysRef.current = keysToSkip;
 
+    variantWeightsRef.current = restoredData.variantWeights;
+    sessionLogsRef.current = restoredData.sessionLogs;
     setRoutines(restoredData.routines);
     setVariants(restoredData.variants);
     setVariantWeights(restoredData.variantWeights);
@@ -2141,12 +1894,14 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       setNowMs(now);
     }
     if (!preserved.has('activeProgression')) {
+      activeProgressionRef.current = restoredData.progressions.activeProgression;
       setActiveProgression(restoredData.progressions.activeProgression);
     }
     if (!preserved.has('playedVolleyballFriday')) {
       setPlayedVolleyballFridayState(restoredData.preferences.playedVolleyballFriday);
     }
     if (!preserved.has('prsResetAt')) {
+      prsResetAtRef.current = restoredData.preferences.prsResetAt;
       setPrsResetAt(restoredData.preferences.prsResetAt);
     }
     if (!preserved.has('userProfile')) {
@@ -2191,6 +1946,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         activeSession,
         restTimer,
         playedVolleyballFriday,
+        prsResetAt,
         userProfile,
         updateUserProfile,
         activeProgression,

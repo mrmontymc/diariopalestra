@@ -1,0 +1,527 @@
+import {
+  CardioUserProfile,
+  ExerciseVariant,
+  ExerciseVariantStats,
+  VariantWeightHistoryEntry
+} from '../types/workout';
+import { BodyweightBiomechanics, getBodyweightBiomechanics, isBodyweightVariant } from './bodyweight';
+import { getHistoryEntryTimestampMs } from './weightStats';
+
+export type VariantPerformanceState =
+  | 'no_performance'
+  | 'preserved_only'
+  | 'recorded_no_1rm'
+  | 'recorded_with_1rm';
+
+export type HistoryEntryClassification =
+  | 'active'
+  | 'legacy_untimed_active'
+  | 'pre_reset_excluded'
+  | 'legacy_untimed_excluded'
+  | 'incomplete_excluded';
+
+export interface ClassifiedHistoryEntry {
+  entry: VariantWeightHistoryEntry;
+  classification: HistoryEntryClassification;
+  countsTowardCurrentKpis: boolean;
+  dateLabel: string;
+  noteLabel: string | null;
+}
+
+export interface VariantPresentationModel {
+  state: VariantPerformanceState;
+  isCardio: boolean;
+  isIsometric: boolean;
+  isBwStrength: boolean;
+  is1RmEligible: boolean;
+  unitLabel: string;
+  hasUsablePerformance: boolean;
+  hasValidProfileWeight: boolean;
+  effectiveReferenceBodyweightKg: number;
+  subtitleText: string;
+  kpi1Label: string;
+  kpi1Value: string;
+  kpi1SubLabel: string | null;
+  kpi2Label: string;
+  kpi2Value: string;
+  kpi2SubLabel: string | null;
+  kpi3Label: string;
+  kpi3Value: string;
+  statusMessage: string | null;
+  lastPerformanceLine: string | null;
+  prWeightKg: number | null;
+  lastWeightKg: number | null;
+  lastReps: number | null;
+  lastTrainedDateLabel: string | null;
+  activeHistoryCount: number;
+  preservedHistoryCount: number;
+  isLegacyAggregateOnly: boolean;
+  classifiedHistory: ClassifiedHistoryEntry[];
+  manualModalConfig: {
+    weightLabel: string;
+    repsLabel: string;
+    initialWeight: number;
+    initialReps: number;
+    weightStep: number;
+    allowDecimalWeight: boolean;
+    bwReferenceKg: number | null;
+    bwMovedKg: number | null;
+  };
+}
+
+export function isCardioWeightVariant(variant: Partial<ExerciseVariant>): boolean {
+  return variant.category === 'cardio';
+}
+
+export function isBodyweightStrengthVariant(variant: Partial<ExerciseVariant>): boolean {
+  if (isCardioWeightVariant(variant)) return false;
+  return isBodyweightVariant(variant);
+}
+
+export function getVariantUnitLabel(defaultUnit: ExerciseVariant['defaultUnit']): string {
+  switch (defaultUnit) {
+    case 'kg_lato':
+      return 'kg/lato';
+    case 'secondi':
+      return 's';
+    case 'calorie':
+      return 'cal';
+    case 'metri':
+      return 'm';
+    case 'ripetizioni':
+      return 'rip';
+    case 'kg':
+    default:
+      return 'kg';
+  }
+}
+
+export function formatHistoryDateLabel(rawDate?: string | null, timestampMs?: number): string {
+  if (typeof rawDate === 'string' && rawDate.trim().length > 0) {
+    const parsed = Date.parse(rawDate);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      const d = new Date(parsed);
+      if (!Number.isNaN(d.getTime())) {
+        return d.toLocaleDateString('it-IT');
+      }
+    }
+  }
+  if (typeof timestampMs === 'number' && Number.isFinite(timestampMs) && timestampMs > 0) {
+    const d = new Date(timestampMs);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toLocaleDateString('it-IT');
+    }
+  }
+  return 'Data non disponibile';
+}
+
+function hasValidCompletedSets(entry: VariantWeightHistoryEntry): boolean {
+  return (entry.sets || []).some(
+    s =>
+      s.completed === true &&
+      typeof s.weight === 'number' &&
+      Number.isFinite(s.weight) &&
+      s.weight >= 0 &&
+      typeof s.reps === 'number' &&
+      Number.isFinite(s.reps) &&
+      s.reps >= 0
+  );
+}
+
+function hasUsableLegacyAggregateWithoutHistory(
+  stats: ExerciseVariantStats | undefined,
+  prsResetAt: number | null
+): boolean {
+  if (!stats) return false;
+  if ((stats.history?.length ?? 0) > 0) return false;
+  if (prsResetAt !== null) return false;
+  if (!stats.lastTrainedDate || stats.lastTrainedDate.trim().length === 0) return false;
+  return (
+    (Number.isFinite(stats.maxWeightKg) && stats.maxWeightKg > 0) ||
+    (Number.isFinite(stats.lastUsedWeightKg) && stats.lastUsedWeightKg > 0) ||
+    (Number.isFinite(stats.lastUsedReps) && stats.lastUsedReps > 0)
+  );
+}
+
+export function buildVariantPresentation(params: {
+  variant: ExerciseVariant;
+  stats: ExerciseVariantStats | undefined;
+  userProfile: CardioUserProfile;
+  prsResetAt: number | null;
+  estimated1RM: number;
+}): VariantPresentationModel {
+  const { variant, stats, userProfile, prsResetAt, estimated1RM } = params;
+
+  const isCardio = isCardioWeightVariant(variant);
+  const isIsometric = variant.defaultUnit === 'secondi';
+  const isBwStrength = !isCardio && isBodyweightVariant(variant);
+  const is1RmEligible =
+    !isCardio &&
+    !isIsometric &&
+    (variant.defaultUnit === 'kg' || variant.defaultUnit === 'kg_lato' || isBwStrength);
+
+  const unitLabel = getVariantUnitLabel(variant.defaultUnit);
+  const hasValidProfileWeight =
+    typeof userProfile?.weightKg === 'number' &&
+    Number.isFinite(userProfile.weightKg) &&
+    userProfile.weightKg > 30;
+  const effectiveReferenceBodyweightKg = hasValidProfileWeight ? userProfile.weightKg : 75;
+
+  const rawHistory = stats?.history || [];
+  const classifiedHistory: ClassifiedHistoryEntry[] = rawHistory.map(entry => {
+    const ts = getHistoryEntryTimestampMs(entry);
+    const validSets = hasValidCompletedSets(entry);
+    const dateLabel = formatHistoryDateLabel(entry.date, entry.timestampMs);
+
+    if (prsResetAt !== null) {
+      if (ts === null) {
+        return {
+          entry,
+          classification: 'legacy_untimed_excluded',
+          countsTowardCurrentKpis: false,
+          dateLabel,
+          noteLabel: 'Record legacy senza data verificabile · Non conteggiato nei PR correnti'
+        };
+      }
+      if (ts < prsResetAt) {
+        return {
+          entry,
+          classification: 'pre_reset_excluded',
+          countsTowardCurrentKpis: false,
+          dateLabel,
+          noteLabel: 'Storico precedente al reset · Non conteggiato nei PR correnti'
+        };
+      }
+    }
+
+    if (!validSets) {
+      return {
+        entry,
+        classification: 'incomplete_excluded',
+        countsTowardCurrentKpis: false,
+        dateLabel,
+        noteLabel: 'Nessuna serie completata valida'
+      };
+    }
+
+    if (ts === null) {
+      return {
+        entry,
+        classification: 'legacy_untimed_active',
+        countsTowardCurrentKpis: true,
+        dateLabel,
+        noteLabel: 'Record legacy senza data verificabile'
+      };
+    }
+
+    return {
+      entry,
+      classification: 'active',
+      countsTowardCurrentKpis: true,
+      dateLabel,
+      noteLabel: null
+    };
+  });
+
+  const activeHistoryCount = classifiedHistory.filter(c => c.countsTowardCurrentKpis).length;
+  const preservedHistoryCount = classifiedHistory.filter(
+    c =>
+      c.classification === 'pre_reset_excluded' ||
+      c.classification === 'legacy_untimed_excluded'
+  ).length;
+
+  const isLegacyAggregateOnly = hasUsableLegacyAggregateWithoutHistory(stats, prsResetAt);
+  const hasUsablePerformance = activeHistoryCount > 0 || isLegacyAggregateOnly;
+
+  const state: VariantPerformanceState = !hasUsablePerformance
+    ? preservedHistoryCount > 0
+      ? 'preserved_only'
+      : 'no_performance'
+    : is1RmEligible && estimated1RM > 0
+    ? 'recorded_with_1rm'
+    : 'recorded_no_1rm';
+
+  const prWeightKg =
+    hasUsablePerformance && stats && Number.isFinite(stats.maxWeightKg) && stats.maxWeightKg >= 0
+      ? stats.maxWeightKg
+      : null;
+  const lastWeightKg =
+    hasUsablePerformance &&
+    stats &&
+    Number.isFinite(stats.lastUsedWeightKg) &&
+    stats.lastUsedWeightKg >= 0
+      ? stats.lastUsedWeightKg
+      : null;
+  const lastReps =
+    hasUsablePerformance && stats && Number.isFinite(stats.lastUsedReps) && stats.lastUsedReps >= 0
+      ? stats.lastUsedReps
+      : null;
+  const lastTrainedDateLabel =
+    hasUsablePerformance && stats
+      ? formatHistoryDateLabel(
+          stats.lastTrainedDate,
+          classifiedHistory.find(c => c.countsTowardCurrentKpis)?.entry.timestampMs
+        )
+      : null;
+
+  const bioPr: BodyweightBiomechanics | null = isBwStrength
+    ? getBodyweightBiomechanics(variant, prWeightKg ?? 0, userProfile)
+    : null;
+  const bioLast: BodyweightBiomechanics | null = isBwStrength
+    ? getBodyweightBiomechanics(variant, lastWeightKg ?? 0, userProfile)
+    : null;
+
+  const profileRefSuffix = hasValidProfileWeight
+    ? `profilo ${userProfile.weightKg} kg`
+    : 'peso di riferimento 75 kg';
+
+  const subtitleText = isBwStrength
+    ? hasUsablePerformance && bioLast
+      ? `${variant.category} · Corpo libero (~${bioLast.bodyMassMovedKg} kg su ${profileRefSuffix}) · ${variant.muscleGroup.replace('_', ' ')}`
+      : `${variant.category} · Corpo libero (${profileRefSuffix}) · ${variant.muscleGroup.replace('_', ' ')}`
+    : `${variant.category} · ${variant.equipment.replace('_', ' ')} · ${variant.muscleGroup.replace('_', ' ')}`;
+
+  // KPI labels & values
+  const kpi1Label = isBwStrength ? 'Max Tot.' : 'PR';
+  const kpi2Label = isBwStrength ? 'Zavorra / Tot.' : 'Ultimo';
+  const kpi3Label = isIsometric
+    ? 'Durata'
+    : isCardio
+    ? 'Metrica'
+    : is1RmEligible
+    ? '1RM stim.'
+    : 'Ripetizioni';
+
+  let kpi1Value = '--';
+  let kpi1SubLabel: string | null = null;
+  let kpi2Value = '--';
+  let kpi2SubLabel: string | null = null;
+  let kpi3Value = '--';
+
+  if (hasUsablePerformance) {
+    if (isBwStrength && bioPr && bioLast) {
+      const safePrExternal = prWeightKg ?? 0;
+      const safeLastExternal = lastWeightKg ?? 0;
+      kpi1Value = `${bioPr.effectiveLoadKg} kg`;
+      kpi1SubLabel = safePrExternal > 0 ? `+${safePrExternal} kg zav.` : '0 kg zavorra';
+      kpi2Value =
+        safeLastExternal > 0
+          ? `+${safeLastExternal} kg (${bioLast.effectiveLoadKg} kg)`
+          : `0 kg (${bioLast.effectiveLoadKg} kg)`;
+      if (!isIsometric && lastReps !== null && lastReps > 0) {
+        kpi2SubLabel = `${lastReps} rip`;
+      } else if (isIsometric && lastReps !== null && lastReps > 0) {
+        kpi2SubLabel = `${lastReps} s`;
+      }
+    } else if (isCardio) {
+      kpi1Value = prWeightKg !== null ? `${prWeightKg} ${unitLabel}` : '--';
+      kpi2Value = lastWeightKg !== null ? `${lastWeightKg} ${unitLabel}` : '--';
+      kpi3Value =
+        variant.defaultUnit === 'calorie'
+          ? 'Calorie (cal)'
+          : variant.defaultUnit === 'metri'
+          ? 'Distanza (m)'
+          : unitLabel;
+    } else {
+      const displayExternalUnit =
+        variant.defaultUnit === 'ripetizioni' ? 'kg' : unitLabel;
+      kpi1Value = prWeightKg !== null ? `${prWeightKg} ${displayExternalUnit}` : '--';
+      kpi2Value = lastWeightKg !== null ? `${lastWeightKg} ${displayExternalUnit}` : '--';
+      if (lastReps !== null && lastReps > 0) {
+        kpi2SubLabel = isIsometric ? `${lastReps} s` : `${lastReps} rip`;
+      }
+    }
+
+    if (isIsometric) {
+      kpi3Value = lastReps !== null && lastReps > 0 ? `${lastReps} s` : '--';
+    } else if (is1RmEligible) {
+      if (estimated1RM > 0) {
+        kpi3Value =
+          variant.defaultUnit === 'kg_lato'
+            ? `${estimated1RM} kg/lato`
+            : `${estimated1RM} kg`;
+      } else {
+        kpi3Value = '--';
+      }
+    } else if (!isCardio) {
+      kpi3Value = lastReps !== null && lastReps > 0 ? `${lastReps} rip` : '--';
+    }
+  }
+
+  let statusMessage: string | null = null;
+  if (state === 'no_performance') {
+    statusMessage = 'Nessuna prestazione registrata';
+  } else if (state === 'preserved_only') {
+    statusMessage = 'Storico conservato · non conteggiato nei PR correnti';
+  } else if (state === 'recorded_no_1rm') {
+    statusMessage = 'Prestazioni registrate · 1RM non calcolabile';
+  }
+
+  let lastPerformanceLine: string | null = null;
+  if (hasUsablePerformance) {
+    const parts: string[] = [];
+    if (isBwStrength) {
+      const zavorraStr =
+        lastWeightKg !== null && lastWeightKg > 0 ? `+${lastWeightKg} kg zavorra` : '0 kg zavorra';
+      if (lastReps !== null && lastReps > 0) {
+        parts.push(`${zavorraStr} × ${lastReps} ${isIsometric ? 's' : 'rip'}`);
+      } else {
+        parts.push(zavorraStr);
+      }
+    } else if (isCardio) {
+      if (lastWeightKg !== null) {
+        parts.push(`${lastWeightKg} ${unitLabel}`);
+      }
+    } else {
+      const extUnit = variant.defaultUnit === 'ripetizioni' ? 'kg' : unitLabel;
+      if (lastWeightKg !== null && lastReps !== null && lastReps > 0) {
+        parts.push(`${lastWeightKg} ${extUnit} × ${lastReps} ${isIsometric ? 's' : 'rip'}`);
+      } else if (lastWeightKg !== null) {
+        parts.push(`${lastWeightKg} ${extUnit}`);
+      }
+    }
+
+    if (lastTrainedDateLabel) {
+      parts.push(lastTrainedDateLabel);
+    }
+
+    if (parts.length > 0) {
+      lastPerformanceLine = `Ultima: ${parts.join(' · ')}`;
+    }
+  }
+
+  // Manual modal configuration coherent with defaultUnit and zero preservation
+  const defaultNewWeight = isBwStrength
+    ? 0
+    : isCardio
+    ? variant.defaultUnit === 'metri'
+      ? 500
+      : 20
+    : variant.defaultUnit === 'ripetizioni'
+    ? 0
+    : 20;
+
+  const initialWeight =
+    hasUsablePerformance && lastWeightKg !== null ? lastWeightKg : defaultNewWeight;
+
+  const defaultNewReps = isIsometric ? 45 : isCardio ? 1 : isBwStrength ? 10 : 5;
+  const initialReps =
+    hasUsablePerformance && lastReps !== null && lastReps > 0 ? lastReps : defaultNewReps;
+
+  const weightLabel = isBwStrength
+    ? 'Zavorra aggiuntiva (kg · 0 = solo corpo libero)'
+    : variant.defaultUnit === 'kg_lato'
+    ? 'Carico per lato (kg/lato)'
+    : variant.defaultUnit === 'calorie'
+    ? 'Calorie registrate (cal)'
+    : variant.defaultUnit === 'metri'
+    ? 'Distanza registrata (m)'
+    : variant.defaultUnit === 'ripetizioni'
+    ? 'Carico attrezzo (kg · 0 = senza carico)'
+    : 'Carico sollevato (kg)';
+
+  const repsLabel = isIsometric
+    ? 'Durata (secondi)'
+    : isCardio
+    ? 'Serie / Intervalli'
+    : 'Ripetizioni eseguite';
+
+  const weightStep =
+    variant.defaultUnit === 'calorie'
+      ? variant.suggestedStepKg || 5
+      : variant.defaultUnit === 'metri'
+      ? variant.suggestedStepKg || 50
+      : variant.defaultUnit === 'ripetizioni' && !isBwStrength
+      ? variant.suggestedStepKg || 1
+      : variant.suggestedStepKg || (variant.equipment === 'manubri' ? 2 : 2.5);
+
+  const allowDecimalWeight =
+    variant.defaultUnit === 'kg' ||
+    variant.defaultUnit === 'kg_lato' ||
+    isBwStrength ||
+    variant.defaultUnit === 'ripetizioni';
+
+  return {
+    state,
+    isCardio,
+    isIsometric,
+    isBwStrength,
+    is1RmEligible,
+    unitLabel,
+    hasUsablePerformance,
+    hasValidProfileWeight,
+    effectiveReferenceBodyweightKg,
+    subtitleText,
+    kpi1Label,
+    kpi1Value,
+    kpi1SubLabel,
+    kpi2Label,
+    kpi2Value,
+    kpi2SubLabel,
+    kpi3Label,
+    kpi3Value,
+    statusMessage,
+    lastPerformanceLine,
+    prWeightKg,
+    lastWeightKg,
+    lastReps,
+    lastTrainedDateLabel,
+    activeHistoryCount,
+    preservedHistoryCount,
+    isLegacyAggregateOnly,
+    classifiedHistory,
+    manualModalConfig: {
+      weightLabel,
+      repsLabel,
+      initialWeight,
+      initialReps,
+      weightStep,
+      allowDecimalWeight,
+      bwReferenceKg: isBwStrength ? effectiveReferenceBodyweightKg : null,
+      bwMovedKg: isBwStrength && bioLast ? bioLast.bodyMassMovedKg : null
+    }
+  };
+}
+
+export function formatExpandedHistoryPrimaryValue(
+  variant: ExerciseVariant,
+  entry: VariantWeightHistoryEntry
+): string {
+  const isCardio = isCardioWeightVariant(variant);
+  const isBwStrength = !isCardio && isBodyweightVariant(variant);
+  const isIsometric = variant.defaultUnit === 'secondi';
+  const unitLabel = getVariantUnitLabel(variant.defaultUnit);
+  const validSets = (entry.sets || []).filter(s => s.completed);
+  const maxRepsOrSec = validSets.length > 0 ? Math.max(...validSets.map(s => s.reps)) : 0;
+
+  if (isBwStrength) {
+    const hasConfirmedSource = entry.source === 'session' || entry.source === 'manual';
+    const weightPart = hasConfirmedSource
+      ? entry.maxWeight > 0
+        ? `+${entry.maxWeight} kg zavorra`
+        : '0 kg zavorra'
+      : entry.maxWeight > 0
+      ? `+${entry.maxWeight} kg carico est.`
+      : '0 kg carico est.';
+
+    if (isIsometric && maxRepsOrSec > 0) {
+      return `${weightPart} · ${maxRepsOrSec} s`;
+    }
+    if (!isIsometric && maxRepsOrSec > 0) {
+      return `${weightPart} · ${maxRepsOrSec} rip`;
+    }
+    return weightPart;
+  }
+
+  if (isIsometric) {
+    const loadPart = `${entry.maxWeight} kg`;
+    return maxRepsOrSec > 0 ? `${loadPart} · ${maxRepsOrSec} s` : loadPart;
+  }
+
+  if (variant.defaultUnit === 'ripetizioni') {
+    const loadPart = `${entry.maxWeight} kg`;
+    return maxRepsOrSec > 0 ? `${loadPart} · ${maxRepsOrSec} rip` : loadPart;
+  }
+
+  return `${entry.maxWeight} ${unitLabel}`;
+}

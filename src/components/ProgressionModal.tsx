@@ -3,7 +3,6 @@ import { useWorkout } from '../context/WorkoutContext';
 import {
   PROGRESSION_PROGRAMS,
   getProgressionProgramById,
-  estimate1RM,
   roundToGymIncrement,
   computeWorkingReferenceMax,
   getEffectiveRoundingStep,
@@ -16,6 +15,10 @@ import {
   getBodyweightBiomechanics,
   isBodyweightVariant
 } from '../utils/bodyweight';
+import {
+  calculateHistoricalEpley1RM,
+  getBestEstimated1RMFromStats
+} from '../utils/weightStats';
 import { EditableNumberInput } from './EditableNumberInput';
 import {
   X,
@@ -67,6 +70,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     stopProgressionPlan,
     startProgressionSession,
     getLastRecordedWeightForVariant,
+    prsResetAt,
     userProfile
   } = useWorkout();
 
@@ -78,37 +82,14 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     const isBw = isBodyweightVariant(v);
     const defaultStepKg = v.suggestedStepKg || (v.equipment === 'bilanciere' ? 2.5 : isBw ? 1 : 2);
 
-    let est1RM = 0;
-    if (stats && stats.history && stats.history.length > 0) {
-      let bestFromHistory = 0;
-      stats.history.forEach(entry => {
-        entry.sets.forEach(s => {
-          if (isBw && s.reps > 0) {
-            bestFromHistory = Math.max(
-              bestFromHistory,
-              estimateBodyweightAware1RM(v, s.weight || 0, s.reps, userProfile)
-            );
-          } else if (s.weight > 0 && s.reps > 0) {
-            bestFromHistory = Math.max(bestFromHistory, estimate1RM(s.weight, s.reps));
-          }
-        });
-      });
-      est1RM = bestFromHistory;
-    }
-
-    if (est1RM <= 0 && stats && (stats.maxWeightKg > 0 || (isBw && stats.lastUsedReps > 0))) {
-      const refReps = stats.lastUsedReps && stats.lastUsedReps > 0 ? stats.lastUsedReps : isBw ? 8 : 5;
-      est1RM = isBw
-        ? estimateBodyweightAware1RM(v, stats.maxWeightKg || 0, refReps, userProfile)
-        : estimate1RM(stats.maxWeightKg, refReps);
-    }
+    let est1RM = getBestEstimated1RMFromStats(stats, v, userProfile, prsResetAt);
 
     if (est1RM <= 0) {
       const lastW = getLastRecordedWeightForVariant(v.id, v.name);
       est1RM = isBw
         ? estimateBodyweightAware1RM(v, lastW, 8, userProfile)
         : lastW > 0
-        ? estimate1RM(lastW, 5)
+        ? calculateHistoricalEpley1RM(lastW, 5)
         : 60;
     }
 
