@@ -580,4 +580,118 @@ describe('C.2.3 — WeightTrackingView UI, classificazione prestazioni e coerenz
       })
     ).toBe('30 cal');
   });
+
+  it('H.25: ordinamento cronologico indipendente dall’array, coerenza timestampMs/data, isometrici non-BW, decimali e metri non-cardio', () => {
+    // Coerenza timestampMs -> data italiana prioritaria rispetto a rawDate discordante
+    const tsNov18 = Date.parse('2026-11-18T12:00:00.000Z');
+    const tsNov05 = Date.parse('2026-11-05T12:00:00.000Z');
+    expect(formatHistoryDateLabel('2026-11-01T12:00:00.000Z', tsNov18)).toBe(
+      new Date(tsNov18).toLocaleDateString('it-IT')
+    );
+
+    // Cronologia passata in ordine invertito (untimed + vecchio + nuovo) -> classifiedHistory ordinata per timestamp desc
+    const backSquat = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'back_squat')!;
+    const unsortedStats: ExerciseVariantStats = {
+      variantId: 'back_squat',
+      variantName: 'Back squat',
+      maxWeightKg: 110,
+      lastUsedWeightKg: 110,
+      lastUsedReps: 5,
+      lastTrainedDate: 'legacy-unknown',
+      progressionStreak: 0,
+      history: [
+        {
+          date: 'legacy-unknown',
+          sets: [{ weight: 90, reps: 5, completed: true }],
+          maxWeight: 90,
+          volumeKg: 450
+        },
+        {
+          date: '2026-11-05T12:00:00.000Z',
+          sets: [{ weight: 100, reps: 5, completed: true }],
+          maxWeight: 100,
+          volumeKg: 500,
+          source: 'session',
+          timestampMs: tsNov05
+        },
+        {
+          date: '2026-11-18T12:00:00.000Z',
+          sets: [{ weight: 110, reps: 5, completed: true }],
+          maxWeight: 110,
+          volumeKg: 550,
+          source: 'session',
+          timestampMs: tsNov18
+        }
+      ]
+    };
+
+    const sortedModel = buildVariantPresentation({
+      variant: backSquat,
+      stats: unsortedStats,
+      userProfile: DEFAULT_PROFILE,
+      prsResetAt: null,
+      estimated1RM: 128.3
+    });
+    expect(sortedModel.classifiedHistory.map(c => c.entry.maxWeight)).toEqual([110, 100, 90]);
+    expect(sortedModel.classifiedHistory[2].dateLabel).toBe('Data non disponibile');
+    expect(sortedModel.lastTrainedDateLabel).toBe(new Date(tsNov18).toLocaleDateString('it-IT'));
+
+    // Isometrico NON a corpo libero (defaultUnit: 'secondi') usa kg per carico e s per durata
+    const customIsoVariant = {
+      ...backSquat,
+      id: 'custom_iso_hold',
+      name: 'Iso Squat Hold Bilanciere',
+      defaultUnit: 'secondi' as const
+    };
+    const isoModel = buildVariantPresentation({
+      variant: customIsoVariant,
+      stats: {
+        variantId: 'custom_iso_hold',
+        variantName: 'Iso Squat Hold Bilanciere',
+        maxWeightKg: 40,
+        lastUsedWeightKg: 40,
+        lastUsedReps: 30,
+        lastTrainedDate: '2026-11-18T12:00:00.000Z',
+        progressionStreak: 0,
+        history: [
+          {
+            date: '2026-11-18T12:00:00.000Z',
+            sets: [{ weight: 40, reps: 30, completed: true }],
+            maxWeight: 40,
+            volumeKg: 40,
+            source: 'manual',
+            timestampMs: tsNov18
+          }
+        ]
+      },
+      userProfile: DEFAULT_PROFILE,
+      prsResetAt: null,
+      estimated1RM: 0
+    });
+    expect(isoModel.state).toBe('recorded_no_1rm');
+    expect(isoModel.kpi1Value).toBe('40 kg');
+    expect(isoModel.kpi2Value).toBe('40 kg');
+    expect(isoModel.kpi3Value).toBe('30 s');
+    expect(isoModel.lastPerformanceLine).toContain('40 kg × 30 s');
+    expect(isoModel.manualModalConfig.weightLabel).toBe('Carico sollevato (kg)');
+    expect(isoModel.manualModalConfig.repsLabel).toBe('Durata (secondi)');
+
+    // Registrazione manuale con decimali (11.25 kg su curl_inverso) e metri > 500 su dball_carry
+    renderWithProviders(<WeightTrackingView />);
+    const curlCard = getCard('Curl inverso con bilanciere sagomato EZ');
+    fireEvent.click(within(curlCard).getByRole('button', { name: /Modifica/i }));
+    const curlInput = screen.getByLabelText('Carico sollevato (kg)') as HTMLInputElement;
+    fireEvent.change(curlInput, { target: { value: '11.25' } });
+    fireEvent.blur(curlInput);
+    fireEvent.click(screen.getByRole('button', { name: /Salva nel Tracker/i }));
+    expect(within(curlCard).getAllByText('11.25 kg')).toHaveLength(2);
+
+    const carryCard = getCard('D-Ball / Sandbag carry al petto (Bear hug carry)');
+    fireEvent.click(within(carryCard).getByRole('button', { name: /Modifica/i }));
+    const carryInput = screen.getByLabelText('Distanza registrata (m)') as HTMLInputElement;
+    fireEvent.change(carryInput, { target: { value: '800' } });
+    fireEvent.blur(carryInput);
+    fireEvent.click(screen.getByRole('button', { name: /Salva nel Tracker/i }));
+    expect(within(carryCard).getAllByText('800 m')).toHaveLength(2);
+  });
 });

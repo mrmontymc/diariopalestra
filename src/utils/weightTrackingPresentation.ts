@@ -70,7 +70,13 @@ export interface VariantPresentationModel {
 }
 
 export function isCardioWeightVariant(variant: Partial<ExerciseVariant>): boolean {
-  return variant.category === 'cardio';
+  return (
+    variant.category === 'cardio' ||
+    variant.equipment === 'air_bike' ||
+    variant.equipment === 'skierg' ||
+    variant.equipment === 'vogatore' ||
+    variant.equipment === 'tapis_roulant'
+  );
 }
 
 export function isBodyweightStrengthVariant(variant: Partial<ExerciseVariant>): boolean {
@@ -97,6 +103,12 @@ export function getVariantUnitLabel(defaultUnit: ExerciseVariant['defaultUnit'])
 }
 
 export function formatHistoryDateLabel(rawDate?: string | null, timestampMs?: number): string {
+  if (typeof timestampMs === 'number' && Number.isFinite(timestampMs) && timestampMs > 0) {
+    const d = new Date(timestampMs);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toLocaleDateString('it-IT');
+    }
+  }
   if (typeof rawDate === 'string' && rawDate.trim().length > 0) {
     const parsed = Date.parse(rawDate);
     if (Number.isFinite(parsed) && parsed > 0) {
@@ -104,12 +116,6 @@ export function formatHistoryDateLabel(rawDate?: string | null, timestampMs?: nu
       if (!Number.isNaN(d.getTime())) {
         return d.toLocaleDateString('it-IT');
       }
-    }
-  }
-  if (typeof timestampMs === 'number' && Number.isFinite(timestampMs) && timestampMs > 0) {
-    const d = new Date(timestampMs);
-    if (!Number.isNaN(d.getTime())) {
-      return d.toLocaleDateString('it-IT');
     }
   }
   return 'Data non disponibile';
@@ -168,7 +174,7 @@ export function buildVariantPresentation(params: {
   const effectiveReferenceBodyweightKg = hasValidProfileWeight ? userProfile.weightKg : 75;
 
   const rawHistory = stats?.history || [];
-  const classifiedHistory: ClassifiedHistoryEntry[] = rawHistory.map(entry => {
+  const unsortedClassifiedHistory = rawHistory.map((entry, index) => {
     const ts = getHistoryEntryTimestampMs(entry);
     const validSets = hasValidCompletedSets(entry);
     const dateLabel = formatHistoryDateLabel(entry.date, entry.timestampMs);
@@ -176,52 +182,85 @@ export function buildVariantPresentation(params: {
     if (prsResetAt !== null) {
       if (ts === null) {
         return {
-          entry,
-          classification: 'legacy_untimed_excluded',
-          countsTowardCurrentKpis: false,
-          dateLabel,
-          noteLabel: 'Record legacy senza data verificabile · Non conteggiato nei PR correnti'
+          index,
+          ts,
+          item: {
+            entry,
+            classification: 'legacy_untimed_excluded' as const,
+            countsTowardCurrentKpis: false,
+            dateLabel,
+            noteLabel: 'Record legacy senza data verificabile · Non conteggiato nei PR correnti'
+          }
         };
       }
       if (ts < prsResetAt) {
         return {
-          entry,
-          classification: 'pre_reset_excluded',
-          countsTowardCurrentKpis: false,
-          dateLabel,
-          noteLabel: 'Storico precedente al reset · Non conteggiato nei PR correnti'
+          index,
+          ts,
+          item: {
+            entry,
+            classification: 'pre_reset_excluded' as const,
+            countsTowardCurrentKpis: false,
+            dateLabel,
+            noteLabel: 'Storico precedente al reset · Non conteggiato nei PR correnti'
+          }
         };
       }
     }
 
     if (!validSets) {
       return {
-        entry,
-        classification: 'incomplete_excluded',
-        countsTowardCurrentKpis: false,
-        dateLabel,
-        noteLabel: 'Nessuna serie completata valida'
+        index,
+        ts,
+        item: {
+          entry,
+          classification: 'incomplete_excluded' as const,
+          countsTowardCurrentKpis: false,
+          dateLabel,
+          noteLabel: 'Nessuna serie completata valida'
+        }
       };
     }
 
     if (ts === null) {
       return {
-        entry,
-        classification: 'legacy_untimed_active',
-        countsTowardCurrentKpis: true,
-        dateLabel,
-        noteLabel: 'Record legacy senza data verificabile'
+        index,
+        ts,
+        item: {
+          entry,
+          classification: 'legacy_untimed_active' as const,
+          countsTowardCurrentKpis: true,
+          dateLabel,
+          noteLabel: 'Record legacy senza data verificabile'
+        }
       };
     }
 
     return {
-      entry,
-      classification: 'active',
-      countsTowardCurrentKpis: true,
-      dateLabel,
-      noteLabel: null
+      index,
+      ts,
+      item: {
+        entry,
+        classification: 'active' as const,
+        countsTowardCurrentKpis: true,
+        dateLabel,
+        noteLabel: null
+      }
     };
   });
+
+  // Sort chronologically by canonical timestamp (newest first), keeping untimed records after timed ones
+  const classifiedHistory: ClassifiedHistoryEntry[] = [...unsortedClassifiedHistory]
+    .sort((a, b) => {
+      if (a.ts !== null && b.ts !== null) {
+        if (b.ts !== a.ts) return b.ts - a.ts;
+        return a.index - b.index;
+      }
+      if (a.ts !== null && b.ts === null) return -1;
+      if (a.ts === null && b.ts !== null) return 1;
+      return a.index - b.index;
+    })
+    .map(wrapped => wrapped.item);
 
   const activeHistoryCount = classifiedHistory.filter(c => c.countsTowardCurrentKpis).length;
   const preservedHistoryCount = classifiedHistory.filter(
@@ -256,11 +295,13 @@ export function buildVariantPresentation(params: {
     hasUsablePerformance && stats && Number.isFinite(stats.lastUsedReps) && stats.lastUsedReps >= 0
       ? stats.lastUsedReps
       : null;
+  const latestActiveEntry = classifiedHistory.find(c => c.countsTowardCurrentKpis);
+  const latestActiveTs = latestActiveEntry ? getHistoryEntryTimestampMs(latestActiveEntry.entry) : null;
   const lastTrainedDateLabel =
     hasUsablePerformance && stats
       ? formatHistoryDateLabel(
-          stats.lastTrainedDate,
-          classifiedHistory.find(c => c.countsTowardCurrentKpis)?.entry.timestampMs
+          stats.lastTrainedDate || latestActiveEntry?.entry.date,
+          latestActiveTs ?? undefined
         )
       : null;
 
@@ -324,7 +365,7 @@ export function buildVariantPresentation(params: {
           : unitLabel;
     } else {
       const displayExternalUnit =
-        variant.defaultUnit === 'ripetizioni' ? 'kg' : unitLabel;
+        variant.defaultUnit === 'ripetizioni' || isIsometric ? 'kg' : unitLabel;
       kpi1Value = prWeightKg !== null ? `${prWeightKg} ${displayExternalUnit}` : '--';
       kpi2Value = lastWeightKg !== null ? `${lastWeightKg} ${displayExternalUnit}` : '--';
       if (lastReps !== null && lastReps > 0) {
@@ -373,7 +414,7 @@ export function buildVariantPresentation(params: {
         parts.push(`${lastWeightKg} ${unitLabel}`);
       }
     } else {
-      const extUnit = variant.defaultUnit === 'ripetizioni' ? 'kg' : unitLabel;
+      const extUnit = variant.defaultUnit === 'ripetizioni' || isIsometric ? 'kg' : unitLabel;
       if (lastWeightKg !== null && lastReps !== null && lastReps > 0) {
         parts.push(`${lastWeightKg} ${extUnit} × ${lastReps} ${isIsometric ? 's' : 'rip'}`);
       } else if (lastWeightKg !== null) {

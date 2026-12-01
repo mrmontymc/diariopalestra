@@ -474,7 +474,7 @@ export const WeightTrackingView: React.FC = () => {
                     </button>
                     <EditableNumberInput
                       min={0}
-                      max={modalModel.isCardio && modalVar.defaultUnit === 'metri' ? 50000 : 500}
+                      max={modalVar.defaultUnit === 'metri' ? 50000 : 500}
                       allowDecimal={modalModel.manualModalConfig.allowDecimalWeight}
                       fallbackValue={0}
                       value={manualLogModal.weight}
