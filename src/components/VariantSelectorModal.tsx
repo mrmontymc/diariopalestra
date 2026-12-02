@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { MuscleGroup, ExerciseCategory } from '../types/workout';
 import { groupVariantsByMuscleGroup, MUSCLE_GROUPS, ORDERED_MUSCLE_GROUPS } from '../utils/muscleGroups';
-import { getBodyweightBiomechanics, isBodyweightVariant } from '../utils/bodyweight';
+import { getVariantSummaryMetrics, isBodyweightStrengthVariant } from '../utils/weightTrackingPresentation';
 import { EditableNumberInput } from './EditableNumberInput';
 import { X, Check, Plus, Trophy, Sparkles, Search, Zap, ChevronRight } from 'lucide-react';
 
@@ -56,7 +56,7 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
   onClose,
   onSelect
 }) => {
-  const { variants, variantWeights, addVariant, userProfile } = useWorkout();
+  const { variants, variantWeights, addVariant, userProfile, prsResetAt } = useWorkout();
   const [showAddForm, setShowAddForm] = useState(false);
   const [applyToMaster, setApplyToMaster] = useState(true);
   const isStandaloneMode = mode === 'add_standalone';
@@ -76,23 +76,35 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
 
   // Recent & Staple quick picks (up to 6)
   const quickPickVariants = useMemo(() => {
-    const recentIds = Object.values(variantWeights)
-      .filter(s => s.lastTrainedDate && s.lastUsedWeightKg >= 0)
-      .sort((a, b) => new Date(b.lastTrainedDate).getTime() - new Date(a.lastTrainedDate).getTime())
-      .map(s => s.variantId);
+    const recentIds = variants
+      .map(v => ({
+        variant: v,
+        summary: getVariantSummaryMetrics({
+          variant: v,
+          stats: variantWeights[v.id],
+          userProfile,
+          prsResetAt
+        })
+      }))
+      .filter(item => item.summary.hasUsablePerformance)
+      .sort(
+        (a, b) =>
+          (b.summary.lastTrainedTimestampMs ?? 0) - (a.summary.lastTrainedTimestampMs ?? 0)
+      )
+      .map(item => item.variant.id);
 
     const combinedIds = Array.from(new Set([...recentIds, ...STAPLE_IDS]));
     return combinedIds
       .map(id => variants.find(v => v.id === id))
       .filter((v): v is NonNullable<typeof v> => Boolean(v))
       .slice(0, 6);
-  }, [variants, variantWeights]);
+  }, [variants, variantWeights, userProfile, prsResetAt]);
 
   // Filtered variants
   const filteredVariants = useMemo(() => {
     return variants.filter(v => {
       if (selectedMuscleFilter === 'corpo_libero') {
-        if (!isBodyweightVariant(v)) return false;
+        if (!isBodyweightStrengthVariant(v)) return false;
       } else if (selectedMuscleFilter !== 'all' && v.muscleGroup !== selectedMuscleFilter) {
         return false;
       }
@@ -122,7 +134,7 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
   }, [variants]);
 
   const bodyweightCount = useMemo(
-    () => variants.filter(v => isBodyweightVariant(v)).length,
+    () => variants.filter(v => isBodyweightStrengthVariant(v)).length,
     [variants]
   );
 
@@ -336,8 +348,20 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     {quickPickVariants.map(v => {
-                      const stats = variantWeights[v.id];
-                      const lastW = stats?.lastUsedWeightKg || 0;
+                      const summary = getVariantSummaryMetrics({
+                        variant: v,
+                        stats: variantWeights[v.id],
+                        userProfile,
+                        prsResetAt
+                      });
+                      const quickLoadText =
+                        summary.hasUsablePerformance && summary.lastWeightKg !== null
+                          ? summary.isBwStrength
+                            ? summary.lastWeightKg > 0
+                              ? `+${summary.lastWeightKg} kg zav.`
+                              : '0 kg zavorra'
+                            : `${summary.lastWeightKg} ${summary.displayExternalUnit}`
+                          : v.equipment;
                       return (
                         <button
                           key={`qp_${v.id}`}
@@ -354,7 +378,7 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                               {v.name}
                             </div>
                             <div className="text-[10px] text-zinc-400 truncate">
-                              {MUSCLE_GROUPS[v.muscleGroup]?.shortLabel} · {lastW > 0 ? `${lastW} kg` : v.equipment}
+                              {MUSCLE_GROUPS[v.muscleGroup]?.shortLabel} · {quickLoadText}
                             </div>
                           </div>
                           <Plus className={`w-3.5 h-3.5 shrink-0 ${isStandaloneMode ? 'text-violet-400' : 'text-emerald-400'}`} />
@@ -401,11 +425,12 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                       <div className="space-y-1">
                         {group.variants.map(variant => {
                           const isSelected = variant.id === currentVariantId;
-                          const stats = variantWeights[variant.id];
-                          const prWeight = stats?.maxWeightKg || 0;
-                          const lastWeight = stats?.lastUsedWeightKg || 0;
-                          const bw = isBodyweightVariant(variant);
-                          const bio = bw ? getBodyweightBiomechanics(variant, lastWeight, userProfile) : null;
+                          const summary = getVariantSummaryMetrics({
+                            variant,
+                            stats: variantWeights[variant.id],
+                            userProfile,
+                            prsResetAt
+                          });
 
                           return (
                             <button
@@ -424,28 +449,30 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                                 </div>
                                 <div className="text-[11px] text-zinc-400 flex items-center gap-1.5 flex-wrap">
                                   <span className="capitalize">{variant.equipment}</span>
-                                  {bw && bio && (
-                                    <>
-                                      <span className="text-zinc-600">·</span>
-                                      <span className="text-sky-300 font-mono">
-                                        ~{bio.bodyMassMovedKg}kg ({Math.round(bio.ratio * 100)}%)
-                                      </span>
-                                    </>
-                                  )}
-                                  {lastWeight > 0 && (
+                                  {summary.isBwStrength &&
+                                    summary.bodyMassMovedKg !== null &&
+                                    summary.bodyMassRatioPct !== null && (
+                                      <>
+                                        <span className="text-zinc-600">·</span>
+                                        <span className="text-sky-300 font-mono">
+                                          ~{summary.bodyMassMovedKg}kg ({summary.bodyMassRatioPct}%)
+                                        </span>
+                                      </>
+                                    )}
+                                  {summary.hasUsablePerformance && summary.lastBadgeText && (
                                     <>
                                       <span className="text-zinc-600">·</span>
                                       <span className="text-zinc-300 font-mono">
-                                        {bw ? `Zavorra +${lastWeight}kg` : `Ultimo ${lastWeight}kg`}
+                                        {summary.lastBadgeText}
                                       </span>
                                     </>
                                   )}
-                                  {prWeight > 0 && (
+                                  {summary.hasUsablePerformance && summary.prBadgeText && (
                                     <>
                                       <span className="text-zinc-600">·</span>
                                       <span className="text-amber-400 font-semibold font-mono inline-flex items-center gap-0.5">
                                         <Trophy className="w-2.5 h-2.5" />
-                                        {bw ? `Zavorra +${prWeight}kg` : `PR ${prWeight}kg`}
+                                        {summary.prBadgeText}
                                       </span>
                                     </>
                                   )}

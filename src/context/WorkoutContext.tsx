@@ -63,6 +63,7 @@ import {
   ValidatedBackupPayload,
   createBackupExport as buildVersionedBackupExport,
   executeBackupRestore,
+  resolveBackupDataForRestore,
   validateAndParseBackup
 } from '../utils/backupService';
 import {
@@ -244,18 +245,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     return INITIAL_EXERCISE_VARIANTS;
   });
 
-  // 3. Variant weight tracking state (clean install starts empty with no demo PRs)
-  const [variantWeights, setVariantWeights] = useState<Record<string, ExerciseVariantStats>>(() => {
-    try {
-      const readRes = safeGetStorageItem(STORAGE_KEYS.VARIANT_WEIGHTS);
-      if (readRes.ok && readRes.value) return JSON.parse(readRes.value);
-    } catch (e) {
-      console.error('Failed to load variant weights:', e);
-    }
-    return {};
-  });
-
-  // 4. Session Logs
+  // 3. Session Logs (initialized before variantWeights for deterministic hydration reconciliation)
   const [sessionLogs, setSessionLogs] = useState<WorkoutSessionLog[]>(() => {
     try {
       const readRes = safeGetStorageItem(STORAGE_KEYS.SESSION_LOGS);
@@ -266,7 +256,60 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     return [];
   });
 
-  // 5. Active Session (persisted so gym workout isn't lost on mobile refresh)
+  // 4. PRs reset timestamp (initialized before variantWeights for reset-aware hydration)
+  const [prsResetAt, setPrsResetAt] = useState<number | null>(() => {
+    try {
+      const readRes = safeGetStorageItem(STORAGE_KEYS.PRS_RESET_AT);
+      return readRes.ok && readRes.value ? JSON.parse(readRes.value) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  // 5. Variant weight tracking state (clean install starts empty with no demo PRs;
+  // reconciles stored aggregates against sessionLogs and prsResetAt on startup)
+  const [variantWeights, setVariantWeights] = useState<Record<string, ExerciseVariantStats>>(() => {
+    let parsedWeights: Record<string, ExerciseVariantStats> = {};
+    try {
+      const readRes = safeGetStorageItem(STORAGE_KEYS.VARIANT_WEIGHTS);
+      if (readRes.ok && readRes.value) {
+        parsedWeights = JSON.parse(readRes.value);
+      }
+    } catch (e) {
+      console.error('Failed to load variant weights:', e);
+      return {};
+    }
+
+    const storedEntries = Object.values(parsedWeights);
+    const hasStoredWeights = storedEntries.length > 0;
+    if (!hasStoredWeights && sessionLogs.length === 0) {
+      return {};
+    }
+
+    const hasSessionEntriesWithoutSessionLogs =
+      sessionLogs.length === 0 &&
+      storedEntries.some(stat => (stat.history || []).some(h => h.source === 'session'));
+
+    if (hasSessionEntriesWithoutSessionLogs) {
+      return parsedWeights;
+    }
+
+    const reconciled = rebuildVariantWeightsFromHistory({
+      sessionLogs,
+      existingVariantWeights: parsedWeights,
+      variants,
+      userProfile,
+      prsResetAt
+    });
+
+    if (!hasStoredWeights && Object.keys(reconciled).length === 0) {
+      return {};
+    }
+
+    return reconciled;
+  });
+
+  // 6. Active Session (persisted so gym workout isn't lost on mobile refresh)
   const [activeSession, setActiveSession] = useState<WorkoutSessionLog | null>(() => {
     try {
       const readRes = safeGetStorageItem(STORAGE_KEYS.ACTIVE_SESSION);
@@ -281,11 +324,11 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     return null;
   });
 
-  // 6. Rest Timer (stato persistito dentro activeSession.activeRestTimer; fallback in-memory solo se nessuna sessione attiva)
+  // 7. Rest Timer (stato persistito dentro activeSession.activeRestTimer; fallback in-memory solo se nessuna sessione attiva)
   const [orphanRestTimer, setOrphanRestTimer] = useState<PersistedRestTimerState | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  // 7. Volleyball toggle
+  // 8. Volleyball toggle
   const [playedVolleyballFriday, setPlayedVolleyballFridayState] = useState<boolean>(() => {
     try {
       const readRes = safeGetStorageItem(STORAGE_KEYS.VOLLEYBALL_FRIDAY);
@@ -302,16 +345,6 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       reportStorageError(writeRes.error.message);
     }
   };
-
-  // 8. PRs reset timestamp
-  const [prsResetAt, setPrsResetAt] = useState<number | null>(() => {
-    try {
-      const readRes = safeGetStorageItem(STORAGE_KEYS.PRS_RESET_AT);
-      return readRes.ok && readRes.value ? JSON.parse(readRes.value) : null;
-    } catch {
-      return null;
-    }
-  });
 
   // 9. Active Guided Progression Plan
   const [activeProgression, setActiveProgression] = useState<ActiveProgressionPlan | null>(() => {
@@ -903,11 +936,42 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     );
   };
 
+  const getActiveLastWeightFromStats = (stats: ExerciseVariantStats): number => {
+    const history = stats.history || [];
+    if (history.length > 0) {
+      let bestTs = -1;
+      let latestValidWeight: number | null = null;
+      for (const entry of history) {
+        const ts = getHistoryEntryTimestampMs(entry);
+        if (prsResetAt !== null && (ts === null || ts < prsResetAt)) {
+          continue;
+        }
+        const validSets = (entry.sets || []).filter(
+          s =>
+            s.completed === true &&
+            typeof s.weight === 'number' &&
+            Number.isFinite(s.weight) &&
+            s.weight >= 0
+        );
+        if (validSets.length === 0) continue;
+        const candidateTs = ts ?? 0;
+        if (latestValidWeight === null || candidateTs > bestTs) {
+          bestTs = candidateTs;
+          latestValidWeight = validSets[validSets.length - 1].weight;
+        }
+      }
+      if (latestValidWeight !== null) {
+        return Math.max(0, latestValidWeight);
+      }
+    }
+    return Math.max(0, stats.lastUsedWeightKg || 0);
+  };
+
   // Lookup last recorded weight: respects prsResetAt, accepts 0 kg as valid, returns 0 if no real history
   const getLastRecordedWeightForVariant = (variantId: string, variantName?: string): number => {
     const directStats = variantWeights[variantId];
     if (hasUsableRecordedStats(directStats) && directStats) {
-      return Math.max(0, directStats.lastUsedWeightKg || 0);
+      return getActiveLastWeightFromStats(directStats);
     }
 
     if (variantName) {
@@ -916,7 +980,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         s => s.variantName.toLowerCase().trim() === normName && hasUsableRecordedStats(s)
       );
       if (match) {
-        return Math.max(0, match.lastUsedWeightKg || 0);
+        return getActiveLastWeightFromStats(match);
       }
     }
 
@@ -1835,7 +1899,47 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   };
 
   const commitBackupImport = (payload: ValidatedBackupPayload): BackupRestoreResult => {
-    const restoreRes = executeBackupRestore(payload);
+    let reconciledPayload: ValidatedBackupPayload;
+    try {
+      const resolvedData = resolveBackupDataForRestore(payload);
+      const reconciledWeights = rebuildVariantWeightsFromHistory({
+        sessionLogs: resolvedData.sessionLogs,
+        existingVariantWeights: resolvedData.variantWeights,
+        variants: resolvedData.variants,
+        userProfile: resolvedData.userProfile,
+        prsResetAt: resolvedData.preferences.prsResetAt
+      });
+      reconciledPayload = {
+        ...payload,
+        backup: {
+          ...payload.backup,
+          data: {
+            ...resolvedData,
+            variantWeights: reconciledWeights
+          }
+        }
+      };
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Errore durante la preparazione e riconciliazione del backup.';
+      reportStorageError(message);
+      return {
+        ok: false,
+        rolledBack: true,
+        failedKey: STORAGE_KEYS.VARIANT_WEIGHTS,
+        error: `Ripristino annullato prima della scrittura su storage: ${message}`,
+        detail: {
+          code: 'UNKNOWN_ERROR',
+          key: STORAGE_KEYS.VARIANT_WEIGHTS,
+          causeName: err instanceof Error ? err.name : undefined,
+          message
+        }
+      };
+    }
+
+    const restoreRes = executeBackupRestore(reconciledPayload);
     if (!restoreRes.ok) {
       reportStorageError(restoreRes.error);
       return restoreRes;

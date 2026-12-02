@@ -1273,6 +1273,53 @@ export function validateAndParseBackup(
 }
 
 /**
+ * Risolve il payload definitivo di ripristino integrando eventuali campi legacy v0
+ * preservati dallo storage locale corrente, senza modificare lo storage.
+ */
+export function resolveBackupDataForRestore(
+  payload: ValidatedBackupPayload,
+  explicitStorage?: StorageLike | null
+): IronTrackBackupData {
+  const { data } = payload.backup;
+  const preserved = new Set<LegacyPreservedField>(payload.legacyPreservedFields ?? []);
+  const resolvedData = cloneData(data);
+
+  if (preserved.size > 0) {
+    const currentFromTarget = readLocalStateForLegacyPreservation(
+      {
+        userProfile: data.userProfile,
+        uiTheme: data.preferences.uiTheme,
+        playedVolleyballFriday: data.preferences.playedVolleyballFriday,
+        prsResetAt: data.preferences.prsResetAt,
+        activeSession: data.activeSession,
+        activeProgression: data.progressions.activeProgression,
+      },
+      explicitStorage
+    );
+    if (preserved.has('activeSession')) {
+      resolvedData.activeSession = currentFromTarget.activeSession;
+    }
+    if (preserved.has('userProfile')) {
+      resolvedData.userProfile = currentFromTarget.userProfile;
+    }
+    if (preserved.has('uiTheme')) {
+      resolvedData.preferences.uiTheme = currentFromTarget.uiTheme;
+    }
+    if (preserved.has('playedVolleyballFriday')) {
+      resolvedData.preferences.playedVolleyballFriday = currentFromTarget.playedVolleyballFriday;
+    }
+    if (preserved.has('prsResetAt')) {
+      resolvedData.preferences.prsResetAt = currentFromTarget.prsResetAt;
+    }
+    if (preserved.has('activeProgression')) {
+      resolvedData.progressions.activeProgression = currentFromTarget.activeProgression;
+    }
+  }
+
+  return resolvedData;
+}
+
+/**
  * Converte il payload validato in transazione multi-chiave su localStorage
  * con snapshot preventivo, verifica di scrittura e rollback garantito.
  */
@@ -1280,30 +1327,30 @@ export function executeBackupRestore(
   payload: ValidatedBackupPayload,
   explicitStorage?: StorageLike | null
 ): BackupRestoreResult {
-  const { data } = payload.backup;
+  const resolvedData = resolveBackupDataForRestore(payload, explicitStorage);
   const preserved = new Set<LegacyPreservedField>(payload.legacyPreservedFields ?? []);
 
   let entries: StorageTransactionEntry[];
   try {
     entries = [
-      { key: STORAGE_KEYS.ROUTINES, value: JSON.stringify(data.routines) },
-      { key: STORAGE_KEYS.VARIANTS, value: JSON.stringify(data.variants) },
-      { key: STORAGE_KEYS.VARIANT_WEIGHTS, value: JSON.stringify(data.variantWeights) },
-      { key: STORAGE_KEYS.SESSION_LOGS, value: JSON.stringify(data.sessionLogs) },
+      { key: STORAGE_KEYS.ROUTINES, value: JSON.stringify(resolvedData.routines) },
+      { key: STORAGE_KEYS.VARIANTS, value: JSON.stringify(resolvedData.variants) },
+      { key: STORAGE_KEYS.VARIANT_WEIGHTS, value: JSON.stringify(resolvedData.variantWeights) },
+      { key: STORAGE_KEYS.SESSION_LOGS, value: JSON.stringify(resolvedData.sessionLogs) },
     ];
 
     if (!preserved.has('activeSession')) {
       entries.push({
         key: STORAGE_KEYS.ACTIVE_SESSION,
-        value: data.activeSession ? JSON.stringify(data.activeSession) : null,
+        value: resolvedData.activeSession ? JSON.stringify(resolvedData.activeSession) : null,
       });
     }
 
     if (!preserved.has('activeProgression')) {
       entries.push({
         key: STORAGE_KEYS.ACTIVE_PROGRESSION,
-        value: data.progressions.activeProgression
-          ? JSON.stringify(data.progressions.activeProgression)
+        value: resolvedData.progressions.activeProgression
+          ? JSON.stringify(resolvedData.progressions.activeProgression)
           : null,
       });
     }
@@ -1311,7 +1358,7 @@ export function executeBackupRestore(
     if (!preserved.has('playedVolleyballFriday')) {
       entries.push({
         key: STORAGE_KEYS.VOLLEYBALL_FRIDAY,
-        value: JSON.stringify(data.preferences.playedVolleyballFriday),
+        value: JSON.stringify(resolvedData.preferences.playedVolleyballFriday),
       });
     }
 
@@ -1319,8 +1366,8 @@ export function executeBackupRestore(
       entries.push({
         key: STORAGE_KEYS.PRS_RESET_AT,
         value:
-          data.preferences.prsResetAt !== null
-            ? JSON.stringify(data.preferences.prsResetAt)
+          resolvedData.preferences.prsResetAt !== null
+            ? JSON.stringify(resolvedData.preferences.prsResetAt)
             : null,
       });
     }
@@ -1328,14 +1375,14 @@ export function executeBackupRestore(
     if (!preserved.has('userProfile')) {
       entries.push({
         key: STORAGE_KEYS.USER_BIOMETRICS,
-        value: JSON.stringify(data.userProfile),
+        value: JSON.stringify(resolvedData.userProfile),
       });
     }
 
     if (!preserved.has('uiTheme')) {
       entries.push({
         key: STORAGE_KEYS.UI_THEME,
-        value: data.preferences.uiTheme,
+        value: resolvedData.preferences.uiTheme,
       });
     }
   } catch (err) {
@@ -1356,42 +1403,9 @@ export function executeBackupRestore(
 
   const txResult = applyStorageTransaction(entries, explicitStorage);
   if (txResult.ok) {
-    const restoredData = cloneData(data);
-    if (preserved.size > 0) {
-      const currentFromTarget = readLocalStateForLegacyPreservation(
-        {
-          userProfile: data.userProfile,
-          uiTheme: data.preferences.uiTheme,
-          playedVolleyballFriday: data.preferences.playedVolleyballFriday,
-          prsResetAt: data.preferences.prsResetAt,
-          activeSession: data.activeSession,
-          activeProgression: data.progressions.activeProgression,
-        },
-        explicitStorage
-      );
-      if (preserved.has('activeSession')) {
-        restoredData.activeSession = currentFromTarget.activeSession;
-      }
-      if (preserved.has('userProfile')) {
-        restoredData.userProfile = currentFromTarget.userProfile;
-      }
-      if (preserved.has('uiTheme')) {
-        restoredData.preferences.uiTheme = currentFromTarget.uiTheme;
-      }
-      if (preserved.has('playedVolleyballFriday')) {
-        restoredData.preferences.playedVolleyballFriday = currentFromTarget.playedVolleyballFriday;
-      }
-      if (preserved.has('prsResetAt')) {
-        restoredData.preferences.prsResetAt = currentFromTarget.prsResetAt;
-      }
-      if (preserved.has('activeProgression')) {
-        restoredData.progressions.activeProgression = currentFromTarget.activeProgression;
-      }
-    }
-
     return {
       ok: true,
-      restoredData,
+      restoredData: resolvedData,
       summary: payload.summary,
     };
   }

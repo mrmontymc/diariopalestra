@@ -30,6 +30,7 @@ import {
 import { ActivityExecutionStatus, MetconResultLog } from '../types/workout';
 import { MUSCLE_GROUPS } from '../utils/muscleGroups';
 import { getBodyweightBiomechanics } from '../utils/bodyweight';
+import { getVariantSummaryMetrics, isCardioWeightVariant } from '../utils/weightTrackingPresentation';
 import { EditableNumberInput } from './EditableNumberInput';
 import {
   Play,
@@ -86,6 +87,7 @@ export const ActiveWorkoutView: React.FC = () => {
     saveSessionAsRoutine,
     variants,
     variantWeights,
+    prsResetAt,
     startRestTimer,
     swapExerciseInRoutine,
     restTimer,
@@ -1641,6 +1643,7 @@ export const ActiveWorkoutView: React.FC = () => {
 
                 {/* 1° Esercizio: Fondamentale */}
                 {primarySet && (() => {
+                  const pIsCardio = isCardioWeightVariant(pVariant || { name: primaryLog.variantName });
                   const pBio = getBodyweightBiomechanics(pVariant || primaryLog.variantName, primarySet.actualWeight, userProfile);
                   return (
                   <div className="space-y-2">
@@ -1654,7 +1657,7 @@ export const ActiveWorkoutView: React.FC = () => {
                             {primaryLog.variantName}
                           </h3>
                         </div>
-                        {pBio.isBodyweight && (
+                        {pBio.isBodyweight && !pIsCardio && (
                           <button
                             type="button"
                             onClick={() => setShowBiometricsModal(true)}
@@ -1786,6 +1789,7 @@ export const ActiveWorkoutView: React.FC = () => {
 
                 {/* 2° Esercizio: Metabolico */}
                 {secondaryLog && secondarySet && currentPairGroup.secondaryLogIndex !== undefined && (() => {
+                  const sIsCardio = isCardioWeightVariant(sVariant || { name: secondaryLog.variantName });
                   const sBio = getBodyweightBiomechanics(sVariant || secondaryLog.variantName, secondarySet.actualWeight, userProfile);
                   return (
                   <div className="space-y-2">
@@ -1799,7 +1803,7 @@ export const ActiveWorkoutView: React.FC = () => {
                             {secondaryLog.variantName}
                           </h3>
                         </div>
-                        {sBio.isBodyweight && (
+                        {sBio.isBodyweight && !sIsCardio && (
                           <button
                             type="button"
                             onClick={() => setShowBiometricsModal(true)}
@@ -2072,6 +2076,7 @@ export const ActiveWorkoutView: React.FC = () => {
 
                     {/* 1° Ex in Round (clean 2-row card so name never crushes steppers) */}
                     {pSet && (() => {
+                      const pMatrixIsCardio = isCardioWeightVariant(pVariant || { name: primaryLog.variantName });
                       const pBioMatrix = getBodyweightBiomechanics(pVariant || primaryLog.variantName, pSet.actualWeight, userProfile);
                       return (
                       <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800/80 mb-2 space-y-2 w-full">
@@ -2079,7 +2084,7 @@ export const ActiveWorkoutView: React.FC = () => {
                           <div className="flex items-center gap-1.5 min-w-0 flex-1">
                             <span className="text-[10px] font-semibold text-emerald-400 shrink-0">1° Fond.</span>
                             <span className="text-xs font-semibold text-white truncate">{primaryLog.variantName}</span>
-                            {pBioMatrix.isBodyweight && (
+                            {pBioMatrix.isBodyweight && !pMatrixIsCardio && (
                               <span className="text-[10px] font-mono text-emerald-400/90 shrink-0 tabular-nums">
                                 · ~{pBioMatrix.effectiveLoadKg}kg
                               </span>
@@ -2163,6 +2168,9 @@ export const ActiveWorkoutView: React.FC = () => {
 
                     {/* 2° Ex in Round (clean 2-row card) */}
                     {sSet && currentPairGroup.secondaryLogIndex !== undefined && (() => {
+                      const sMatrixIsCardio = secondaryLog
+                        ? isCardioWeightVariant(sVariant || { name: secondaryLog.variantName })
+                        : false;
                       const sBioMatrix = secondaryLog
                         ? getBodyweightBiomechanics(sVariant || secondaryLog.variantName, sSet.actualWeight, userProfile)
                         : null;
@@ -2172,7 +2180,7 @@ export const ActiveWorkoutView: React.FC = () => {
                           <div className="flex items-center gap-1.5 min-w-0 flex-1">
                             <span className="text-[10px] font-semibold text-amber-400 shrink-0">2° Metab.</span>
                             <span className="text-xs font-semibold text-white truncate">{secondaryLog?.variantName}</span>
-                            {sBioMatrix?.isBodyweight && (
+                            {sBioMatrix?.isBodyweight && !sMatrixIsCardio && (
                               <span className="text-[10px] font-mono text-amber-400/90 shrink-0 tabular-nums">
                                 · ~{sBioMatrix.effectiveLoadKg}kg
                               </span>
@@ -2349,7 +2357,17 @@ export const ActiveWorkoutView: React.FC = () => {
             ? standaloneItems[currentStandalonePos + 1]
             : null;
 
-        const sBaseBio = getBodyweightBiomechanics(sVar || sLog.variantName, 0, userProfile);
+        const resolvedStandaloneVar = sVar || {
+          id: sLog.variantId,
+          name: sLog.variantName,
+          defaultUnit: 'kg' as const
+        };
+        const sSummary = getVariantSummaryMetrics({
+          variant: resolvedStandaloneVar,
+          stats: sStats,
+          userProfile,
+          prsResetAt
+        });
 
         return (
           <div className="space-y-2.5 w-full">
@@ -2362,17 +2380,17 @@ export const ActiveWorkoutView: React.FC = () => {
                 <div className="flex items-center gap-2 text-[11px] text-zinc-400 mt-0.5 tabular-nums flex-wrap">
                   {muscleMeta && <span>{muscleMeta.shortLabel}</span>}
                   {muscleMeta && <span className="text-zinc-700">·</span>}
-                  {sBaseBio.isBodyweight ? (
+                  {sSummary.isBwStrength && sSummary.bodyMassMovedKg !== null ? (
                     <button
                       type="button"
                       onClick={() => setShowBiometricsModal(true)}
                       className="text-emerald-400 hover:text-emerald-300 font-medium underline decoration-emerald-500/40 underline-offset-2"
                     >
-                      C.L. ~{sBaseBio.bodyMassMovedKg} kg ({userProfile.weightKg}kg·{userProfile.heightCm}cm)
+                      C.L. ~{sSummary.bodyMassMovedKg} kg ({userProfile.weightKg}kg·{userProfile.heightCm}cm)
                     </button>
                   ) : (
                     <span className="text-amber-400 font-medium">
-                      PR {sStats?.maxWeightKg ? `${sStats.maxWeightKg} kg` : '--'}
+                      PR {sSummary.hasUsablePerformance && sSummary.prValueText ? sSummary.prValueText : '--'}
                     </span>
                   )}
                   <span className="text-zinc-700">·</span>
@@ -2634,13 +2652,21 @@ export const ActiveWorkoutView: React.FC = () => {
                         activeSet.actualWeight,
                         userProfile
                       );
+                      const externalLoadLabel =
+                        sSummary.isBwStrength
+                          ? `Zavorra (Tot ~${activeBio.effectiveLoadKg}kg)`
+                          : sSummary.displayExternalUnit === 'cal'
+                          ? 'Calorie (cal)'
+                          : sSummary.displayExternalUnit === 'm'
+                          ? 'Distanza (m)'
+                          : sSummary.displayExternalUnit === 'kg/lato'
+                          ? 'Carico (kg/lato)'
+                          : 'Carico (kg)';
                       return (
                     <div className="grid grid-cols-2 gap-2.5 w-full">
                       <div className="space-y-1">
                         <label className="block text-[11px] font-medium text-zinc-400 px-0.5 truncate">
-                          {activeBio.isBodyweight
-                            ? `Zavorra (Tot ~${activeBio.effectiveLoadKg}kg)`
-                            : 'Carico (kg)'}
+                          {externalLoadLabel}
                         </label>
                         <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-700/80 focus-within:border-emerald-500/80 p-0.5 transition-colors">
                           <button
