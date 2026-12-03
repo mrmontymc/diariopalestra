@@ -24,8 +24,7 @@ import {
   getProgressionProgramById,
   getWeekPrescription,
   getDayPrescription,
-  expandDayPrescriptionToSets,
-  roundToGymIncrement
+  expandDayPrescriptionToSets
 } from '../data/progressionPrograms';
 import { playTimerFinishBeep, playShortBeep, playCountdownWarningBeep } from '../utils/audio';
 import {
@@ -38,13 +37,14 @@ import {
   resolveMetconExecutionStatus
 } from '../utils/calorieCalculator';
 import {
-  estimateBodyweightAware1RM,
-  getBodyweightBiomechanics,
-  getEffectiveSetVolumeKg,
-  isBodyweightVariant
+  getEffectiveSetVolumeKg
 } from '../utils/bodyweight';
 import {
-  calculateHistoricalEpley1RM,
+  classifyExerciseSemantics,
+  estimateSemanticHistorical1RM,
+  resolveVariantForSemantics
+} from '../utils/exerciseSemantics';
+import {
   getHistoryEntryTimestampMs,
   getLatestCompletedWeightFromSessions,
   rebuildVariantWeightsFromHistory,
@@ -975,12 +975,27 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
 
     if (variantName) {
-      const normName = variantName.toLowerCase().trim();
-      const match = Object.values(variantWeights).find(
-        s => s.variantName.toLowerCase().trim() === normName && hasUsableRecordedStats(s)
-      );
-      if (match) {
-        return getActiveLastWeightFromStats(match);
+      const targetVar = variants.find(v => v.id === variantId);
+      if (targetVar) {
+        const targetSem = classifyExerciseSemantics(targetVar);
+        const normName = variantName.toLowerCase().trim();
+        const match = Object.values(variantWeights).find(s => {
+          if (s.variantName.toLowerCase().trim() !== normName || !hasUsableRecordedStats(s)) {
+            return false;
+          }
+          const matchedVar = variants.find(v => v.id === s.variantId);
+          if (!matchedVar) {
+            return false;
+          }
+          const matchedSem = classifyExerciseSemantics(matchedVar);
+          return (
+            matchedSem.defaultUnit === targetSem.defaultUnit &&
+            matchedSem.metricKind === targetSem.metricKind
+          );
+        });
+        if (match) {
+          return getActiveLastWeightFromStats(match);
+        }
       }
     }
 
@@ -988,7 +1003,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       sessionLogs,
       variantId,
       variantName,
-      prsResetAt
+      prsResetAt,
+      variants
     );
     if (fromSessions.found) {
       return fromSessions.weight;
@@ -1362,20 +1378,24 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       Math.max(2, Math.round(durationWeeks ?? program.totalWeeks))
     );
     const sanitizedLifts: ProgressionLiftGoal[] = lifts.map(l => {
+      const liftVar = variants.find(v => v.id === l.variantId);
+      const liftSem = classifyExerciseSemantics(liftVar);
+      const minBase = liftSem.defaultUnit === 'kg_lato' ? 1 : 5;
+      const defaultBase = liftSem.defaultUnit === 'kg_lato' ? 10 : 20;
       const rawCurrent = Number.isFinite(l.current1RM) ? Math.max(0, l.current1RM) : 0;
       const rawTarget = Number.isFinite(l.target1RM) ? Math.max(0, l.target1RM) : 0;
       const safeCurrent =
         rawCurrent > 0
           ? rawCurrent
           : rawTarget > 0
-          ? Math.max(5, Math.round(rawTarget * 0.9 * 2) / 2)
-          : 20;
+          ? Math.max(minBase, Math.round(rawTarget * 0.9 * 2) / 2)
+          : defaultBase;
       const safeTarget = Math.max(safeCurrent, rawTarget);
       return {
         ...l,
         current1RM: safeCurrent,
         target1RM: safeTarget,
-        stepKg: l.stepKg > 0 ? l.stepKg : 2.5,
+        stepKg: l.stepKg > 0 ? l.stepKg : liftSem.defaultUnit === 'kg_lato' ? 2 : 2.5,
         roundingMode: l.roundingMode || 'auto'
       };
     });
@@ -1422,29 +1442,38 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     const day = getDayPrescription(week, dayInWeek);
 
     const exerciseLogs = plan.lifts.map(lift => {
-      const liftVar = variants.find(v => v.id === lift.variantId);
-      const rawSets = expandDayPrescriptionToSets(day, lift, week.weekNumber, plan.totalWeeks);
-      const isBw = isBodyweightVariant(liftVar || { id: lift.variantId, name: lift.variantName });
-      const bio = isBw ? getBodyweightBiomechanics(liftVar || lift.variantName, 0, userProfile) : null;
+      const liftVar = resolveVariantForSemantics(lift.variantId, lift.variantName, variants);
+      const liftSemantics = classifyExerciseSemantics(liftVar);
+      const isNonEligibleLegacy = !liftSemantics.isProgressionEligible;
 
-      const sets =
-        isBw && bio
-          ? rawSets.map(s => {
-              const ballast = Math.max(
-                0,
-                roundToGymIncrement(s.targetWeight - bio.bodyMassMovedKg, lift.stepKg || 0.5)
-              );
-              const bwCue = `Tot ${s.targetWeight}kg (C.L. ~${Math.round(bio.bodyMassMovedKg)}kg${
-                ballast > 0 ? ` + ${ballast}kg` : ''
-              })`;
-              return {
-                ...s,
-                targetWeight: ballast,
-                actualWeight: ballast,
-                setLabel: s.setLabel ? `${s.setLabel} · ${bwCue}` : bwCue
-              };
-            })
-          : rawSets;
+      if (isNonEligibleLegacy) {
+        const fallbackWeight = getLastRecordedWeightForVariant(lift.variantId, lift.variantName);
+        const defaultReps = day.blocks[0]?.reps || 5;
+        const setCount = Math.max(
+          1,
+          day.blocks.reduce((sum, b) => sum + b.sets, 0)
+        );
+        const fallbackSets: SetEntry[] = Array.from({ length: setCount }, (_, i) => ({
+          setNumber: i + 1,
+          targetWeight: fallbackWeight,
+          actualWeight: fallbackWeight,
+          targetReps: defaultReps,
+          actualReps: defaultReps,
+          completed: false
+        }));
+        return {
+          variantId: lift.variantId,
+          variantName: lift.variantName,
+          isFondamentale: liftVar?.category === 'fondamentale',
+          isStandalone: true,
+          sets: fallbackSets,
+          notes: liftVar
+            ? `${week.title} · ${day.label} — Esercizio legacy non idoneo a % 1RM`
+            : `${week.title} · ${day.label} — Variante non risolta: nessuna % 1RM applicata`
+        };
+      }
+
+      const sets = expandDayPrescriptionToSets(day, lift, week.weekNumber, plan.totalWeeks);
 
       return {
         variantId: lift.variantId,
@@ -1659,9 +1688,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     ) {
       const meta = completedSession.progressionMeta;
       const liftsSummary: ProgressionLiftSessionSummary[] = completedSession.exerciseLogs.map(log => {
-        const matchedVar = variants.find(
-          v => v.id === log.variantId || v.name.toLowerCase() === log.variantName.toLowerCase()
-        );
+        const matchedVar = resolveVariantForSemantics(log.variantId, log.variantName, variants);
         const targetVol = log.sets.reduce(
           (sum, s) =>
             sum +
@@ -1697,14 +1724,18 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
             ? Math.round((actualRepsTotal / targetRepsTotal) * 100)
             : 0;
 
-        const bestEstimated1RM = completedSets.reduce((best, s) => {
-          const est = matchedVar && isBodyweightVariant(matchedVar)
-            ? estimateBodyweightAware1RM(matchedVar, s.actualWeight || 0, s.actualReps || 0, userProfile)
-            : isBodyweightVariant({ id: log.variantId, name: log.variantName })
-            ? estimateBodyweightAware1RM(log.variantName, s.actualWeight || 0, s.actualReps || 0, userProfile)
-            : calculateHistoricalEpley1RM(s.actualWeight || 0, s.actualReps || 0);
-          return Math.max(best, est);
-        }, 0);
+        const logSemantics = classifyExerciseSemantics(matchedVar);
+        const bestEstimated1RM = logSemantics.is1RmEligible
+          ? completedSets.reduce((best, s) => {
+              const est = estimateSemanticHistorical1RM(
+                matchedVar,
+                s.actualWeight || 0,
+                s.actualReps || 0,
+                userProfile
+              );
+              return Math.max(best, est);
+            }, 0)
+          : 0;
 
         return {
           variantId: log.variantId,
@@ -1756,6 +1787,15 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
 
         const updatedLifts = prev.lifts.map(lift => {
           const match = liftsSummary.find(s => s.variantId === lift.variantId);
+          const liftVar = resolveVariantForSemantics(lift.variantId, lift.variantName, variants);
+          const isEligibleFor1RM = classifyExerciseSemantics(liftVar).is1RmEligible;
+          if (!isEligibleFor1RM) {
+            if (lift.latestEstimated1RM !== undefined) {
+              const { latestEstimated1RM: _removedEst, ...cleanLift } = lift;
+              return cleanLift;
+            }
+            return lift;
+          }
           if (match && match.bestEstimated1RM > 0) {
             return {
               ...lift,

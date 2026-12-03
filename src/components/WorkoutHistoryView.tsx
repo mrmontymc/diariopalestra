@@ -12,10 +12,15 @@ import { generateWorkoutStatisticsPdf } from '../utils/pdfExport';
 import { calculateSessionCalories } from '../utils/calorieCalculator';
 import {
   getBodyweightBiomechanics,
-  getEffectiveSetVolumeKg,
-  isBodyweightExerciseName,
-  isBodyweightLog
+  getEffectiveSetVolumeKg
 } from '../utils/bodyweight';
+import {
+  classifyExerciseSemantics,
+  ExerciseExternalUnitLabel,
+  ExerciseUnitLabel,
+  isDynamicBodyweightStrengthName,
+  resolveVariantForSemantics
+} from '../utils/exerciseSemantics';
 import {
   HEART_RATE_ZONES,
   getRealHeartRateSessionMetrics
@@ -286,10 +291,8 @@ export const WorkoutHistoryView: React.FC = () => {
   };
 
   const getCategoryForExercise = (ex: ExerciseLogItem): ExerciseCategory => {
-    const v = variants.find(
-      item => item.id === ex.variantId || item.name.toLowerCase() === ex.variantName.toLowerCase()
-    );
-    if (v) return v.category;
+    const v = resolveVariantForSemantics(ex.variantId, ex.variantName, variants);
+    if (v?.category) return v.category;
     const name = ex.variantName.toLowerCase();
     if (
       name.includes('plank') ||
@@ -327,7 +330,12 @@ export const WorkoutHistoryView: React.FC = () => {
       name.includes('skierg') ||
       name.includes('vogatore') ||
       name.includes('row') ||
-      name.includes('tapis')
+      name.includes('tapis') ||
+      name.includes('corsa') ||
+      name.includes('shuttle') ||
+      name.includes('navetta') ||
+      name.includes('jump rope') ||
+      name.includes('double under')
     ) {
       return 'cardio';
     }
@@ -353,14 +361,18 @@ export const WorkoutHistoryView: React.FC = () => {
     return timeFilteredSessions.filter(s => {
       if (exerciseTypeFilter === 'corpo_libero') {
         const hasBwExercise = s.exerciseLogs.some(ex => {
-          const v = variants.find(
-            item => item.id === ex.variantId || item.name.toLowerCase() === ex.variantName.toLowerCase()
-          );
-          return isBodyweightLog(ex, v) && ex.sets.some(set => set.completed);
+          const v = resolveVariantForSemantics(ex.variantId, ex.variantName, variants);
+          const sem = classifyExerciseSemantics(v || { id: ex.variantId, name: ex.variantName });
+          return sem.isDynamicBodyweightStrength && ex.sets.some(set => set.completed);
         });
         const hasBwMetcon =
           isExecutedMetconLog(s.metconLog) &&
-          (s.metconLog.movements?.some(m => isBodyweightExerciseName(m.name)) ?? false);
+          (s.metconLog.movements?.some(m => {
+            const matched = resolveVariantForSemantics(undefined, m.name, variants);
+            return matched
+              ? classifyExerciseSemantics(matched).isDynamicBodyweightStrength
+              : isDynamicBodyweightStrengthName(m.name);
+          }) ?? false);
         return hasBwExercise || hasBwMetcon;
       }
       if (exerciseTypeFilter === 'cardio') {
@@ -433,10 +445,21 @@ export const WorkoutHistoryView: React.FC = () => {
       {
         variantName: string;
         category: ExerciseCategory;
-        isBodyweight: boolean;
+        isDynamicBodyweightStrength: boolean;
+        isWeightedVolumeEligible: boolean;
+        hasVerifiableMetadata: boolean;
+        defaultUnit: ExerciseVariant['defaultUnit'];
+        unitLabel: ExerciseUnitLabel;
+        displayExternalUnit: ExerciseExternalUnitLabel;
+        isCardio: boolean;
+        isCarry: boolean;
+        isIsometric: boolean;
+        supportsBwUi: boolean;
         totalVolumeKg: number;
+        totalMetricAmount: number;
         completedSets: number;
         totalReps: number;
+        maxDurationOrReps: number;
         maxWeightKg: number;
         maxExtraWeightKg: number;
       }
@@ -481,14 +504,19 @@ export const WorkoutHistoryView: React.FC = () => {
       }
 
       s.exerciseLogs.forEach(ex => {
-        const matchedVariant = variants.find(
-          item => item.id === ex.variantId || item.name.toLowerCase() === ex.variantName.toLowerCase()
-        );
-        const cat = matchedVariant ? matchedVariant.category : getCategoryForExercise(ex);
-        const isBw = isBodyweightLog(ex, matchedVariant);
+        const matchedVariant = resolveVariantForSemantics(ex.variantId, ex.variantName, variants);
+        const cat: ExerciseCategory = matchedVariant?.category || getCategoryForExercise(ex);
+        const semantics = matchedVariant
+          ? classifyExerciseSemantics(matchedVariant)
+          : classifyExerciseSemantics({
+              id: ex.variantId,
+              name: ex.variantName,
+              category: cat === 'cardio' ? 'cardio' : undefined
+            });
+        const isDynamicBw = semantics.isDynamicBodyweightStrength;
         const matchesCategory =
           exerciseTypeFilter === 'all' ||
-          (exerciseTypeFilter === 'corpo_libero' ? isBw : exerciseTypeFilter === cat);
+          (exerciseTypeFilter === 'corpo_libero' ? isDynamicBw : exerciseTypeFilter === cat);
         if (!matchesCategory) return;
 
         ex.sets.forEach(set => {
@@ -501,9 +529,14 @@ export const WorkoutHistoryView: React.FC = () => {
               userProfile,
               matchedVariant
             );
-            const bio = isBw
-              ? getBodyweightBiomechanics(matchedVariant || ex.variantName, set.actualWeight || 0, userProfile)
-              : null;
+            const bio =
+              isDynamicBw && semantics.supportsBodyweightBiomechanicsInUi
+                ? getBodyweightBiomechanics(
+                    matchedVariant || ex.variantName,
+                    set.actualWeight || 0,
+                    userProfile
+                  )
+                : null;
             const effectiveLoad = bio ? bio.effectiveLoadKg : (set.actualWeight || 0);
             totalVolumeKg += setVol;
 
@@ -511,10 +544,21 @@ export const WorkoutHistoryView: React.FC = () => {
               exerciseAggregates[ex.variantName] = {
                 variantName: ex.variantName,
                 category: cat,
-                isBodyweight: isBw,
+                isDynamicBodyweightStrength: isDynamicBw,
+                isWeightedVolumeEligible: semantics.isWeightedVolumeEligible && Boolean(matchedVariant),
+                hasVerifiableMetadata: semantics.hasVerifiableMetadata && Boolean(matchedVariant),
+                defaultUnit: semantics.defaultUnit,
+                unitLabel: semantics.unitLabel,
+                displayExternalUnit: semantics.displayExternalUnit,
+                isCardio: semantics.isCardio,
+                isCarry: semantics.isCarry,
+                isIsometric: semantics.isIsometric,
+                supportsBwUi: semantics.supportsBodyweightBiomechanicsInUi,
                 totalVolumeKg: 0,
+                totalMetricAmount: 0,
                 completedSets: 0,
                 totalReps: 0,
+                maxDurationOrReps: 0,
                 maxWeightKg: 0,
                 maxExtraWeightKg: 0
               };
@@ -522,8 +566,12 @@ export const WorkoutHistoryView: React.FC = () => {
 
             const agg = exerciseAggregates[ex.variantName];
             agg.totalVolumeKg += setVol;
+            if (semantics.defaultUnit === 'calorie' || semantics.defaultUnit === 'metri') {
+              agg.totalMetricAmount += (set.actualWeight || 0) * Math.max(1, set.actualReps || 1);
+            }
             agg.completedSets++;
             agg.totalReps += set.actualReps || 0;
+            agg.maxDurationOrReps = Math.max(agg.maxDurationOrReps, set.actualReps || 0);
             agg.maxWeightKg = Math.max(agg.maxWeightKg, effectiveLoad);
             agg.maxExtraWeightKg = Math.max(agg.maxExtraWeightKg, set.actualWeight || 0);
           }
@@ -808,10 +856,10 @@ export const WorkoutHistoryView: React.FC = () => {
                     const isExpanded = expandedLogId === log.id;
 
                     const totalKgVolume = log.exerciseLogs.reduce((acc, ex) => {
-                      const matchedVar = variants.find(
-                        item =>
-                          item.id === ex.variantId ||
-                          item.name.toLowerCase() === ex.variantName.toLowerCase()
+                      const matchedVar = resolveVariantForSemantics(
+                        ex.variantId,
+                        ex.variantName,
+                        variants
                       );
                       return (
                         acc +
@@ -1127,12 +1175,21 @@ export const WorkoutHistoryView: React.FC = () => {
                                 </div>
                                 <div className="divide-y divide-zinc-800/50">
                                   {log.exerciseLogs.map((ex, i) => {
-                                    const matchedVar = variants.find(
-                                      item =>
-                                        item.id === ex.variantId ||
-                                        item.name.toLowerCase() === ex.variantName.toLowerCase()
+                                    const matchedVar = resolveVariantForSemantics(
+                                      ex.variantId,
+                                      ex.variantName,
+                                      variants
                                     );
-                                    const isBw = isBodyweightLog(ex, matchedVar);
+                                    const cat = matchedVar
+                                      ? matchedVar.category
+                                      : getCategoryForExercise(ex);
+                                    const semantics = matchedVar
+                                      ? classifyExerciseSemantics(matchedVar)
+                                      : classifyExerciseSemantics({
+                                          id: ex.variantId,
+                                          name: ex.variantName,
+                                          category: cat === 'cardio' ? 'cardio' : undefined
+                                        });
 
                                     return (
                                       <div key={i} className="py-2.5 first:pt-0 last:pb-0 space-y-1.5">
@@ -1141,8 +1198,14 @@ export const WorkoutHistoryView: React.FC = () => {
                                             {ex.variantName}
                                           </span>
                                           <span className="text-[11px] text-zinc-500 shrink-0">
-                                            {isBw
+                                            {semantics.isDynamicBodyweightStrength
                                               ? 'Corpo libero'
+                                              : semantics.isIsometric
+                                              ? 'Isometria'
+                                              : semantics.isCarry
+                                              ? 'Carry'
+                                              : semantics.isCardio
+                                              ? 'Cardio'
                                               : ex.isStandalone
                                               ? 'Extra singolo'
                                               : ex.isFondamentale
@@ -1153,13 +1216,35 @@ export const WorkoutHistoryView: React.FC = () => {
 
                                         <div className="flex flex-wrap gap-x-2 gap-y-1 text-xs font-mono tabular-nums">
                                           {ex.sets.map((s, si) => {
-                                            const bio = isBw
+                                            const bio = semantics.isDynamicBodyweightStrength
                                               ? getBodyweightBiomechanics(
                                                   matchedVar || ex.variantName,
                                                   s.actualWeight || 0,
                                                   userProfile
                                                 )
                                               : null;
+                                            const setDisplay = bio
+                                              ? `${
+                                                  s.actualWeight > 0
+                                                    ? `+${s.actualWeight}kg (${bio.effectiveLoadKg}kg)`
+                                                    : `~${bio.effectiveLoadKg}kg`
+                                                }×${s.actualReps}`
+                                              : semantics.isCardio ||
+                                                semantics.defaultUnit === 'metri' ||
+                                                semantics.defaultUnit === 'calorie'
+                                              ? `${s.actualWeight} ${semantics.unitLabel}${
+                                                  s.actualReps > 1 ? ` ×${s.actualReps}` : ''
+                                                }`
+                                              : semantics.displayExternalUnit === 'kg/lato'
+                                              ? `${s.actualWeight} kg/lato×${s.actualReps}`
+                                              : semantics.isIsometric
+                                              ? `${s.actualWeight > 0 ? `+${s.actualWeight}kg×` : ''}${s.actualReps}s`
+                                              : !matchedVar && !semantics.hasVerifiableMetadata
+                                              ? `${s.actualWeight > 0 ? `${s.actualWeight} · ` : ''}${s.actualReps} rip`
+                                              : semantics.defaultUnit === 'ripetizioni'
+                                              ? `${s.actualWeight > 0 ? `+${s.actualWeight}kg×` : ''}${s.actualReps} rip`
+                                              : `${s.actualWeight}kg×${s.actualReps}`;
+
                                             return (
                                               <span
                                                 key={si}
@@ -1169,13 +1254,7 @@ export const WorkoutHistoryView: React.FC = () => {
                                                     : 'text-zinc-600 line-through'
                                                 }
                                               >
-                                                {bio
-                                                  ? `${
-                                                      s.actualWeight > 0
-                                                        ? `+${s.actualWeight}kg (${bio.effectiveLoadKg}kg)`
-                                                        : `~${bio.effectiveLoadKg}kg`
-                                                    }×${s.actualReps}${bio.isIsometric ? 's' : ''}`
-                                                  : `${s.actualWeight}kg×${s.actualReps}`}
+                                                {setDisplay}
                                                 {si < ex.sets.length - 1 && (
                                                   <span className="text-zinc-700 ml-2">·</span>
                                                 )}
@@ -1531,19 +1610,50 @@ export const WorkoutHistoryView: React.FC = () => {
                               {ex.variantName}
                             </div>
                             <div className="text-[11px] text-zinc-500 truncate mt-0.5 tabular-nums">
-                              {ex.completedSets} serie · {ex.totalReps} rip ·{' '}
-                              {ex.isBodyweight ? 'Corpo libero' : CATEGORY_LABELS[ex.category]}
+                              {ex.completedSets} serie · {ex.totalReps} {ex.isIsometric ? 's' : 'rip'} ·{' '}
+                              {ex.isDynamicBodyweightStrength ? 'Corpo libero' : CATEGORY_LABELS[ex.category]}
                             </div>
                           </div>
                         </div>
 
                         <div className="text-right shrink-0 tabular-nums">
                           <div className="text-sm font-semibold text-emerald-400">
-                            {ex.maxWeightKg} kg
-                            {ex.isBodyweight && ex.maxExtraWeightKg > 0 ? ` (+${ex.maxExtraWeightKg})` : ''}
+                            {ex.isCardio || ex.defaultUnit === 'metri' || ex.defaultUnit === 'calorie'
+                              ? `${ex.maxExtraWeightKg} ${ex.unitLabel}`
+                              : ex.isIsometric
+                              ? ex.maxExtraWeightKg > 0
+                                ? `+${ex.maxExtraWeightKg} kg · ${ex.maxDurationOrReps} s`
+                                : `${ex.maxDurationOrReps} s`
+                              : ex.isCarry
+                              ? `${ex.maxExtraWeightKg} ${ex.unitLabel}`
+                              : ex.isDynamicBodyweightStrength && ex.supportsBwUi
+                              ? `${ex.maxWeightKg} kg${ex.maxExtraWeightKg > 0 ? ` (+${ex.maxExtraWeightKg})` : ''}`
+                              : ex.displayExternalUnit === 'kg/lato' && ex.isWeightedVolumeEligible
+                              ? `${ex.maxExtraWeightKg} kg/lato`
+                              : ex.isWeightedVolumeEligible
+                              ? `${ex.maxWeightKg} kg`
+                              : !ex.hasVerifiableMetadata
+                              ? ex.maxExtraWeightKg > 0
+                                ? `${ex.maxExtraWeightKg} · ${ex.maxDurationOrReps} rip`
+                                : `${ex.maxDurationOrReps} rip`
+                              : ex.maxExtraWeightKg > 0
+                              ? `${ex.maxExtraWeightKg} kg`
+                              : `${ex.maxDurationOrReps} rip`}
                           </div>
                           <div className="text-[11px] text-zinc-500">
-                            {ex.totalVolumeKg.toLocaleString()} kg vol
+                            {ex.defaultUnit === 'calorie'
+                              ? `${ex.totalMetricAmount.toLocaleString()} cal tot`
+                              : ex.defaultUnit === 'metri'
+                              ? `${ex.totalMetricAmount.toLocaleString()} m tot`
+                              : ex.isIsometric
+                              ? `${ex.totalReps.toLocaleString()} s tot`
+                              : !ex.isWeightedVolumeEligible
+                              ? ex.isCarry
+                                ? `${ex.completedSets} serie`
+                                : `${ex.totalReps.toLocaleString()} rip tot`
+                              : `${ex.totalVolumeKg.toLocaleString()} ${
+                                  ex.displayExternalUnit === 'kg/lato' ? 'kg/lato' : 'kg'
+                                } vol`}
                           </div>
                         </div>
                       </div>

@@ -4,7 +4,11 @@ import {
   ExerciseVariantStats,
   VariantWeightHistoryEntry
 } from '../types/workout';
-import { BodyweightBiomechanics, getBodyweightBiomechanics, isBodyweightVariant } from './bodyweight';
+import { BodyweightBiomechanics, getBodyweightBiomechanics } from './bodyweight';
+import {
+  classifyExerciseSemantics,
+  getSemanticUnitLabel
+} from './exerciseSemantics';
 import { getHistoryEntryTimestampMs } from './weightStats';
 
 export type VariantPerformanceState =
@@ -70,36 +74,15 @@ export interface VariantPresentationModel {
 }
 
 export function isCardioWeightVariant(variant: Partial<ExerciseVariant>): boolean {
-  return (
-    variant.category === 'cardio' ||
-    variant.equipment === 'air_bike' ||
-    variant.equipment === 'skierg' ||
-    variant.equipment === 'vogatore' ||
-    variant.equipment === 'tapis_roulant'
-  );
+  return classifyExerciseSemantics(variant).isCardio;
 }
 
 export function isBodyweightStrengthVariant(variant: Partial<ExerciseVariant>): boolean {
-  if (isCardioWeightVariant(variant)) return false;
-  return isBodyweightVariant(variant);
+  return classifyExerciseSemantics(variant).supportsBodyweightBiomechanicsInUi;
 }
 
 export function getVariantUnitLabel(defaultUnit: ExerciseVariant['defaultUnit']): string {
-  switch (defaultUnit) {
-    case 'kg_lato':
-      return 'kg/lato';
-    case 'secondi':
-      return 's';
-    case 'calorie':
-      return 'cal';
-    case 'metri':
-      return 'm';
-    case 'ripetizioni':
-      return 'rip';
-    case 'kg':
-    default:
-      return 'kg';
-  }
+  return getSemanticUnitLabel(defaultUnit);
 }
 
 export function formatHistoryDateLabel(rawDate?: string | null, timestampMs?: number): string {
@@ -209,17 +192,14 @@ function resolveVariantCoreMetrics(params: {
 }): ResolvedVariantCoreMetrics {
   const { variant, stats, userProfile, prsResetAt, estimated1RM = 0 } = params;
 
-  const isCardio = isCardioWeightVariant(variant);
-  const isIsometric = variant.defaultUnit === 'secondi';
-  const isBwStrength = !isCardio && isBodyweightVariant(variant);
-  const is1RmEligible =
-    !isCardio &&
-    !isIsometric &&
-    (variant.defaultUnit === 'kg' || variant.defaultUnit === 'kg_lato' || isBwStrength);
+  const semantics = classifyExerciseSemantics(variant);
+  const isCardio = semantics.isCardio;
+  const isIsometric = semantics.isIsometric;
+  const isBwStrength = semantics.supportsBodyweightBiomechanicsInUi;
+  const is1RmEligible = semantics.is1RmEligible;
 
-  const unitLabel = getVariantUnitLabel(variant.defaultUnit || 'kg');
-  const displayExternalUnit =
-    variant.defaultUnit === 'ripetizioni' || isIsometric ? 'kg' : unitLabel;
+  const unitLabel = semantics.unitLabel;
+  const displayExternalUnit = semantics.displayExternalUnit;
 
   const hasValidProfileWeight =
     typeof userProfile?.weightKg === 'number' &&
@@ -721,10 +701,10 @@ export function formatExpandedHistoryPrimaryValue(
   variant: ExerciseVariant,
   entry: VariantWeightHistoryEntry
 ): string {
-  const isCardio = isCardioWeightVariant(variant);
-  const isBwStrength = !isCardio && isBodyweightVariant(variant);
-  const isIsometric = variant.defaultUnit === 'secondi';
-  const unitLabel = getVariantUnitLabel(variant.defaultUnit);
+  const semantics = classifyExerciseSemantics(variant);
+  const isBwStrength = semantics.supportsBodyweightBiomechanicsInUi;
+  const isIsometric = semantics.isIsometric;
+  const unitLabel = semantics.unitLabel;
   const validSets = (entry.sets || []).filter(s => s.completed);
   const maxRepsOrSec = validSets.length > 0 ? Math.max(...validSets.map(s => s.reps)) : 0;
 

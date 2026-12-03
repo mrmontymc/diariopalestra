@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { MetconResultLog, MetconMovementItem } from '../types/workout';
 import { generateRandomMetcon } from '../utils/metconGenerator';
-import { isBodyweightVariant } from '../utils/bodyweight';
+import { classifyExerciseSemantics } from '../utils/exerciseSemantics';
 import {
   resolveMetconElapsedSec,
   resolveMetconExecutionStatus
@@ -104,7 +104,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
 
   const filteredVariants = useMemo(() => {
     if (variantFilter === 'corpo_libero') {
-      return variants.filter(v => isBodyweightVariant(v));
+      return variants.filter(v => classifyExerciseSemantics(v).isDynamicBodyweightStrength);
     }
     if (variantFilter === 'funzionale') {
       return variants.filter(

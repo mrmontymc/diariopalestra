@@ -22,15 +22,22 @@ import {
 import { isValidHeartRateBpm } from '../utils/heartRateZones';
 import { evaluateProgression } from '../utils/progression';
 import {
-  estimate1RM,
   getEffectiveRoundingStep,
   roundToGymIncrement,
   computeWorkingReferenceMax
 } from '../data/progressionPrograms';
+import {
+  calculateHistoricalEpley1RM,
+  getBestEstimated1RMFromStats
+} from '../utils/weightStats';
+import {
+  classifyExerciseSemantics,
+  getDefaultStepForUnit
+} from '../utils/exerciseSemantics';
 import { ActivityExecutionStatus, MetconResultLog } from '../types/workout';
 import { MUSCLE_GROUPS } from '../utils/muscleGroups';
 import { getBodyweightBiomechanics } from '../utils/bodyweight';
-import { getVariantSummaryMetrics, isCardioWeightVariant } from '../utils/weightTrackingPresentation';
+import { getVariantSummaryMetrics } from '../utils/weightTrackingPresentation';
 import { EditableNumberInput } from './EditableNumberInput';
 import {
   Play,
@@ -549,8 +556,19 @@ export const ActiveWorkoutView: React.FC = () => {
       const nextR = completedRoundIdx + 1;
       const pN = pL.sets[nextR];
       const sN = sL?.sets[nextR];
-      const pText = `${pL.variantName} (${pN?.actualWeight ?? 0}kg × ${pN?.actualReps ?? 0}r)`;
-      const sText = sL && sN ? ` + ${sL.variantName} (${sN.actualWeight}kg × ${sN.actualReps}r)` : '';
+      const pVarMatch = variants.find(v => v.id === pL.variantId);
+      const sVarMatch = sL ? variants.find(v => v.id === sL.variantId) : null;
+      const pSem = classifyExerciseSemantics(
+        pVarMatch || { id: pL.variantId, name: pL.variantName }
+      );
+      const sSem = sL
+        ? classifyExerciseSemantics(sVarMatch || { id: sL.variantId, name: sL.variantName })
+        : null;
+      const pText = `${pL.variantName} (${pN?.actualWeight ?? 0}${pSem.displayExternalUnit} × ${pN?.actualReps ?? 0}${pSem.isIsometric ? 's' : 'r'})`;
+      const sText =
+        sL && sN && sSem
+          ? ` + ${sL.variantName} (${sN.actualWeight}${sSem.displayExternalUnit} × ${sN.actualReps}${sSem.isIsometric ? 's' : 'r'})`
+          : '';
       return `Giro ${nextR + 1}/${totalR} • ${pText}${sText}`;
     }
 
@@ -593,11 +611,17 @@ export const ActiveWorkoutView: React.FC = () => {
           ? standaloneItems[currentStandalonePos + 1]
           : null;
 
+      const targetVar = variants.find(v => v.id === targetLog.variantId);
+      const targetSem = classifyExerciseSemantics(
+        targetVar || { id: targetLog.variantId, name: targetLog.variantName }
+      );
       const nextSet = targetLog.sets[setIdx + 1];
       const nextUp = nextSet
         ? `Serie ${setIdx + 2} • ${targetLog.variantName} (${
             nextSet.targetPercent ? `${nextSet.targetPercent}% · ` : ''
-          }${nextSet.actualWeight}kg × ${nextSet.actualReps}r)`
+          }${nextSet.actualWeight}${targetSem.displayExternalUnit} × ${nextSet.actualReps}${
+            targetSem.isIsometric ? 's' : 'r'
+          })`
         : nextStandaloneItem
         ? `Prossimo Esercizio • ${nextStandaloneItem.log.variantName}`
         : `Aggiungi Serie ${targetLog.sets.length + 1} o passa al blocco successivo`;
@@ -981,16 +1005,36 @@ export const ActiveWorkoutView: React.FC = () => {
       const existing = logs[exerciseIndex];
       if (!existing) return prev;
 
+      const semantics = classifyExerciseSemantics(newVariant);
       const hasPercentageTargets = existing.sets.some(s => s.targetPercent !== undefined);
-      const swapRef1RM = defaultWeight > 0 ? estimate1RM(defaultWeight, 5) : 0;
+      const historical1RM = semantics.isProgressionEligible
+        ? getBestEstimated1RMFromStats(
+            variantWeights[newVariant.id],
+            newVariant,
+            userProfile,
+            prsResetAt
+          )
+        : 0;
+      const swapRef1RM = semantics.isProgressionEligible
+        ? historical1RM > 0
+          ? historical1RM
+          : defaultWeight > 0
+          ? calculateHistoricalEpley1RM(defaultWeight, 5)
+          : 0
+        : 0;
       const swapStep = getEffectiveRoundingStep(
         swapRef1RM,
-        newVariant.suggestedStepKg || 2.5,
+        newVariant.suggestedStepKg || (semantics.defaultUnit === 'kg_lato' ? 2 : 2.5),
         'auto'
       );
 
       const updatedSets = existing.sets.map(s => {
-        if (hasPercentageTargets && s.targetPercent !== undefined && swapRef1RM > 0) {
+        if (
+          semantics.isProgressionEligible &&
+          hasPercentageTargets &&
+          s.targetPercent !== undefined &&
+          swapRef1RM > 0
+        ) {
           const pctWeight = roundToGymIncrement((swapRef1RM * s.targetPercent) / 100, swapStep);
           return {
             ...s,
@@ -1000,6 +1044,7 @@ export const ActiveWorkoutView: React.FC = () => {
         }
         return {
           ...s,
+          targetPercent: undefined,
           targetWeight: defaultWeight,
           actualWeight: defaultWeight
         };
@@ -1643,7 +1688,12 @@ export const ActiveWorkoutView: React.FC = () => {
 
                 {/* 1° Esercizio: Fondamentale */}
                 {primarySet && (() => {
-                  const pIsCardio = isCardioWeightVariant(pVariant || { name: primaryLog.variantName });
+                  const pSemantics = classifyExerciseSemantics(
+                    pVariant || { id: primaryLog.variantId, name: primaryLog.variantName }
+                  );
+                  const pUnit = pSemantics.displayExternalUnit;
+                  const pRepsUnit = pSemantics.isIsometric ? 's' : 'r';
+                  const pStep = pVariant?.suggestedStepKg || (pSemantics.defaultUnit === 'kg_lato' ? 2 : 2.5);
                   const pBio = getBodyweightBiomechanics(pVariant || primaryLog.variantName, primarySet.actualWeight, userProfile);
                   return (
                   <div className="space-y-2">
@@ -1651,13 +1701,13 @@ export const ActiveWorkoutView: React.FC = () => {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="text-[11px] font-semibold text-emerald-400 shrink-0">
-                            1° · {primarySet.targetReps || 5}r
+                            1° · {primarySet.targetReps || 5}{pRepsUnit}
                           </span>
                           <h3 className="font-semibold text-sm text-white truncate">
                             {primaryLog.variantName}
                           </h3>
                         </div>
-                        {pBio.isBodyweight && !pIsCardio && (
+                        {pSemantics.supportsBodyweightBiomechanicsInUi && pBio.isBodyweight && (
                           <button
                             type="button"
                             onClick={() => setShowBiometricsModal(true)}
@@ -1701,7 +1751,7 @@ export const ActiveWorkoutView: React.FC = () => {
                       <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-800 p-0.5 flex-[1.25] min-w-0">
                         <button
                           type="button"
-                          onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, currentRoundIdx, -2.5)}
+                          onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, currentRoundIdx, -pStep)}
                           className="w-8 h-9 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
                           aria-label="Diminuisci peso"
                         >
@@ -1714,14 +1764,14 @@ export const ActiveWorkoutView: React.FC = () => {
                             allowDecimal={true}
                             value={primarySet.actualWeight}
                             onChange={val => handleSetInlineWeight(currentPairGroup.primaryLogIndex, currentRoundIdx, val)}
-                            ariaLabel={`Carico ${primaryLog.variantName} in kg`}
+                            ariaLabel={`Carico ${primaryLog.variantName} in ${pUnit}`}
                             className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800/80 rounded py-1"
                           />
-                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">kg</span>
+                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">{pUnit}</span>
                         </div>
                         <button
                           type="button"
-                          onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, currentRoundIdx, +2.5)}
+                          onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, currentRoundIdx, +pStep)}
                           className="w-8 h-9 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
                           aria-label="Aumenta peso"
                         >
@@ -1748,7 +1798,7 @@ export const ActiveWorkoutView: React.FC = () => {
                             ariaLabel={`Ripetizioni ${primaryLog.variantName}`}
                             className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800/80 rounded py-1"
                           />
-                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">r</span>
+                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">{pRepsUnit}</span>
                         </div>
                         <button
                           type="button"
@@ -1789,7 +1839,12 @@ export const ActiveWorkoutView: React.FC = () => {
 
                 {/* 2° Esercizio: Metabolico */}
                 {secondaryLog && secondarySet && currentPairGroup.secondaryLogIndex !== undefined && (() => {
-                  const sIsCardio = isCardioWeightVariant(sVariant || { name: secondaryLog.variantName });
+                  const sSemantics = classifyExerciseSemantics(
+                    sVariant || { id: secondaryLog.variantId, name: secondaryLog.variantName }
+                  );
+                  const sUnit = sSemantics.displayExternalUnit;
+                  const sRepsUnit = sSemantics.isIsometric ? 's' : 'r';
+                  const sStep = sVariant?.suggestedStepKg || (sSemantics.defaultUnit === 'kg_lato' ? 2 : 2);
                   const sBio = getBodyweightBiomechanics(sVariant || secondaryLog.variantName, secondarySet.actualWeight, userProfile);
                   return (
                   <div className="space-y-2">
@@ -1797,13 +1852,13 @@ export const ActiveWorkoutView: React.FC = () => {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="text-[11px] font-semibold text-amber-400 shrink-0">
-                            2° · {secondarySet.targetReps || 10}r
+                            2° · {secondarySet.targetReps || 10}{sRepsUnit}
                           </span>
                           <h3 className="font-semibold text-sm text-white truncate">
                             {secondaryLog.variantName}
                           </h3>
                         </div>
-                        {sBio.isBodyweight && !sIsCardio && (
+                        {sSemantics.supportsBodyweightBiomechanicsInUi && sBio.isBodyweight && (
                           <button
                             type="button"
                             onClick={() => setShowBiometricsModal(true)}
@@ -1846,7 +1901,7 @@ export const ActiveWorkoutView: React.FC = () => {
                       <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-800 p-0.5 flex-[1.25] min-w-0">
                         <button
                           type="button"
-                          onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, currentRoundIdx, -2)}
+                          onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, currentRoundIdx, -sStep)}
                           className="w-8 h-9 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
                           aria-label="Diminuisci peso"
                         >
@@ -1859,14 +1914,14 @@ export const ActiveWorkoutView: React.FC = () => {
                             allowDecimal={true}
                             value={secondarySet.actualWeight}
                             onChange={val => handleSetInlineWeight(currentPairGroup.secondaryLogIndex!, currentRoundIdx, val)}
-                            ariaLabel={`Carico ${secondaryLog.variantName} in kg`}
+                            ariaLabel={`Carico ${secondaryLog.variantName} in ${sUnit}`}
                             className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800/80 rounded py-1"
                           />
-                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">kg</span>
+                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">{sUnit}</span>
                         </div>
                         <button
                           type="button"
-                          onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, currentRoundIdx, +2)}
+                          onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, currentRoundIdx, +sStep)}
                           className="w-8 h-9 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex items-center justify-center active:scale-95 shrink-0"
                           aria-label="Aumenta peso"
                         >
@@ -1892,7 +1947,7 @@ export const ActiveWorkoutView: React.FC = () => {
                             ariaLabel={`Ripetizioni ${secondaryLog.variantName}`}
                             className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800/80 rounded py-1"
                           />
-                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">r</span>
+                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">{sRepsUnit}</span>
                         </div>
                         <button
                           type="button"
@@ -2023,11 +2078,11 @@ export const ActiveWorkoutView: React.FC = () => {
                             {bothDone && <Check className="w-2.5 h-2.5 text-emerald-400 stroke-[3]" />}
                           </div>
                           <div className="text-[10px] font-mono text-zinc-200 truncate tabular-nums">
-                            {pS ? `${pS.actualWeight}k` : '-'}
+                            {pS ? `${pS.actualWeight}${classifyExerciseSemantics(pVariant || { id: primaryLog.variantId, name: primaryLog.variantName }).displayExternalUnit}` : '-'}
                           </div>
-                          {sS && (
+                          {sS && secondaryLog && (
                             <div className="text-[10px] font-mono text-amber-300 truncate tabular-nums">
-                              {sS.actualWeight}k
+                              {sS.actualWeight}{classifyExerciseSemantics(sVariant || { id: secondaryLog.variantId, name: secondaryLog.variantName }).displayExternalUnit}
                             </div>
                           )}
                         </button>
@@ -2076,7 +2131,12 @@ export const ActiveWorkoutView: React.FC = () => {
 
                     {/* 1° Ex in Round (clean 2-row card so name never crushes steppers) */}
                     {pSet && (() => {
-                      const pMatrixIsCardio = isCardioWeightVariant(pVariant || { name: primaryLog.variantName });
+                      const pSemantics = classifyExerciseSemantics(
+                        pVariant || { id: primaryLog.variantId, name: primaryLog.variantName }
+                      );
+                      const pUnit = pSemantics.displayExternalUnit;
+                      const pRepsUnit = pSemantics.isIsometric ? 's' : 'r';
+                      const pStep = pVariant?.suggestedStepKg || (pSemantics.defaultUnit === 'kg_lato' ? 2 : 2.5);
                       const pBioMatrix = getBodyweightBiomechanics(pVariant || primaryLog.variantName, pSet.actualWeight, userProfile);
                       return (
                       <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800/80 mb-2 space-y-2 w-full">
@@ -2084,7 +2144,7 @@ export const ActiveWorkoutView: React.FC = () => {
                           <div className="flex items-center gap-1.5 min-w-0 flex-1">
                             <span className="text-[10px] font-semibold text-emerald-400 shrink-0">1° Fond.</span>
                             <span className="text-xs font-semibold text-white truncate">{primaryLog.variantName}</span>
-                            {pBioMatrix.isBodyweight && !pMatrixIsCardio && (
+                            {pSemantics.supportsBodyweightBiomechanicsInUi && pBioMatrix.isBodyweight && (
                               <span className="text-[10px] font-mono text-emerald-400/90 shrink-0 tabular-nums">
                                 · ~{pBioMatrix.effectiveLoadKg}kg
                               </span>
@@ -2108,7 +2168,7 @@ export const ActiveWorkoutView: React.FC = () => {
                           <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-800 p-0.5 min-w-0">
                             <button
                               type="button"
-                              onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, rIdx, -2.5)}
+                              onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, rIdx, -pStep)}
                               className="w-7 h-8 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center shrink-0"
                             >
                               -
@@ -2123,11 +2183,11 @@ export const ActiveWorkoutView: React.FC = () => {
                                 ariaLabel={`Carico giro ${rIdx + 1}`}
                                 className="w-full min-w-0 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
                               />
-                              <span className="text-[10px] text-zinc-500 pr-1 shrink-0">kg</span>
+                              <span className="text-[10px] text-zinc-500 pr-1 shrink-0">{pUnit}</span>
                             </div>
                             <button
                               type="button"
-                              onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, rIdx, +2.5)}
+                              onClick={() => handleWeightChange(currentPairGroup.primaryLogIndex, rIdx, +pStep)}
                               className="w-7 h-8 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center shrink-0"
                             >
                               +
@@ -2151,7 +2211,7 @@ export const ActiveWorkoutView: React.FC = () => {
                                 ariaLabel={`Ripetizioni giro ${rIdx + 1}`}
                                 className="w-full min-w-0 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
                               />
-                              <span className="text-[10px] text-zinc-500 pr-1 shrink-0">r</span>
+                              <span className="text-[10px] text-zinc-500 pr-1 shrink-0">{pRepsUnit}</span>
                             </div>
                             <button
                               type="button"
@@ -2168,9 +2228,14 @@ export const ActiveWorkoutView: React.FC = () => {
 
                     {/* 2° Ex in Round (clean 2-row card) */}
                     {sSet && currentPairGroup.secondaryLogIndex !== undefined && (() => {
-                      const sMatrixIsCardio = secondaryLog
-                        ? isCardioWeightVariant(sVariant || { name: secondaryLog.variantName })
-                        : false;
+                      const sSemantics = secondaryLog
+                        ? classifyExerciseSemantics(
+                            sVariant || { id: secondaryLog.variantId, name: secondaryLog.variantName }
+                          )
+                        : null;
+                      const sUnit = sSemantics?.displayExternalUnit || 'kg';
+                      const sRepsUnit = sSemantics?.isIsometric ? 's' : 'r';
+                      const sStep = sVariant?.suggestedStepKg || (sSemantics?.defaultUnit === 'kg_lato' ? 2 : 2);
                       const sBioMatrix = secondaryLog
                         ? getBodyweightBiomechanics(sVariant || secondaryLog.variantName, sSet.actualWeight, userProfile)
                         : null;
@@ -2180,7 +2245,7 @@ export const ActiveWorkoutView: React.FC = () => {
                           <div className="flex items-center gap-1.5 min-w-0 flex-1">
                             <span className="text-[10px] font-semibold text-amber-400 shrink-0">2° Metab.</span>
                             <span className="text-xs font-semibold text-white truncate">{secondaryLog?.variantName}</span>
-                            {sBioMatrix?.isBodyweight && !sMatrixIsCardio && (
+                            {sSemantics?.supportsBodyweightBiomechanicsInUi && sBioMatrix?.isBodyweight && (
                               <span className="text-[10px] font-mono text-amber-400/90 shrink-0 tabular-nums">
                                 · ~{sBioMatrix.effectiveLoadKg}kg
                               </span>
@@ -2204,7 +2269,7 @@ export const ActiveWorkoutView: React.FC = () => {
                           <div className="flex items-center bg-zinc-900 rounded-lg border border-zinc-800 p-0.5 min-w-0">
                             <button
                               type="button"
-                              onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, rIdx, -2)}
+                              onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, rIdx, -sStep)}
                               className="w-7 h-8 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center shrink-0"
                             >
                               -
@@ -2219,11 +2284,11 @@ export const ActiveWorkoutView: React.FC = () => {
                                 ariaLabel={`Carico metabolico giro ${rIdx + 1}`}
                                 className="w-full min-w-0 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
                               />
-                              <span className="text-[10px] text-zinc-500 pr-1 shrink-0">kg</span>
+                              <span className="text-[10px] text-zinc-500 pr-1 shrink-0">{sUnit}</span>
                             </div>
                             <button
                               type="button"
-                              onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, rIdx, +2)}
+                              onClick={() => handleWeightChange(currentPairGroup.secondaryLogIndex!, rIdx, +sStep)}
                               className="w-7 h-8 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 flex items-center justify-center shrink-0"
                             >
                               +
@@ -2247,7 +2312,7 @@ export const ActiveWorkoutView: React.FC = () => {
                                 ariaLabel={`Ripetizioni metabolico giro ${rIdx + 1}`}
                                 className="w-full min-w-0 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
                               />
-                              <span className="text-[10px] text-zinc-500 pr-1 shrink-0">r</span>
+                              <span className="text-[10px] text-zinc-500 pr-1 shrink-0">{sRepsUnit}</span>
                             </div>
                             <button
                               type="button"
@@ -2330,7 +2395,8 @@ export const ActiveWorkoutView: React.FC = () => {
         const sVar = variants.find(v => v.id === sLog.variantId);
         const sStats = variantWeights[sLog.variantId];
         const muscleMeta = sVar ? MUSCLE_GROUPS[sVar.muscleGroup] : null;
-        const rawStepKg = sVar?.suggestedStepKg || (sLog.isFondamentale ? 2.5 : 2);
+        const rawStepKg =
+          sVar?.suggestedStepKg || getDefaultStepForUnit(sVar?.defaultUnit, sLog.isFondamentale);
         const matchedProgLift =
           isProgressionSession && activeProgression
             ? activeProgression.lifts.find(l => l.variantId === sLog.variantId)
@@ -2359,8 +2425,7 @@ export const ActiveWorkoutView: React.FC = () => {
 
         const resolvedStandaloneVar = sVar || {
           id: sLog.variantId,
-          name: sLog.variantName,
-          defaultUnit: 'kg' as const
+          name: sLog.variantName
         };
         const sSummary = getVariantSummaryMetrics({
           variant: resolvedStandaloneVar,
@@ -2380,7 +2445,7 @@ export const ActiveWorkoutView: React.FC = () => {
                 <div className="flex items-center gap-2 text-[11px] text-zinc-400 mt-0.5 tabular-nums flex-wrap">
                   {muscleMeta && <span>{muscleMeta.shortLabel}</span>}
                   {muscleMeta && <span className="text-zinc-700">·</span>}
-                  {sSummary.isBwStrength && sSummary.bodyMassMovedKg !== null ? (
+                  {sSummary.isBwStrength && sSummary.bodyMassMovedKg !== null && (
                     <button
                       type="button"
                       onClick={() => setShowBiometricsModal(true)}
@@ -2388,11 +2453,15 @@ export const ActiveWorkoutView: React.FC = () => {
                     >
                       C.L. ~{sSummary.bodyMassMovedKg} kg ({userProfile.weightKg}kg·{userProfile.heightCm}cm)
                     </button>
-                  ) : (
-                    <span className="text-amber-400 font-medium">
-                      PR {sSummary.hasUsablePerformance && sSummary.prValueText ? sSummary.prValueText : '--'}
-                    </span>
                   )}
+                  {sSummary.isBwStrength && sSummary.bodyMassMovedKg !== null && (
+                    <span className="text-zinc-700">·</span>
+                  )}
+                  <span className="text-amber-400 font-medium">
+                    {sSummary.isIsometric && sSummary.hasUsablePerformance && sSummary.lastReps
+                      ? `Tenuta ${sSummary.lastReps} s`
+                      : `PR ${sSummary.hasUsablePerformance && sSummary.prValueText ? sSummary.prValueText : '--'}`}
+                  </span>
                   <span className="text-zinc-700">·</span>
                   <span>
                     {doneCount}/{sLog.sets.length} serie
@@ -2612,7 +2681,10 @@ export const ActiveWorkoutView: React.FC = () => {
                               {activeSet.targetPercent ? (
                                 <span className="text-emerald-400 mr-1.5">{activeSet.targetPercent}%</span>
                               ) : null}
-                              <span>{activeSet.targetWeight} kg × {activeSet.targetReps}</span>
+                              <span>
+                                {activeSet.targetWeight} {sSummary.displayExternalUnit} × {activeSet.targetReps}
+                                {sSummary.isIsometric ? 's' : ''}
+                              </span>
                             </div>
                           </div>
                         </div>
@@ -2629,8 +2701,12 @@ export const ActiveWorkoutView: React.FC = () => {
                                   isAbove ? 'text-cyan-400' : 'text-amber-400'
                                 }`}
                               >
-                                {weightDiff !== 0 ? `${weightDiff > 0 ? '+' : ''}${weightDiff}kg ` : ''}
-                                {repsDiff !== 0 ? `${repsDiff > 0 ? '+' : ''}${repsDiff}r` : ''}
+                                {weightDiff !== 0
+                                  ? `${weightDiff > 0 ? '+' : ''}${weightDiff}${sSummary.displayExternalUnit} `
+                                  : ''}
+                                {repsDiff !== 0
+                                  ? `${repsDiff > 0 ? '+' : ''}${repsDiff}${sSummary.isIsometric ? 's' : 'r'}`
+                                  : ''}
                               </span>
                               <button
                                 type="button"
@@ -2683,7 +2759,7 @@ export const ActiveWorkoutView: React.FC = () => {
                             allowDecimal={true}
                             value={activeSet.actualWeight}
                             onChange={val => handleSetInlineWeight(sIdx, activeSetIdx, val)}
-                            ariaLabel="Carico eseguito in kg"
+                            ariaLabel={`Carico ${sLog.variantName} in ${sSummary.displayExternalUnit}`}
                             className="w-full min-w-0 bg-transparent text-center text-lg font-bold font-mono text-white tabular-nums focus:outline-none py-1"
                           />
                           <button
@@ -2780,7 +2856,8 @@ export const ActiveWorkoutView: React.FC = () => {
                         {(isProgressionSession || set.targetPercent !== undefined) && (
                           <span className="text-[11px] font-mono text-zinc-500 tabular-nums truncate">
                             Prev. {set.targetPercent ? `${set.targetPercent}% · ` : ''}
-                            {set.targetWeight}kg×{set.targetReps}
+                            {set.targetWeight} {sSummary.displayExternalUnit}×{set.targetReps}
+                            {sSummary.isIsometric ? 's' : ''}
                           </span>
                         )}
                       </div>
@@ -2817,7 +2894,9 @@ export const ActiveWorkoutView: React.FC = () => {
                             ariaLabel={`Carico serie ${set.setNumber}`}
                             className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
                           />
-                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">kg</span>
+                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">
+                            {sSummary.displayExternalUnit}
+                          </span>
                         </div>
                         <button
                           type="button"
@@ -2847,7 +2926,9 @@ export const ActiveWorkoutView: React.FC = () => {
                             ariaLabel={`Ripetizioni serie ${set.setNumber}`}
                             className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
                           />
-                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">r</span>
+                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">
+                            {sSummary.isIsometric ? 's' : 'r'}
+                          </span>
                         </div>
                         <button
                           type="button"

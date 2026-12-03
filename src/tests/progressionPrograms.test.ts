@@ -58,7 +58,10 @@ describe('progressionPrograms — stima 1RM e arrotondamenti', () => {
     expect(estimate1RM(0, 5)).toBe(0);
     expect(estimate1RM(-80, 5)).toBe(0);
     expect(estimate1RM(100, 1)).toBe(100);
-    expect(estimate1RM(100, 0)).toBe(100);
+    expect(estimate1RM(100, 0)).toBe(0);
+    expect(estimate1RM(100, -1)).toBe(0);
+    expect(estimate1RM(Number.NaN, 5)).toBe(0);
+    expect(estimate1RM(100, Number.NaN)).toBe(0);
     expect(estimate1RM(100, 10)).toBe(133.5);
     expect(estimate1RM(100, 15)).toBe(150);
     // Oltre 15 ripetizioni applica cap a 15

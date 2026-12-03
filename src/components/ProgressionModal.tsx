@@ -11,10 +11,9 @@ import {
 } from '../data/progressionPrograms';
 import { ProgressionApproachId, ProgressionLiftGoal } from '../types/workout';
 import {
-  estimateBodyweightAware1RM,
-  getBodyweightBiomechanics,
-  isBodyweightVariant
-} from '../utils/bodyweight';
+  classifyExerciseSemantics,
+  isVariantProgressionEligible
+} from '../utils/exerciseSemantics';
 import {
   calculateHistoricalEpley1RM,
   getBestEstimated1RMFromStats
@@ -52,7 +51,7 @@ const POPULAR_LIFT_IDS = [
   'rematore_panca_tbar',
   'hip_thrust',
   'front_squat',
-  'trazioni_sbarra'
+  'panca_manubri'
 ];
 
 export const ProgressionModal: React.FC<ProgressionModalProps> = ({
@@ -74,26 +73,37 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     userProfile
   } = useWorkout();
 
-  // Compute smart starting 1RM estimate for any variant using best actual set from history
+  const getLiftSemantics = (variantId: string) => {
+    const found = variants.find(item => item.id === variantId);
+    return classifyExerciseSemantics(found);
+  };
+
+  // Compute smart starting 1RM estimate for any progression-eligible variant
   const buildLiftGoalFromVariant = (variantId: string): ProgressionLiftGoal | null => {
     const v = variants.find(item => item.id === variantId);
     if (!v) return null;
+    const semantics = classifyExerciseSemantics(v);
+    if (!semantics.isProgressionEligible) return null;
+
     const stats = variantWeights[variantId];
-    const isBw = isBodyweightVariant(v);
-    const defaultStepKg = v.suggestedStepKg || (v.equipment === 'bilanciere' ? 2.5 : isBw ? 1 : 2);
+    const isPerSide = semantics.defaultUnit === 'kg_lato';
+    const defaultStepKg = v.suggestedStepKg || (v.equipment === 'bilanciere' ? 2.5 : 2);
 
     let est1RM = getBestEstimated1RMFromStats(stats, v, userProfile, prsResetAt);
 
     if (est1RM <= 0) {
       const lastW = getLastRecordedWeightForVariant(v.id, v.name);
-      est1RM = isBw
-        ? estimateBodyweightAware1RM(v, lastW, 8, userProfile)
-        : lastW > 0
-        ? calculateHistoricalEpley1RM(lastW, 5)
-        : 60;
+      est1RM =
+        lastW > 0
+          ? calculateHistoricalEpley1RM(lastW, 5)
+          : isPerSide
+          ? 24
+          : 60;
     }
 
-    const base1RM = Math.max(10, roundToGymIncrement(est1RM || 60, 0.5));
+    const fallbackBase = isPerSide ? 24 : 60;
+    const minBase = isPerSide ? 4 : 10;
+    const base1RM = Math.max(minBase, roundToGymIncrement(est1RM || fallbackBase, 0.5));
     const effectiveStep = getEffectiveRoundingStep(base1RM, defaultStepKg, 'auto');
     const defaultTarget = roundToGymIncrement(base1RM * 1.1, effectiveStep);
 
@@ -117,7 +127,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
   const [durationWeeks, setDurationWeeks] = useState<number>(12);
   const [selectedLifts, setSelectedLifts] = useState<ProgressionLiftGoal[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [pickerFilter, setPickerFilter] = useState<'all' | 'fondamentale' | 'corpo_libero'>('all');
+  const [pickerFilter, setPickerFilter] = useState<'all' | 'fondamentale'>('all');
   const [showExercisePicker, setShowExercisePicker] = useState(false);
   const [showProgramPreview, setShowProgramPreview] = useState(false);
 
@@ -126,7 +136,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
   const [previewLiftIdx, setPreviewLiftIdx] = useState<number>(0);
   const [confirmStop, setConfirmStop] = useState(false);
 
-  // Build pre-populated restart goals from the active/completed progression
+  // Build pre-populated restart goals from the active/completed progression (omitting legacy non-eligible lifts)
   const initRestartFromActivePlan = () => {
     if (!activeProgression) return;
     const prog = getProgressionProgramById(activeProgression.approachId);
@@ -134,31 +144,35 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     setDaysPerWeek(activeProgression.daysPerWeek);
     setDurationWeeks(Math.min(prog.totalWeeks, Math.max(2, activeProgression.totalWeeks)));
 
-    const restartedLifts: ProgressionLiftGoal[] = activeProgression.lifts.map(prevLift => {
-      const candidateBase =
-        prevLift.latestEstimated1RM && prevLift.latestEstimated1RM > prevLift.current1RM
-          ? prevLift.latestEstimated1RM
-          : prevLift.target1RM > prevLift.current1RM
-          ? prevLift.target1RM
-          : prevLift.current1RM;
+    const restartedLifts: ProgressionLiftGoal[] = activeProgression.lifts
+      .filter(prevLift => getLiftSemantics(prevLift.variantId).isProgressionEligible)
+      .map(prevLift => {
+        const candidateBase =
+          prevLift.latestEstimated1RM && prevLift.latestEstimated1RM > prevLift.current1RM
+            ? prevLift.latestEstimated1RM
+            : prevLift.target1RM > prevLift.current1RM
+            ? prevLift.target1RM
+            : prevLift.current1RM;
 
-      const suggestedBase = Math.max(5, roundToGymIncrement(candidateBase, 0.5));
-      const effectiveStep = getEffectiveRoundingStep(
-        suggestedBase,
-        prevLift.stepKg,
-        prevLift.roundingMode || 'auto'
-      );
-      const suggestedTarget = roundToGymIncrement(suggestedBase * 1.05, effectiveStep);
+        const liftSem = getLiftSemantics(prevLift.variantId);
+        const minBase = liftSem.defaultUnit === 'kg_lato' ? 1 : 5;
+        const suggestedBase = Math.max(minBase, roundToGymIncrement(candidateBase, 0.5));
+        const effectiveStep = getEffectiveRoundingStep(
+          suggestedBase,
+          prevLift.stepKg,
+          prevLift.roundingMode || 'auto'
+        );
+        const suggestedTarget = roundToGymIncrement(suggestedBase * 1.05, effectiveStep);
 
-      return {
-        variantId: prevLift.variantId,
-        variantName: prevLift.variantName,
-        current1RM: suggestedBase,
-        target1RM: Math.max(Math.round((suggestedBase + effectiveStep) * 100) / 100, suggestedTarget),
-        stepKg: prevLift.stepKg,
-        roundingMode: prevLift.roundingMode || 'auto'
-      };
-    });
+        return {
+          variantId: prevLift.variantId,
+          variantName: prevLift.variantName,
+          current1RM: suggestedBase,
+          target1RM: Math.max(Math.round((suggestedBase + effectiveStep) * 100) / 100, suggestedTarget),
+          stepKg: prevLift.stepKg,
+          roundingMode: prevLift.roundingMode || 'auto'
+        };
+      });
 
     setSelectedLifts(restartedLifts);
     setSearchQuery('');
@@ -209,17 +223,19 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
   );
 
   const popularVariants = useMemo(() => {
-    const byId = POPULAR_LIFT_IDS.map(id => variants.find(v => v.id === id)).filter(Boolean);
-    if (byId.length >= 4) return byId as typeof variants;
-    return variants.filter(v => v.category === 'fondamentale').slice(0, 8);
+    const byId = POPULAR_LIFT_IDS.map(id => variants.find(v => v.id === id))
+      .filter((v): v is NonNullable<typeof v> => Boolean(v && isVariantProgressionEligible(v)));
+    if (byId.length >= 4) return byId;
+    return variants
+      .filter(v => isVariantProgressionEligible(v) && v.category === 'fondamentale')
+      .slice(0, 8);
   }, [variants]);
 
   const filteredSearchVariants = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = variants.filter(v => {
-      if (v.category === 'cardio') return false;
+      if (!isVariantProgressionEligible(v)) return false;
       if (pickerFilter === 'fondamentale') return v.category === 'fondamentale';
-      if (pickerFilter === 'corpo_libero') return isBodyweightVariant(v);
       return true;
     });
     if (!q) return list.slice(0, 30);
@@ -255,6 +271,10 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
 
   const isOverview = internalMode === 'overview' && Boolean(activeProgression && activeProgram);
   const isRestartMode = internalMode === 'restart';
+
+  const legacyIneligibleLifts = activeProgression
+    ? activeProgression.lifts.filter(l => !getLiftSemantics(l.variantId).isProgressionEligible)
+    : [];
 
   const switchOverviewToRestart = () => {
     initRestartFromActivePlan();
@@ -298,14 +318,17 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     if (!activeProgression) return;
     updateProgressionPlan(prev => ({
       ...prev,
-      lifts: prev.lifts.map(l => ({
-        ...l,
-        current1RM: Math.max(5, Math.round((l.current1RM + deltaKg) * 2) / 2),
-        target1RM: Math.max(
-          Math.max(5, Math.round((l.current1RM + deltaKg) * 2) / 2),
-          l.target1RM
-        )
-      }))
+      lifts: prev.lifts.map(l => {
+        const liftSem = getLiftSemantics(l.variantId);
+        if (!liftSem.isProgressionEligible) return l;
+        const minBase = liftSem.defaultUnit === 'kg_lato' ? 1 : 5;
+        const nextCurrent = Math.max(minBase, Math.round((l.current1RM + deltaKg) * 2) / 2);
+        return {
+          ...l,
+          current1RM: nextCurrent,
+          target1RM: Math.max(nextCurrent, l.target1RM)
+        };
+      })
     }));
   };
 
@@ -422,6 +445,21 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
             <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
               {overviewTab === 'obiettivi' ? (
                 <>
+                  {/* Legacy Non-Eligible Lifts Non-Destructive Warning Banner */}
+                  {legacyIneligibleLifts.length > 0 && (
+                    <div className="rounded-2xl p-3.5 bg-amber-950/30 border border-amber-500/40 flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0 space-y-1">
+                        <div className="text-xs font-semibold text-amber-200">
+                          Piano legacy con esercizi non compatibili con % 1RM
+                        </div>
+                        <p className="text-[11px] text-amber-200/80 leading-relaxed">
+                          Alcuni esercizi salvati in precedenza (es. corpo libero, isometrici o cardio) non usano percentuali sul 1RM. I tuoi dati storici restano intatti; puoi avviare un nuovo ciclo con soli carichi esterni ponderabili.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Cycle Completed CTA Banner */}
                   {activeProgression.status === 'completed' && (
                     <div className="rounded-2xl p-3.5 bg-emerald-950/30 border border-emerald-500/40 space-y-2.5">
@@ -484,14 +522,14 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                           onClick={() => handleAdjustAllReferenceLoads(-2.5)}
                           className="flex-1 py-2 px-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] font-medium text-zinc-200 transition-colors"
                         >
-                          Alleggerisci (-2,5 kg)
+                          Alleggerisci (-2,5)
                         </button>
                         <button
                           type="button"
                           onClick={() => handleAdjustAllReferenceLoads(+2.5)}
                           className="flex-1 py-2 px-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] font-medium text-emerald-300 transition-colors"
                         >
-                          Incrementa (+2,5 kg)
+                          Incrementa (+2,5)
                         </button>
                       </div>
                     </div>
@@ -511,6 +549,8 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
 
                     <div className="space-y-2.5">
                       {activeProgression.lifts.map(lift => {
+                        const liftSem = getLiftSemantics(lift.variantId);
+                        const unitLabel = liftSem.displayExternalUnit;
                         const deltaGoal = Math.round((lift.target1RM - lift.current1RM) * 10) / 10;
                         const activeRoundingMode = lift.roundingMode || 'auto';
                         const activeAutoStep = getEffectiveRoundingStep(
@@ -518,11 +558,28 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                           lift.stepKg,
                           'auto'
                         );
-                        const liftVar = variants.find(v => v.id === lift.variantId);
-                        const isBwLift = isBodyweightVariant(liftVar || { id: lift.variantId, name: lift.variantName });
-                        const bioBase = isBwLift
-                          ? getBodyweightBiomechanics(liftVar || lift.variantName, 0, userProfile)
-                          : null;
+
+                        if (!liftSem.isProgressionEligible) {
+                          return (
+                            <div
+                              key={lift.variantId}
+                              className="bg-zinc-900/90 border border-amber-500/30 rounded-2xl p-3.5 space-y-1.5"
+                            >
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="text-sm font-semibold text-white truncate">
+                                  {lift.variantName}
+                                </span>
+                                <span className="text-[11px] font-semibold text-amber-400 shrink-0">
+                                  Non compatibile % 1RM
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                                Esercizio legacy privo di carico esterno ponderabile idoneo al calcolo % 1RM. I record storici rimangono conservati.
+                              </p>
+                            </div>
+                          );
+                        }
+
                         return (
                           <div
                             key={lift.variantId}
@@ -534,20 +591,15 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                                   {lift.variantName}
                                 </span>
                                 <span className="text-xs font-medium text-emerald-400 tabular-nums shrink-0">
-                                  {deltaGoal >= 0 ? `+${deltaGoal} kg` : `${deltaGoal} kg`}
+                                  {deltaGoal >= 0 ? `+${deltaGoal} ${unitLabel}` : `${deltaGoal} ${unitLabel}`}
                                 </span>
                               </div>
-                              {bioBase && (
-                                <div className="text-[10px] text-zinc-400 mt-0.5 tabular-nums">
-                                  Include corpo libero ~{bioBase.bodyMassMovedKg} kg (su {userProfile.weightKg}kg atleta) + zavorra
-                                </div>
-                              )}
                             </div>
 
                             <div className="grid grid-cols-2 gap-2.5">
                               <div>
                                 <label className="text-[11px] text-zinc-500 block mb-1">
-                                  1RM base (kg)
+                                  1RM base ({unitLabel})
                                 </label>
                                 <EditableNumberInput
                                   value={lift.current1RM}
@@ -574,7 +626,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
 
                               <div>
                                 <label className="text-[11px] text-zinc-500 block mb-1">
-                                  Obiettivo finale (kg)
+                                  Obiettivo finale ({unitLabel})
                                 </label>
                                 <EditableNumberInput
                                   value={lift.target1RM}
@@ -603,7 +655,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                               </span>
                               <div className="flex items-center gap-1 bg-zinc-950 p-0.5 rounded-lg border border-zinc-800">
                                 {[
-                                  { id: 'auto', label: `Auto (${activeAutoStep}kg)` },
+                                  { id: 'auto', label: `Auto (${activeAutoStep} ${unitLabel})` },
                                   { id: '0.5', label: '0.5' },
                                   { id: '1', label: '1' },
                                   { id: '2.5', label: '2.5' }
@@ -650,7 +702,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                               <div className="text-[11px] text-zinc-400 tabular-nums pt-1 border-t border-zinc-800/70">
                                 Miglior 1RM stimato nel ciclo:{' '}
                                 <span className="text-zinc-100 font-semibold">
-                                  {lift.latestEstimated1RM} kg
+                                  {lift.latestEstimated1RM} {unitLabel}
                                 </span>
                               </div>
                             )}
@@ -816,20 +868,26 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                   {activeProgram.weeks.slice(0, activeProgression.totalWeeks).map(week => {
                     const liftForPreview =
                       activeProgression.lifts[previewLiftIdx] || activeProgression.lifts[0];
+                    const previewSem = liftForPreview
+                      ? getLiftSemantics(liftForPreview.variantId)
+                      : null;
+                    const previewUnit = previewSem?.displayExternalUnit || 'kg';
+                    const isPreviewEligible = Boolean(previewSem?.isProgressionEligible);
                     const isCurrentWeek =
                       activeProgression.status === 'active' &&
                       week.weekNumber === activeProgression.currentWeek;
                     const isLastConfiguredWeek = week.weekNumber === activeProgression.totalWeeks;
                     const visibleDays = week.days.slice(0, activeProgression.daysPerWeek);
-                    const weekRefMax = liftForPreview
-                      ? Math.round(
-                          computeWorkingReferenceMax(
-                            liftForPreview,
-                            week.weekNumber,
-                            activeProgression.totalWeeks
-                          ) * 10
-                        ) / 10
-                      : 0;
+                    const weekRefMax =
+                      liftForPreview && isPreviewEligible
+                        ? Math.round(
+                            computeWorkingReferenceMax(
+                              liftForPreview,
+                              week.weekNumber,
+                              activeProgression.totalWeeks
+                            ) * 10
+                          ) / 10
+                        : 0;
 
                     return (
                       <div
@@ -855,7 +913,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                           <div className="flex items-center gap-2 shrink-0">
                             {weekRefMax > 0 && (
                               <span className="text-[10px] font-mono text-zinc-400 tabular-nums">
-                                Rif. {weekRefMax}kg
+                                Rif. {weekRefMax} {previewUnit}
                               </span>
                             )}
                             {isCurrentWeek ? (
@@ -905,16 +963,22 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                                   <div className="text-[11px] font-mono text-zinc-400 tabular-nums">
                                     {formatBlocksCompact(day.blocks)}
                                   </div>
-                                  {liftForPreview && (
-                                    <div className="text-[11px] font-mono text-emerald-400/90 tabular-nums">
-                                      {formatBlocksWithKg(
-                                        day.blocks,
-                                        liftForPreview,
-                                        week.weekNumber,
-                                        activeProgression.totalWeeks
-                                      )}
-                                    </div>
-                                  )}
+                                  {liftForPreview &&
+                                    (isPreviewEligible ? (
+                                      <div className="text-[11px] font-mono text-emerald-400/90 tabular-nums">
+                                        {formatBlocksWithKg(
+                                          day.blocks,
+                                          liftForPreview,
+                                          week.weekNumber,
+                                          activeProgression.totalWeeks,
+                                          previewUnit
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div className="text-[11px] text-amber-400/90">
+                                        Percentuali % 1RM non applicabili a questo esercizio legacy
+                                      </div>
+                                    ))}
                                 </div>
 
                                 <button
@@ -1251,14 +1315,13 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                     <div className="flex items-center gap-1.5">
                       {[
                         { id: 'all', label: 'Tutti' },
-                        { id: 'fondamentale', label: 'Fondamentali' },
-                        { id: 'corpo_libero', label: 'Corpo libero' }
+                        { id: 'fondamentale', label: 'Fondamentali' }
                       ].map(tab => (
                         <button
                           key={tab.id}
                           type="button"
                           onClick={() =>
-                            setPickerFilter(tab.id as 'all' | 'fondamentale' | 'corpo_libero')
+                            setPickerFilter(tab.id as 'all' | 'fondamentale')
                           }
                           className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
                             pickerFilter === tab.id
@@ -1276,13 +1339,14 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                         type="text"
                         value={searchQuery}
                         onChange={e => setSearchQuery(e.target.value)}
-                        placeholder="Cerca esercizio (es. stacco, front squat, dip...)"
+                        placeholder="Cerca esercizio con carico esterno (es. stacco, front squat, manubri...)"
                         className="w-full h-9 pl-8 pr-3 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white placeholder:text-zinc-600 focus:outline-none focus:border-emerald-500"
                       />
                     </div>
                     <div className="max-h-40 overflow-y-auto divide-y divide-zinc-800/60">
                       {filteredSearchVariants.map(v => {
                         const active = selectedLifts.some(l => l.variantId === v.id);
+                        const vSem = classifyExerciseSemantics(v);
                         return (
                           <button
                             key={v.id}
@@ -1293,8 +1357,8 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                             <span className={active ? 'text-emerald-400 font-semibold' : 'text-zinc-200'}>
                               {v.name}
                             </span>
-                            <span className="text-[10px] text-zinc-500 capitalize">
-                              {active ? 'Selezionato' : isBodyweightVariant(v) ? 'Corpo libero' : v.muscleGroup.replace('_', ' ')}
+                            <span className="text-[10px] text-zinc-500">
+                              {active ? 'Selezionato' : `${vSem.displayExternalUnit} · ${v.muscleGroup.replace('_', ' ')}`}
                             </span>
                           </button>
                         );
@@ -1328,6 +1392,8 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                       const prevCycleLift = isRestartMode
                         ? activeProgression?.lifts.find(pl => pl.variantId === lift.variantId)
                         : undefined;
+                      const liftSem = getLiftSemantics(lift.variantId);
+                      const unitLabel = liftSem.displayExternalUnit;
                       const deltaKg = Math.round((lift.target1RM - lift.current1RM) * 10) / 10;
                       const setupRoundingMode = lift.roundingMode || 'auto';
                       const autoStep = getEffectiveRoundingStep(
@@ -1335,11 +1401,6 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                         lift.stepKg,
                         'auto'
                       );
-                      const liftVar = variants.find(v => v.id === lift.variantId);
-                      const isBwLift = isBodyweightVariant(liftVar || { id: lift.variantId, name: lift.variantName });
-                      const bioBase = isBwLift
-                        ? getBodyweightBiomechanics(liftVar || lift.variantName, 0, userProfile)
-                        : null;
 
                       return (
                         <div
@@ -1354,16 +1415,11 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                                   {lift.variantName}
                                 </span>
                               </div>
-                              {bioBase && (
-                                <p className="text-[10px] text-emerald-400/90 tabular-nums mt-0.5 pl-6">
-                                  Corpo libero ~{bioBase.bodyMassMovedKg} kg (su {userProfile.weightKg}kg) + eventuale zavorra
-                                </p>
-                              )}
                               {prevCycleLift && (
                                 <p className="text-[10px] text-zinc-500 font-mono tabular-nums mt-0.5 pl-6">
-                                  Ciclo prec.: {prevCycleLift.current1RM} → {prevCycleLift.target1RM} kg
+                                  Ciclo prec.: {prevCycleLift.current1RM} → {prevCycleLift.target1RM} {unitLabel}
                                   {prevCycleLift.latestEstimated1RM
-                                    ? ` · Stimato ${prevCycleLift.latestEstimated1RM} kg`
+                                    ? ` · Stimato ${prevCycleLift.latestEstimated1RM} ${unitLabel}`
                                     : ''}
                                 </p>
                               )}
@@ -1381,7 +1437,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                           <div className="grid grid-cols-2 gap-2.5">
                             <div>
                               <label className="text-[11px] text-zinc-500 block mb-1">
-                                1RM attuale stimato (kg)
+                                1RM attuale stimato ({unitLabel})
                               </label>
                               <EditableNumberInput
                                 value={lift.current1RM}
@@ -1408,7 +1464,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
 
                             <div>
                               <label className="text-[11px] text-zinc-500 block mb-1">
-                                Obiettivo target (kg)
+                                Obiettivo target ({unitLabel})
                               </label>
                               <EditableNumberInput
                                 value={lift.target1RM}
@@ -1454,7 +1510,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                               ))}
                             </div>
                             <span className="text-[11px] font-mono text-emerald-400 tabular-nums">
-                              {deltaKg >= 0 ? `+${deltaKg} kg` : `${deltaKg} kg`}
+                              {deltaKg >= 0 ? `+${deltaKg} ${unitLabel}` : `${deltaKg} ${unitLabel}`}
                             </span>
                           </div>
 
@@ -1463,7 +1519,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                             <span className="text-[11px] text-zinc-500">Scatto carichi</span>
                             <div className="flex items-center gap-1 bg-zinc-950 p-0.5 rounded-lg border border-zinc-800">
                               {[
-                                { id: 'auto', label: `Auto (${autoStep}kg)` },
+                                { id: 'auto', label: `Auto (${autoStep} ${unitLabel})` },
                                 { id: '0.5', label: '0.5' },
                                 { id: '1', label: '1' },
                                 { id: '2.5', label: '2.5' }
@@ -1507,7 +1563,8 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                                   week1.days[0].blocks,
                                   lift,
                                   1,
-                                  effectiveDurationWeeks
+                                  effectiveDurationWeeks,
+                                  unitLabel
                                 )}
                               </span>
                             </div>
@@ -1521,7 +1578,8 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                                     weekMid.days[0].blocks,
                                     lift,
                                     weekMid.weekNumber,
-                                    effectiveDurationWeeks
+                                    effectiveDurationWeeks,
+                                    unitLabel
                                   )}
                                 </span>
                               </div>
@@ -1535,7 +1593,8 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                                   weekLast.days[0].blocks,
                                   lift,
                                   weekLast.weekNumber,
-                                  effectiveDurationWeeks
+                                  effectiveDurationWeeks,
+                                  unitLabel
                                 )}
                               </span>
                             </div>

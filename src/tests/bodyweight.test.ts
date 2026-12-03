@@ -128,15 +128,14 @@ describe('bodyweight — biomeccanica, volume effettivo e 1RM', () => {
     expect(bioNull.effectiveLoadKg).toBe(20);
   });
 
-  it('calcola getEffectiveSetVolumeKg per esterni, corpo libero dinamici e isometrici', () => {
+  it('calcola getEffectiveSetVolumeKg per esterni, corpo libero dinamici e esclude gli isometrici (C5-03)', () => {
     expect(getEffectiveSetVolumeKg('Squat Bilanciere', 100, 0, athlete75)).toBe(0);
     expect(getEffectiveSetVolumeKg('Squat Bilanciere', 102.5, 5, athlete75)).toBe(512.5);
     // Push-up: 75 * 0.65 = 48.8 kg * 10 rip = 488 kg
     expect(getEffectiveSetVolumeKg('Push-up', 0, 10, athlete75)).toBe(488);
-    // Plank (isometrico): 60s -> 60/15 = 4 cicli equivalenti * (75 * 0.52 = 39 kg) = 156 kg
-    expect(getEffectiveSetVolumeKg('Plank', 0, 60, athlete75)).toBe(156);
-    // Plank breve (<15s) mantiene minimo 1 ciclo equivalente
-    expect(getEffectiveSetVolumeKg('Plank', 0, 10, athlete75)).toBe(39);
+    // Plank (isometrico): i secondi di tenuta non vanno convertiti in kg di volume
+    expect(getEffectiveSetVolumeKg('Plank', 0, 60, athlete75)).toBe(0);
+    expect(getEffectiveSetVolumeKg('Plank', 0, 10, athlete75)).toBe(0);
   });
 
   it('calcola estimateBodyweightAware1RM per esercizi a corpo libero e con bilanciere', () => {

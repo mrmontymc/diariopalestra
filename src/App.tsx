@@ -25,6 +25,7 @@ import {
   formatBlocksCompact,
   formatBlocksWithKg
 } from './data/progressionPrograms';
+import { classifyExerciseSemantics } from './utils/exerciseSemantics';
 import {
   Dumbbell,
   Calendar,
@@ -67,6 +68,7 @@ const MainNavigation: React.FC = () => {
     startEmptyWorkout,
     startMetconWorkout,
     routines,
+    variants,
     activeProgression,
     startProgressionSession,
     stopProgressionPlan,
@@ -336,30 +338,47 @@ const MainNavigation: React.FC = () => {
                         </div>
 
                         <div className="divide-y divide-zinc-800/60">
-                          {activeProgression.lifts.map(lift => (
-                            <div
-                              key={lift.variantId}
-                              className="py-1.5 first:pt-0 last:pb-0 flex items-baseline justify-between gap-2 text-xs"
-                            >
-                              <div className="min-w-0">
-                                <span className="font-medium text-zinc-200 truncate block">
-                                  {lift.variantName}
-                                </span>
-                                <span className="text-[10px] font-mono text-zinc-500 tabular-nums">
-                                  {formatBlocksWithKg(
-                                    curDay.blocks,
-                                    lift,
-                                    activeProgression.currentWeek,
-                                    activeProgression.totalWeeks
+                          {activeProgression.lifts.map(lift => {
+                            const liftVar = variants.find(v => v.id === lift.variantId);
+                            const liftSem = classifyExerciseSemantics(liftVar);
+                            const liftUnit = liftSem.displayExternalUnit;
+
+                            return (
+                              <div
+                                key={lift.variantId}
+                                className="py-1.5 first:pt-0 last:pb-0 flex items-baseline justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-medium text-zinc-200 truncate block">
+                                    {lift.variantName}
+                                  </span>
+                                  {liftSem.isProgressionEligible ? (
+                                    <span className="text-[10px] font-mono text-zinc-500 tabular-nums">
+                                      {formatBlocksWithKg(
+                                        curDay.blocks,
+                                        lift,
+                                        activeProgression.currentWeek,
+                                        activeProgression.totalWeeks,
+                                        liftUnit
+                                      )}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] text-amber-400/90 block">
+                                      Non idoneo a % 1RM (piano legacy) · vedi Piano &amp; Obiettivi
+                                    </span>
                                   )}
-                                </span>
+                                </div>
+                                {liftSem.isProgressionEligible && (
+                                  <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
+                                    {lift.current1RM} →{' '}
+                                    <strong className="text-emerald-400">
+                                      {lift.target1RM} {liftUnit}
+                                    </strong>
+                                  </span>
+                                )}
                               </div>
-                              <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
-                                {lift.current1RM} →{' '}
-                                <strong className="text-emerald-400">{lift.target1RM} kg</strong>
-                              </span>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
 

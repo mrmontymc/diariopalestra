@@ -694,8 +694,10 @@ export function getProgressionProgramById(id: ProgressionApproachId): Progressio
  * Epley 1RM estimation rounded to nearest 0.5 kg
  */
 export function estimate1RM(weightKg: number, reps: number): number {
-  if (!weightKg || weightKg <= 0) return 0;
-  if (!reps || reps <= 1) return Math.round(weightKg * 2) / 2;
+  if (!Number.isFinite(weightKg) || !Number.isFinite(reps) || weightKg <= 0 || reps <= 0) {
+    return 0;
+  }
+  if (reps === 1) return Math.round(weightKg * 2) / 2;
   const raw = weightKg * (1 + Math.min(reps, 15) / 30);
   return Math.round(raw * 2) / 2;
 }
@@ -851,12 +853,16 @@ export function formatBlocksWithKg(
   blocks: ProgressionSetPrescription[],
   lift: ProgressionLiftGoal,
   weekNumber: number,
-  totalWeeks: number
+  totalWeeks: number,
+  unitLabel = 'kg'
 ): string {
+  const unitSuffix = unitLabel === 'kg' ? 'kg' : ` ${unitLabel}`;
   return blocks
     .map(b => {
       const kg = calculatePrescribedWeight(lift, b.percent, weekNumber, totalWeeks);
-      return b.sets > 1 ? `${kg}kg (${b.reps}×${b.sets})` : `${kg}kg ×${b.reps}`;
+      return b.sets > 1
+        ? `${kg}${unitSuffix} (${b.reps}×${b.sets})`
+        : `${kg}${unitSuffix} ×${b.reps}`;
     })
     .join(' · ');
 }

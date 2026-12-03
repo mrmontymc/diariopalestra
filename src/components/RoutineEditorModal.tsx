@@ -6,8 +6,15 @@ import {
   MetconMovementItem,
   MuscleGroup,
   ExerciseCategory,
-  EquipmentType
+  EquipmentType,
+  ExerciseVariant
 } from '../types/workout';
+import {
+  buildProgressionRuleForUnit,
+  getSemanticUnitLabel,
+  getSuggestedProgressionStepForForm,
+  inferDefaultUnitForVariantForm
+} from '../utils/exerciseSemantics';
 import { useWorkout } from '../context/WorkoutContext';
 import { generateRandomMetcon, toMetconConfig } from '../utils/metconGenerator';
 import {
@@ -55,6 +62,8 @@ interface NewExerciseFormState {
   suggestedStepKg: number;
   muscleGroup: MuscleGroup;
   equipment: EquipmentType;
+  defaultUnit: ExerciseVariant['defaultUnit'];
+  unitManuallyEdited: boolean;
   initialWeightKg: number;
   targetSets: number;
   targetReps: string;
@@ -147,6 +156,8 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     suggestedStepKg: PROGRESSION_PRESETS[0].stepKg,
     muscleGroup: 'gambe',
     equipment: 'bilanciere',
+    defaultUnit: 'kg',
+    unitManuallyEdited: false,
     initialWeightKg: 40,
     targetSets: 4,
     targetReps: '5',
@@ -392,12 +403,28 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     targetPairId?: string
   ) => {
     const isSec = placement === 'existing_pair_secondary';
+    const initialCat: ExerciseCategory = isSec ? 'metabolico' : 'fondamentale';
+    const initialEq: EquipmentType = 'bilanciere';
+    const inferredUnit = inferDefaultUnitForVariantForm({
+      equipment: initialEq,
+      category: initialCat,
+      name: ''
+    });
+    const inferredStep = getSuggestedProgressionStepForForm({
+      equipment: initialEq,
+      category: initialCat,
+      defaultUnit: inferredUnit,
+      name: ''
+    });
     setNewExForm(prev => ({
       ...prev,
       name: '',
-      category: isSec ? 'metabolico' : 'fondamentale',
+      category: initialCat,
+      equipment: initialEq,
+      defaultUnit: inferredUnit,
+      unitManuallyEdited: false,
       progressionRule: isSec ? PROGRESSION_PRESETS[1].rule : PROGRESSION_PRESETS[0].rule,
-      suggestedStepKg: isSec ? 2.0 : 2.5,
+      suggestedStepKg: inferredStep,
       initialWeightKg: isSec ? 16 : 40,
       targetSets: 4,
       targetReps: isSec ? '10-12' : '5',
@@ -423,21 +450,73 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     const isFond = cat === 'fondamentale';
     const isMetab = cat === 'metabolico';
     const isBraccia = cat === 'braccia';
-    const defaultPreset = isFond
-      ? PROGRESSION_PRESETS[0]
-      : isMetab || isBraccia
-      ? PROGRESSION_PRESETS[1]
-      : PROGRESSION_PRESETS[0];
+    const isCardio = cat === 'cardio';
 
-    setNewExForm(prev => ({
-      ...prev,
-      category: cat,
-      progressionRule: defaultPreset.rule,
-      suggestedStepKg: defaultPreset.stepKg,
-      initialWeightKg: isFond ? 50 : isMetab ? 16 : isBraccia ? 12 : 20,
-      targetReps: isFond ? '5' : isMetab || isBraccia ? '10-12' : '8-10',
-      targetRepsNum: isFond ? 5 : 10
-    }));
+    setNewExForm(prev => {
+      const nextUnit = prev.unitManuallyEdited
+        ? prev.defaultUnit
+        : inferDefaultUnitForVariantForm({
+            equipment: prev.equipment,
+            category: cat,
+            name: prev.name
+          });
+      const nextStep = getSuggestedProgressionStepForForm({
+        equipment: prev.equipment,
+        category: cat,
+        defaultUnit: nextUnit,
+        name: prev.name
+      });
+      const shouldUsePreset =
+        nextUnit === 'kg' && (isFond || isMetab || isBraccia);
+      const defaultPreset = isFond
+        ? PROGRESSION_PRESETS[0]
+        : isMetab || isBraccia
+        ? PROGRESSION_PRESETS[1]
+        : PROGRESSION_PRESETS[0];
+      const nextRule = shouldUsePreset
+        ? defaultPreset.rule
+        : buildProgressionRuleForUnit({
+            defaultUnit: nextUnit,
+            stepValue: nextStep,
+            equipment: prev.equipment
+          });
+
+      return {
+        ...prev,
+        category: cat,
+        defaultUnit: nextUnit,
+        progressionRule: nextRule,
+        suggestedStepKg: shouldUsePreset ? defaultPreset.stepKg : nextStep,
+        initialWeightKg:
+          nextUnit === 'ripetizioni' || nextUnit === 'secondi' || isCardio
+            ? 0
+            : isFond
+            ? 50
+            : isMetab
+            ? 16
+            : isBraccia
+            ? 12
+            : 20,
+        targetReps:
+          nextUnit === 'secondi'
+            ? '45'
+            : isCardio || nextUnit === 'metri' || nextUnit === 'calorie'
+            ? '1'
+            : isFond
+            ? '5'
+            : isMetab || isBraccia
+            ? '10-12'
+            : '8-10',
+        targetRepsNum:
+          nextUnit === 'secondi'
+            ? 45
+            : isCardio || nextUnit === 'metri' || nextUnit === 'calorie'
+            ? 1
+            : isFond
+            ? 5
+            : 10
+      };
+    });
   };
 
   const handleCreateCustomExercise = (e: React.FormEvent) => {
@@ -451,6 +530,12 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
       return;
     }
 
+    const fallbackStep = getSuggestedProgressionStepForForm({
+      equipment: newExForm.equipment,
+      category: newExForm.category,
+      defaultUnit: newExForm.defaultUnit,
+      name: newExForm.name.trim()
+    });
     const createdVariant = addVariant(
       {
         name: newExForm.name.trim(),
@@ -458,9 +543,9 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
         category: newExForm.category,
         muscleGroup: newExForm.muscleGroup,
         equipment: newExForm.equipment,
-        defaultUnit: 'kg',
+        defaultUnit: newExForm.defaultUnit,
         progressionRule: newExForm.progressionRule.trim(),
-        suggestedStepKg: Number(newExForm.suggestedStepKg) || 2.5,
+        suggestedStepKg: Number(newExForm.suggestedStepKg) || fallbackStep,
         isDefaultInPdf: false,
         notes: `Esercizio personalizzato (${newExForm.category}).`
       },
@@ -1771,7 +1856,39 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                   placeholder="Es. Leg Press 45°, Curl su panca inclinata..."
                   value={newExForm.name}
                   onFocus={e => e.currentTarget.select()}
-                  onChange={e => setNewExForm(prev => ({ ...prev, name: e.target.value }))}
+                  onChange={e => {
+                    const nextName = e.target.value;
+                    setNewExForm(prev => {
+                      if (prev.unitManuallyEdited) {
+                        return { ...prev, name: nextName };
+                      }
+                      const nextUnit = inferDefaultUnitForVariantForm({
+                        equipment: prev.equipment,
+                        category: prev.category,
+                        name: nextName
+                      });
+                      if (nextUnit === prev.defaultUnit) {
+                        return { ...prev, name: nextName };
+                      }
+                      const nextStep = getSuggestedProgressionStepForForm({
+                        equipment: prev.equipment,
+                        category: prev.category,
+                        defaultUnit: nextUnit,
+                        name: nextName
+                      });
+                      return {
+                        ...prev,
+                        name: nextName,
+                        defaultUnit: nextUnit,
+                        suggestedStepKg: nextStep,
+                        progressionRule: buildProgressionRuleForUnit({
+                          defaultUnit: nextUnit,
+                          stepValue: nextStep,
+                          equipment: prev.equipment
+                        })
+                      };
+                    });
+                  }}
                   className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs font-medium text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
                 />
               </div>
@@ -1787,7 +1904,8 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                     { id: 'braccia', label: 'Braccia', desc: 'Isolamento' },
                     { id: 'accessorio', label: 'Accessorio', desc: 'Complementare' },
                     { id: 'core', label: 'Core', desc: 'Addome' },
-                    { id: 'funzionale', label: 'Funzionale', desc: 'Metcon' }
+                    { id: 'funzionale', label: 'Funzionale', desc: 'Metcon' },
+                    { id: 'cardio', label: 'Cardio', desc: 'Condizionamento' }
                   ].map(cat => (
                     <button
                       key={cat.id}
@@ -1838,25 +1956,29 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                 />
 
                 <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800">
-                  <span className="text-[11px] text-zinc-400">Incremento (kg):</span>
+                  <span className="text-[11px] text-zinc-400">
+                    Incremento ({getSemanticUnitLabel(newExForm.defaultUnit)}):
+                  </span>
                   <EditableNumberInput
                     allowDecimal
                     allowEmptyZero
                     min={0}
-                    max={25}
+                    max={500}
                     value={newExForm.suggestedStepKg}
                     onChange={val => setNewExForm(prev => ({ ...prev, suggestedStepKg: val }))}
+                    ariaLabel="Incremento personalizzato"
                     className="w-16 bg-zinc-900 border border-zinc-700 rounded-lg py-0.5 text-center font-mono text-xs text-white"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div>
                   <label className="block text-xs font-semibold text-zinc-300 mb-1">
                     Gruppo Muscolare
                   </label>
                   <select
+                    aria-label="Gruppo Muscolare"
                     value={newExForm.muscleGroup}
                     onChange={e => setNewExForm(prev => ({ ...prev, muscleGroup: e.target.value as MuscleGroup }))}
                     className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
@@ -1878,8 +2000,38 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                     Attrezzatura
                   </label>
                   <select
+                    aria-label="Attrezzatura"
                     value={newExForm.equipment}
-                    onChange={e => setNewExForm(prev => ({ ...prev, equipment: e.target.value as EquipmentType }))}
+                    onChange={e => {
+                      const nextEq = e.target.value as EquipmentType;
+                      setNewExForm(prev => {
+                        if (prev.unitManuallyEdited) {
+                          return { ...prev, equipment: nextEq };
+                        }
+                        const nextUnit = inferDefaultUnitForVariantForm({
+                          equipment: nextEq,
+                          category: prev.category,
+                          name: prev.name
+                        });
+                        const nextStep = getSuggestedProgressionStepForForm({
+                          equipment: nextEq,
+                          category: prev.category,
+                          defaultUnit: nextUnit,
+                          name: prev.name
+                        });
+                        return {
+                          ...prev,
+                          equipment: nextEq,
+                          defaultUnit: nextUnit,
+                          suggestedStepKg: nextStep,
+                          progressionRule: buildProgressionRuleForUnit({
+                            defaultUnit: nextUnit,
+                            stepValue: nextStep,
+                            equipment: nextEq
+                          })
+                        };
+                      });
+                    }}
                     className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
                   >
                     <option value="bilanciere">Bilanciere</option>
@@ -1889,18 +2041,74 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                     <option value="panca">Panca</option>
                     <option value="sbarra">Sbarra</option>
                     <option value="corpo libero">Corpo libero</option>
+                    <option value="vogatore">Vogatore</option>
+                    <option value="air_bike">Air Bike</option>
+                    <option value="skierg">SkiErg</option>
+                    <option value="tapis_roulant">Tapis roulant</option>
+                    <option value="med_ball">Med Ball</option>
+                    <option value="box_plyo">Box plyo</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                    Unità di misura
+                  </label>
+                  <select
+                    aria-label="Unità di misura"
+                    value={newExForm.defaultUnit}
+                    onChange={e => {
+                      const nextUnit = e.target.value as ExerciseVariant['defaultUnit'];
+                      setNewExForm(prev => {
+                        const nextStep = getSuggestedProgressionStepForForm({
+                          equipment: prev.equipment,
+                          category: prev.category,
+                          defaultUnit: nextUnit,
+                          name: prev.name
+                        });
+                        return {
+                          ...prev,
+                          defaultUnit: nextUnit,
+                          unitManuallyEdited: true,
+                          suggestedStepKg: nextStep,
+                          progressionRule: buildProgressionRuleForUnit({
+                            defaultUnit: nextUnit,
+                            stepValue: nextStep,
+                            equipment: prev.equipment
+                          })
+                        };
+                      });
+                    }}
+                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
+                  >
+                    <option value="kg">Chilogrammi totali (kg)</option>
+                    <option value="kg_lato">Carico per lato (kg/lato)</option>
+                    <option value="ripetizioni">Ripetizioni / Corpo libero</option>
+                    <option value="secondi">Durata isometrica (sec)</option>
+                    <option value="metri">Distanza (metri)</option>
+                    <option value="calorie">Calorie (cal)</option>
                   </select>
                 </div>
               </div>
 
               <div className="grid grid-cols-3 gap-2 bg-zinc-950/40 p-2.5 rounded-2xl border border-zinc-800">
                 <div>
-                  <label className="block text-[10px] font-semibold text-zinc-300 mb-1">Carico (kg)</label>
+                  <label className="block text-[10px] font-semibold text-zinc-300 mb-1">
+                    {newExForm.defaultUnit === 'kg_lato'
+                      ? 'Carico (kg/lato)'
+                      : newExForm.defaultUnit === 'calorie'
+                      ? 'Target (cal)'
+                      : newExForm.defaultUnit === 'metri'
+                      ? 'Target (m)'
+                      : newExForm.defaultUnit === 'ripetizioni' || newExForm.defaultUnit === 'secondi'
+                      ? 'Zavorra (kg)'
+                      : 'Carico (kg)'}
+                  </label>
                   <EditableNumberInput
                     allowDecimal
                     allowEmptyZero
                     min={0}
-                    max={400}
+                    max={5000}
                     value={newExForm.initialWeightKg}
                     onChange={val => setNewExForm(prev => ({ ...prev, initialWeightKg: val }))}
                     className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
@@ -1917,7 +2125,9 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-semibold text-zinc-300 mb-1">Reps Target</label>
+                  <label className="block text-[10px] font-semibold text-zinc-300 mb-1">
+                    {newExForm.defaultUnit === 'secondi' ? 'Durata (sec)' : 'Reps Target'}
+                  </label>
                   <input
                     type="text"
                     value={newExForm.targetReps}

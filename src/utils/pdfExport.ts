@@ -7,10 +7,15 @@ import {
   ExerciseCategory
 } from '../types/workout';
 import { getSavedUserProfile } from './calorieCalculator';
-import { getBodyweightBiomechanics, getEffectiveSetVolumeKg, isBodyweightVariant } from './bodyweight';
+import { getBodyweightBiomechanics, getEffectiveSetVolumeKg } from './bodyweight';
+import {
+  classifyExerciseSemantics,
+  ExerciseSemanticProfile,
+  resolveVariantForSemantics
+} from './exerciseSemantics';
 import { getRealHeartRateSessionMetrics } from './heartRateZones';
 
-interface PdfExportOptions {
+export interface PdfExportOptions {
   sessionLogs: WorkoutSessionLog[];
   variants: ExerciseVariant[];
   variantWeights: Record<string, ExerciseVariantStats>;
@@ -20,34 +25,579 @@ interface PdfExportOptions {
   userProfile?: CardioUserProfile;
 }
 
-interface ExerciseHistoryPoint {
+export interface ExerciseHistoryPoint {
   date: string;
   dateLabel: string;
   maxWeightKg: number;
+  maxExtraWeightKg: number;
+  maxDurationOrReps: number;
   volumeKg: number;
+  metricAmount: number;
   setsCount: number;
   totalReps: number;
+  primaryLabel: string;
+  secondaryLabel: string;
 }
 
-interface ExercisePdfData {
+export interface ExercisePdfData {
   variantId: string;
   variantName: string;
   category: ExerciseCategory;
+  variantResolved: boolean;
+  semantics: ExerciseSemanticProfile;
   maxWeightKg: number;
+  maxExtraWeightKg: number;
+  maxDurationOrReps: number;
   lastWeightKg: number;
+  lastExtraWeightKg: number;
+  lastDurationOrReps: number;
   totalVolumeKg: number;
+  totalMetricAmount: number;
   totalSets: number;
   totalReps: number;
+  maxValueLabel: string;
+  lastValueLabel: string;
+  volumeOrMetricLabel: string;
+  chartPrimaryAxisLabel: string;
+  chartSecondaryAxisLabel: string;
+  chartPointUnitSuffix: string;
   history: ExerciseHistoryPoint[];
 }
 
+export interface WorkoutPdfReportData {
+  totalSessions: number;
+  totalDurationSec: number;
+  totalActualRestSec: number;
+  totalRestPeriods: number;
+  avgRestSec: number;
+  totalCardioMinutes: number;
+  totalCardioCalories: number;
+  totalCardioMeters: number;
+  totalMetconRounds: number;
+  totalMetconSessions: number;
+  totalVolumeKg: number;
+  totalSetsCompleted: number;
+  hrSessionsCount: number;
+  avgBpmOverall: number;
+  exercises: ExercisePdfData[];
+}
+
+function formatDateLabelSafe(rawDate?: string): string {
+  if (!rawDate) return 'N/D';
+  const parsed = Date.parse(rawDate);
+  if (Number.isFinite(parsed) && parsed > 0) {
+    const iso = new Date(parsed).toISOString().slice(0, 10);
+    const parts = iso.split('-');
+    if (parts.length === 3) return `${parts[2]}/${parts[1]}`;
+  }
+  const isoPrefix = rawDate.slice(0, 10);
+  const parts = isoPrefix.split('-');
+  if (parts.length === 3 && /^\d{4}$/.test(parts[0])) {
+    return `${parts[2]}/${parts[1]}`;
+  }
+  return 'N/D';
+}
+
+function formatPrimaryExerciseValue(params: {
+  semantics: ExerciseSemanticProfile;
+  variantResolved: boolean;
+  effectiveLoadKg: number;
+  extraOrExternalWeight: number;
+  durationOrReps: number;
+}): string {
+  const {
+    semantics,
+    variantResolved,
+    effectiveLoadKg,
+    extraOrExternalWeight,
+    durationOrReps
+  } = params;
+
+  if (
+    semantics.isCardio ||
+    semantics.defaultUnit === 'calorie' ||
+    semantics.defaultUnit === 'metri'
+  ) {
+    return `${extraOrExternalWeight} ${semantics.unitLabel}`;
+  }
+  if (semantics.isIsometric) {
+    return extraOrExternalWeight > 0
+      ? `+${extraOrExternalWeight} kg · ${durationOrReps} s`
+      : `${durationOrReps} s`;
+  }
+  if (semantics.isCarry) {
+    return `${extraOrExternalWeight} ${semantics.unitLabel}`;
+  }
+  if (semantics.isDynamicBodyweightStrength) {
+    return `${effectiveLoadKg} kg${extraOrExternalWeight > 0 ? ` (+${extraOrExternalWeight})` : ''}`;
+  }
+  if (!variantResolved && !semantics.hasVerifiableMetadata) {
+    return extraOrExternalWeight > 0
+      ? `${extraOrExternalWeight} · ${durationOrReps} rip`
+      : `${durationOrReps} rip`;
+  }
+  if (semantics.isWeightedVolumeEligible) {
+    return `${extraOrExternalWeight} ${semantics.displayExternalUnit}`;
+  }
+  // Med-ball / conditioning non ponderabile a ripetizioni
+  return extraOrExternalWeight > 0
+    ? `${extraOrExternalWeight} kg · ${durationOrReps} rip`
+    : `${durationOrReps} rip`;
+}
+
+function formatVolumeOrMetricSummary(params: {
+  semantics: ExerciseSemanticProfile;
+  variantResolved: boolean;
+  totalVolumeKg: number;
+  totalMetricAmount: number;
+  totalReps: number;
+  totalSets: number;
+}): string {
+  const {
+    semantics,
+    variantResolved,
+    totalVolumeKg,
+    totalMetricAmount,
+    totalReps,
+    totalSets
+  } = params;
+
+  if (semantics.defaultUnit === 'calorie') {
+    return `${totalMetricAmount.toLocaleString()} cal`;
+  }
+  if (semantics.defaultUnit === 'metri') {
+    return `${totalMetricAmount.toLocaleString()} m`;
+  }
+  if (semantics.isIsometric) {
+    return `${totalReps.toLocaleString()} s`;
+  }
+  if (semantics.isCarry) {
+    return `${totalSets} serie`;
+  }
+  if (semantics.isWeightedVolumeEligible && variantResolved) {
+    const unit = semantics.displayExternalUnit === 'kg/lato' ? 'kg/lato' : 'kg';
+    return `${totalVolumeKg.toLocaleString()} ${unit}`;
+  }
+  return `${totalReps.toLocaleString()} rip`;
+}
+
+function getChartLabelsForSemantics(
+  semantics: ExerciseSemanticProfile,
+  variantResolved: boolean
+): {
+  primaryAxisLabel: string;
+  secondaryAxisLabel: string;
+  pointUnitSuffix: string;
+} {
+  if (semantics.defaultUnit === 'calorie') {
+    return {
+      primaryAxisLabel: 'Calorie (cal)',
+      secondaryAxisLabel: 'Totale seduta (cal)',
+      pointUnitSuffix: 'cal'
+    };
+  }
+  if (semantics.defaultUnit === 'metri') {
+    return {
+      primaryAxisLabel: 'Distanza (m)',
+      secondaryAxisLabel: 'Distanza totale (m)',
+      pointUnitSuffix: 'm'
+    };
+  }
+  if (semantics.isIsometric) {
+    return {
+      primaryAxisLabel: 'Durata Max (s)',
+      secondaryAxisLabel: 'Durata Totale (s)',
+      pointUnitSuffix: 's'
+    };
+  }
+  if (semantics.isWeightedVolumeEligible && variantResolved) {
+    const unit = semantics.displayExternalUnit === 'kg/lato' ? 'kg/lato' : 'kg';
+    return {
+      primaryAxisLabel: `Carico Massimo (${unit})`,
+      secondaryAxisLabel: `Tonnellaggio Volume (${unit})`,
+      pointUnitSuffix: unit
+    };
+  }
+  return {
+    primaryAxisLabel: 'Ripetizioni Max (rip)',
+    secondaryAxisLabel: 'Ripetizioni Totali (rip)',
+    pointUnitSuffix: 'rip'
+  };
+}
+
 /**
- * Draws an evolution chart (Max Load & Volume) on an offscreen HTML5 canvas
- * and returns it as a PNG data URL.
+ * Pure deterministic report aggregator exported for tests and PDF rendering.
+ */
+export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdfReportData {
+  const { sessionLogs, variants, variantWeights, userProfile } = options;
+  const profile = userProfile || getSavedUserProfile();
+
+  const totalSessions = sessionLogs.length;
+  const totalDurationSec = sessionLogs.reduce((acc, s) => acc + (s.durationSec || 0), 0);
+  const totalActualRestSec = sessionLogs.reduce((acc, s) => acc + (s.totalActualRestSec || 0), 0);
+  const totalRestPeriods = sessionLogs.reduce((acc, s) => acc + (s.restPeriods?.length || 0), 0);
+  const avgRestSec = totalRestPeriods > 0 ? Math.round(totalActualRestSec / totalRestPeriods) : 0;
+
+  const totalCardioMinutes = sessionLogs.reduce(
+    (acc, s) => acc + (s.cardioLog?.durationMin || 0),
+    0
+  );
+  const totalCardioCalories = sessionLogs.reduce(
+    (acc, s) => acc + (s.cardioLog?.caloriesKcal || 0),
+    0
+  );
+  const totalCardioMeters = sessionLogs.reduce(
+    (acc, s) => acc + (s.cardioLog?.distanceMeters || 0),
+    0
+  );
+  const totalMetconRounds = sessionLogs.reduce(
+    (acc, s) => acc + (s.metconLog?.roundsCompleted || 0),
+    0
+  );
+  const totalMetconSessions = sessionLogs.filter(s => !!s.metconLog).length;
+
+  let totalVolumeKg = 0;
+  let totalSetsCompleted = 0;
+
+  const exerciseMap: Record<string, ExercisePdfData> = {};
+
+  sessionLogs.forEach(session => {
+    const sDate = session.date.slice(0, 10);
+    const dateLabel = formatDateLabelSafe(session.date);
+
+    session.exerciseLogs.forEach(ex => {
+      const v = resolveVariantForSemantics(ex.variantId, ex.variantName, variants);
+      const variantResolved = Boolean(v);
+      const cat: ExerciseCategory =
+        v?.category || (ex.isFondamentale ? 'fondamentale' : 'metabolico');
+      const semantics = v
+        ? classifyExerciseSemantics(v)
+        : classifyExerciseSemantics({ id: ex.variantId, name: ex.variantName });
+
+      const completedSets = ex.sets.filter(s => s.completed);
+      if (completedSets.length === 0) return;
+
+      const rawMaxWeight = Math.max(...completedSets.map(s => s.actualWeight || 0));
+      const maxDurationOrReps = Math.max(...completedSets.map(s => s.actualReps || 0));
+      const sessionEffectiveWeight = semantics.isDynamicBodyweightStrength
+        ? getBodyweightBiomechanics(v || ex.variantName, rawMaxWeight, profile).effectiveLoadKg
+        : rawMaxWeight;
+
+      const sessionVolume =
+        semantics.isWeightedVolumeEligible && variantResolved
+          ? completedSets.reduce(
+              (sum, s) =>
+                sum +
+                getEffectiveSetVolumeKg(
+                  ex,
+                  s.actualWeight || 0,
+                  s.actualReps || 0,
+                  profile,
+                  v
+                ),
+              0
+            )
+          : 0;
+
+      const sessionMetricAmount =
+        semantics.defaultUnit === 'calorie' || semantics.defaultUnit === 'metri'
+          ? completedSets.reduce(
+              (sum, s) => sum + (s.actualWeight || 0) * Math.max(1, s.actualReps || 1),
+              0
+            )
+          : 0;
+
+      const sessionReps = completedSets.reduce((sum, s) => sum + (s.actualReps || 0), 0);
+
+      totalVolumeKg += sessionVolume;
+      totalSetsCompleted += completedSets.length;
+
+      const chartPrimaryValue =
+        semantics.isIsometric
+          ? maxDurationOrReps
+          : semantics.isWeightedVolumeEligible && variantResolved
+          ? sessionEffectiveWeight
+          : semantics.isCardio ||
+            semantics.defaultUnit === 'calorie' ||
+            semantics.defaultUnit === 'metri' ||
+            semantics.isCarry
+          ? rawMaxWeight
+          : maxDurationOrReps;
+
+      const chartSecondaryValue =
+        semantics.defaultUnit === 'calorie' || semantics.defaultUnit === 'metri'
+          ? sessionMetricAmount
+          : semantics.isWeightedVolumeEligible && variantResolved
+          ? sessionVolume
+          : sessionReps;
+
+      if (!exerciseMap[ex.variantName]) {
+        const labels = getChartLabelsForSemantics(semantics, variantResolved);
+        exerciseMap[ex.variantName] = {
+          variantId: ex.variantId,
+          variantName: ex.variantName,
+          category: cat,
+          variantResolved,
+          semantics,
+          maxWeightKg: 0,
+          maxExtraWeightKg: 0,
+          maxDurationOrReps: 0,
+          lastWeightKg: 0,
+          lastExtraWeightKg: 0,
+          lastDurationOrReps: 0,
+          totalVolumeKg: 0,
+          totalMetricAmount: 0,
+          totalSets: 0,
+          totalReps: 0,
+          maxValueLabel: '',
+          lastValueLabel: '',
+          volumeOrMetricLabel: '',
+          chartPrimaryAxisLabel: labels.primaryAxisLabel,
+          chartSecondaryAxisLabel: labels.secondaryAxisLabel,
+          chartPointUnitSuffix: labels.pointUnitSuffix,
+          history: []
+        };
+      }
+
+      const item = exerciseMap[ex.variantName];
+      item.totalVolumeKg += sessionVolume;
+      item.totalMetricAmount += sessionMetricAmount;
+      item.totalSets += completedSets.length;
+      item.totalReps += sessionReps;
+      item.maxWeightKg = Math.max(item.maxWeightKg, sessionEffectiveWeight);
+      item.maxExtraWeightKg = Math.max(item.maxExtraWeightKg, rawMaxWeight);
+      item.maxDurationOrReps = Math.max(item.maxDurationOrReps, maxDurationOrReps);
+      item.lastWeightKg = sessionEffectiveWeight;
+      item.lastExtraWeightKg = rawMaxWeight;
+      item.lastDurationOrReps = maxDurationOrReps;
+
+      const pointPrimaryLabel = formatPrimaryExerciseValue({
+        semantics,
+        variantResolved,
+        effectiveLoadKg: sessionEffectiveWeight,
+        extraOrExternalWeight: rawMaxWeight,
+        durationOrReps: maxDurationOrReps
+      });
+
+      const pointSecondaryLabel = formatVolumeOrMetricSummary({
+        semantics,
+        variantResolved,
+        totalVolumeKg: sessionVolume,
+        totalMetricAmount: sessionMetricAmount,
+        totalReps: sessionReps,
+        totalSets: completedSets.length
+      });
+
+      item.history.push({
+        date: sDate,
+        dateLabel,
+        maxWeightKg: chartPrimaryValue,
+        maxExtraWeightKg: rawMaxWeight,
+        maxDurationOrReps,
+        volumeKg: chartSecondaryValue,
+        metricAmount: sessionMetricAmount,
+        setsCount: completedSets.length,
+        totalReps: sessionReps,
+        primaryLabel: pointPrimaryLabel,
+        secondaryLabel: pointSecondaryLabel
+      });
+    });
+  });
+
+  // Also include variantWeights if some variants have history not currently in sessionLogs
+  Object.values(variantWeights).forEach(vw => {
+    if (vw.history && vw.history.length > 0 && !exerciseMap[vw.variantName]) {
+      const v = resolveVariantForSemantics(vw.variantId, vw.variantName, variants);
+      const variantResolved = Boolean(v);
+      const cat: ExerciseCategory = v?.category || 'fondamentale';
+      const semantics = v
+        ? classifyExerciseSemantics(v)
+        : classifyExerciseSemantics({ id: vw.variantId, name: vw.variantName });
+
+      const labels = getChartLabelsForSemantics(semantics, variantResolved);
+
+      let sumVol = 0;
+      let sumMetric = 0;
+      let sumSets = 0;
+      let sumReps = 0;
+      let maxEff = 0;
+      let maxExt = 0;
+      let maxDurOrReps = 0;
+      let lastEff = 0;
+      let lastExt = 0;
+      let lastDurOrReps = 0;
+
+      const historyPoints: ExerciseHistoryPoint[] = vw.history.map(h => {
+        const sets = (h.sets || []).filter(s => s.completed !== false);
+        const rawMaxW =
+          sets.length > 0 ? Math.max(...sets.map(s => s.weight || 0)) : h.maxWeight || 0;
+        const maxDR = sets.length > 0 ? Math.max(...sets.map(s => s.reps || 0)) : 0;
+        const effW = semantics.isDynamicBodyweightStrength
+          ? getBodyweightBiomechanics(v || vw.variantName, rawMaxW, profile).effectiveLoadKg
+          : rawMaxW;
+
+        const entryVol =
+          semantics.isWeightedVolumeEligible && variantResolved
+            ? sets.reduce(
+                (acc, s) =>
+                  acc + getEffectiveSetVolumeKg(v!, s.weight || 0, s.reps || 0, profile, v),
+                0
+              )
+            : 0;
+        const entryMetric =
+          semantics.defaultUnit === 'calorie' || semantics.defaultUnit === 'metri'
+            ? sets.reduce((acc, s) => acc + (s.weight || 0) * Math.max(1, s.reps || 1), 0)
+            : 0;
+        const entryReps = sets.reduce((acc, s) => acc + (s.reps || 0), 0);
+
+        sumVol += entryVol;
+        sumMetric += entryMetric;
+        sumSets += sets.length;
+        sumReps += entryReps;
+        maxEff = Math.max(maxEff, effW);
+        maxExt = Math.max(maxExt, rawMaxW);
+        maxDurOrReps = Math.max(maxDurOrReps, maxDR);
+        lastEff = effW;
+        lastExt = rawMaxW;
+        lastDurOrReps = maxDR;
+
+        const primaryVal =
+          semantics.isIsometric
+            ? maxDR
+            : semantics.isWeightedVolumeEligible && variantResolved
+            ? effW
+            : semantics.isCardio ||
+              semantics.defaultUnit === 'calorie' ||
+              semantics.defaultUnit === 'metri' ||
+              semantics.isCarry
+            ? rawMaxW
+            : maxDR;
+        const secondaryVal =
+          semantics.defaultUnit === 'calorie' || semantics.defaultUnit === 'metri'
+            ? entryMetric
+            : semantics.isWeightedVolumeEligible && variantResolved
+            ? entryVol
+            : entryReps;
+
+        return {
+          date: h.date,
+          dateLabel: formatDateLabelSafe(h.date),
+          maxWeightKg: primaryVal,
+          maxExtraWeightKg: rawMaxW,
+          maxDurationOrReps: maxDR,
+          volumeKg: secondaryVal,
+          metricAmount: entryMetric,
+          setsCount: sets.length,
+          totalReps: entryReps,
+          primaryLabel: formatPrimaryExerciseValue({
+            semantics,
+            variantResolved,
+            effectiveLoadKg: effW,
+            extraOrExternalWeight: rawMaxW,
+            durationOrReps: maxDR
+          }),
+          secondaryLabel: formatVolumeOrMetricSummary({
+            semantics,
+            variantResolved,
+            totalVolumeKg: entryVol,
+            totalMetricAmount: entryMetric,
+            totalReps: entryReps,
+            totalSets: sets.length
+          })
+        };
+      });
+
+      totalVolumeKg += sumVol;
+      totalSetsCompleted += sumSets;
+
+      exerciseMap[vw.variantName] = {
+        variantId: vw.variantId,
+        variantName: vw.variantName,
+        category: cat,
+        variantResolved,
+        semantics,
+        maxWeightKg: maxEff || vw.maxWeightKg,
+        maxExtraWeightKg: maxExt,
+        maxDurationOrReps: maxDurOrReps,
+        lastWeightKg: lastEff || vw.lastUsedWeightKg,
+        lastExtraWeightKg: lastExt,
+        lastDurationOrReps: lastDurOrReps,
+        totalVolumeKg: sumVol,
+        totalMetricAmount: sumMetric,
+        totalSets: sumSets,
+        totalReps: sumReps,
+        maxValueLabel: '',
+        lastValueLabel: '',
+        volumeOrMetricLabel: '',
+        chartPrimaryAxisLabel: labels.primaryAxisLabel,
+        chartSecondaryAxisLabel: labels.secondaryAxisLabel,
+        chartPointUnitSuffix: labels.pointUnitSuffix,
+        history: historyPoints
+      };
+    }
+  });
+
+  // Finalize display labels on every exercise entry
+  const exercises = Object.values(exerciseMap)
+    .map(item => {
+      item.maxValueLabel = formatPrimaryExerciseValue({
+        semantics: item.semantics,
+        variantResolved: item.variantResolved,
+        effectiveLoadKg: item.maxWeightKg,
+        extraOrExternalWeight: item.maxExtraWeightKg,
+        durationOrReps: item.maxDurationOrReps
+      });
+      item.lastValueLabel = formatPrimaryExerciseValue({
+        semantics: item.semantics,
+        variantResolved: item.variantResolved,
+        effectiveLoadKg: item.lastWeightKg,
+        extraOrExternalWeight: item.lastExtraWeightKg,
+        durationOrReps: item.lastDurationOrReps
+      });
+      item.volumeOrMetricLabel = formatVolumeOrMetricSummary({
+        semantics: item.semantics,
+        variantResolved: item.variantResolved,
+        totalVolumeKg: item.totalVolumeKg,
+        totalMetricAmount: item.totalMetricAmount,
+        totalReps: item.totalReps,
+        totalSets: item.totalSets
+      });
+      return item;
+    })
+    .sort((a, b) => b.totalVolumeKg - a.totalVolumeKg || b.totalSets - a.totalSets);
+
+  const hrSessions = sessionLogs
+    .map(s => getRealHeartRateSessionMetrics(s.heartRateData))
+    .filter((m): m is NonNullable<typeof m> => m !== null && m.avgBpm > 0);
+  const avgBpmOverall =
+    hrSessions.length > 0
+      ? Math.round(hrSessions.reduce((sum: number, m) => sum + m.avgBpm, 0) / hrSessions.length)
+      : 0;
+
+  return {
+    totalSessions,
+    totalDurationSec,
+    totalActualRestSec,
+    totalRestPeriods,
+    avgRestSec,
+    totalCardioMinutes,
+    totalCardioCalories,
+    totalCardioMeters,
+    totalMetconRounds,
+    totalMetconSessions,
+    totalVolumeKg,
+    totalSetsCompleted,
+    hrSessionsCount: hrSessions.length,
+    avgBpmOverall,
+    exercises
+  };
+}
+
+/**
+ * Draws an evolution chart on an offscreen HTML5 canvas and returns it as a PNG data URL.
  */
 function renderEvolutionChartToDataUrl(
-  exerciseName: string,
-  history: ExerciseHistoryPoint[],
+  exercise: ExercisePdfData,
   width = 900,
   height = 360
 ): string {
@@ -58,10 +608,9 @@ function renderEvolutionChartToDataUrl(
   if (!ctx) return '';
 
   // Background
-  ctx.fillStyle = '#0f172a'; // slate-900
+  ctx.fillStyle = '#0f172a';
   ctx.fillRect(0, 0, width, height);
 
-  // Rounded inner chart area
   const paddingLeft = 70;
   const paddingRight = 80;
   const paddingTop = 50;
@@ -69,7 +618,7 @@ function renderEvolutionChartToDataUrl(
   const chartW = width - paddingLeft - paddingRight;
   const chartH = height - paddingTop - paddingBottom;
 
-  ctx.fillStyle = '#1e293b'; // slate-800
+  ctx.fillStyle = '#1e293b';
   ctx.beginPath();
   ctx.roundRect(paddingLeft, paddingTop, chartW, chartH, 12);
   ctx.fill();
@@ -77,8 +626,9 @@ function renderEvolutionChartToDataUrl(
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  // If no or only 1 history point, synthesize or display neatly
-  const points = [...history].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  const points = [...exercise.history].sort(
+    (a, b) => (Date.parse(a.date) || 0) - (Date.parse(b.date) || 0)
+  );
 
   if (points.length === 0) {
     ctx.fillStyle = '#94a3b8';
@@ -88,15 +638,13 @@ function renderEvolutionChartToDataUrl(
     return canvas.toDataURL('image/png');
   }
 
-  // Find max values for scales
-  const maxWeight = Math.max(10, ...points.map(p => p.maxWeightKg));
-  const maxVolume = Math.max(100, ...points.map(p => p.volumeKg));
+  const unitSuffix = exercise.chartPointUnitSuffix;
+  const maxPrimary = Math.max(10, ...points.map(p => p.maxWeightKg));
+  const maxSecondary = Math.max(20, ...points.map(p => p.volumeKg));
 
-  // Y-axis scales
-  const weightCeil = Math.ceil((maxWeight * 1.15) / 5) * 5;
-  const volumeCeil = Math.ceil((maxVolume * 1.15) / 100) * 100;
+  const primaryCeil = Math.ceil((maxPrimary * 1.15) / 5) * 5;
+  const secondaryCeil = Math.ceil((maxSecondary * 1.15) / 10) * 10;
 
-  // Grid lines
   const gridLines = 4;
   ctx.textAlign = 'right';
   ctx.font = '11px monospace';
@@ -110,30 +658,27 @@ function renderEvolutionChartToDataUrl(
     ctx.lineTo(paddingLeft + chartW, y);
     ctx.stroke();
 
-    // Left Y-axis (Weight kg - Emerald)
-    const wVal = Math.round(weightCeil * (1 - i / gridLines));
+    const pVal = Math.round(primaryCeil * (1 - i / gridLines));
     ctx.fillStyle = '#10b981';
-    ctx.fillText(`${wVal} kg`, paddingLeft - 10, y + 4);
+    ctx.fillText(`${pVal} ${unitSuffix}`, paddingLeft - 10, y + 4);
 
-    // Right Y-axis (Volume kg - Amber)
-    const vVal = Math.round(volumeCeil * (1 - i / gridLines));
+    const sVal = Math.round(secondaryCeil * (1 - i / gridLines));
     ctx.fillStyle = '#f59e0b';
     ctx.textAlign = 'left';
-    ctx.fillText(`${vVal.toLocaleString()} vol`, paddingLeft + chartW + 10, y + 4);
+    ctx.fillText(`${sVal.toLocaleString()} ${unitSuffix}`, paddingLeft + chartW + 10, y + 4);
     ctx.textAlign = 'right';
   }
 
-  // Calculate coordinates for points
   const coords = points.map((p, idx) => {
-    const x = points.length === 1
-      ? paddingLeft + chartW / 2
-      : paddingLeft + (chartW / (points.length - 1)) * idx;
-    const yWeight = paddingTop + chartH - (p.maxWeightKg / weightCeil) * chartH;
-    const yVolume = paddingTop + chartH - (p.volumeKg / volumeCeil) * chartH;
-    return { x, yWeight, yVolume, p };
+    const x =
+      points.length === 1
+        ? paddingLeft + chartW / 2
+        : paddingLeft + (chartW / (points.length - 1)) * idx;
+    const yPrimary = paddingTop + chartH - (p.maxWeightKg / primaryCeil) * chartH;
+    const ySecondary = paddingTop + chartH - (p.volumeKg / secondaryCeil) * chartH;
+    return { x, yPrimary, ySecondary, p };
   });
 
-  // 1. Draw Volume Line (Amber dashed/glow)
   if (coords.length > 1) {
     ctx.save();
     ctx.strokeStyle = '#f59e0b';
@@ -141,79 +686,74 @@ function renderEvolutionChartToDataUrl(
     ctx.setLineDash([5, 4]);
     ctx.beginPath();
     coords.forEach((c, idx) => {
-      if (idx === 0) ctx.moveTo(c.x, c.yVolume);
-      else ctx.lineTo(c.x, c.yVolume);
+      if (idx === 0) ctx.moveTo(c.x, c.ySecondary);
+      else ctx.lineTo(c.x, c.ySecondary);
     });
     ctx.stroke();
     ctx.restore();
   }
 
-  // Draw Volume points
   coords.forEach(c => {
     ctx.fillStyle = '#f59e0b';
-    ctx.fillRect(c.x - 4, c.yVolume - 4, 8, 8);
-    // Value label
+    ctx.fillRect(c.x - 4, c.ySecondary - 4, 8, 8);
     ctx.fillStyle = '#fde68a';
     ctx.font = 'bold 10px monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(`${c.p.volumeKg}v`, c.x, Math.min(paddingTop + chartH - 8, c.yVolume + 15));
+    ctx.fillText(
+      `${c.p.volumeKg} ${unitSuffix}`,
+      c.x,
+      Math.min(paddingTop + chartH - 8, c.ySecondary + 15)
+    );
   });
 
-  // 2. Draw Weight Line (Emerald solid with glow)
   if (coords.length > 1) {
     ctx.save();
     ctx.strokeStyle = '#10b981';
     ctx.lineWidth = 3.5;
     ctx.beginPath();
     coords.forEach((c, idx) => {
-      if (idx === 0) ctx.moveTo(c.x, c.yWeight);
-      else ctx.lineTo(c.x, c.yWeight);
+      if (idx === 0) ctx.moveTo(c.x, c.yPrimary);
+      else ctx.lineTo(c.x, c.yPrimary);
     });
     ctx.stroke();
     ctx.restore();
   }
 
-  // Draw Weight points
   coords.forEach(c => {
     ctx.fillStyle = '#10b981';
     ctx.beginPath();
-    ctx.arc(c.x, c.yWeight, 6, 0, Math.PI * 2);
+    ctx.arc(c.x, c.yPrimary, 6, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#064e3b';
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // Value label
     ctx.fillStyle = '#6ee7b7';
     ctx.font = 'bold 11px monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(`${c.p.maxWeightKg} kg`, c.x, Math.max(paddingTop + 14, c.yWeight - 10));
+    ctx.fillText(`${c.p.maxWeightKg} ${unitSuffix}`, c.x, Math.max(paddingTop + 14, c.yPrimary - 10));
 
-    // X-axis date label
     ctx.fillStyle = '#94a3b8';
     ctx.font = '10px monospace';
     ctx.fillText(c.p.dateLabel, c.x, paddingTop + chartH + 20);
   });
 
-  // Legend at top
+  // Legend at top (semantic labels)
   ctx.textAlign = 'left';
   ctx.font = 'bold 12px sans-serif';
 
-  // Emerald dot & label
   ctx.fillStyle = '#10b981';
   ctx.beginPath();
   ctx.arc(paddingLeft + 10, paddingTop - 20, 5, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = '#e2e8f0';
-  ctx.fillText('Carico Massimo (kg)', paddingLeft + 22, paddingTop - 16);
+  ctx.fillText(exercise.chartPrimaryAxisLabel, paddingLeft + 22, paddingTop - 16);
 
-  // Amber square & label
   ctx.fillStyle = '#f59e0b';
-  ctx.fillRect(paddingLeft + 190, paddingTop - 25, 9, 9);
+  ctx.fillRect(paddingLeft + 220, paddingTop - 25, 9, 9);
   ctx.fillStyle = '#e2e8f0';
-  ctx.fillText('Tonnellaggio Volume (kg)', paddingLeft + 206, paddingTop - 16);
+  ctx.fillText(exercise.chartSecondaryAxisLabel, paddingLeft + 236, paddingTop - 16);
 
-  // Exercise title watermark inside
   ctx.textAlign = 'right';
   ctx.fillStyle = '#64748b';
   ctx.font = 'bold 12px sans-serif';
@@ -227,16 +767,8 @@ function renderEvolutionChartToDataUrl(
  * exercise summary table, and evolution charts for every recorded exercise.
  */
 export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): Promise<void> {
-  const {
-    sessionLogs,
-    variants,
-    variantWeights,
-    timeFilterLabel,
-    exerciseTypeFilterLabel,
-    athleteName = 'Atleta',
-    userProfile
-  } = options;
-  const profile = userProfile || getSavedUserProfile();
+  const { timeFilterLabel, exerciseTypeFilterLabel } = options;
+  const report = buildWorkoutPdfReportData(options);
 
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -257,124 +789,10 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
     minute: '2-digit'
   });
 
-  // Calculate totals
-  const totalSessions = sessionLogs.length;
-  const totalDurationSec = sessionLogs.reduce((acc, s) => acc + (s.durationSec || 0), 0);
-  const totalActualRestSec = sessionLogs.reduce((acc, s) => acc + (s.totalActualRestSec || 0), 0);
-  const totalRestPeriods = sessionLogs.reduce((acc, s) => acc + (s.restPeriods?.length || 0), 0);
-  const avgRestSec = totalRestPeriods > 0 ? Math.round(totalActualRestSec / totalRestPeriods) : 0;
-
-  const totalCardioMinutes = sessionLogs.reduce((acc, s) => acc + (s.cardioLog?.durationMin || 0), 0);
-  const totalCardioCalories = sessionLogs.reduce((acc, s) => acc + (s.cardioLog?.caloriesKcal || 0), 0);
-  const totalCardioMeters = sessionLogs.reduce((acc, s) => acc + (s.cardioLog?.distanceMeters || 0), 0);
-  const totalMetconRounds = sessionLogs.reduce((acc, s) => acc + (s.metconLog?.roundsCompleted || 0), 0);
-  const totalMetconSessions = sessionLogs.filter(s => !!s.metconLog).length;
-
-  let totalVolumeKg = 0;
-  let totalSetsCompleted = 0;
-
-  // Aggregate exercise-level data and chronological history
-  const exerciseMap: Record<string, ExercisePdfData> = {};
-
-  sessionLogs.forEach(session => {
-    const sDate = session.date.slice(0, 10);
-    const dateParts = sDate.split('-');
-    const dateLabel = dateParts.length === 3 ? `${dateParts[2]}/${dateParts[1]}` : sDate;
-
-    session.exerciseLogs.forEach(ex => {
-      const v = variants.find(item => item.id === ex.variantId || item.name.toLowerCase() === ex.variantName.toLowerCase());
-      const cat = v ? v.category : (ex.isFondamentale ? 'fondamentale' : 'metabolico');
-
-      const completedSets = ex.sets.filter(s => s.completed);
-      if (completedSets.length === 0) return;
-
-      const isBw = isBodyweightVariant(v || { id: ex.variantId, name: ex.variantName });
-      const rawMaxWeight = Math.max(...completedSets.map(s => s.actualWeight || 0));
-      const sessionMaxWeight = isBw
-        ? getBodyweightBiomechanics(v || ex.variantName, rawMaxWeight, profile).effectiveLoadKg
-        : rawMaxWeight;
-      const sessionVolume = completedSets.reduce(
-        (sum, s) => sum + getEffectiveSetVolumeKg(ex, s.actualWeight || 0, s.actualReps || 0, profile, v),
-        0
-      );
-      const sessionReps = completedSets.reduce((sum, s) => sum + (s.actualReps || 0), 0);
-
-      totalVolumeKg += sessionVolume;
-      totalSetsCompleted += completedSets.length;
-
-      if (!exerciseMap[ex.variantName]) {
-        exerciseMap[ex.variantName] = {
-          variantId: ex.variantId,
-          variantName: ex.variantName,
-          category: cat,
-          maxWeightKg: 0,
-          lastWeightKg: 0,
-          totalVolumeKg: 0,
-          totalSets: 0,
-          totalReps: 0,
-          history: []
-        };
-      }
-
-      const item = exerciseMap[ex.variantName];
-      item.totalVolumeKg += sessionVolume;
-      item.totalSets += completedSets.length;
-      item.totalReps += sessionReps;
-      item.maxWeightKg = Math.max(item.maxWeightKg, sessionMaxWeight);
-      item.lastWeightKg = sessionMaxWeight;
-
-      item.history.push({
-        date: sDate,
-        dateLabel,
-        maxWeightKg: sessionMaxWeight,
-        volumeKg: sessionVolume,
-        setsCount: completedSets.length,
-        totalReps: sessionReps
-      });
-    });
-  });
-
-  // Also include variantWeights if some variants have history not currently in sessionLogs
-  Object.values(variantWeights).forEach(vw => {
-    if (vw.history && vw.history.length > 0 && !exerciseMap[vw.variantName]) {
-      const v = variants.find(item => item.id === vw.variantId || item.name.toLowerCase() === vw.variantName.toLowerCase());
-      const cat = v ? v.category : 'fondamentale';
-
-      exerciseMap[vw.variantName] = {
-        variantId: vw.variantId,
-        variantName: vw.variantName,
-        category: cat,
-        maxWeightKg: vw.maxWeightKg,
-        lastWeightKg: vw.lastUsedWeightKg,
-        totalVolumeKg: vw.history.reduce((acc, h) => acc + (h.volumeKg || 0), 0),
-        totalSets: vw.history.reduce((acc, h) => acc + (h.sets?.length || 0), 0),
-        totalReps: vw.history.reduce((acc, h) => acc + (h.sets?.reduce((sAcc, s) => sAcc + s.reps, 0) || 0), 0),
-        history: vw.history.map(h => ({
-          date: h.date,
-          dateLabel: h.date.slice(5).replace('-', '/'),
-          maxWeightKg: h.maxWeight,
-          volumeKg: h.volumeKg,
-          setsCount: h.sets.length,
-          totalReps: h.sets.reduce((sAcc, s) => sAcc + s.reps, 0)
-        }))
-      };
-    }
-  });
-
-  const allExercises = Object.values(exerciseMap).sort((a, b) => b.totalVolumeKg - a.totalVolumeKg);
-
-  const hrSessions = sessionLogs
-    .map(s => getRealHeartRateSessionMetrics(s.heartRateData))
-    .filter((m): m is NonNullable<typeof m> => m !== null && m.avgBpm > 0);
-  const avgBpmOverall = hrSessions.length > 0
-    ? Math.round(hrSessions.reduce((sum: number, m) => sum + m.avgBpm, 0) / hrSessions.length)
-    : 0;
-
-  // Helper for adding footer
   const addFooter = (pageNum: number, totalPagesPlaceholder: string) => {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
-    doc.setTextColor(148, 163, 184); // slate-400
+    doc.setTextColor(148, 163, 184);
     doc.text(
       `IronTrack Gym Tracker • Generato il ${nowIso} • Pagina ${pageNum} di ${totalPagesPlaceholder}`,
       margin,
@@ -385,14 +803,12 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
   // ==========================================
   // PAGE 1: HEADER & KEY PERFORMANCE INDICATORS
   // ==========================================
-  // Dark header block
-  doc.setFillColor(15, 23, 42); // slate-900
+  doc.setFillColor(15, 23, 42);
   doc.roundedRect(margin, margin, contentWidth, 34, 4, 4, 'F');
 
-  // Brand title
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(18);
-  doc.setTextColor(16, 185, 129); // emerald-500
+  doc.setTextColor(16, 185, 129);
   doc.text('IRONTRACK', margin + 6, margin + 11);
 
   doc.setFontSize(9);
@@ -402,14 +818,21 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
-  doc.setTextColor(203, 213, 225); // slate-300
-  doc.text(`Report dettagliato progressione carichi, volume, riposi effettivi, metcon e cardio`, margin + 6, margin + 20);
+  doc.setTextColor(203, 213, 225);
+  doc.text(
+    'Report dettagliato progressione carichi, volume ponderabile, riposi effettivi, metcon e cardio',
+    margin + 6,
+    margin + 20
+  );
 
   doc.setFontSize(8);
   doc.setTextColor(148, 163, 184);
-  doc.text(`Periodo: ${timeFilterLabel}  |  Tipologia: ${exerciseTypeFilterLabel}  |  Data report: ${nowIso}`, margin + 6, margin + 28);
+  doc.text(
+    `Periodo: ${timeFilterLabel}  |  Tipologia: ${exerciseTypeFilterLabel}  |  Data report: ${nowIso}`,
+    margin + 6,
+    margin + 28
+  );
 
-  // 6 KPI CARDS (2 rows x 3 columns)
   let curY = margin + 40;
   const cardW = (contentWidth - 8) / 3;
   const cardH = 22;
@@ -417,41 +840,54 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
   const kpis = [
     {
       title: 'VOLUME TOTALE SOLLEVATO',
-      val: `${(totalVolumeKg / 1000).toFixed(1)} ton`,
-      sub: `${totalVolumeKg.toLocaleString()} kg totali`,
-      color: [16, 185, 129] // emerald
+      val: `${(report.totalVolumeKg / 1000).toFixed(1)} ton`,
+      sub: `${report.totalVolumeKg.toLocaleString()} kg totali`,
+      color: [16, 185, 129]
     },
     {
       title: 'SEDUTE & FREQUENZA',
-      val: `${totalSessions} sedute`,
-      sub: `${totalSetsCompleted} serie completate`,
+      val: `${report.totalSessions} sedute`,
+      sub: `${report.totalSetsCompleted} serie completate`,
       color: [255, 255, 255]
     },
     {
       title: 'TEMPO IN PALESTRA',
-      val: `${Math.floor(totalDurationSec / 3600)}h ${Math.floor((totalDurationSec % 3600) / 60)}m`,
-      sub: `Media: ${totalSessions > 0 ? Math.round(totalDurationSec / totalSessions / 60) : 0} min/seduta`,
+      val: `${Math.floor(report.totalDurationSec / 3600)}h ${Math.floor(
+        (report.totalDurationSec % 3600) / 60
+      )}m`,
+      sub: `Media: ${
+        report.totalSessions > 0
+          ? Math.round(report.totalDurationSec / report.totalSessions / 60)
+          : 0
+      } min/seduta`,
       color: [255, 255, 255]
     },
     {
       title: 'MONITORAGGIO RIPOSO REALE',
-      val: `${Math.floor(totalActualRestSec / 60)}m ${totalActualRestSec % 60}s`,
-      sub: `Media pausa: ${avgRestSec}s (${totalRestPeriods} pause)`,
+      val: `${Math.floor(report.totalActualRestSec / 60)}m ${report.totalActualRestSec % 60}s`,
+      sub: `Media pausa: ${report.avgRestSec}s (${report.totalRestPeriods} pause)`,
       color: [16, 185, 129]
     },
     {
-      title: avgBpmOverall > 0 ? 'CARDIO & FASCIA CARDIACA' : 'CARDIO (BIKE, SKI, ROW, TAPIS)',
-      val: avgBpmOverall > 0 ? `Media ${avgBpmOverall} BPM` : `${totalCardioCalories.toLocaleString()} kcal`,
-      sub: avgBpmOverall > 0
-        ? `${totalCardioCalories} kcal • ${totalCardioMinutes}m • ${hrSessions.length} sedute HR`
-        : `${totalCardioMinutes} min • ${(totalCardioMeters / 1000).toFixed(1)} km`,
-      color: avgBpmOverall > 0 ? [244, 63, 94] : [6, 182, 212] // rose or cyan
+      title:
+        report.avgBpmOverall > 0
+          ? 'CARDIO & FASCIA CARDIACA'
+          : 'CARDIO (BIKE, SKI, ROW, TAPIS)',
+      val:
+        report.avgBpmOverall > 0
+          ? `Media ${report.avgBpmOverall} BPM`
+          : `${report.totalCardioCalories.toLocaleString()} kcal`,
+      sub:
+        report.avgBpmOverall > 0
+          ? `${report.totalCardioCalories} kcal • ${report.totalCardioMinutes}m • ${report.hrSessionsCount} sedute HR`
+          : `${report.totalCardioMinutes} min • ${(report.totalCardioMeters / 1000).toFixed(1)} km`,
+      color: report.avgBpmOverall > 0 ? [244, 63, 94] : [6, 182, 212]
     },
     {
       title: 'CIRCUITI METCON (AMRAP/EMOM)',
-      val: `${totalMetconRounds} round`,
-      sub: `${totalMetconSessions} circuiti eseguiti`,
-      color: [249, 115, 22] // orange
+      val: `${report.totalMetconRounds} round`,
+      sub: `${report.totalMetconSessions} circuiti eseguiti`,
+      color: [249, 115, 22]
     }
   ];
 
@@ -461,13 +897,13 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
     const x = margin + col * (cardW + 4);
     const y = curY + row * (cardH + 3);
 
-    doc.setFillColor(248, 250, 252); // slate-50
-    doc.setDrawColor(226, 232, 240); // slate-200
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
     doc.roundedRect(x, y, cardW, cardH, 3, 3, 'FD');
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7);
-    doc.setTextColor(100, 116, 139); // slate-500
+    doc.setTextColor(100, 116, 139);
     doc.text(kpi.title, x + 3.5, y + 5.5);
 
     doc.setFont('helvetica', 'bold');
@@ -483,16 +919,14 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
 
   curY += cardH * 2 + 10;
 
-  // TABLE HEADER: RIEPILOGO GENERALE ESERCIZI
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(15, 23, 42);
-  doc.text('RIEPILOGO ESERCIZI & CARICHI MASSIMI REGISTRATI', margin, curY);
+  doc.text('RIEPILOGO ESERCIZI & METRICHE MASSIME REGISTRATE', margin, curY);
 
   curY += 4;
 
-  // Table header bar
-  doc.setFillColor(30, 41, 59); // slate-800
+  doc.setFillColor(30, 41, 59);
   doc.rect(margin, curY, contentWidth, 7, 'F');
 
   doc.setFont('helvetica', 'bold');
@@ -500,15 +934,14 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
   doc.setTextColor(255, 255, 255);
   doc.text('ESERCIZIO', margin + 3, curY + 4.8);
   doc.text('CATEGORIA', margin + 65, curY + 4.8);
-  doc.text('CARICO MAX', margin + 95, curY + 4.8);
-  doc.text('ULTIMO CARICO', margin + 120, curY + 4.8);
+  doc.text('PICCO', margin + 95, curY + 4.8);
+  doc.text('ULTIMA', margin + 120, curY + 4.8);
   doc.text('SERIE CHIUSE', margin + 145, curY + 4.8);
-  doc.text('TONNELLAGGIO (KG)', margin + 182, curY + 4.8, { align: 'right' });
+  doc.text('VOLUME / METRICA', margin + 182, curY + 4.8, { align: 'right' });
 
   curY += 7;
 
-  // Table rows
-  allExercises.slice(0, 14).forEach((ex, idx) => {
+  report.exercises.slice(0, 14).forEach((ex, idx) => {
     const isEven = idx % 2 === 0;
     doc.setFillColor(isEven ? 255 : 248, isEven ? 255 : 250, isEven ? 255 : 252);
     doc.rect(margin, curY, contentWidth, 6.5, 'F');
@@ -518,7 +951,8 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(15, 23, 42);
-    const shortName = ex.variantName.length > 32 ? ex.variantName.slice(0, 31) + '…' : ex.variantName;
+    const shortName =
+      ex.variantName.length > 32 ? ex.variantName.slice(0, 31) + '…' : ex.variantName;
     doc.text(shortName, margin + 3, curY + 4.5);
 
     doc.setFont('helvetica', 'normal');
@@ -527,18 +961,22 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
     doc.text(ex.category.toUpperCase(), margin + 65, curY + 4.5);
 
     doc.setFont('helvetica', 'bold');
-    doc.setTextColor(16, 185, 129); // emerald
-    doc.text(`${ex.maxWeightKg} kg`, margin + 95, curY + 4.5);
+    doc.setTextColor(16, 185, 129);
+    doc.text(ex.maxValueLabel, margin + 95, curY + 4.5);
 
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(51, 65, 85);
-    doc.text(`${ex.lastWeightKg} kg`, margin + 120, curY + 4.5);
+    doc.text(ex.lastValueLabel, margin + 120, curY + 4.5);
 
-    doc.text(`${ex.totalSets} s (${ex.totalReps} r)`, margin + 145, curY + 4.5);
+    doc.text(
+      `${ex.totalSets} s (${ex.totalReps} ${ex.semantics.isIsometric ? 's' : 'r'})`,
+      margin + 145,
+      curY + 4.5
+    );
 
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
-    doc.text(`${ex.totalVolumeKg.toLocaleString()} kg`, margin + 182, curY + 4.5, { align: 'right' });
+    doc.text(ex.volumeOrMetricLabel, margin + 182, curY + 4.5, { align: 'right' });
 
     curY += 6.5;
   });
@@ -546,66 +984,72 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
   addFooter(1, '{total_pages}');
 
   // ========================================================
-  // PAGES 2+: DETTAGLIO ED EVOLUZIONE CARICO E TONNELLAGGIO
+  // PAGES 2+: DETTAGLIO ED EVOLUZIONE NEL TEMPO
   // ========================================================
   let pageNumber = 2;
-
-  // Filter exercises that have history data to chart
-  const exercisesWithHistory = allExercises.filter(ex => ex.history && ex.history.length > 0);
-
-  // Group 2 exercises per page
+  const exercisesWithHistory = report.exercises.filter(ex => ex.history && ex.history.length > 0);
   const itemsPerPage = 2;
+
   for (let i = 0; i < exercisesWithHistory.length; i += itemsPerPage) {
     doc.addPage();
     const batch = exercisesWithHistory.slice(i, i + itemsPerPage);
-
     let pageY = margin;
 
-    // Page title banner
     doc.setFillColor(15, 23, 42);
     doc.roundedRect(margin, pageY, contentWidth, 12, 3, 3, 'F');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);
     doc.setTextColor(255, 255, 255);
-    doc.text(`EVOLUZIONE CARICHI & TONNELLAGGIO NEL TEMPO (${i + 1} - ${Math.min(i + batch.length, exercisesWithHistory.length)} di ${exercisesWithHistory.length})`, margin + 5, pageY + 8);
+    doc.text(
+      `EVOLUZIONE PRESTAZIONI & VOLUME NEL TEMPO (${i + 1} - ${Math.min(
+        i + batch.length,
+        exercisesWithHistory.length
+      )} di ${exercisesWithHistory.length})`,
+      margin + 5,
+      pageY + 8
+    );
     pageY += 16;
 
     for (const ex of batch) {
-      // Exercise container box
       doc.setFillColor(248, 250, 252);
       doc.setDrawColor(203, 213, 225);
       doc.roundedRect(margin, pageY, contentWidth, 118, 4, 4, 'FD');
 
-      // Exercise header inside card
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(11);
       doc.setTextColor(15, 23, 42);
       doc.text(ex.variantName, margin + 5, pageY + 8);
 
-      // Category badge
       doc.setFontSize(7.5);
       doc.setTextColor(100, 116, 139);
       doc.text(`CATEGORIA: ${ex.category.toUpperCase()}`, margin + 5, pageY + 13);
 
-      // Key metrics pills
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
       doc.setTextColor(16, 185, 129);
-      doc.text(`MAX: ${ex.maxWeightKg} kg`, margin + 90, pageY + 9);
+      doc.text(`MAX: ${ex.maxValueLabel}`, margin + 84, pageY + 9);
 
-      doc.setTextColor(245, 158, 11); // amber
-      doc.text(`VOLUME: ${ex.totalVolumeKg.toLocaleString()} kg`, margin + 120, pageY + 9);
+      doc.setTextColor(245, 158, 11);
+      doc.text(
+        `${ex.semantics.isWeightedVolumeEligible && ex.variantResolved ? 'VOLUME' : 'TOTALE'}: ${
+          ex.volumeOrMetricLabel
+        }`,
+        margin + 120,
+        pageY + 9
+      );
 
       doc.setTextColor(71, 85, 105);
-      doc.text(`SERIE: ${ex.totalSets} (${ex.totalReps} reps)`, margin + 155, pageY + 9);
+      doc.text(
+        `SERIE: ${ex.totalSets} (${ex.totalReps} ${ex.semantics.isIsometric ? 'sec' : 'reps'})`,
+        margin + 158,
+        pageY + 9
+      );
 
-      // Render chart to Canvas & insert into PDF
-      const chartDataUrl = renderEvolutionChartToDataUrl(ex.variantName, ex.history, 900, 360);
+      const chartDataUrl = renderEvolutionChartToDataUrl(ex, 900, 360);
       if (chartDataUrl) {
         doc.addImage(chartDataUrl, 'PNG', margin + 4, pageY + 16, contentWidth - 8, 70);
       }
 
-      // Small session details strip below the chart
       const stripY = pageY + 88;
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.5);
@@ -628,12 +1072,12 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
         doc.setTextColor(16, 185, 129);
-        doc.text(`${h.maxWeightKg} kg`, hX + 2.5, stripY + 13);
+        doc.text(h.primaryLabel, hX + 2.5, stripY + 13);
 
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(6.5);
         doc.setTextColor(100, 116, 139);
-        doc.text(`${h.setsCount}s • ${h.volumeKg}kg`, hX + 2.5, stripY + 18.5);
+        doc.text(`${h.setsCount}s • ${h.secondaryLabel}`, hX + 2.5, stripY + 18.5);
       });
 
       pageY += 124;
@@ -643,18 +1087,6 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
     pageNumber++;
   }
 
-  // Replace total pages placeholder
-  const totalPages = doc.getNumberOfPages();
-  for (let i = 1; i <= totalPages; i++) {
-    doc.setPage(i);
-    // Replace text placeholder
-    const pageInfo = doc.internal.pages[i];
-    if (pageInfo) {
-      // jsPDF puts pages as internal structures; doc.setPage allows re-drawing if needed
-    }
-  }
-
-  // Save / trigger browser download
   const dateStr = new Date().toISOString().slice(0, 10);
   doc.save(`irontrack_report_statistiche_${dateStr}.pdf`);
 }

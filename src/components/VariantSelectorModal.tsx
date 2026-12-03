@@ -1,8 +1,13 @@
 import React, { useState, useMemo } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
-import { MuscleGroup, ExerciseCategory } from '../types/workout';
+import { MuscleGroup, ExerciseCategory, ExerciseVariant } from '../types/workout';
 import { groupVariantsByMuscleGroup, MUSCLE_GROUPS, ORDERED_MUSCLE_GROUPS } from '../utils/muscleGroups';
 import { getVariantSummaryMetrics, isBodyweightStrengthVariant } from '../utils/weightTrackingPresentation';
+import {
+  buildProgressionRuleForUnit,
+  getSuggestedProgressionStepForForm,
+  inferDefaultUnitForVariantForm
+} from '../utils/exerciseSemantics';
 import { EditableNumberInput } from './EditableNumberInput';
 import { X, Check, Plus, Trophy, Sparkles, Search, Zap, ChevronRight } from 'lucide-react';
 
@@ -66,9 +71,11 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
 
   // New variant form state
   const [newName, setNewName] = useState('');
-  const [newEquipment, setNewEquipment] = useState<'bilanciere' | 'manubri' | 'kettlebell' | 'sbarra' | 'corpo libero' | 'vogatore' | 'cavi' | 'panca'>('bilanciere');
+  const [newEquipment, setNewEquipment] = useState<ExerciseVariant['equipment']>('bilanciere');
   const [newMuscle, setNewMuscle] = useState<MuscleGroup>('gambe');
   const [newCategory, setNewCategory] = useState<ExerciseCategory>('fondamentale');
+  const [newDefaultUnit, setNewDefaultUnit] = useState<ExerciseVariant['defaultUnit']>('kg');
+  const [unitManuallyEdited, setUnitManuallyEdited] = useState(false);
   const [newStepKg, setNewStepKg] = useState<number>(2.5);
   const [newNotes, setNewNotes] = useState('');
 
@@ -159,18 +166,51 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
     );
   };
 
+  const syncInferredUnitAndStep = (
+    name: string,
+    equipment: ExerciseVariant['equipment'],
+    category: ExerciseCategory,
+    overrideUnit?: ExerciseVariant['defaultUnit']
+  ) => {
+    const unitToUse =
+      overrideUnit ??
+      inferDefaultUnitForVariantForm({
+        equipment,
+        category,
+        name
+      });
+    setNewDefaultUnit(unitToUse);
+    setNewStepKg(
+      getSuggestedProgressionStepForForm({
+        equipment,
+        category,
+        defaultUnit: unitToUse,
+        name
+      })
+    );
+  };
+
   const handleOpenCreateForm = (prefillName = '') => {
+    let targetCategory: ExerciseCategory = currentVar ? currentVar.category : 'fondamentale';
+    let targetEquipment: ExerciseVariant['equipment'] = 'bilanciere';
+
     if (currentVar) {
       setNewMuscle(currentVar.muscleGroup);
       setNewCategory(currentVar.category);
+      targetEquipment = currentVar.equipment;
     } else if (selectedMuscleFilter === 'corpo_libero') {
-      setNewEquipment('corpo libero');
+      targetEquipment = 'corpo libero';
     } else if (selectedMuscleFilter !== 'all') {
       setNewMuscle(selectedMuscleFilter);
     }
+
+    setNewEquipment(targetEquipment);
+    setNewCategory(targetCategory);
+    setUnitManuallyEdited(false);
     if (prefillName) {
       setNewName(prefillName);
     }
+    syncInferredUnitAndStep(prefillName || newName, targetEquipment, targetCategory);
     setShowAddForm(true);
   };
 
@@ -184,8 +224,12 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
       category: newCategory,
       muscleGroup: newMuscle,
       equipment: newEquipment,
-      defaultUnit: 'kg',
-      progressionRule: `Aumenta di ${newStepKg} kg al completamento delle serie target.`,
+      defaultUnit: newDefaultUnit,
+      progressionRule: buildProgressionRuleForUnit({
+        defaultUnit: newDefaultUnit,
+        stepValue: newStepKg,
+        equipment: newEquipment
+      }),
       suggestedStepKg: newStepKg,
       isDefaultInPdf: false,
       notes: newNotes.trim()
@@ -199,6 +243,7 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
     setShowAddForm(false);
     setNewName('');
     setNewNotes('');
+    setUnitManuallyEdited(false);
   };
 
   return (
@@ -532,7 +577,13 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                   placeholder="Es. Hack squat con bilanciere"
                   value={newName}
                   onFocus={e => e.currentTarget.select()}
-                  onChange={e => setNewName(e.target.value)}
+                  onChange={e => {
+                    const nextName = e.target.value;
+                    setNewName(nextName);
+                    if (!unitManuallyEdited) {
+                      syncInferredUnitAndStep(nextName, newEquipment, newCategory);
+                    }
+                  }}
                   className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
                 />
               </div>
@@ -561,7 +612,13 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                   </label>
                   <select
                     value={newEquipment}
-                    onChange={e => setNewEquipment(e.target.value as any)}
+                    onChange={e => {
+                      const nextEq = e.target.value as ExerciseVariant['equipment'];
+                      setNewEquipment(nextEq);
+                      if (!unitManuallyEdited) {
+                        syncInferredUnitAndStep(newName, nextEq, newCategory);
+                      }
+                    }}
                     className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
                   >
                     <option value="bilanciere">Bilanciere</option>
@@ -572,22 +629,86 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                     <option value="cavi">Cavi / Lat Machine</option>
                     <option value="panca">Panca</option>
                     <option value="vogatore">Vogatore</option>
+                    <option value="air_bike">Air Bike</option>
+                    <option value="skierg">SkiErg</option>
+                    <option value="tapis_roulant">Tapis roulant</option>
+                    <option value="med_ball">Med Ball</option>
+                    <option value="box_plyo">Box plyo</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-400 mb-1">
+                    Categoria
+                  </label>
+                  <select
+                    value={newCategory}
+                    onChange={e => {
+                      const nextCat = e.target.value as ExerciseCategory;
+                      setNewCategory(nextCat);
+                      if (!unitManuallyEdited) {
+                        syncInferredUnitAndStep(newName, newEquipment, nextCat);
+                      }
+                    }}
+                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="fondamentale">Fondamentale</option>
+                    <option value="metabolico">Metabolico</option>
+                    <option value="accessorio">Accessorio</option>
+                    <option value="braccia">Braccia</option>
+                    <option value="core">Core</option>
+                    <option value="funzionale">Funzionale</option>
+                    <option value="cardio">Cardio</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-400 mb-1">
+                    Unità di misura
+                  </label>
+                  <select
+                    value={newDefaultUnit}
+                    onChange={e => {
+                      const nextUnit = e.target.value as ExerciseVariant['defaultUnit'];
+                      setUnitManuallyEdited(true);
+                      syncInferredUnitAndStep(newName, newEquipment, newCategory, nextUnit);
+                    }}
+                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="kg">Chilogrammi totali (kg)</option>
+                    <option value="kg_lato">Carico per lato (kg/lato)</option>
+                    <option value="ripetizioni">Ripetizioni / Corpo libero</option>
+                    <option value="secondi">Durata isometrica (sec)</option>
+                    <option value="metri">Distanza (metri)</option>
+                    <option value="calorie">Calorie (cal)</option>
                   </select>
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-zinc-400 mb-1">
-                  Step incremento (+ kg)
+                  {newDefaultUnit === 'metri'
+                    ? 'Step incremento (+ m)'
+                    : newDefaultUnit === 'calorie'
+                    ? 'Step incremento (+ cal)'
+                    : newDefaultUnit === 'secondi'
+                    ? 'Step incremento (+ sec)'
+                    : newDefaultUnit === 'ripetizioni'
+                    ? 'Step incremento (+ rip)'
+                    : newDefaultUnit === 'kg_lato'
+                    ? 'Step incremento (+ kg/lato)'
+                    : 'Step incremento (+ kg)'}
                 </label>
                 <EditableNumberInput
                   min={0.5}
-                  max={20}
+                  max={500}
                   allowDecimal={true}
                   fallbackValue={2.5}
                   value={newStepKg}
                   onChange={val => setNewStepKg(val)}
-                  ariaLabel="Step incremento in kg"
+                  ariaLabel="Step incremento"
                   className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2.5 text-xs font-mono font-bold text-white focus:outline-none focus:border-emerald-500"
                 />
               </div>

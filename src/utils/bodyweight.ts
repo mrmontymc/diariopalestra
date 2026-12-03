@@ -4,6 +4,10 @@ import {
   ExerciseVariant
 } from '../types/workout';
 import { getSavedUserProfile } from './calorieCalculator';
+import {
+  classifyExerciseSemantics,
+  isDynamicBodyweightStrengthName
+} from './exerciseSemantics';
 
 export interface BodyweightBiomechanics {
   isBodyweight: boolean;
@@ -45,10 +49,27 @@ const MACHINE_OR_EXTERNAL_EXCLUSIONS = [
   'med ball',
   'rowing',
   'ski erg',
+  'skierg',
   'air bike',
   'assault bike',
   'echo bike',
-  'bikeerg'
+  'bikeerg',
+  'vogatore',
+  'rowerg',
+  'concept2',
+  'tapis',
+  'treadmill',
+  'skillmill',
+  'air runner',
+  'air_runner',
+  'corsa',
+  'shuttle run',
+  'shuttle_run',
+  'navetta',
+  'jump rope',
+  'jump_rope',
+  'double under',
+  'salto con la corda'
 ];
 
 const BODYWEIGHT_KEYWORDS = [
@@ -108,11 +129,7 @@ const BODYWEIGHT_KEYWORDS = [
   'hyperextension',
   'crunch',
   'hollow',
-  'affondi a corpo libero',
-  'corsa',
-  'shuttle_run',
-  'jump_rope',
-  'double under'
+  'affondi a corpo libero'
 ];
 
 function isExplicitlyExternalOrMachine(text: string): boolean {
@@ -141,10 +158,22 @@ export function isBodyweightVariant(
   const combined = `${id} ${name}`;
 
   if (
+    variant.category === 'cardio' ||
+    variant.parentPattern === 'cardio' ||
+    variant.equipment === 'air_bike' ||
+    variant.equipment === 'skierg' ||
+    variant.equipment === 'vogatore' ||
+    variant.equipment === 'tapis_roulant'
+  ) {
+    return false;
+  }
+
+  if (
     id === 'leg_extension' ||
     id === 'leg_curl' ||
     name.includes('leg extension') ||
-    name.includes('leg curl')
+    name.includes('leg curl') ||
+    isExplicitlyExternalOrMachine(combined)
   ) {
     return false;
   }
@@ -335,7 +364,8 @@ export function getBodyweightBiomechanics(
 }
 
 /**
- * Total set volume (kg) incorporating athlete bodyweight mass moved + stature lever factor + extra zavorra.
+ * Total set volume (kg) for ponderable exercises (external kg/kg_lato and dynamic bodyweight strength).
+ * Excludes cardio, isometric holds, carries, med-ball reps, non-ponderable functional/core, and unresolved logs.
  */
 export function getEffectiveSetVolumeKg(
   logOrVariant: Pick<ExerciseLogItem, 'variantId' | 'variantName'> | Partial<ExerciseVariant> | string,
@@ -348,26 +378,47 @@ export function getEffectiveSetVolumeKg(
   const safeWeight = Math.max(0, Number(extraOrActualWeightKg) || 0);
   if (safeReps <= 0) return 0;
 
-  const target: Partial<ExerciseVariant> | string =
-    resolvedVariant ||
-    (typeof logOrVariant === 'string'
-      ? logOrVariant
-      : 'variantId' in logOrVariant
-      ? `${logOrVariant.variantId || ''} ${logOrVariant.variantName || ''}`
-      : logOrVariant);
-
-  const bio = getBodyweightBiomechanics(target, safeWeight, profile);
-  if (!bio.isBodyweight) {
+  if (resolvedVariant) {
+    const semantics = classifyExerciseSemantics(resolvedVariant);
+    if (!semantics.isWeightedVolumeEligible) {
+      return 0;
+    }
+    if (semantics.isDynamicBodyweightStrength) {
+      const bio = getBodyweightBiomechanics(resolvedVariant, safeWeight, profile);
+      return Math.round(bio.effectiveLoadKg * safeReps * bio.statureWorkFactor);
+    }
     return Math.round(safeWeight * safeReps * 10) / 10;
   }
 
-  if (bio.isIsometric) {
-    // Convert isometric seconds into equivalent work cycles (~15s = 1 mechanical rep)
-    const equivalentReps = Math.max(1, safeReps / 15);
-    return Math.round(bio.effectiveLoadKg * equivalentReps * bio.statureWorkFactor);
+  if (typeof logOrVariant === 'string') {
+    const sem = classifyExerciseSemantics({ name: logOrVariant });
+    if (sem.isCardio || sem.isIsometric || sem.isCarry || sem.isMedBallReps) {
+      return 0;
+    }
+    if (isBodyweightExerciseName(logOrVariant)) {
+      if (!isDynamicBodyweightStrengthName(logOrVariant)) {
+        return 0;
+      }
+      const bio = getBodyweightBiomechanics(logOrVariant, safeWeight, profile);
+      return Math.round(bio.effectiveLoadKg * safeReps * bio.statureWorkFactor);
+    }
+    return Math.round(safeWeight * safeReps * 10) / 10;
   }
 
-  return Math.round(bio.effectiveLoadKg * safeReps * bio.statureWorkFactor);
+  if (!('variantId' in logOrVariant)) {
+    const semantics = classifyExerciseSemantics(logOrVariant);
+    if (!semantics.isWeightedVolumeEligible) {
+      return 0;
+    }
+    if (semantics.isDynamicBodyweightStrength) {
+      const bio = getBodyweightBiomechanics(logOrVariant, safeWeight, profile);
+      return Math.round(bio.effectiveLoadKg * safeReps * bio.statureWorkFactor);
+    }
+    return Math.round(safeWeight * safeReps * 10) / 10;
+  }
+
+  // ExerciseLogItem privo di variante risolta: non promuovere automaticamente a kg
+  return 0;
 }
 
 /**

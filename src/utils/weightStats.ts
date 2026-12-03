@@ -8,11 +8,12 @@ import {
   WorkoutSessionLog
 } from '../types/workout';
 import {
-  estimateBodyweightAware1RM,
-  getEffectiveSetVolumeKg,
-  isBodyweightExerciseName,
-  isBodyweightVariant
+  getEffectiveSetVolumeKg
 } from './bodyweight';
+import {
+  classifyExerciseSemantics,
+  estimateSemanticHistorical1RM
+} from './exerciseSemantics';
 
 /**
  * Returns the canonical timestamp in ms for a session log:
@@ -191,10 +192,10 @@ export function getBestEstimated1RMFromStats(
 ): number {
   if (!stats) return 0;
 
-  const isBw = variant
-    ? isBodyweightVariant(variant)
-    : isBodyweightExerciseName(stats.variantName || stats.variantId);
-  const bwTarget = variant || stats.variantName || stats.variantId;
+  const semantics = classifyExerciseSemantics(variant);
+  if (!semantics.is1RmEligible) {
+    return 0;
+  }
 
   let best = 0;
   const history = stats.history || [];
@@ -212,9 +213,7 @@ export function getBestEstimated1RMFromStats(
       if (!Number.isFinite(s.reps) || s.reps <= 0) continue;
       if (!Number.isFinite(s.weight) || s.weight < 0) continue;
 
-      const est = isBw
-        ? estimateBodyweightAware1RM(bwTarget, s.weight, s.reps, userProfile)
-        : calculateHistoricalEpley1RM(s.weight, s.reps);
+      const est = estimateSemanticHistorical1RM(variant, s.weight, s.reps, userProfile);
       if (est > best) {
         best = est;
       }
@@ -227,11 +226,7 @@ export function getBestEstimated1RMFromStats(
     const reps = Number.isFinite(stats.lastUsedReps) ? stats.lastUsedReps : 0;
     const weight = Number.isFinite(stats.lastUsedWeightKg) ? stats.lastUsedWeightKg : 0;
     if (reps > 0 && weight >= 0) {
-      best = isBw
-        ? estimateBodyweightAware1RM(bwTarget, weight, reps, userProfile)
-        : weight > 0
-          ? calculateHistoricalEpley1RM(weight, reps)
-          : 0;
+      best = estimateSemanticHistorical1RM(variant, weight, reps, userProfile);
     }
   }
 
@@ -588,9 +583,12 @@ export function getLatestCompletedWeightFromSessions(
   sessionLogs: WorkoutSessionLog[],
   variantId: string,
   variantName: string | undefined,
-  prsResetAt: number | null
+  prsResetAt: number | null,
+  variants: ExerciseVariant[] = []
 ): { found: boolean; weight: number } {
   const normName = variantName ? variantName.toLowerCase().trim() : '';
+  const targetVar = variants.length > 0 ? variants.find(v => v.id === variantId) : undefined;
+  const targetSem = targetVar ? classifyExerciseSemantics(targetVar) : null;
 
   const eligible = (sessionLogs || [])
     .map(session => ({
@@ -609,7 +607,20 @@ export function getLatestCompletedWeightFromSessions(
   for (const { session } of eligible) {
     const matchingBlocks = (session.exerciseLogs || []).filter(ex => {
       if (ex.variantId === variantId) return true;
-      return Boolean(normName && ex.variantName.toLowerCase().trim() === normName);
+      if (!normName || ex.variantName.toLowerCase().trim() !== normName) return false;
+      if (variants.length > 0) {
+        if (!targetVar || !targetSem) return false;
+        const exVar = variants.find(v => v.id === ex.variantId);
+        if (!exVar) return false;
+        const exSem = classifyExerciseSemantics(exVar);
+        if (
+          exSem.defaultUnit !== targetSem.defaultUnit ||
+          exSem.metricKind !== targetSem.metricKind
+        ) {
+          return false;
+        }
+      }
+      return true;
     });
     if (matchingBlocks.length === 0) continue;
 
