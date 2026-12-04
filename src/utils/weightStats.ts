@@ -12,7 +12,8 @@ import {
 } from './bodyweight';
 import {
   classifyExerciseSemantics,
-  estimateSemanticHistorical1RM
+  estimateSemanticHistorical1RM,
+  resolveVariantForSemantics
 } from './exerciseSemantics';
 
 /**
@@ -652,7 +653,8 @@ export function getLatestCompletedWeightFromSessions(
  */
 export function reconcileActiveProgressionAfterSessionDelete(
   plan: ActiveProgressionPlan | null,
-  deletedSessionId: string
+  deletedSessionId: string,
+  variants?: ExerciseVariant[]
 ): ActiveProgressionPlan | null {
   if (!plan) return null;
   const hadSession = (plan.completedSessions || []).some(cs => cs.sessionId === deletedSessionId);
@@ -663,6 +665,24 @@ export function reconcileActiveProgressionAfterSessionDelete(
   const remaining = (plan.completedSessions || []).filter(cs => cs.sessionId !== deletedSessionId);
 
   const updatedLifts = plan.lifts.map(lift => {
+    if (variants !== undefined) {
+      const resolvedVar = resolveVariantForSemantics(lift.variantId, lift.variantName, variants);
+      if (!resolvedVar) {
+        // Variante non risolta: conserva eventuale latestEstimated1RM legacy senza promuoverlo,
+        // modificarlo o crearlo se assente.
+        return lift;
+      }
+      const isEligibleFor1RM = classifyExerciseSemantics(resolvedVar).is1RmEligible;
+      if (!isEligibleFor1RM) {
+        // Variante risolta e non idonea: rimuove eventuali residui obsoleti di latestEstimated1RM.
+        if (lift.latestEstimated1RM !== undefined) {
+          const { latestEstimated1RM: _removed, ...rest } = lift;
+          return rest;
+        }
+        return lift;
+      }
+    }
+
     let bestEst = 0;
     for (const cs of remaining) {
       for (const summary of cs.liftsSummary || []) {

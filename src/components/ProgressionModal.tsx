@@ -12,7 +12,8 @@ import {
 import { ProgressionApproachId, ProgressionLiftGoal } from '../types/workout';
 import {
   classifyExerciseSemantics,
-  isVariantProgressionEligible
+  isVariantProgressionEligible,
+  resolveVariantForSemantics
 } from '../utils/exerciseSemantics';
 import {
   calculateHistoricalEpley1RM,
@@ -73,8 +74,8 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     userProfile
   } = useWorkout();
 
-  const getLiftSemantics = (variantId: string) => {
-    const found = variants.find(item => item.id === variantId);
+  const getLiftSemantics = (variantId: string, variantName?: string) => {
+    const found = resolveVariantForSemantics(variantId, variantName, variants);
     return classifyExerciseSemantics(found);
   };
 
@@ -145,7 +146,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     setDurationWeeks(Math.min(prog.totalWeeks, Math.max(2, activeProgression.totalWeeks)));
 
     const restartedLifts: ProgressionLiftGoal[] = activeProgression.lifts
-      .filter(prevLift => getLiftSemantics(prevLift.variantId).isProgressionEligible)
+      .filter(prevLift => getLiftSemantics(prevLift.variantId, prevLift.variantName).isProgressionEligible)
       .map(prevLift => {
         const candidateBase =
           prevLift.latestEstimated1RM && prevLift.latestEstimated1RM > prevLift.current1RM
@@ -154,7 +155,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
             ? prevLift.target1RM
             : prevLift.current1RM;
 
-        const liftSem = getLiftSemantics(prevLift.variantId);
+        const liftSem = getLiftSemantics(prevLift.variantId, prevLift.variantName);
         const minBase = liftSem.defaultUnit === 'kg_lato' ? 1 : 5;
         const suggestedBase = Math.max(minBase, roundToGymIncrement(candidateBase, 0.5));
         const effectiveStep = getEffectiveRoundingStep(
@@ -273,7 +274,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
   const isRestartMode = internalMode === 'restart';
 
   const legacyIneligibleLifts = activeProgression
-    ? activeProgression.lifts.filter(l => !getLiftSemantics(l.variantId).isProgressionEligible)
+    ? activeProgression.lifts.filter(l => !getLiftSemantics(l.variantId, l.variantName).isProgressionEligible)
     : [];
 
   const switchOverviewToRestart = () => {
@@ -319,7 +320,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     updateProgressionPlan(prev => ({
       ...prev,
       lifts: prev.lifts.map(l => {
-        const liftSem = getLiftSemantics(l.variantId);
+        const liftSem = getLiftSemantics(l.variantId, l.variantName);
         if (!liftSem.isProgressionEligible) return l;
         const minBase = liftSem.defaultUnit === 'kg_lato' ? 1 : 5;
         const nextCurrent = Math.max(minBase, Math.round((l.current1RM + deltaKg) * 2) / 2);
@@ -549,7 +550,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
 
                     <div className="space-y-2.5">
                       {activeProgression.lifts.map(lift => {
-                        const liftSem = getLiftSemantics(lift.variantId);
+                        const liftSem = getLiftSemantics(lift.variantId, lift.variantName);
                         const unitLabel = liftSem.displayExternalUnit;
                         const deltaGoal = Math.round((lift.target1RM - lift.current1RM) * 10) / 10;
                         const activeRoundingMode = lift.roundingMode || 'auto';
@@ -869,7 +870,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                     const liftForPreview =
                       activeProgression.lifts[previewLiftIdx] || activeProgression.lifts[0];
                     const previewSem = liftForPreview
-                      ? getLiftSemantics(liftForPreview.variantId)
+                      ? getLiftSemantics(liftForPreview.variantId, liftForPreview.variantName)
                       : null;
                     const previewUnit = previewSem?.displayExternalUnit || 'kg';
                     const isPreviewEligible = Boolean(previewSem?.isProgressionEligible);
@@ -1392,7 +1393,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                       const prevCycleLift = isRestartMode
                         ? activeProgression?.lifts.find(pl => pl.variantId === lift.variantId)
                         : undefined;
-                      const liftSem = getLiftSemantics(lift.variantId);
+                      const liftSem = getLiftSemantics(lift.variantId, lift.variantName);
                       const unitLabel = liftSem.displayExternalUnit;
                       const deltaKg = Math.round((lift.target1RM - lift.current1RM) * 10) / 10;
                       const setupRoundingMode = lift.roundingMode || 'auto';

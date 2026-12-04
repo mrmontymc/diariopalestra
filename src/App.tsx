@@ -25,7 +25,7 @@ import {
   formatBlocksCompact,
   formatBlocksWithKg
 } from './data/progressionPrograms';
-import { classifyExerciseSemantics } from './utils/exerciseSemantics';
+import { classifyExerciseSemantics, resolveVariantForSemantics } from './utils/exerciseSemantics';
 import {
   Dumbbell,
   Calendar,
@@ -339,7 +339,7 @@ const MainNavigation: React.FC = () => {
 
                         <div className="divide-y divide-zinc-800/60">
                           {activeProgression.lifts.map(lift => {
-                            const liftVar = variants.find(v => v.id === lift.variantId);
+                            const liftVar = resolveVariantForSemantics(lift.variantId, lift.variantName, variants);
                             const liftSem = classifyExerciseSemantics(liftVar);
                             const liftUnit = liftSem.displayExternalUnit;
 

@@ -81,13 +81,17 @@ describe('C.2.3 — WeightTrackingView UI, classificazione prestazioni e coerenz
     const shuttle = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'shuttle_run_metcon')!;
     const jumpRope = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'jump_rope_du')!;
     const pullup = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'trazioni_sbarra')!;
+    const pushUp = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'push_up')!;
     const plank = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'plank_isometrico')!;
+    const burpees = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'burpees_over_bar')!;
 
     expect(isCardioWeightVariant(shuttle)).toBe(true);
     expect(isBodyweightStrengthVariant(shuttle)).toBe(false);
     expect(isBodyweightStrengthVariant(jumpRope)).toBe(false);
     expect(isBodyweightStrengthVariant(pullup)).toBe(true);
-    expect(isBodyweightStrengthVariant(plank)).toBe(true);
+    expect(isBodyweightStrengthVariant(pushUp)).toBe(true);
+    expect(isBodyweightStrengthVariant(plank)).toBe(false);
+    expect(isBodyweightStrengthVariant(burpees)).toBe(false);
 
     expect(getVariantUnitLabel('kg')).toBe('kg');
     expect(getVariantUnitLabel('kg_lato')).toBe('kg/lato');
@@ -533,12 +537,15 @@ describe('C.2.3 — WeightTrackingView UI, classificazione prestazioni e coerenz
   it('G.22, G.23, G.24: empty state ricerca/filtri e filtro "Corpo libero" esclude le varianti cardio', () => {
     renderWithProviders(<WeightTrackingView />);
 
-    // G.24: Filtro "Corpo libero" esclude shuttle_run_metcon e jump_rope_du ma include trazioni e plank
+    // G.24 (aggiornato C5.2-01): Filtro "Corpo libero" include solo forza dinamica BW
+    // ed esclude isometrici (plank), cardio BW, core/conditioning non ponderabili e carry
     fireEvent.click(screen.getByRole('button', { name: 'Corpo libero' }));
     expect(screen.getByRole('article', { name: 'Trazioni alla sbarra' })).toBeInTheDocument();
-    expect(screen.getByRole('article', { name: 'Plank (a terra o zavorrato)' })).toBeInTheDocument();
+    expect(screen.getByRole('article', { name: 'Push-up (piegamenti a terra)' })).toBeInTheDocument();
+    expect(screen.queryByRole('article', { name: 'Plank (a terra o zavorrato)' })).not.toBeInTheDocument();
     expect(screen.queryByRole('article', { name: 'Corsa a navetta (Shuttle run 10m sprint)' })).not.toBeInTheDocument();
     expect(screen.queryByRole('article', { name: 'Salto con la corda veloce / Double unders' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('article', { name: 'Burpees over the bar / manubrio' })).not.toBeInTheDocument();
 
     // G.23: Ricerca + filtro senza risultati -> mostra messaggio + pulsanti reset ricerca e reset filtri
     const searchInput = screen.getByPlaceholderText(/Cerca esercizio/i);

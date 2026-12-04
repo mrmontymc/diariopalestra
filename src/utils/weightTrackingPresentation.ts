@@ -78,7 +78,7 @@ export function isCardioWeightVariant(variant: Partial<ExerciseVariant>): boolea
 }
 
 export function isBodyweightStrengthVariant(variant: Partial<ExerciseVariant>): boolean {
-  return classifyExerciseSemantics(variant).supportsBodyweightBiomechanicsInUi;
+  return classifyExerciseSemantics(variant).isDynamicBodyweightStrength;
 }
 
 export function getVariantUnitLabel(defaultUnit: ExerciseVariant['defaultUnit']): string {

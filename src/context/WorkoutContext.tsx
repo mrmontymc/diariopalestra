@@ -1378,7 +1378,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       Math.max(2, Math.round(durationWeeks ?? program.totalWeeks))
     );
     const sanitizedLifts: ProgressionLiftGoal[] = lifts.map(l => {
-      const liftVar = variants.find(v => v.id === l.variantId);
+      const liftVar = resolveVariantForSemantics(l.variantId, l.variantName, variants);
       const liftSem = classifyExerciseSemantics(liftVar);
       const minBase = liftSem.defaultUnit === 'kg_lato' ? 1 : 5;
       const defaultBase = liftSem.defaultUnit === 'kg_lato' ? 10 : 20;
@@ -1788,6 +1788,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         const updatedLifts = prev.lifts.map(lift => {
           const match = liftsSummary.find(s => s.variantId === lift.variantId);
           const liftVar = resolveVariantForSemantics(lift.variantId, lift.variantName, variants);
+          if (!liftVar) {
+            return lift;
+          }
           const isEligibleFor1RM = classifyExerciseSemantics(liftVar).is1RmEligible;
           if (!isEligibleFor1RM) {
             if (lift.latestEstimated1RM !== undefined) {
@@ -1895,7 +1898,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       deletedSessionIds: new Set([id])
     });
     const prevProgression = activeProgressionRef.current;
-    const nextProgression = reconcileActiveProgressionAfterSessionDelete(prevProgression, id);
+    const nextProgression = reconcileActiveProgressionAfterSessionDelete(prevProgression, id, variants);
 
     sessionLogsRef.current = nextSessionLogs;
     variantWeightsRef.current = nextWeights;
