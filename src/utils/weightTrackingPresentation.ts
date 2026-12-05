@@ -1,15 +1,24 @@
 import {
   CardioUserProfile,
+  ExerciseSemanticSnapshot,
   ExerciseVariant,
   ExerciseVariantStats,
-  VariantWeightHistoryEntry
+  VariantWeightHistoryEntry,
+  WorkoutSessionLog
 } from '../types/workout';
 import { BodyweightBiomechanics, getBodyweightBiomechanics } from './bodyweight';
 import {
   classifyExerciseSemantics,
   getSemanticUnitLabel
 } from './exerciseSemantics';
-import { getHistoryEntryTimestampMs } from './weightStats';
+import {
+  HistoryVolumePresentation,
+  resolveHistoryEntryVolumePresentation
+} from './volumePresentation';
+import {
+  getHistoryEntryTimestampMs,
+  isValidExerciseSemanticSnapshot
+} from './weightStats';
 
 export type VariantPerformanceState =
   | 'no_performance'
@@ -30,6 +39,7 @@ export interface ClassifiedHistoryEntry {
   countsTowardCurrentKpis: boolean;
   dateLabel: string;
   noteLabel: string | null;
+  volumePresentation: HistoryVolumePresentation;
 }
 
 export interface VariantPresentationModel {
@@ -189,8 +199,9 @@ function resolveVariantCoreMetrics(params: {
   userProfile: CardioUserProfile;
   prsResetAt: number | null;
   estimated1RM?: number;
+  sessionLogs?: WorkoutSessionLog[];
 }): ResolvedVariantCoreMetrics {
-  const { variant, stats, userProfile, prsResetAt, estimated1RM = 0 } = params;
+  const { variant, stats, userProfile, prsResetAt, estimated1RM = 0, sessionLogs } = params;
 
   const semantics = classifyExerciseSemantics(variant);
   const isCardio = semantics.isCardio;
@@ -207,11 +218,17 @@ function resolveVariantCoreMetrics(params: {
     userProfile.weightKg > 30;
   const effectiveReferenceBodyweightKg = hasValidProfileWeight ? userProfile.weightKg : 75;
 
+  const resolvedVariantId = variant.id || stats?.variantId;
   const rawHistory = stats?.history || [];
   const unsortedClassifiedHistory = rawHistory.map((entry, index) => {
     const ts = getHistoryEntryTimestampMs(entry);
     const validSets = hasValidCompletedSets(entry);
     const dateLabel = formatHistoryDateLabel(entry.date, entry.timestampMs);
+    const volumePresentation = resolveHistoryEntryVolumePresentation({
+      entry,
+      variantId: resolvedVariantId,
+      sessionLogs
+    });
 
     if (prsResetAt !== null) {
       if (ts === null) {
@@ -223,7 +240,8 @@ function resolveVariantCoreMetrics(params: {
             classification: 'legacy_untimed_excluded' as const,
             countsTowardCurrentKpis: false,
             dateLabel,
-            noteLabel: 'Record legacy senza data verificabile · Non conteggiato nei PR correnti'
+            noteLabel: 'Record legacy senza data verificabile · Non conteggiato nei PR correnti',
+            volumePresentation
           }
         };
       }
@@ -236,7 +254,8 @@ function resolveVariantCoreMetrics(params: {
             classification: 'pre_reset_excluded' as const,
             countsTowardCurrentKpis: false,
             dateLabel,
-            noteLabel: 'Storico precedente al reset · Non conteggiato nei PR correnti'
+            noteLabel: 'Storico precedente al reset · Non conteggiato nei PR correnti',
+            volumePresentation
           }
         };
       }
@@ -251,7 +270,8 @@ function resolveVariantCoreMetrics(params: {
           classification: 'incomplete_excluded' as const,
           countsTowardCurrentKpis: false,
           dateLabel,
-          noteLabel: 'Nessuna serie completata valida'
+          noteLabel: 'Nessuna serie completata valida',
+          volumePresentation
         }
       };
     }
@@ -265,7 +285,8 @@ function resolveVariantCoreMetrics(params: {
           classification: 'legacy_untimed_active' as const,
           countsTowardCurrentKpis: true,
           dateLabel,
-          noteLabel: 'Record legacy senza data verificabile'
+          noteLabel: 'Record legacy senza data verificabile',
+          volumePresentation
         }
       };
     }
@@ -278,7 +299,8 @@ function resolveVariantCoreMetrics(params: {
         classification: 'active' as const,
         countsTowardCurrentKpis: true,
         dateLabel,
-        noteLabel: null
+        noteLabel: null,
+        volumePresentation
       }
     };
   });
@@ -397,6 +419,7 @@ export function getVariantSummaryMetrics(params: {
   userProfile: CardioUserProfile;
   prsResetAt: number | null;
   estimated1RM?: number;
+  sessionLogs?: WorkoutSessionLog[];
 }): VariantSummaryMetrics {
   const core = resolveVariantCoreMetrics(params);
 
@@ -453,15 +476,17 @@ export function buildVariantPresentation(params: {
   userProfile: CardioUserProfile;
   prsResetAt: number | null;
   estimated1RM: number;
+  sessionLogs?: WorkoutSessionLog[];
 }): VariantPresentationModel {
-  const { variant, stats, userProfile, prsResetAt, estimated1RM } = params;
+  const { variant, stats, userProfile, prsResetAt, estimated1RM, sessionLogs } = params;
 
   const core = resolveVariantCoreMetrics({
     variant,
     stats,
     userProfile,
     prsResetAt,
-    estimated1RM
+    estimated1RM,
+    sessionLogs
   });
   const {
     state,
@@ -699,14 +724,74 @@ export function buildVariantPresentation(params: {
 
 export function formatExpandedHistoryPrimaryValue(
   variant: ExerciseVariant,
-  entry: VariantWeightHistoryEntry
+  entry: VariantWeightHistoryEntry,
+  snapshot?: ExerciseSemanticSnapshot | null
 ): string {
+  const validSets = (entry.sets || []).filter(s => s.completed);
+  const maxRepsOrSec = validSets.length > 0 ? Math.max(...validSets.map(s => s.reps)) : 0;
+
+  if (snapshot !== undefined && snapshot !== null && isValidExerciseSemanticSnapshot(snapshot)) {
+    if (!snapshot.variantResolved) {
+      if (maxRepsOrSec > 0) {
+        return entry.maxWeight > 0
+          ? `${entry.maxWeight} · ${maxRepsOrSec} rip`
+          : `${maxRepsOrSec} rip`;
+      }
+      return `${entry.maxWeight}`;
+    }
+
+    const isIsometric = snapshot.metricKind === 'isometric';
+    const isBwIso =
+      isIsometric &&
+      (snapshot.equipment === 'corpo libero' ||
+        snapshot.equipment === 'sbarra' ||
+        snapshot.equipment === 'box_plyo');
+    const isBwStrength = snapshot.isDynamicBodyweightStrength || isBwIso;
+    const unitLabel = getSemanticUnitLabel(snapshot.defaultUnit);
+
+    if (isBwStrength) {
+      const hasConfirmedSource = entry.source === 'session' || entry.source === 'manual';
+      const weightPart = hasConfirmedSource
+        ? entry.maxWeight > 0
+          ? `+${entry.maxWeight} kg zavorra`
+          : '0 kg zavorra'
+        : entry.maxWeight > 0
+        ? `+${entry.maxWeight} kg carico est.`
+        : '0 kg carico est.';
+
+      if (isIsometric && maxRepsOrSec > 0) {
+        return `${weightPart} · ${maxRepsOrSec} s`;
+      }
+      if (!isIsometric && maxRepsOrSec > 0) {
+        return `${weightPart} · ${maxRepsOrSec} rip`;
+      }
+      return weightPart;
+    }
+
+    if (isIsometric) {
+      const loadPart = `${entry.maxWeight} kg`;
+      return maxRepsOrSec > 0 ? `${loadPart} · ${maxRepsOrSec} s` : loadPart;
+    }
+
+    if (snapshot.defaultUnit === 'ripetizioni') {
+      if (
+        entry.maxWeight === 0 &&
+        maxRepsOrSec > 0 &&
+        snapshot.metricKind === 'bodyweight_non_ponderable'
+      ) {
+        return `${maxRepsOrSec} rip`;
+      }
+      const loadPart = `${entry.maxWeight} kg`;
+      return maxRepsOrSec > 0 ? `${loadPart} · ${maxRepsOrSec} rip` : loadPart;
+    }
+
+    return `${entry.maxWeight} ${unitLabel}`;
+  }
+
   const semantics = classifyExerciseSemantics(variant);
   const isBwStrength = semantics.supportsBodyweightBiomechanicsInUi;
   const isIsometric = semantics.isIsometric;
   const unitLabel = semantics.unitLabel;
-  const validSets = (entry.sets || []).filter(s => s.completed);
-  const maxRepsOrSec = validSets.length > 0 ? Math.max(...validSets.map(s => s.reps)) : 0;
 
   if (isBwStrength) {
     const hasConfirmedSource = entry.source === 'session' || entry.source === 'manual';

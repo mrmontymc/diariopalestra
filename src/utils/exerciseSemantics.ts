@@ -1,19 +1,12 @@
 import {
   CardioUserProfile,
+  ExerciseMetricKind,
   ExerciseVariant,
   ExerciseVariantStats
 } from '../types/workout';
 import { estimateBodyweightAware1RM } from './bodyweight';
 
-export type ExerciseMetricKind =
-  | 'weighted_bilateral'
-  | 'weighted_per_side'
-  | 'bodyweight_dynamic_strength'
-  | 'bodyweight_non_ponderable'
-  | 'isometric'
-  | 'carry'
-  | 'cardio'
-  | 'med_ball_reps';
+export type { ExerciseMetricKind };
 
 export type ExerciseUnitLabel = 'kg' | 'kg/lato' | 'rip' | 's' | 'm' | 'cal';
 export type ExerciseExternalUnitLabel = 'kg' | 'kg/lato' | 'm' | 'cal';

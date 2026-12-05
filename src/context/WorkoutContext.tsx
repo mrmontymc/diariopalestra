@@ -1,9 +1,11 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback, ReactNode } from 'react';
 import {
   WorkoutRoutine,
+  ExerciseLogItem,
   ExerciseVariant,
   WorkoutSessionLog,
   ExerciseVariantStats,
+  VariantWeightHistoryEntry,
   SuperSetPair,
   SetEntry,
   MetconConfig,
@@ -44,6 +46,10 @@ import {
   estimateSemanticHistorical1RM,
   resolveVariantForSemantics
 } from '../utils/exerciseSemantics';
+import {
+  buildExerciseSemanticSnapshot,
+  buildManualSemanticSnapshot
+} from '../utils/semanticSnapshot';
 import {
   getHistoryEntryTimestampMs,
   getLatestCompletedWeightFromSessions,
@@ -823,13 +829,19 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     dateIso?: string,
     explicitVariantName?: string
   ) => {
-    const variant = variants.find(v => v.id === variantId);
-    const variantName = explicitVariantName || (variant ? variant.name : variantId);
+    const prevMap = variantWeightsRef.current;
+    const prevEntry = prevMap[variantId];
+    const trimmedExplicitName = typeof explicitVariantName === 'string' ? explicitVariantName.trim() : '';
+    const candidateName = trimmedExplicitName || undefined;
+    const resolvedVariant = resolveVariantForSemantics(variantId, candidateName, variants, prevEntry);
+    const variantName =
+      trimmedExplicitName ||
+      resolvedVariant?.name ||
+      prevEntry?.variantName?.trim() ||
+      variantId;
     const cleanWeight = Math.max(0, Number.isFinite(weightKg) ? weightKg : 0);
     const cleanReps = Math.max(0, Math.round(Number.isFinite(reps) ? reps : 0));
 
-    const prevMap = variantWeightsRef.current;
-    const prevEntry = prevMap[variantId];
     let resolvedTs: number;
     let resolvedDateIso: string;
 
@@ -847,13 +859,16 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       resolvedDateIso = new Date(resolvedTs).toISOString();
     }
 
-    const setVol = getEffectiveSetVolumeKg(
-      variant || variantName,
-      cleanWeight,
-      cleanReps,
-      userProfile,
-      variant
-    );
+    const manualSnapshot = buildManualSemanticSnapshot({
+      variantId,
+      variantName,
+      resolvedVariant,
+      weightKg: cleanWeight,
+      reps: cleanReps,
+      userProfile
+    });
+    const setVol = manualSnapshot.recordedVolumeKg;
+    const volumeSemantics = manualSnapshot.volumeSemantics;
 
     const existingStats: ExerciseVariantStats = prevEntry || {
       variantId,
@@ -866,13 +881,15 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       history: []
     };
 
-    const manualEntry = {
+    const manualEntry: VariantWeightHistoryEntry = {
       date: resolvedDateIso,
       sets: [{ weight: cleanWeight, reps: cleanReps, completed: true }],
       maxWeight: cleanWeight,
       volumeKg: setVol,
-      source: 'manual' as const,
-      timestampMs: resolvedTs
+      volumeSemantics,
+      source: 'manual',
+      timestampMs: resolvedTs,
+      manualSnapshot
     };
 
     const nextExistingMap: Record<string, ExerciseVariantStats> = {
@@ -1632,8 +1649,19 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       cardioLiveState: _removedCardioLive,
       ...baseSessionRaw
     } = mergedSession;
+    const exerciseLogsWithSnapshots: ExerciseLogItem[] = (baseSessionRaw.exerciseLogs || []).map(
+      item => ({
+        ...item,
+        semanticSnapshot: buildExerciseSemanticSnapshot({
+          item,
+          variants,
+          userProfile
+        })
+      })
+    );
     const baseSession: WorkoutSessionLog = {
       ...baseSessionRaw,
+      exerciseLogs: exerciseLogsWithSnapshots,
       cardioLog: resolvedCardioLog,
       metconLog: resolvedMetconLog
     };

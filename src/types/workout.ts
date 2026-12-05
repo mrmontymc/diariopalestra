@@ -26,6 +26,55 @@ export type EquipmentType =
   | 'med_ball'
   | 'box_plyo';
 
+export type ExerciseMetricKind =
+  | 'weighted_bilateral'
+  | 'weighted_per_side'
+  | 'bodyweight_dynamic_strength'
+  | 'bodyweight_non_ponderable'
+  | 'isometric'
+  | 'carry'
+  | 'cardio'
+  | 'med_ball_reps';
+
+export type ExerciseSemanticSnapshotVolumeSemantics =
+  | 'ponderable'
+  | 'non_ponderable'
+  | 'unresolved';
+
+export interface ResolvedExerciseSemanticSnapshot {
+  formulaVersion: 1;
+  variantResolved: true;
+  resolvedVariantId?: string;
+  volumeSemantics: 'ponderable' | 'non_ponderable';
+  metricKind: ExerciseMetricKind;
+  defaultUnit: ExerciseVariant['defaultUnit'];
+  category?: ExerciseCategory;
+  equipment?: EquipmentType;
+  parentPattern?: string;
+  is1RmEligible: boolean;
+  isProgressionEligible: boolean;
+  isWeightedVolumeEligible: boolean;
+  isDynamicBodyweightStrength: boolean;
+  bodyweightKgUsed?: number;
+  heightCmUsed?: number;
+  recordedVolumeKg: number;
+}
+
+export interface UnresolvedExerciseSemanticSnapshot {
+  formulaVersion: 1;
+  variantResolved: false;
+  volumeSemantics: 'unresolved';
+  is1RmEligible: false;
+  isProgressionEligible: false;
+  isWeightedVolumeEligible: false;
+  isDynamicBodyweightStrength: false;
+  recordedVolumeKg: 0;
+}
+
+export type ExerciseSemanticSnapshot =
+  | ResolvedExerciseSemanticSnapshot
+  | UnresolvedExerciseSemanticSnapshot;
+
 export interface ExerciseVariant {
   id: string;
   name: string;
@@ -172,6 +221,7 @@ export interface ExerciseLogItem {
   isStandalone?: boolean;
   sets: SetEntry[];
   notes?: string;
+  semanticSnapshot?: ExerciseSemanticSnapshot;
 }
 
 export type ActivityExecutionStatus = 'planned' | 'started' | 'completed' | 'skipped';
@@ -423,15 +473,23 @@ export interface ActiveSessionProgressionMeta {
 
 export type VariantWeightHistorySource = 'session' | 'manual' | 'legacy';
 
+export type VolumeSemanticsState =
+  | 'ponderable'
+  | 'non_ponderable'
+  | 'unresolved'
+  | 'unknown';
+
 export interface VariantWeightHistoryEntry {
   date: string;
   sets: { weight: number; reps: number; completed: boolean }[];
   maxWeight: number;
   volumeKg: number;
+  volumeSemantics?: VolumeSemanticsState;
   source?: VariantWeightHistorySource;
   sessionId?: string;
   timestampMs?: number;
   targetHit?: boolean;
+  manualSnapshot?: ExerciseSemanticSnapshot;
 }
 
 export interface ExerciseVariantStats {

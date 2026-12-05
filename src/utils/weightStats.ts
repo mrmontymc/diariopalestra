@@ -1,15 +1,16 @@
 import {
   ActiveProgressionPlan,
   CardioUserProfile,
+  ExerciseCategory,
+  ExerciseMetricKind,
+  ExerciseSemanticSnapshot,
   ExerciseVariant,
   ExerciseVariantStats,
   SetEntry,
   VariantWeightHistoryEntry,
+  VolumeSemanticsState,
   WorkoutSessionLog
 } from '../types/workout';
-import {
-  getEffectiveSetVolumeKg
-} from './bodyweight';
 import {
   classifyExerciseSemantics,
   estimateSemanticHistorical1RM,
@@ -94,6 +95,194 @@ export function isSetTargetHit(
   return actualWeight >= 0;
 }
 
+const VALID_SNAPSHOT_CATEGORIES = new Set<ExerciseCategory>([
+  'fondamentale',
+  'metabolico',
+  'braccia',
+  'cardio',
+  'accessorio',
+  'funzionale',
+  'core'
+]);
+
+const VALID_SNAPSHOT_DEFAULT_UNITS = new Set<ExerciseVariant['defaultUnit']>([
+  'kg',
+  'kg_lato',
+  'ripetizioni',
+  'secondi',
+  'metri',
+  'calorie'
+]);
+
+const VALID_SNAPSHOT_METRIC_KINDS = new Set<ExerciseMetricKind>([
+  'weighted_bilateral',
+  'weighted_per_side',
+  'bodyweight_dynamic_strength',
+  'bodyweight_non_ponderable',
+  'isometric',
+  'carry',
+  'cardio',
+  'med_ball_reps'
+]);
+
+const PONDERABLE_SNAPSHOT_METRIC_KINDS = new Set<ExerciseMetricKind>([
+  'weighted_bilateral',
+  'weighted_per_side',
+  'bodyweight_dynamic_strength'
+]);
+
+const NON_PONDERABLE_SNAPSHOT_METRIC_KINDS = new Set<ExerciseMetricKind>([
+  'bodyweight_non_ponderable',
+  'isometric',
+  'carry',
+  'cardio',
+  'med_ball_reps'
+]);
+
+const DYNAMIC_BW_SNAPSHOT_DEFAULT_UNITS = new Set<ExerciseVariant['defaultUnit']>([
+  'kg',
+  'kg_lato',
+  'ripetizioni'
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isNonNegativeFinite(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0;
+}
+
+/**
+ * Pure canonical validation predicate aligned 1:1 with backupService.ts (`validateExerciseSemanticSnapshot`).
+ * Distinguishes valid S1 snapshots from corrupted/unusable S3 snapshots without silent fallback.
+ */
+export function isValidExerciseSemanticSnapshot(value: unknown): value is ExerciseSemanticSnapshot {
+  if (!isPlainObject(value)) return false;
+  if (value.formulaVersion !== 1) return false;
+  if (typeof value.variantResolved !== 'boolean') return false;
+  if (typeof value.is1RmEligible !== 'boolean') return false;
+  if (typeof value.isProgressionEligible !== 'boolean') return false;
+  if (typeof value.isWeightedVolumeEligible !== 'boolean') return false;
+  if (typeof value.isDynamicBodyweightStrength !== 'boolean') return false;
+  if (!isNonNegativeFinite(value.recordedVolumeKg)) return false;
+
+  if (value.variantResolved === false) {
+    if (value.volumeSemantics !== 'unresolved') return false;
+    if (
+      value.is1RmEligible !== false ||
+      value.isProgressionEligible !== false ||
+      value.isWeightedVolumeEligible !== false ||
+      value.isDynamicBodyweightStrength !== false
+    ) {
+      return false;
+    }
+    if (value.recordedVolumeKg !== 0) return false;
+
+    const forbiddenKeys = [
+      'resolvedVariantId',
+      'metricKind',
+      'defaultUnit',
+      'category',
+      'equipment',
+      'parentPattern',
+      'bodyweightKgUsed',
+      'heightCmUsed'
+    ] as const;
+    for (const key of forbiddenKeys) {
+      if (value[key] !== undefined) return false;
+    }
+    return true;
+  }
+
+  if (value.volumeSemantics !== 'ponderable' && value.volumeSemantics !== 'non_ponderable') {
+    return false;
+  }
+  if (value.resolvedVariantId !== undefined && !isNonEmptyString(value.resolvedVariantId)) {
+    return false;
+  }
+  if (!VALID_SNAPSHOT_METRIC_KINDS.has(value.metricKind as ExerciseMetricKind)) {
+    return false;
+  }
+  if (!VALID_SNAPSHOT_DEFAULT_UNITS.has(value.defaultUnit as ExerciseVariant['defaultUnit'])) {
+    return false;
+  }
+  if (
+    value.category !== undefined &&
+    !VALID_SNAPSHOT_CATEGORIES.has(value.category as ExerciseCategory)
+  ) {
+    return false;
+  }
+  if (value.equipment !== undefined && !isNonEmptyString(value.equipment)) {
+    return false;
+  }
+  if (value.parentPattern !== undefined && typeof value.parentPattern !== 'string') {
+    return false;
+  }
+
+  const metricKind = value.metricKind as ExerciseMetricKind;
+  const defaultUnit = value.defaultUnit as ExerciseVariant['defaultUnit'];
+
+  if (value.volumeSemantics === 'non_ponderable') {
+    if (!NON_PONDERABLE_SNAPSHOT_METRIC_KINDS.has(metricKind)) return false;
+    if (
+      value.isWeightedVolumeEligible !== false ||
+      value.isDynamicBodyweightStrength !== false ||
+      value.is1RmEligible !== false ||
+      value.isProgressionEligible !== false ||
+      value.recordedVolumeKg !== 0
+    ) {
+      return false;
+    }
+  } else {
+    if (!PONDERABLE_SNAPSHOT_METRIC_KINDS.has(metricKind)) return false;
+    if (value.isWeightedVolumeEligible !== true) return false;
+    if (value.is1RmEligible !== true) return false;
+
+    if (metricKind === 'weighted_bilateral') {
+      if (defaultUnit !== 'kg') return false;
+      if (value.isDynamicBodyweightStrength !== false) return false;
+      if (value.isProgressionEligible !== true) return false;
+    } else if (metricKind === 'weighted_per_side') {
+      if (defaultUnit !== 'kg_lato') return false;
+      if (value.isDynamicBodyweightStrength !== false) return false;
+      if (value.isProgressionEligible !== true) return false;
+    } else {
+      // bodyweight_dynamic_strength
+      if (!DYNAMIC_BW_SNAPSHOT_DEFAULT_UNITS.has(defaultUnit)) return false;
+      if (value.isDynamicBodyweightStrength !== true) return false;
+      if (value.isProgressionEligible !== false) return false;
+    }
+  }
+
+  if (!value.isDynamicBodyweightStrength) {
+    if (value.bodyweightKgUsed !== undefined || value.heightCmUsed !== undefined) {
+      return false;
+    }
+  } else {
+    const hasBw = value.bodyweightKgUsed !== undefined;
+    const hasHeight = value.heightCmUsed !== undefined;
+    if (hasBw !== hasHeight) return false;
+    if (value.recordedVolumeKg > 0 && !hasBw) return false;
+    if (hasBw && (!isFiniteNumber(value.bodyweightKgUsed) || value.bodyweightKgUsed <= 30)) {
+      return false;
+    }
+    if (hasHeight && (!isFiniteNumber(value.heightCmUsed) || value.heightCmUsed <= 100)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export interface VariantSessionEvaluation {
   executed: boolean;
   variantName: string;
@@ -101,27 +290,113 @@ export interface VariantSessionEvaluation {
   completedHistorySets: { weight: number; reps: number; completed: boolean }[];
   maxWeight: number;
   volumeKg: number;
+  volumeSemantics: VolumeSemanticsState;
+}
+
+function resolveSessionBlocksVolumeAndSemantics(
+  blocks: WorkoutSessionLog['exerciseLogs'],
+  hasCompletedSets: boolean,
+  sessionId: string,
+  existingSessionHistoryEntry?: VariantWeightHistoryEntry
+): { volumeKg: number; volumeSemantics: VolumeSemanticsState } {
+  let hasS3Invalid = false;
+  let hasS2Missing = false;
+  let hasValidPonderable = false;
+  let hasValidNonPonderable = false;
+  let hasValidUnresolved = false;
+  let validPonderableVolumeSum = 0;
+
+  for (const block of blocks) {
+    if (block.semanticSnapshot !== undefined) {
+      if (isValidExerciseSemanticSnapshot(block.semanticSnapshot)) {
+        // S1: Valid snapshot
+        const snap = block.semanticSnapshot;
+        if (snap.volumeSemantics === 'ponderable') {
+          hasValidPonderable = true;
+          validPonderableVolumeSum += snap.recordedVolumeKg;
+        } else if (snap.volumeSemantics === 'non_ponderable') {
+          hasValidNonPonderable = true;
+        } else {
+          hasValidUnresolved = true;
+        }
+      } else {
+        // S3: Present but unusable snapshot
+        hasS3Invalid = true;
+      }
+    } else {
+      // S2: Missing snapshot
+      hasS2Missing = true;
+    }
+  }
+
+  // S3: Never fall back silently to catalog/profile
+  if (hasS3Invalid) {
+    return { volumeKg: 0, volumeSemantics: 'unknown' };
+  }
+
+  // S1: All inspected blocks have valid snapshots
+  if (!hasS2Missing) {
+    const cleanSum = hasCompletedSets
+      ? Math.round(validPonderableVolumeSum * 10) / 10
+      : 0;
+    if (hasValidPonderable) {
+      return { volumeKg: cleanSum, volumeSemantics: 'ponderable' };
+    }
+    if (hasValidNonPonderable) {
+      return { volumeKg: 0, volumeSemantics: 'non_ponderable' };
+    }
+    if (hasValidUnresolved) {
+      return { volumeKg: 0, volumeSemantics: 'unresolved' };
+    }
+    return { volumeKg: 0, volumeSemantics: 'unknown' };
+  }
+
+  // Mixed S1 + S2 blocks in the same session/variant cannot claim complete certainty
+  if (hasValidPonderable || hasValidNonPonderable || hasValidUnresolved) {
+    return { volumeKg: 0, volumeSemantics: 'unknown' };
+  }
+
+  // S2 (all blocks lack semanticSnapshot): check matching pre-existing session history entry
+  if (
+    existingSessionHistoryEntry &&
+    existingSessionHistoryEntry.source === 'session' &&
+    existingSessionHistoryEntry.sessionId === sessionId &&
+    isNonNegativeFinite(existingSessionHistoryEntry.volumeKg)
+  ) {
+    const preserved = resolveLegacyEntrySemantics(existingSessionHistoryEntry);
+    return {
+      volumeKg: hasCompletedSets ? preserved.volumeKg : 0,
+      volumeSemantics: preserved.volumeSemantics
+    };
+  }
+
+  // Cold S2 without snapshot or prior reliable session entry -> unknown, 0 volume, no catalog/profile lookup
+  return { volumeKg: 0, volumeSemantics: 'unknown' };
 }
 
 /**
- * Aggregates all exercise blocks for a given variantId within a single session.
+ * Aggregates all exercise blocks for a given variantId within a single session (Snapshot-First).
+ * - S1: uses valid per-block semanticSnapshot (`recordedVolumeKg` & `volumeSemantics`) without consulting catalog/profile.
+ * - S2: never fabricates snapshots or reads current catalog/profile; preserves matching reliable session history if supplied, otherwise marks 'unknown' with volume 0.
+ * - S3: treats present-but-invalid semanticSnapshot as 'unknown' with volume 0 without fallback.
  * - Dynamically added sets (`isExtra: true`) do not mask missed prescribed sets.
- * - Repeated exercises or supersets in the same session produce one combined evaluation (+1 max).
  */
 export function evaluateVariantInSession(
   session: WorkoutSessionLog,
   variantId: string,
-  variants: ExerciseVariant[],
-  userProfile: CardioUserProfile
+  _variants: ExerciseVariant[],
+  _userProfile: CardioUserProfile,
+  existingSessionHistoryEntry?: VariantWeightHistoryEntry
 ): VariantSessionEvaluation {
   const matchingBlocks = (session.exerciseLogs || []).filter(log => log.variantId === variantId);
-  const matchedVariant =
-    variants.find(v => v.id === variantId) ||
-    (matchingBlocks[0]
-      ? variants.find(v => v.name.toLowerCase() === matchingBlocks[0].variantName.toLowerCase())
-      : undefined);
+  const candidateVariantName =
+    matchingBlocks
+      .find(b => typeof b.variantName === 'string' && b.variantName.trim().length > 0)
+      ?.variantName.trim() ||
+    matchingBlocks[0]?.variantName?.trim() ||
+    '';
+  const variantName = candidateVariantName || variantId;
 
-  const variantName = matchingBlocks[0]?.variantName || matchedVariant?.name || variantId;
   if (matchingBlocks.length === 0) {
     return {
       executed: false,
@@ -129,7 +404,8 @@ export function evaluateVariantInSession(
       targetHit: false,
       completedHistorySets: [],
       maxWeight: 0,
-      volumeKg: 0
+      volumeKg: 0,
+      volumeSemantics: 'unknown'
     };
   }
 
@@ -137,13 +413,20 @@ export function evaluateVariantInSession(
   const completedSets = allSets.filter(s => s.completed === true);
 
   if (completedSets.length === 0) {
+    const { volumeKg, volumeSemantics } = resolveSessionBlocksVolumeAndSemantics(
+      matchingBlocks,
+      false,
+      session.id,
+      existingSessionHistoryEntry
+    );
     return {
       executed: false,
       variantName,
       targetHit: false,
       completedHistorySets: [],
       maxWeight: 0,
-      volumeKg: 0
+      volumeKg,
+      volumeSemantics
     };
   }
 
@@ -158,17 +441,15 @@ export function evaluateVariantInSession(
   }));
 
   const maxWeight = Math.max(...completedHistorySets.map(s => s.weight));
-  const volumeKg = matchingBlocks.reduce((blockSum, block) => {
-    const blockCompleted = (block.sets || []).filter(s => s.completed === true);
-    return (
-      blockSum +
-      blockCompleted.reduce((setSum, s) => {
-        const w = Math.max(0, Number.isFinite(s.actualWeight) ? s.actualWeight : 0);
-        const r = Math.max(0, Number.isFinite(s.actualReps) ? s.actualReps : 0);
-        return setSum + getEffectiveSetVolumeKg(block, w, r, userProfile, matchedVariant);
-      }, 0)
-    );
-  }, 0);
+  const executedBlocks = matchingBlocks.filter(block =>
+    (block.sets || []).some(s => s.completed === true)
+  );
+  const { volumeKg, volumeSemantics } = resolveSessionBlocksVolumeAndSemantics(
+    executedBlocks,
+    true,
+    session.id,
+    existingSessionHistoryEntry
+  );
 
   return {
     executed: true,
@@ -176,7 +457,8 @@ export function evaluateVariantInSession(
     targetHit,
     completedHistorySets,
     maxWeight,
-    volumeKg
+    volumeKg,
+    volumeSemantics
   };
 }
 
@@ -242,9 +524,11 @@ interface TimedRebuildEvent {
   sets: { weight: number; reps: number; completed: boolean }[];
   maxWeight: number;
   volumeKg: number;
+  volumeSemantics: VolumeSemanticsState;
   sessionId?: string;
   targetHit?: boolean;
   variantName?: string;
+  manualSnapshot?: ExerciseSemanticSnapshot;
   tieKey: string;
 }
 
@@ -286,6 +570,54 @@ function getValidCompletedSets(
   );
 }
 
+function resolveLegacyEntrySemantics(
+  entry: VariantWeightHistoryEntry
+): { volumeKg: number; volumeSemantics: VolumeSemanticsState } {
+  // Records without a semantic snapshot MUST NOT be reinterpreted via current catalog/profile:
+  // preserve reliable historical volumeKg (>= 0 finite) and valid historical semantics, else 'unknown'.
+  const hasValidVolume = isNonNegativeFinite(entry.volumeKg);
+
+  if (
+    entry.volumeSemantics === 'non_ponderable' ||
+    entry.volumeSemantics === 'unresolved'
+  ) {
+    return {
+      volumeKg: 0,
+      volumeSemantics: entry.volumeSemantics
+    };
+  }
+  if (entry.volumeSemantics === 'ponderable') {
+    if (hasValidVolume) {
+      return { volumeKg: entry.volumeKg, volumeSemantics: 'ponderable' };
+    }
+    return { volumeKg: 0, volumeSemantics: 'unknown' };
+  }
+  return {
+    volumeKg: hasValidVolume ? entry.volumeKg : 0,
+    volumeSemantics: 'unknown'
+  };
+}
+
+function resolveManualEntrySemanticsAndVolume(
+  entry: VariantWeightHistoryEntry
+): { volumeKg: number; volumeSemantics: VolumeSemanticsState } {
+  if (entry.manualSnapshot !== undefined) {
+    if (isValidExerciseSemanticSnapshot(entry.manualSnapshot)) {
+      // S1: Valid manualSnapshot is authoritative over current catalog/profile
+      const volumeSemantics = entry.manualSnapshot.volumeSemantics;
+      return {
+        volumeKg: volumeSemantics === 'ponderable' ? entry.manualSnapshot.recordedVolumeKg : 0,
+        volumeSemantics
+      };
+    }
+    // S3: Present but invalid manualSnapshot -> 0 + unknown, no catalog/profile fallback
+    return { volumeKg: 0, volumeSemantics: 'unknown' };
+  }
+
+  // S2 (Q1-B): Manual entry without manualSnapshot preserves stored historical volume & valid semantics
+  return resolveLegacyEntrySemantics(entry);
+}
+
 export interface RebuildVariantWeightsInput {
   sessionLogs: WorkoutSessionLog[];
   existingVariantWeights: Record<string, ExerciseVariantStats>;
@@ -296,7 +628,7 @@ export interface RebuildVariantWeightsInput {
 }
 
 /**
- * Pure deterministic reconstruction of variantWeights from sessionLogs + preserved manual/legacy records.
+ * Pure deterministic Snapshot-First reconstruction of variantWeights from sessionLogs + preserved manual/legacy records.
  * - Independent of array ordering.
  * - Respects prsResetAt (never resurrects pre-reset sessions or untimed legacy data as post-reset).
  * - Preserves full untruncated history for deterministic calculation.
@@ -337,18 +669,27 @@ export function rebuildVariantWeightsFromHistory(
 
   for (const variantId of candidateVariantIds) {
     const existing = existingVariantWeights?.[variantId];
-    const matchedVar = variants.find(v => v.id === variantId);
+    const existingSessionById = new Map<string, VariantWeightHistoryEntry>();
+    for (const h of existing?.history || []) {
+      if (h.source === 'session' && h.sessionId && !existingSessionById.has(h.sessionId)) {
+        existingSessionById.set(h.sessionId, h);
+      }
+    }
 
     const timedEvents: TimedRebuildEvent[] = [];
     const untimedLegacyEntries: VariantWeightHistoryEntry[] = [];
     const preResetPreservedEntries: VariantWeightHistoryEntry[] = [];
 
-    // 2. Build session-derived events deterministically from eligibleSessions
-    let latestSessionVariantName: string | undefined;
+    // 2. Build session-derived events deterministically from eligibleSessions (Snapshot-First)
     for (const { session, timestampMs } of eligibleSessions) {
-      const evaluation = evaluateVariantInSession(session, variantId, variants, userProfile);
+      const evaluation = evaluateVariantInSession(
+        session,
+        variantId,
+        variants,
+        userProfile,
+        existingSessionById.get(session.id)
+      );
       if (!evaluation.executed) continue;
-      latestSessionVariantName = evaluation.variantName;
       timedEvents.push({
         kind: 'session',
         originalSource: 'session',
@@ -357,6 +698,7 @@ export function rebuildVariantWeightsFromHistory(
         sets: evaluation.completedHistorySets,
         maxWeight: evaluation.maxWeight,
         volumeKg: evaluation.volumeKg,
+        volumeSemantics: evaluation.volumeSemantics,
         sessionId: session.id,
         targetHit: evaluation.targetHit,
         variantName: evaluation.variantName,
@@ -373,22 +715,36 @@ export function rebuildVariantWeightsFromHistory(
 
       const ts = getHistoryEntryTimestampMs(entry);
       if (entry.source === 'manual') {
+        const validSets = getValidCompletedSets(entry.sets);
+        const computedMax =
+          validSets.length > 0 ? Math.max(...validSets.map(s => s.weight)) : entry.maxWeight;
+        const { volumeKg: manualVolumeKg, volumeSemantics: manualVolumeSemantics } =
+          resolveManualEntrySemanticsAndVolume(entry);
+
         if (ts === null) {
           // Malformed manual entry without timestamp cannot be treated as reliable post-reset data.
+          const normalizedUntimedManual: VariantWeightHistoryEntry = {
+            ...entry,
+            maxWeight: computedMax,
+            volumeKg: manualVolumeKg,
+            volumeSemantics: manualVolumeSemantics
+          };
           if (prsResetAt !== null) {
-            preResetPreservedEntries.push(entry);
+            preResetPreservedEntries.push(normalizedUntimedManual);
           } else {
-            untimedLegacyEntries.push(entry);
+            untimedLegacyEntries.push(normalizedUntimedManual);
           }
           continue;
         }
         if (prsResetAt !== null && ts < prsResetAt) {
-          preResetPreservedEntries.push(entry);
+          preResetPreservedEntries.push({
+            ...entry,
+            maxWeight: computedMax,
+            volumeKg: manualVolumeKg,
+            volumeSemantics: manualVolumeSemantics
+          });
           continue;
         }
-        const validSets = getValidCompletedSets(entry.sets);
-        const computedMax =
-          validSets.length > 0 ? Math.max(...validSets.map(s => s.weight)) : entry.maxWeight;
         timedEvents.push({
           kind: 'manual',
           originalSource: 'manual',
@@ -396,15 +752,29 @@ export function rebuildVariantWeightsFromHistory(
           date: entry.date,
           sets: entry.sets,
           maxWeight: computedMax,
-          volumeKg: entry.volumeKg,
-          tieKey: `manual|${entry.date}|${computedMax}|${entry.volumeKg}`
+          volumeKg: manualVolumeKg,
+          volumeSemantics: manualVolumeSemantics,
+          ...(entry.manualSnapshot !== undefined ? { manualSnapshot: entry.manualSnapshot } : {}),
+          tieKey: `manual|${entry.date}|${computedMax}|${manualVolumeKg}`
         });
       } else {
-        // Legacy entry ('legacy' or undefined source): preserve as-is without mutating fields.
+        // Legacy entry ('legacy' or undefined source): preserve original volume & metadata;
+        // records without a semantic snapshot must stay 'unknown'.
+        const { volumeKg: legacyVolumeKg, volumeSemantics: legacyVolumeSemantics } =
+          resolveLegacyEntrySemantics(entry);
+
         if (ts === null) {
-          untimedLegacyEntries.push(entry);
+          untimedLegacyEntries.push({
+            ...entry,
+            volumeKg: legacyVolumeKg,
+            volumeSemantics: legacyVolumeSemantics
+          });
         } else if (prsResetAt !== null && ts < prsResetAt) {
-          preResetPreservedEntries.push(entry);
+          preResetPreservedEntries.push({
+            ...entry,
+            volumeKg: legacyVolumeKg,
+            volumeSemantics: legacyVolumeSemantics
+          });
         } else {
           const validSets = getValidCompletedSets(entry.sets);
           const computedMax =
@@ -416,9 +786,10 @@ export function rebuildVariantWeightsFromHistory(
             date: entry.date,
             sets: entry.sets,
             maxWeight: computedMax,
-            volumeKg: entry.volumeKg,
+            volumeKg: legacyVolumeKg,
+            volumeSemantics: legacyVolumeSemantics,
             targetHit: entry.targetHit,
-            tieKey: `legacy|${entry.date}|${computedMax}|${entry.volumeKg}`
+            tieKey: `legacy|${entry.date}|${computedMax}|${legacyVolumeKg}`
           });
         }
       }
@@ -519,6 +890,7 @@ export function rebuildVariantWeightsFromHistory(
             sets: ev.sets,
             maxWeight: ev.maxWeight,
             volumeKg: ev.volumeKg,
+            volumeSemantics: ev.volumeSemantics,
             source: 'session',
             sessionId: ev.sessionId,
             timestampMs: ev.timestampMs,
@@ -531,8 +903,10 @@ export function rebuildVariantWeightsFromHistory(
             sets: ev.sets,
             maxWeight: ev.maxWeight,
             volumeKg: ev.volumeKg,
+            volumeSemantics: ev.volumeSemantics,
             source: 'manual',
-            timestampMs: ev.timestampMs
+            timestampMs: ev.timestampMs,
+            ...(ev.manualSnapshot !== undefined ? { manualSnapshot: ev.manualSnapshot } : {})
           };
         }
         // Timed legacy: preserve optionality of source/timestampMs/targetHit without inventing metadata
@@ -540,7 +914,8 @@ export function rebuildVariantWeightsFromHistory(
           date: ev.date,
           sets: ev.sets,
           maxWeight: ev.maxWeight,
-          volumeKg: ev.volumeKg
+          volumeKg: ev.volumeKg,
+          volumeSemantics: ev.volumeSemantics
         };
         if (ev.originalSource !== undefined) legacyOut.source = ev.originalSource;
         if (ev.timestampMs > 0 && existing?.history?.some(h => h.timestampMs === ev.timestampMs)) {
@@ -561,9 +936,30 @@ export function rebuildVariantWeightsFromHistory(
       continue;
     }
 
+    let latestSessionVariantName: string | undefined;
+    for (let i = sortedTimed.length - 1; i >= 0; i--) {
+      const ev = sortedTimed[i];
+      if (ev.kind === 'session' && ev.variantName && ev.variantName.trim().length > 0) {
+        const trimmedName = ev.variantName.trim();
+        if (trimmedName !== variantId) {
+          latestSessionVariantName = trimmedName;
+          break;
+        } else if (!latestSessionVariantName) {
+          latestSessionVariantName = trimmedName;
+        }
+      }
+    }
+    const existingVariantName = existing?.variantName?.trim();
+    const catalogByIdName = (variants || []).find(v => v.id === variantId)?.name?.trim();
+    const resolvedDisplayName =
+      latestSessionVariantName ||
+      existingVariantName ||
+      catalogByIdName ||
+      variantId;
+
     rebuilt[variantId] = {
       variantId,
-      variantName: matchedVar?.name || latestSessionVariantName || existing?.variantName || variantId,
+      variantName: resolvedDisplayName,
       maxWeightKg: hasComputedMax ? maxWeightKg : 0,
       lastUsedWeightKg,
       lastUsedReps,

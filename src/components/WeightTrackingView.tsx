@@ -19,11 +19,12 @@ import {
   Edit2,
   RotateCcw,
   CheckCircle2,
+  AlertTriangle,
   X
 } from 'lucide-react';
 
 export const WeightTrackingView: React.FC = () => {
-  const { variants, variantWeights, recordExerciseSetWeight, resetAllPRs, prsResetAt, userProfile } = useWorkout();
+  const { variants, variantWeights, sessionLogs, recordExerciseSetWeight, resetAllPRs, prsResetAt, userProfile } = useWorkout();
   const [selectedMuscle, setSelectedMuscle] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedVariantId, setExpandedVariantId] = useState<string | null>(null);
@@ -211,7 +212,8 @@ export const WeightTrackingView: React.FC = () => {
               stats,
               userProfile,
               prsResetAt,
-              estimated1RM
+              estimated1RM,
+              sessionLogs
             });
             const isExpanded = expandedVariantId === variant.id;
             const totalStoredHistoryCount = stats?.history?.length || 0;
@@ -354,38 +356,76 @@ export const WeightTrackingView: React.FC = () => {
 
                     {model.classifiedHistory.length > 0 ? (
                       <div className="divide-y divide-zinc-800/60">
-                        {model.classifiedHistory.map((item, i) => (
-                          <div
-                            key={i}
-                            className={`py-1.5 first:pt-0 last:pb-0 space-y-0.5 text-xs tabular-nums ${
-                              !item.countsTowardCurrentKpis ? 'opacity-70' : ''
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-zinc-400 flex items-center gap-1.5">
-                                <Calendar className="w-3 h-3 text-zinc-600 shrink-0" />
-                                <span>{item.dateLabel}</span>
-                              </span>
-                              <div className="flex items-center gap-3 font-mono">
-                                <span
-                                  className={`font-semibold ${
-                                    item.countsTowardCurrentKpis ? 'text-emerald-400' : 'text-zinc-400'
+                        {model.classifiedHistory.map((item, i) => {
+                          const vp = item.volumePresentation;
+                          const hasSemanticSubline = Boolean(
+                            vp.statusLabel || vp.biometricsNote || vp.mixedBlocksNote
+                          );
+
+                          return (
+                            <div
+                              key={i}
+                              className={`py-2 first:pt-0 last:pb-0 space-y-0.5 text-xs tabular-nums ${
+                                !item.countsTowardCurrentKpis ? 'opacity-70' : ''
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-zinc-400 flex items-center gap-1.5">
+                                  <Calendar className="w-3 h-3 text-zinc-600 shrink-0" />
+                                  <span>{item.dateLabel}</span>
+                                </span>
+                                <div className="flex items-center gap-3 font-mono">
+                                  <span
+                                    className={`font-semibold ${
+                                      item.countsTowardCurrentKpis ? 'text-emerald-400' : 'text-zinc-400'
+                                    }`}
+                                  >
+                                    {formatExpandedHistoryPrimaryValue(
+                                      variant,
+                                      item.entry,
+                                      vp.resolvedSnapshot
+                                    )}
+                                  </span>
+                                  <span
+                                    aria-label={vp.ariaLabel}
+                                    className={`text-[11px] ${
+                                      vp.tone === 'caution'
+                                        ? 'text-amber-400/90'
+                                        : vp.tone === 'neutral'
+                                        ? 'text-zinc-500'
+                                        : 'text-zinc-400'
+                                    }`}
+                                  >
+                                    {vp.compactText}
+                                  </span>
+                                </div>
+                              </div>
+                              {hasSemanticSubline && (
+                                <div
+                                  className={`text-[10px] pl-4 flex flex-wrap items-center gap-x-2 gap-y-0.5 ${
+                                    vp.tone === 'caution' ? 'text-amber-400/90' : 'text-zinc-500'
                                   }`}
                                 >
-                                  {formatExpandedHistoryPrimaryValue(variant, item.entry)}
-                                </span>
-                                <span className="text-zinc-500 text-[11px]">
-                                  Vol {item.entry.volumeKg}
-                                </span>
-                              </div>
+                                  {vp.statusLabel && (
+                                    <span className="inline-flex items-center gap-1">
+                                      {vp.tone === 'caution' && (
+                                        <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                      )}
+                                      <span>{vp.statusLabel}</span>
+                                    </span>
+                                  )}
+                                  {vp.biometricsNote && <span>{vp.biometricsNote}</span>}
+                                  {vp.mixedBlocksNote && <span>{vp.mixedBlocksNote}</span>}
+                                </div>
+                              )}
+                              {item.noteLabel && (
+                                <div className="text-[10px] text-amber-400/85 pl-4">
+                                  {item.noteLabel}
+                                </div>
+                              )}
                             </div>
-                            {item.noteLabel && (
-                              <div className="text-[10px] text-amber-400/85 pl-4">
-                                {item.noteLabel}
-                              </div>
-                            )}
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     ) : model.isLegacyAggregateOnly && stats ? (
                       <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800/80 space-y-1 text-xs text-zinc-400">

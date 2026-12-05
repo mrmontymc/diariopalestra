@@ -6,6 +6,7 @@ import type {
   CardioUserProfile,
   ExerciseCategory,
   ExerciseLogItem,
+  ExerciseMetricKind,
   ExerciseVariant,
   ExerciseVariantStats,
   HeartRateSessionData,
@@ -217,6 +218,37 @@ const VALID_APPROACH_IDS = new Set<ProgressionApproachId>([
   'lineare_forza',
 ]);
 
+const VALID_METRIC_KINDS = new Set<ExerciseMetricKind>([
+  'weighted_bilateral',
+  'weighted_per_side',
+  'bodyweight_dynamic_strength',
+  'bodyweight_non_ponderable',
+  'isometric',
+  'carry',
+  'cardio',
+  'med_ball_reps',
+]);
+
+const PONDERABLE_METRIC_KINDS = new Set<ExerciseMetricKind>([
+  'weighted_bilateral',
+  'weighted_per_side',
+  'bodyweight_dynamic_strength',
+]);
+
+const NON_PONDERABLE_METRIC_KINDS = new Set<ExerciseMetricKind>([
+  'bodyweight_non_ponderable',
+  'isometric',
+  'carry',
+  'cardio',
+  'med_ball_reps',
+]);
+
+const DYNAMIC_BW_DEFAULT_UNITS = new Set<ExerciseVariant['defaultUnit']>([
+  'kg',
+  'kg_lato',
+  'ripetizioni',
+]);
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -264,6 +296,252 @@ function validateSetEntry(value: unknown, path: string): string | null {
   if (value.isExtra !== undefined && typeof value.isExtra !== 'boolean') {
     return failValidation(`${path}.isExtra`, 'atteso booleano');
   }
+  return null;
+}
+
+function validateExerciseSemanticSnapshot(value: unknown, path: string): string | null {
+  if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto ExerciseSemanticSnapshot');
+  if (value.formulaVersion !== 1) {
+    return failValidation(`${path}.formulaVersion`, 'formulaVersion non supportata (atteso 1)');
+  }
+  if (typeof value.variantResolved !== 'boolean') {
+    return failValidation(`${path}.variantResolved`, 'atteso booleano');
+  }
+  if (typeof value.is1RmEligible !== 'boolean') {
+    return failValidation(`${path}.is1RmEligible`, 'atteso booleano');
+  }
+  if (typeof value.isProgressionEligible !== 'boolean') {
+    return failValidation(`${path}.isProgressionEligible`, 'atteso booleano');
+  }
+  if (typeof value.isWeightedVolumeEligible !== 'boolean') {
+    return failValidation(`${path}.isWeightedVolumeEligible`, 'atteso booleano');
+  }
+  if (typeof value.isDynamicBodyweightStrength !== 'boolean') {
+    return failValidation(`${path}.isDynamicBodyweightStrength`, 'atteso booleano');
+  }
+  if (!isNonNegativeFinite(value.recordedVolumeKg)) {
+    return failValidation(`${path}.recordedVolumeKg`, 'volume registrato non valido');
+  }
+
+  if (value.variantResolved === false) {
+    if (value.volumeSemantics !== 'unresolved') {
+      return failValidation(
+        `${path}.volumeSemantics`,
+        'atteso "unresolved" quando variantResolved è false'
+      );
+    }
+    if (
+      value.is1RmEligible !== false ||
+      value.isProgressionEligible !== false ||
+      value.isWeightedVolumeEligible !== false ||
+      value.isDynamicBodyweightStrength !== false
+    ) {
+      return failValidation(path, 'flag di idoneità devono essere false quando variantResolved è false');
+    }
+    if (value.recordedVolumeKg !== 0) {
+      return failValidation(
+        `${path}.recordedVolumeKg`,
+        'atteso 0 quando variantResolved è false'
+      );
+    }
+    const forbiddenKeys = [
+      'resolvedVariantId',
+      'metricKind',
+      'defaultUnit',
+      'category',
+      'equipment',
+      'parentPattern',
+      'bodyweightKgUsed',
+      'heightCmUsed',
+    ] as const;
+    for (const key of forbiddenKeys) {
+      if (value[key] !== undefined) {
+        return failValidation(
+          `${path}.${key}`,
+          'metadato non ammesso quando variantResolved è false'
+        );
+      }
+    }
+    return null;
+  }
+
+  if (value.volumeSemantics !== 'ponderable' && value.volumeSemantics !== 'non_ponderable') {
+    return failValidation(
+      `${path}.volumeSemantics`,
+      'atteso "ponderable" o "non_ponderable" quando variantResolved è true'
+    );
+  }
+
+  if (value.resolvedVariantId !== undefined && !isNonEmptyString(value.resolvedVariantId)) {
+    return failValidation(`${path}.resolvedVariantId`, 'resolvedVariantId non valido');
+  }
+  if (!VALID_METRIC_KINDS.has(value.metricKind as ExerciseMetricKind)) {
+    return failValidation(`${path}.metricKind`, 'metricKind non valido');
+  }
+  if (!VALID_DEFAULT_UNITS.has(value.defaultUnit as ExerciseVariant['defaultUnit'])) {
+    return failValidation(`${path}.defaultUnit`, 'defaultUnit non valida');
+  }
+  if (value.category !== undefined && !VALID_CATEGORIES.has(value.category as ExerciseCategory)) {
+    return failValidation(`${path}.category`, 'categoria non valida');
+  }
+  if (value.equipment !== undefined && !isNonEmptyString(value.equipment)) {
+    return failValidation(`${path}.equipment`, 'equipment non valido');
+  }
+  if (value.parentPattern !== undefined && typeof value.parentPattern !== 'string') {
+    return failValidation(`${path}.parentPattern`, 'attesa stringa');
+  }
+
+  const metricKind = value.metricKind as ExerciseMetricKind;
+  const defaultUnit = value.defaultUnit as ExerciseVariant['defaultUnit'];
+
+  if (value.volumeSemantics === 'non_ponderable') {
+    if (!NON_PONDERABLE_METRIC_KINDS.has(metricKind)) {
+      return failValidation(
+        `${path}.metricKind`,
+        `metricKind "${metricKind}" incompatibile con volumeSemantics "non_ponderable"`
+      );
+    }
+    if (
+      value.isWeightedVolumeEligible !== false ||
+      value.isDynamicBodyweightStrength !== false ||
+      value.is1RmEligible !== false ||
+      value.isProgressionEligible !== false ||
+      value.recordedVolumeKg !== 0
+    ) {
+      return failValidation(
+        path,
+        'valori o flag incoerenti per snapshot resolved non ponderabile'
+      );
+    }
+  } else {
+    if (!PONDERABLE_METRIC_KINDS.has(metricKind)) {
+      return failValidation(
+        `${path}.metricKind`,
+        `metricKind "${metricKind}" incompatibile con volumeSemantics "ponderable"`
+      );
+    }
+    if (value.isWeightedVolumeEligible !== true) {
+      return failValidation(
+        `${path}.isWeightedVolumeEligible`,
+        'atteso true per snapshot ponderable'
+      );
+    }
+    if (value.is1RmEligible !== true) {
+      return failValidation(
+        `${path}.is1RmEligible`,
+        'atteso true per snapshot ponderable'
+      );
+    }
+
+    if (metricKind === 'weighted_bilateral') {
+      if (defaultUnit !== 'kg') {
+        return failValidation(
+          `${path}.defaultUnit`,
+          'atteso "kg" per metricKind "weighted_bilateral"'
+        );
+      }
+      if (value.isDynamicBodyweightStrength !== false) {
+        return failValidation(
+          `${path}.isDynamicBodyweightStrength`,
+          'atteso false per metricKind "weighted_bilateral"'
+        );
+      }
+      if (value.isProgressionEligible !== true) {
+        return failValidation(
+          `${path}.isProgressionEligible`,
+          'atteso true per metricKind "weighted_bilateral"'
+        );
+      }
+    } else if (metricKind === 'weighted_per_side') {
+      if (defaultUnit !== 'kg_lato') {
+        return failValidation(
+          `${path}.defaultUnit`,
+          'atteso "kg_lato" per metricKind "weighted_per_side"'
+        );
+      }
+      if (value.isDynamicBodyweightStrength !== false) {
+        return failValidation(
+          `${path}.isDynamicBodyweightStrength`,
+          'atteso false per metricKind "weighted_per_side"'
+        );
+      }
+      if (value.isProgressionEligible !== true) {
+        return failValidation(
+          `${path}.isProgressionEligible`,
+          'atteso true per metricKind "weighted_per_side"'
+        );
+      }
+    } else {
+      // bodyweight_dynamic_strength
+      if (!DYNAMIC_BW_DEFAULT_UNITS.has(defaultUnit)) {
+        return failValidation(
+          `${path}.defaultUnit`,
+          `defaultUnit "${defaultUnit}" incompatibile con metricKind "bodyweight_dynamic_strength"`
+        );
+      }
+      if (value.isDynamicBodyweightStrength !== true) {
+        return failValidation(
+          `${path}.isDynamicBodyweightStrength`,
+          'atteso true per metricKind "bodyweight_dynamic_strength"'
+        );
+      }
+      if (value.isProgressionEligible !== false) {
+        return failValidation(
+          `${path}.isProgressionEligible`,
+          'atteso false per metricKind "bodyweight_dynamic_strength"'
+        );
+      }
+    }
+  }
+
+  if (!value.isDynamicBodyweightStrength) {
+    if (value.bodyweightKgUsed !== undefined) {
+      return failValidation(
+        `${path}.bodyweightKgUsed`,
+        'bodyweightKgUsed non ammesso per esercizio non body-weight dinamico'
+      );
+    }
+    if (value.heightCmUsed !== undefined) {
+      return failValidation(
+        `${path}.heightCmUsed`,
+        'heightCmUsed non ammesso per esercizio non body-weight dinamico'
+      );
+    }
+  } else {
+    const hasBw = value.bodyweightKgUsed !== undefined;
+    const hasHeight = value.heightCmUsed !== undefined;
+    if (hasBw !== hasHeight) {
+      return failValidation(
+        path,
+        'bodyweightKgUsed e heightCmUsed devono essere entrambi presenti o entrambi assenti'
+      );
+    }
+    if (value.recordedVolumeKg > 0 && !hasBw) {
+      return failValidation(
+        path,
+        'parametri biometrici richiesti per snapshot body-weight dinamico con volume positivo'
+      );
+    }
+    if (
+      hasBw &&
+      (!isFiniteNumber(value.bodyweightKgUsed) || value.bodyweightKgUsed <= 30)
+    ) {
+      return failValidation(
+        `${path}.bodyweightKgUsed`,
+        'peso corporeo snapshot non valido (atteso numero finito > 30 kg)'
+      );
+    }
+    if (
+      hasHeight &&
+      (!isFiniteNumber(value.heightCmUsed) || value.heightCmUsed <= 100)
+    ) {
+      return failValidation(
+        `${path}.heightCmUsed`,
+        'altezza snapshot non valida (atteso numero finito > 100 cm)'
+      );
+    }
+  }
+
   return null;
 }
 
@@ -452,6 +730,15 @@ function validateVariantWeightsMap(value: unknown, path: string): string | null 
       if (!isNonNegativeFinite(h.volumeKg)) return failValidation(`${hPath}.volumeKg`, 'numero non valido');
       if (!Array.isArray(h.sets)) return failValidation(`${hPath}.sets`, 'atteso array');
       if (
+        h.volumeSemantics !== undefined &&
+        h.volumeSemantics !== 'ponderable' &&
+        h.volumeSemantics !== 'non_ponderable' &&
+        h.volumeSemantics !== 'unresolved' &&
+        h.volumeSemantics !== 'unknown'
+      ) {
+        return failValidation(`${hPath}.volumeSemantics`, 'semantica volume non valida');
+      }
+      if (
         h.source !== undefined &&
         h.source !== 'session' &&
         h.source !== 'manual' &&
@@ -474,6 +761,13 @@ function validateVariantWeightsMap(value: unknown, path: string): string | null 
         if (!isNonNegativeFinite(s.weight) || !isNonNegativeFinite(s.reps) || typeof s.completed !== 'boolean') {
           return failValidation(`${hPath}.sets[${j}]`, 'valori serie non validi');
         }
+      }
+      if (h.manualSnapshot !== undefined) {
+        const snapErr = validateExerciseSemanticSnapshot(
+          h.manualSnapshot,
+          `${hPath}.manualSnapshot`
+        );
+        if (snapErr) return snapErr;
       }
     }
   }
@@ -553,6 +847,13 @@ function validateSessionLog(value: unknown, path: string): string | null {
     for (let j = 0; j < ex.sets.length; j++) {
       const sErr = validateSetEntry(ex.sets[j], `${exPath}.sets[${j}]`);
       if (sErr) return sErr;
+    }
+    if (ex.semanticSnapshot !== undefined) {
+      const snapErr = validateExerciseSemanticSnapshot(
+        ex.semanticSnapshot,
+        `${exPath}.semanticSnapshot`
+      );
+      if (snapErr) return snapErr;
     }
   }
 
