@@ -9,15 +9,23 @@ import { WeightTrackingView } from '../components/WeightTrackingView';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { STORAGE_KEYS } from '../utils/storagePersistence';
 import { rebuildVariantWeightsFromHistory } from '../utils/weightStats';
+import { buildManualSemanticSnapshot } from '../utils/semanticSnapshot';
+import { resolveHistoryEntryVolumePresentation } from '../utils/volumePresentation';
 import {
   buildVariantPresentation,
   formatExpandedHistoryPrimaryValue,
   formatHistoryDateLabel,
   getVariantUnitLabel,
   isBodyweightStrengthVariant,
-  isCardioWeightVariant
+  isCardioWeightVariant,
+  resolveExpandedHistoryPrimaryMetric
 } from '../utils/weightTrackingPresentation';
-import type { CardioUserProfile, ExerciseVariantStats, WorkoutSessionLog } from '../types/workout';
+import type {
+  CardioUserProfile,
+  ExerciseVariantStats,
+  VariantWeightHistoryEntry,
+  WorkoutSessionLog
+} from '../types/workout';
 
 const DEFAULT_PROFILE: CardioUserProfile = {
   gender: 'uomo',
@@ -393,12 +401,17 @@ describe('C.2.3 — WeightTrackingView UI, classificazione prestazioni e coerenz
     expect(within(squatCard).queryByText('Invalid Date')).not.toBeInTheDocument();
 
     // D.16 su Panca piana: KPIs solo post-reset (80 kg, non 110 kg), dettaglio mostra 1 esclusa dai PR
+    // Il record pre-reset s_pre_bench resta S2 (senza SESSION_LOGS né snapshot) e non viene reinterpretato come "110 kg"
     const benchCard = getCard('Panca piana bilanciere');
     expect(within(benchCard).getAllByText('80 kg')).toHaveLength(2);
     expect(within(benchCard).queryByText('110 kg')).not.toBeInTheDocument();
     expect(within(benchCard).getByText(/2 · 1 escluse dai PR/)).toBeInTheDocument();
     fireEvent.click(within(benchCard).getByRole('button', { name: /Dettagli & storico/i }));
-    expect(within(benchCard).getByText('110 kg')).toBeInTheDocument();
+    expect(within(benchCard).queryByText('110 kg')).not.toBeInTheDocument();
+    expect(within(benchCard).getByText('110 × 5')).toBeInTheDocument();
+    expect(within(benchCard).getAllByText('Valore storico — unità non verificabile')).toHaveLength(2);
+    expect(within(benchCard).getByText('Vol ~550')).toBeInTheDocument();
+    expect(within(benchCard).getAllByText('Volume storico non verificato — unità sconosciuta')).toHaveLength(2);
     expect(within(benchCard).getByText(/Storico precedente al reset/)).toBeInTheDocument();
 
     // D.15: aggregato legacy senza array history (con prsResetAt null)
@@ -565,27 +578,100 @@ describe('C.2.3 — WeightTrackingView UI, classificazione prestazioni e coerenz
     fireEvent.click(clearButtons[clearButtons.length - 1]);
     expect(screen.getByRole('article', { name: 'Back squat' })).toBeInTheDocument();
 
-    // Verifica formatExpandedHistoryPrimaryValue su cardio & isometrici
+    // Verifica formatExpandedHistoryPrimaryValue / resolveExpandedHistoryPrimaryMetric su cardio & isometrici:
+    // 1) S1 valido (con manualSnapshot costruito tramite helper canonico)
+    // 2) S2 (senza manualSnapshot -> nessuna attribuzione di unità dal catalogo corrente)
     const plank = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'plank_isometrico')!;
     const airBike = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'air_bike')!;
+
+    const plankS1Snapshot = buildManualSemanticSnapshot({
+      variantId: plank.id,
+      variantName: plank.name,
+      resolvedVariant: plank,
+      weightKg: 0,
+      reps: 60,
+      userProfile: DEFAULT_PROFILE
+    });
+    const plankS1Entry: VariantWeightHistoryEntry = {
+      date: '2026-11-15',
+      sets: [{ weight: 0, reps: 60, completed: true }],
+      maxWeight: 0,
+      volumeKg: 0,
+      volumeSemantics: 'non_ponderable',
+      source: 'manual',
+      manualSnapshot: plankS1Snapshot
+    };
+    const plankS1Presentation = resolveHistoryEntryVolumePresentation({
+      entry: plankS1Entry,
+      variantId: plank.id
+    });
     expect(
-      formatExpandedHistoryPrimaryValue(plank, {
-        date: '2026-11-15',
-        sets: [{ weight: 0, reps: 60, completed: true }],
-        maxWeight: 0,
-        volumeKg: 0,
-        source: 'manual'
-      })
+      formatExpandedHistoryPrimaryValue(plankS1Entry, plankS1Presentation.primaryMetricContext)
     ).toBe('0 kg zavorra · 60 s');
+
+    const plankS2Entry: VariantWeightHistoryEntry = {
+      date: '2026-11-15',
+      sets: [{ weight: 0, reps: 60, completed: true }],
+      maxWeight: 0,
+      volumeKg: 0,
+      source: 'manual'
+    };
+    const plankS2Presentation = resolveHistoryEntryVolumePresentation({
+      entry: plankS2Entry,
+      variantId: plank.id
+    });
+    const plankS2Metric = resolveExpandedHistoryPrimaryMetric(
+      plankS2Entry,
+      plankS2Presentation.primaryMetricContext
+    );
+    expect(plankS2Metric.text).toBe('0 × 60');
+    expect(plankS2Metric.text).not.toContain('kg');
+    expect(plankS2Metric.text).not.toContain('s');
+    expect(plankS2Metric.statusLabel).toBe('Valore storico — unità non verificabile');
+
+    const airBikeS1Snapshot = buildManualSemanticSnapshot({
+      variantId: airBike.id,
+      variantName: airBike.name,
+      resolvedVariant: airBike,
+      weightKg: 30,
+      reps: 1,
+      userProfile: DEFAULT_PROFILE
+    });
+    const airBikeS1Entry: VariantWeightHistoryEntry = {
+      date: '2026-11-15',
+      sets: [{ weight: 30, reps: 1, completed: true }],
+      maxWeight: 30,
+      volumeKg: 0,
+      volumeSemantics: 'non_ponderable',
+      source: 'manual',
+      manualSnapshot: airBikeS1Snapshot
+    };
+    const airBikeS1Presentation = resolveHistoryEntryVolumePresentation({
+      entry: airBikeS1Entry,
+      variantId: airBike.id
+    });
     expect(
-      formatExpandedHistoryPrimaryValue(airBike, {
-        date: '2026-11-15',
-        sets: [{ weight: 30, reps: 1, completed: true }],
-        maxWeight: 30,
-        volumeKg: 0,
-        source: 'manual'
-      })
+      formatExpandedHistoryPrimaryValue(airBikeS1Entry, airBikeS1Presentation.primaryMetricContext)
     ).toBe('30 cal');
+
+    const airBikeS2Entry: VariantWeightHistoryEntry = {
+      date: '2026-11-15',
+      sets: [{ weight: 30, reps: 1, completed: true }],
+      maxWeight: 30,
+      volumeKg: 0,
+      source: 'manual'
+    };
+    const airBikeS2Presentation = resolveHistoryEntryVolumePresentation({
+      entry: airBikeS2Entry,
+      variantId: airBike.id
+    });
+    const airBikeS2Metric = resolveExpandedHistoryPrimaryMetric(
+      airBikeS2Entry,
+      airBikeS2Presentation.primaryMetricContext
+    );
+    expect(airBikeS2Metric.text).toBe('30 × 1');
+    expect(airBikeS2Metric.text).not.toContain('cal');
+    expect(airBikeS2Metric.statusLabel).toBe('Valore storico — unità non verificabile');
   });
 
   it('H.25: ordinamento cronologico indipendente dall’array, coerenza timestampMs/data, isometrici non-BW, decimali e metri non-cardio', () => {

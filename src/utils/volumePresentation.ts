@@ -2,6 +2,7 @@ import type {
   ExerciseLogItem,
   ExerciseSemanticSnapshot,
   ResolvedExerciseSemanticSnapshot,
+  UnresolvedExerciseSemanticSnapshot,
   VariantWeightHistoryEntry,
   WorkoutSessionLog
 } from '../types/workout';
@@ -20,16 +21,38 @@ export type HistoryVolumePresentationKind =
 
 export type HistoryVolumeTone = 'verified' | 'neutral' | 'caution';
 
+export type PrimaryMetricSemanticContext =
+  | {
+      status: 's1_resolved';
+      snapshot: ResolvedExerciseSemanticSnapshot;
+    }
+  | {
+      status: 's1_unresolved';
+      snapshot: UnresolvedExerciseSemanticSnapshot;
+    }
+  | {
+      status: 's2';
+      hasRecoverableHistoricalData: boolean;
+    }
+  | {
+      status: 's3';
+    };
+
 export interface HistoryVolumePresentation {
   snapshotStatus: SemanticSnapshotStatus;
   kind: HistoryVolumePresentationKind;
   tone: HistoryVolumeTone;
+  /** Explicit discriminated context for primary metric formatting without catalog fallback. */
+  primaryMetricContext: PrimaryMetricSemanticContext;
   /** Verified ponderable volume in kg (non-per-side), or null when not verified ponderable. */
   verifiedVolumeKg: number | null;
   /** Verified ponderable volume in kg/lato when recorded per side, or null. */
   verifiedVolumeKgPerSide: number | null;
-  /** Unverified historical volume (S2 warm) kept strictly separate from verified totals. */
-  unverifiedHistoricalVolumeKg: number | null;
+  /**
+   * Unverified S2 historical volume whose original unit (kg, kg/lato, etc.) cannot be verified.
+   * Kept strictly separate from verifiedVolumeKg and verifiedVolumeKgPerSide.
+   */
+  unverifiedHistoricalVolumeUnknownUnit: number | null;
   /** Primary short value shown on the history row (e.g. "500 kg", "0 kg", "~650", "—"). */
   valueText: string;
   /** Compact inline prefix+value (e.g. "Vol 500 kg", "Vol 0 kg", "Vol ~650", "Vol —"). */
@@ -49,7 +72,7 @@ export interface HistoryVolumePresentation {
 export interface HistoryVolumeAggregationSummary {
   verifiedVolumeKg: number;
   verifiedVolumeKgPerSide: number;
-  unverifiedHistoricalVolumeKg: number;
+  unverifiedHistoricalVolumeUnknownUnit: number;
   s1PonderableCount: number;
   s1NonPonderableCount: number;
   s1UnresolvedCount: number;
@@ -74,26 +97,54 @@ function hasRecoverablePositiveVolume(entry: VariantWeightHistoryEntry): boolean
   );
 }
 
+function hasRecoverableRawSets(entry: VariantWeightHistoryEntry): boolean {
+  const validSets = (entry.sets || []).filter(
+    s =>
+      s.completed === true &&
+      typeof s.weight === 'number' &&
+      Number.isFinite(s.weight) &&
+      s.weight >= 0 &&
+      typeof s.reps === 'number' &&
+      Number.isFinite(s.reps) &&
+      s.reps >= 0
+  );
+  if (validSets.length === 0) return false;
+  const maxReps = Math.max(...validSets.map(s => s.reps));
+  const rawWeight =
+    typeof entry.maxWeight === 'number' && Number.isFinite(entry.maxWeight) && entry.maxWeight >= 0
+      ? entry.maxWeight
+      : Math.max(...validSets.map(s => s.weight));
+  return rawWeight > 0 || maxReps > 0;
+}
+
 function buildS2Presentation(
   entry: VariantWeightHistoryEntry,
   mixedBlocksNote: string | null = null
 ): HistoryVolumePresentation {
-  if (hasRecoverablePositiveVolume(entry)) {
+  const hasVolume = hasRecoverablePositiveVolume(entry);
+  const hasRawSets = hasRecoverableRawSets(entry);
+  const primaryMetricContext: PrimaryMetricSemanticContext = {
+    status: 's2',
+    hasRecoverableHistoricalData: hasVolume || hasRawSets
+  };
+
+  if (hasVolume) {
     const formatted = formatVolumeNumber(entry.volumeKg);
-    const statusLabel = 'Volume storico non verificato';
+    const statusLabel = 'Volume storico non verificato — unità sconosciuta';
     return {
       snapshotStatus: 's2',
       kind: 's2_unverified_volume',
       tone: 'caution',
+      primaryMetricContext,
       verifiedVolumeKg: null,
       verifiedVolumeKgPerSide: null,
-      unverifiedHistoricalVolumeKg: entry.volumeKg,
+      unverifiedHistoricalVolumeUnknownUnit: entry.volumeKg,
       valueText: `~${formatted}`,
       compactText: `Vol ~${formatted}`,
       statusLabel,
       biometricsNote: null,
       mixedBlocksNote,
-      ariaLabel: `Volume storico non verificato: circa ${formatted}`,
+      ariaLabel: `Volume storico non verificato — unità sconosciuta: circa ${formatted}`,
       resolvedSnapshot: null
     };
   }
@@ -103,9 +154,10 @@ function buildS2Presentation(
     snapshotStatus: 's2',
     kind: 's2_unverified_missing',
     tone: 'neutral',
+    primaryMetricContext,
     verifiedVolumeKg: null,
     verifiedVolumeKgPerSide: null,
-    unverifiedHistoricalVolumeKg: null,
+    unverifiedHistoricalVolumeUnknownUnit: null,
     valueText: '—',
     compactText: 'Vol —',
     statusLabel,
@@ -122,9 +174,10 @@ function buildS3Presentation(): HistoryVolumePresentation {
     snapshotStatus: 's3',
     kind: 's3_invalid',
     tone: 'caution',
+    primaryMetricContext: { status: 's3' },
     verifiedVolumeKg: null,
     verifiedVolumeKgPerSide: null,
-    unverifiedHistoricalVolumeKg: null,
+    unverifiedHistoricalVolumeUnknownUnit: null,
     valueText: '—',
     compactText: 'Vol —',
     statusLabel,
@@ -154,17 +207,26 @@ function buildBiometricsNoteFromSnapshots(
   return null;
 }
 
+function toPrimaryMetricContext(
+  snapshot: ExerciseSemanticSnapshot
+): PrimaryMetricSemanticContext {
+  if (snapshot.variantResolved) {
+    return { status: 's1_resolved', snapshot };
+  }
+  return { status: 's1_unresolved', snapshot };
+}
+
 function buildS1PresentationFromSnapshots(
   snapshots: ExerciseSemanticSnapshot[]
 ): HistoryVolumePresentation {
   const ponderableKgSnaps: ResolvedExerciseSemanticSnapshot[] = [];
   const ponderablePerSideSnaps: ResolvedExerciseSemanticSnapshot[] = [];
   const nonPonderableSnaps: ResolvedExerciseSemanticSnapshot[] = [];
-  let unresolvedCount = 0;
+  const unresolvedSnaps: UnresolvedExerciseSemanticSnapshot[] = [];
 
   for (const snap of snapshots) {
     if (!snap.variantResolved) {
-      unresolvedCount++;
+      unresolvedSnaps.push(snap);
     } else if (snap.volumeSemantics === 'ponderable') {
       if (snap.metricKind === 'weighted_per_side' || snap.defaultUnit === 'kg_lato') {
         ponderablePerSideSnaps.push(snap);
@@ -181,12 +243,14 @@ function buildS1PresentationFromSnapshots(
     ...ponderablePerSideSnaps,
     ...nonPonderableSnaps
   ];
-  const primarySnapshot: ExerciseSemanticSnapshot | null =
+  const primarySnapshot: ExerciseSemanticSnapshot =
     ponderableKgSnaps[0] ||
     ponderablePerSideSnaps[0] ||
     nonPonderableSnaps[0] ||
-    snapshots[0] ||
-    null;
+    unresolvedSnaps[0] ||
+    snapshots[0];
+
+  const primaryMetricContext = toPrimaryMetricContext(primarySnapshot);
 
   const hasPonderable = ponderableKgSnaps.length > 0 || ponderablePerSideSnaps.length > 0;
   if (hasPonderable) {
@@ -217,7 +281,7 @@ function buildS1PresentationFromSnapshots(
 
     const excludedParts: string[] = [];
     if (nonPonderableSnaps.length > 0) excludedParts.push(`${nonPonderableSnaps.length} non pond.`);
-    if (unresolvedCount > 0) excludedParts.push(`${unresolvedCount} non ris.`);
+    if (unresolvedSnaps.length > 0) excludedParts.push(`${unresolvedSnaps.length} non ris.`);
     const mixedBlocksNote =
       excludedParts.length > 0 ? `Esclusi blocchi: ${excludedParts.join(', ')}` : null;
 
@@ -225,9 +289,10 @@ function buildS1PresentationFromSnapshots(
       snapshotStatus: 's1',
       kind: 's1_ponderable',
       tone: 'verified',
+      primaryMetricContext,
       verifiedVolumeKg,
       verifiedVolumeKgPerSide,
-      unverifiedHistoricalVolumeKg: null,
+      unverifiedHistoricalVolumeUnknownUnit: null,
       valueText,
       compactText: `Vol ${valueText}`,
       statusLabel: null,
@@ -242,15 +307,18 @@ function buildS1PresentationFromSnapshots(
     const firstNonPond = nonPonderableSnaps[0];
     const unitHint = getSemanticUnitLabel(firstNonPond.defaultUnit);
     const mixedBlocksNote =
-      unresolvedCount > 0 ? `Presente anche ${unresolvedCount} blocco non risolto` : null;
+      unresolvedSnaps.length > 0
+        ? `Presente anche ${unresolvedSnaps.length} blocco non risolto`
+        : null;
 
     return {
       snapshotStatus: 's1',
       kind: 's1_non_ponderable',
       tone: 'neutral',
+      primaryMetricContext,
       verifiedVolumeKg: null,
       verifiedVolumeKgPerSide: null,
-      unverifiedHistoricalVolumeKg: null,
+      unverifiedHistoricalVolumeUnknownUnit: null,
       valueText: '—',
       compactText: 'Vol —',
       statusLabel: 'Non ponderabile',
@@ -265,9 +333,10 @@ function buildS1PresentationFromSnapshots(
     snapshotStatus: 's1',
     kind: 's1_unresolved',
     tone: 'caution',
+    primaryMetricContext,
     verifiedVolumeKg: null,
     verifiedVolumeKgPerSide: null,
-    unverifiedHistoricalVolumeKg: null,
+    unverifiedHistoricalVolumeUnknownUnit: null,
     valueText: '—',
     compactText: 'Vol —',
     statusLabel: 'Variante non risolta',
@@ -376,7 +445,7 @@ export function summarizeHistoryVolumeSemantics(
 ): HistoryVolumeAggregationSummary {
   let verifiedVolumeKg = 0;
   let verifiedVolumeKgPerSide = 0;
-  let unverifiedHistoricalVolumeKg = 0;
+  let unverifiedHistoricalVolumeUnknownUnit = 0;
   let s1PonderableCount = 0;
   let s1NonPonderableCount = 0;
   let s1UnresolvedCount = 0;
@@ -403,8 +472,8 @@ export function summarizeHistoryVolumeSemantics(
         break;
       case 's2_unverified_volume':
         s2WithHistoricalVolumeCount++;
-        if (p.unverifiedHistoricalVolumeKg !== null) {
-          unverifiedHistoricalVolumeKg += p.unverifiedHistoricalVolumeKg;
+        if (p.unverifiedHistoricalVolumeUnknownUnit !== null) {
+          unverifiedHistoricalVolumeUnknownUnit += p.unverifiedHistoricalVolumeUnknownUnit;
         }
         break;
       case 's2_unverified_missing':
@@ -419,7 +488,8 @@ export function summarizeHistoryVolumeSemantics(
   return {
     verifiedVolumeKg: Math.round(verifiedVolumeKg * 10) / 10,
     verifiedVolumeKgPerSide: Math.round(verifiedVolumeKgPerSide * 10) / 10,
-    unverifiedHistoricalVolumeKg: Math.round(unverifiedHistoricalVolumeKg * 10) / 10,
+    unverifiedHistoricalVolumeUnknownUnit:
+      Math.round(unverifiedHistoricalVolumeUnknownUnit * 10) / 10,
     s1PonderableCount,
     s1NonPonderableCount,
     s1UnresolvedCount,

@@ -1,6 +1,5 @@
 import {
   CardioUserProfile,
-  ExerciseSemanticSnapshot,
   ExerciseVariant,
   ExerciseVariantStats,
   VariantWeightHistoryEntry,
@@ -13,12 +12,10 @@ import {
 } from './exerciseSemantics';
 import {
   HistoryVolumePresentation,
+  PrimaryMetricSemanticContext,
   resolveHistoryEntryVolumePresentation
 } from './volumePresentation';
-import {
-  getHistoryEntryTimestampMs,
-  isValidExerciseSemanticSnapshot
-} from './weightStats';
+import { getHistoryEntryTimestampMs } from './weightStats';
 
 export type VariantPerformanceState =
   | 'no_performance'
@@ -722,23 +719,46 @@ export function buildVariantPresentation(params: {
   };
 }
 
-export function formatExpandedHistoryPrimaryValue(
-  variant: ExerciseVariant,
-  entry: VariantWeightHistoryEntry,
-  snapshot?: ExerciseSemanticSnapshot | null
-): string {
-  const validSets = (entry.sets || []).filter(s => s.completed);
-  const maxRepsOrSec = validSets.length > 0 ? Math.max(...validSets.map(s => s.reps)) : 0;
+export interface ExpandedHistoryPrimaryMetric {
+  text: string;
+  statusLabel: string | null;
+  ariaLabel: string;
+  hasRecoverableRawValue: boolean;
+  isVerified: boolean;
+}
 
-  if (snapshot !== undefined && snapshot !== null && isValidExerciseSemanticSnapshot(snapshot)) {
-    if (!snapshot.variantResolved) {
-      if (maxRepsOrSec > 0) {
-        return entry.maxWeight > 0
-          ? `${entry.maxWeight} · ${maxRepsOrSec} rip`
-          : `${maxRepsOrSec} rip`;
-      }
-      return `${entry.maxWeight}`;
-    }
+function formatRawPrimaryNumber(value: number): string {
+  return String(Math.round(value * 100) / 100);
+}
+
+function formatUnitlessRawPerformance(entry: VariantWeightHistoryEntry): string | null {
+  const validSets = getValidCompletedSetsFromEntry(entry);
+  if (validSets.length === 0) {
+    return null;
+  }
+  const maxRepsOrSec = Math.max(...validSets.map(s => s.reps));
+  const rawWeight =
+    typeof entry.maxWeight === 'number' && Number.isFinite(entry.maxWeight) && entry.maxWeight >= 0
+      ? entry.maxWeight
+      : Math.max(...validSets.map(s => s.weight));
+
+  if (rawWeight === 0 && maxRepsOrSec === 0) {
+    return null;
+  }
+  if (maxRepsOrSec > 0) {
+    return `${formatRawPrimaryNumber(rawWeight)} × ${formatRawPrimaryNumber(maxRepsOrSec)}`;
+  }
+  return formatRawPrimaryNumber(rawWeight);
+}
+
+export function resolveExpandedHistoryPrimaryMetric(
+  entry: VariantWeightHistoryEntry,
+  semanticContext: PrimaryMetricSemanticContext
+): ExpandedHistoryPrimaryMetric {
+  if (semanticContext.status === 's1_resolved') {
+    const snapshot = semanticContext.snapshot;
+    const validSets = getValidCompletedSetsFromEntry(entry);
+    const maxRepsOrSec = validSets.length > 0 ? Math.max(...validSets.map(s => s.reps)) : 0;
 
     const isIsometric = snapshot.metricKind === 'isometric';
     const isBwIso =
@@ -749,6 +769,7 @@ export function formatExpandedHistoryPrimaryValue(
     const isBwStrength = snapshot.isDynamicBodyweightStrength || isBwIso;
     const unitLabel = getSemanticUnitLabel(snapshot.defaultUnit);
 
+    let text: string;
     if (isBwStrength) {
       const hasConfirmedSource = entry.source === 'session' || entry.source === 'manual';
       const weightPart = hasConfirmedSource
@@ -760,67 +781,88 @@ export function formatExpandedHistoryPrimaryValue(
         : '0 kg carico est.';
 
       if (isIsometric && maxRepsOrSec > 0) {
-        return `${weightPart} · ${maxRepsOrSec} s`;
+        text = `${weightPart} · ${maxRepsOrSec} s`;
+      } else if (!isIsometric && maxRepsOrSec > 0) {
+        text = `${weightPart} · ${maxRepsOrSec} rip`;
+      } else {
+        text = weightPart;
       }
-      if (!isIsometric && maxRepsOrSec > 0) {
-        return `${weightPart} · ${maxRepsOrSec} rip`;
-      }
-      return weightPart;
-    }
-
-    if (isIsometric) {
+    } else if (isIsometric) {
       const loadPart = `${entry.maxWeight} kg`;
-      return maxRepsOrSec > 0 ? `${loadPart} · ${maxRepsOrSec} s` : loadPart;
-    }
-
-    if (snapshot.defaultUnit === 'ripetizioni') {
+      text = maxRepsOrSec > 0 ? `${loadPart} · ${maxRepsOrSec} s` : loadPart;
+    } else if (snapshot.defaultUnit === 'ripetizioni') {
       if (
         entry.maxWeight === 0 &&
         maxRepsOrSec > 0 &&
         snapshot.metricKind === 'bodyweight_non_ponderable'
       ) {
-        return `${maxRepsOrSec} rip`;
+        text = `${maxRepsOrSec} rip`;
+      } else {
+        const loadPart = `${entry.maxWeight} kg`;
+        text = maxRepsOrSec > 0 ? `${loadPart} · ${maxRepsOrSec} rip` : loadPart;
       }
-      const loadPart = `${entry.maxWeight} kg`;
-      return maxRepsOrSec > 0 ? `${loadPart} · ${maxRepsOrSec} rip` : loadPart;
+    } else {
+      text = `${entry.maxWeight} ${unitLabel}`;
     }
 
-    return `${entry.maxWeight} ${unitLabel}`;
+    return {
+      text,
+      statusLabel: null,
+      ariaLabel: `Prestazione verificata: ${text}`,
+      hasRecoverableRawValue: true,
+      isVerified: true
+    };
   }
 
-  const semantics = classifyExerciseSemantics(variant);
-  const isBwStrength = semantics.supportsBodyweightBiomechanicsInUi;
-  const isIsometric = semantics.isIsometric;
-  const unitLabel = semantics.unitLabel;
+  if (semanticContext.status === 's1_unresolved') {
+    const raw = formatUnitlessRawPerformance(entry);
+    return {
+      text: raw ?? '—',
+      statusLabel: 'Variante non risolta',
+      ariaLabel: raw
+        ? `Valore storico non risolto (${raw}) — Variante non risolta`
+        : 'Prestazione non disponibile: variante non risolta',
+      hasRecoverableRawValue: raw !== null,
+      isVerified: false
+    };
+  }
 
-  if (isBwStrength) {
-    const hasConfirmedSource = entry.source === 'session' || entry.source === 'manual';
-    const weightPart = hasConfirmedSource
-      ? entry.maxWeight > 0
-        ? `+${entry.maxWeight} kg zavorra`
-        : '0 kg zavorra'
-      : entry.maxWeight > 0
-      ? `+${entry.maxWeight} kg carico est.`
-      : '0 kg carico est.';
-
-    if (isIsometric && maxRepsOrSec > 0) {
-      return `${weightPart} · ${maxRepsOrSec} s`;
+  if (semanticContext.status === 's2') {
+    const raw = formatUnitlessRawPerformance(entry);
+    if (raw !== null) {
+      return {
+        text: raw,
+        statusLabel: 'Valore storico — unità non verificabile',
+        ariaLabel: `Valore storico (${raw}) — unità non verificabile`,
+        hasRecoverableRawValue: true,
+        isVerified: false
+      };
     }
-    if (!isIsometric && maxRepsOrSec > 0) {
-      return `${weightPart} · ${maxRepsOrSec} rip`;
-    }
-    return weightPart;
+    return {
+      text: '—',
+      statusLabel: 'Semantica non verificabile',
+      ariaLabel: 'Prestazione non disponibile: semantica non verificabile',
+      hasRecoverableRawValue: false,
+      isVerified: false
+    };
   }
 
-  if (isIsometric) {
-    const loadPart = `${entry.maxWeight} kg`;
-    return maxRepsOrSec > 0 ? `${loadPart} · ${maxRepsOrSec} s` : loadPart;
-  }
+  // semanticContext.status === 's3'
+  const raw = formatUnitlessRawPerformance(entry);
+  return {
+    text: raw ?? '—',
+    statusLabel: 'Snapshot non valido',
+    ariaLabel: raw
+      ? `Valore storico grezzo (${raw}) — Snapshot non valido`
+      : 'Prestazione non disponibile: snapshot non valido',
+    hasRecoverableRawValue: raw !== null,
+    isVerified: false
+  };
+}
 
-  if (variant.defaultUnit === 'ripetizioni') {
-    const loadPart = `${entry.maxWeight} kg`;
-    return maxRepsOrSec > 0 ? `${loadPart} · ${maxRepsOrSec} rip` : loadPart;
-  }
-
-  return `${entry.maxWeight} ${unitLabel}`;
+export function formatExpandedHistoryPrimaryValue(
+  entry: VariantWeightHistoryEntry,
+  semanticContext: PrimaryMetricSemanticContext
+): string {
+  return resolveExpandedHistoryPrimaryMetric(entry, semanticContext).text;
 }

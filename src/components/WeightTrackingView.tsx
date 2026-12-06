@@ -4,10 +4,10 @@ import { getBodyweightBiomechanics } from '../utils/bodyweight';
 import { getBestEstimated1RMFromStats } from '../utils/weightStats';
 import {
   buildVariantPresentation,
-  formatExpandedHistoryPrimaryValue,
   formatHistoryDateLabel,
   isBodyweightStrengthVariant,
-  isCardioWeightVariant
+  isCardioWeightVariant,
+  resolveExpandedHistoryPrimaryMetric
 } from '../utils/weightTrackingPresentation';
 import { EditableNumberInput } from './EditableNumberInput';
 import {
@@ -358,8 +358,23 @@ export const WeightTrackingView: React.FC = () => {
                       <div className="divide-y divide-zinc-800/60">
                         {model.classifiedHistory.map((item, i) => {
                           const vp = item.volumePresentation;
+                          const primaryMetric = resolveExpandedHistoryPrimaryMetric(
+                            item.entry,
+                            vp.primaryMetricContext
+                          );
+                          const statusLabels: string[] = [];
+                          if (primaryMetric.statusLabel) {
+                            statusLabels.push(primaryMetric.statusLabel);
+                          }
+                          if (vp.statusLabel && !statusLabels.includes(vp.statusLabel)) {
+                            statusLabels.push(vp.statusLabel);
+                          }
+                          const isCautionRow =
+                            vp.tone === 'caution' ||
+                            vp.snapshotStatus === 's3' ||
+                            vp.kind === 's1_unresolved';
                           const hasSemanticSubline = Boolean(
-                            vp.statusLabel || vp.biometricsNote || vp.mixedBlocksNote
+                            statusLabels.length > 0 || vp.biometricsNote || vp.mixedBlocksNote
                           );
 
                           return (
@@ -376,15 +391,16 @@ export const WeightTrackingView: React.FC = () => {
                                 </span>
                                 <div className="flex items-center gap-3 font-mono">
                                   <span
+                                    aria-label={primaryMetric.ariaLabel}
                                     className={`font-semibold ${
-                                      item.countsTowardCurrentKpis ? 'text-emerald-400' : 'text-zinc-400'
+                                      primaryMetric.isVerified && item.countsTowardCurrentKpis
+                                        ? 'text-emerald-400'
+                                        : isCautionRow
+                                        ? 'text-amber-300'
+                                        : 'text-zinc-300'
                                     }`}
                                   >
-                                    {formatExpandedHistoryPrimaryValue(
-                                      variant,
-                                      item.entry,
-                                      vp.resolvedSnapshot
-                                    )}
+                                    {primaryMetric.text}
                                   </span>
                                   <span
                                     aria-label={vp.ariaLabel}
@@ -403,17 +419,17 @@ export const WeightTrackingView: React.FC = () => {
                               {hasSemanticSubline && (
                                 <div
                                   className={`text-[10px] pl-4 flex flex-wrap items-center gap-x-2 gap-y-0.5 ${
-                                    vp.tone === 'caution' ? 'text-amber-400/90' : 'text-zinc-500'
+                                    isCautionRow ? 'text-amber-400/90' : 'text-zinc-500'
                                   }`}
                                 >
-                                  {vp.statusLabel && (
-                                    <span className="inline-flex items-center gap-1">
-                                      {vp.tone === 'caution' && (
+                                  {statusLabels.map((label, labelIdx) => (
+                                    <span key={labelIdx} className="inline-flex items-center gap-1">
+                                      {labelIdx === 0 && isCautionRow && (
                                         <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                                       )}
-                                      <span>{vp.statusLabel}</span>
+                                      <span>{label}</span>
                                     </span>
-                                  )}
+                                  ))}
                                   {vp.biometricsNote && <span>{vp.biometricsNote}</span>}
                                   {vp.mixedBlocksNote && <span>{vp.mixedBlocksNote}</span>}
                                 </div>

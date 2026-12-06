@@ -12,7 +12,11 @@ import {
   resolveHistoryEntryVolumePresentation,
   summarizeHistoryVolumeSemantics
 } from '../utils/volumePresentation';
-import { buildVariantPresentation } from '../utils/weightTrackingPresentation';
+import {
+  buildVariantPresentation,
+  formatExpandedHistoryPrimaryValue,
+  resolveExpandedHistoryPrimaryMetric
+} from '../utils/weightTrackingPresentation';
 import { rebuildVariantWeightsFromHistory } from '../utils/weightStats';
 import type {
   CardioUserProfile,
@@ -44,6 +48,14 @@ function renderWeightTrackingView() {
 
 function getCard(variantName: string): HTMLElement {
   return screen.getByRole('article', { name: variantName });
+}
+
+function getExpandedHistorySection(card: HTMLElement): HTMLElement {
+  const el = card.querySelector('.divide-y');
+  if (!el) {
+    throw new Error('Expanded history container (.divide-y) not found');
+  }
+  return el as HTMLElement;
 }
 
 function makeSession(overrides: Partial<WorkoutSessionLog> = {}): WorkoutSessionLog {
@@ -275,10 +287,16 @@ describe('C.8.1-A2.3a — Adapter semantico e WeightTrackingView (S1/S2/S3, manu
     const squatCard = getCard('Back squat');
     fireEvent.click(within(squatCard).getByRole('button', { name: /Dettagli & storico/i }));
 
-    expect(within(squatCard).getByText('Vol ~650')).toBeInTheDocument();
-    expect(within(squatCard).getByText('Volume storico non verificato')).toBeInTheDocument();
-    expect(within(squatCard).getByText('Vol —')).toBeInTheDocument();
-    expect(within(squatCard).getByText('Semantica non verificabile')).toBeInTheDocument();
+    const squatHistory = getExpandedHistorySection(squatCard);
+    expect(within(squatHistory).getByText('130 × 5')).toBeInTheDocument();
+    expect(within(squatHistory).getByText('90 × 5')).toBeInTheDocument();
+    expect(within(squatHistory).queryByText('130 kg')).not.toBeInTheDocument();
+    expect(within(squatHistory).queryByText('90 kg')).not.toBeInTheDocument();
+    expect(within(squatHistory).getByText('Vol ~650')).toBeInTheDocument();
+    expect(within(squatHistory).getByText('Volume storico non verificato — unità sconosciuta')).toBeInTheDocument();
+    expect(within(squatHistory).getAllByText('Valore storico — unità non verificabile')).toHaveLength(2);
+    expect(within(squatHistory).getByText('Vol —')).toBeInTheDocument();
+    expect(within(squatHistory).getByText('Semantica non verificabile')).toBeInTheDocument();
 
     const model = buildVariantPresentation({
       variant: INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'back_squat')!,
@@ -290,7 +308,8 @@ describe('C.8.1-A2.3a — Adapter semantico e WeightTrackingView (S1/S2/S3, manu
     });
     const summary = summarizeHistoryVolumeSemantics(model.classifiedHistory.map(c => c.volumePresentation));
     expect(summary.verifiedVolumeKg).toBe(0);
-    expect(summary.unverifiedHistoricalVolumeKg).toBe(650);
+    expect(summary.verifiedVolumeKgPerSide).toBe(0);
+    expect(summary.unverifiedHistoricalVolumeUnknownUnit).toBe(650);
     expect(summary.s2WithHistoricalVolumeCount).toBe(1);
     expect(summary.s2MissingCount).toBe(1);
   });
@@ -332,7 +351,8 @@ describe('C.8.1-A2.3a — Adapter semantico e WeightTrackingView (S1/S2/S3, manu
       sessionLogs: [s2Session]
     });
 
-    const afterMutations = buildVariantPresentation({
+    const baselinePrimary = resolveExpandedHistoryPrimaryMetric(entryWarm, baseline.primaryMetricContext);
+    const afterEntry = buildVariantPresentation({
       variant: mutatedPullup,
       stats: {
         variantId: 'trazioni_sbarra',
@@ -348,12 +368,23 @@ describe('C.8.1-A2.3a — Adapter semantico e WeightTrackingView (S1/S2/S3, manu
       prsResetAt: null,
       estimated1RM: 0,
       sessionLogs: [s2Session]
-    }).classifiedHistory[0].volumePresentation;
+    }).classifiedHistory[0];
 
-    expect(afterMutations).toEqual(baseline);
-    expect(afterMutations.kind).toBe('s2_unverified_volume');
-    expect(afterMutations.compactText).toBe('Vol ~713');
-    expect(afterMutations.verifiedVolumeKg).toBeNull();
+    expect(afterEntry.volumePresentation).toEqual(baseline);
+    expect(afterEntry.volumePresentation.kind).toBe('s2_unverified_volume');
+    expect(afterEntry.volumePresentation.compactText).toBe('Vol ~713');
+    expect(afterEntry.volumePresentation.verifiedVolumeKg).toBeNull();
+    expect(afterEntry.volumePresentation.verifiedVolumeKgPerSide).toBeNull();
+    expect(afterEntry.volumePresentation.unverifiedHistoricalVolumeUnknownUnit).toBe(713);
+
+    const afterPrimary = resolveExpandedHistoryPrimaryMetric(
+      afterEntry.entry,
+      afterEntry.volumePresentation.primaryMetricContext
+    );
+    expect(afterPrimary).toEqual(baselinePrimary);
+    expect(afterPrimary.text).toBe('0 × 10');
+    expect(afterPrimary.text).not.toMatch(/kg|zavorra|s|cal|m|rip/);
+    expect(afterPrimary.statusLabel).toBe('Valore storico — unità non verificabile');
   });
 
   it('7 & 8. S3 su seduta (snapshot corrotto o null): nessun fallback, mostra Snapshot non valido e preserva dati sorgente', () => {
@@ -413,10 +444,15 @@ describe('C.8.1-A2.3a — Adapter semantico e WeightTrackingView (S1/S2/S3, manu
     const squatCard = getCard('Back squat');
     fireEvent.click(within(squatCard).getByRole('button', { name: /Dettagli & storico/i }));
 
-    expect(within(squatCard).getAllByText('Vol —')).toHaveLength(2);
-    expect(within(squatCard).getAllByText('Snapshot non valido')).toHaveLength(2);
-    expect(within(squatCard).queryByText(/600/)).not.toBeInTheDocument();
-    expect(within(squatCard).queryByText(/500/)).not.toBeInTheDocument();
+    const squatHistory = getExpandedHistorySection(squatCard);
+    expect(within(squatHistory).getAllByText('Vol —')).toHaveLength(2);
+    expect(within(squatHistory).getAllByText('Snapshot non valido')).toHaveLength(2);
+    expect(within(squatHistory).getByText('120 × 5')).toBeInTheDocument();
+    expect(within(squatHistory).getByText('100 × 5')).toBeInTheDocument();
+    expect(within(squatHistory).queryByText('120 kg')).not.toBeInTheDocument();
+    expect(within(squatHistory).queryByText('100 kg')).not.toBeInTheDocument();
+    expect(within(squatHistory).queryByText(/600/)).not.toBeInTheDocument();
+    expect(within(squatHistory).queryByText(/500/)).not.toBeInTheDocument();
 
     // Dati sorgente preservati in localStorage senza riparazioni o cancellazioni
     expect(window.localStorage.getItem(STORAGE_KEYS.SESSION_LOGS)).toBe(serializedSessionsBefore);
@@ -519,17 +555,27 @@ describe('C.8.1-A2.3a — Adapter semantico e WeightTrackingView (S1/S2/S3, manu
     const dbCard = getCard('Panca piana con manubri');
     fireEvent.click(within(dbCard).getByRole('button', { name: /Dettagli & storico/i }));
 
+    const dbHistory = getExpandedHistorySection(dbCard);
     // S1 valido kg/lato senza moltiplicazione x2
-    expect(within(dbCard).getByText('Vol 240 kg/lato')).toBeInTheDocument();
-    expect(within(dbCard).queryByText(/480/)).not.toBeInTheDocument();
-    // S2 con volume recuperabile
-    expect(within(dbCard).getByText('Vol ~220')).toBeInTheDocument();
-    expect(within(dbCard).getByText('Volume storico non verificato')).toBeInTheDocument();
+    expect(within(dbHistory).getByText('24 kg/lato')).toBeInTheDocument();
+    expect(within(dbHistory).getByText('Vol 240 kg/lato')).toBeInTheDocument();
+    expect(within(dbHistory).queryByText(/480/)).not.toBeInTheDocument();
+    // S2 con volume recuperabile (nessuna unità dal catalogo per la metrica primaria né per il volume)
+    expect(within(dbHistory).getByText('22 × 10')).toBeInTheDocument();
+    expect(within(dbHistory).queryByText('22 kg/lato')).not.toBeInTheDocument();
+    expect(within(dbHistory).getByText('Vol ~220')).toBeInTheDocument();
+    expect(within(dbHistory).getByText('Volume storico non verificato — unità sconosciuta')).toBeInTheDocument();
     // S2 senza volume recuperabile
-    expect(within(dbCard).getByText('Semantica non verificabile')).toBeInTheDocument();
-    // S3 corrotto e null
-    expect(within(dbCard).getAllByText('Snapshot non valido')).toHaveLength(2);
-    expect(within(dbCard).getAllByText('Vol —')).toHaveLength(3);
+    expect(within(dbHistory).getByText('20 × 10')).toBeInTheDocument();
+    expect(within(dbHistory).getByText('Semantica non verificabile')).toBeInTheDocument();
+    expect(within(dbHistory).getAllByText('Valore storico — unità non verificabile')).toHaveLength(2);
+    // S3 corrotto e null (nessuna unità dedotta dal catalogo)
+    expect(within(dbHistory).getByText('18 × 10')).toBeInTheDocument();
+    expect(within(dbHistory).getByText('16 × 10')).toBeInTheDocument();
+    expect(within(dbHistory).queryByText('18 kg/lato')).not.toBeInTheDocument();
+    expect(within(dbHistory).queryByText('16 kg/lato')).not.toBeInTheDocument();
+    expect(within(dbHistory).getAllByText('Snapshot non valido')).toHaveLength(2);
+    expect(within(dbHistory).getAllByText('Vol —')).toHaveLength(3);
 
     // I manualSnapshot corrotti/null restano intatti nello storage senza riparazione o cancellazione da UI/adapter
     const persistedAfterRender = JSON.parse(
@@ -668,10 +714,13 @@ describe('C.8.1-A2.3a — Adapter semantico e WeightTrackingView (S1/S2/S3, manu
     const squatCard = getCard('Back squat');
     fireEvent.click(within(squatCard).getByRole('button', { name: /Dettagli & storico/i }));
 
-    expect(within(squatCard).getByText('80 · 5 rip')).toBeInTheDocument();
-    expect(within(squatCard).getByText('Vol —')).toBeInTheDocument();
-    expect(within(squatCard).getByText('Variante non risolta')).toBeInTheDocument();
-    expect(within(squatCard).queryByText('400')).not.toBeInTheDocument();
+    const squatHistory = getExpandedHistorySection(squatCard);
+    expect(within(squatHistory).getByText('80 × 5')).toBeInTheDocument();
+    expect(within(squatHistory).queryByText(/rip/)).not.toBeInTheDocument();
+    expect(within(squatHistory).queryByText(/kg/)).not.toBeInTheDocument();
+    expect(within(squatHistory).getByText('Vol —')).toBeInTheDocument();
+    expect(within(squatHistory).getByText('Variante non risolta')).toBeInTheDocument();
+    expect(within(squatHistory).queryByText('400')).not.toBeInTheDocument();
   });
 
   it('15. Ponderabile con volume zero reale: mostra Vol 0 kg (distinto da — / non verificabile)', () => {
@@ -998,8 +1047,217 @@ describe('C.8.1-A2.3a — Adapter semantico e WeightTrackingView (S1/S2/S3, manu
     expect(within(squatCard).getByText('Vol 500 kg')).toBeInTheDocument();
     expect(within(squatCard).getByText('40 kg · 30 s')).toBeInTheDocument();
     expect(within(squatCard).getByText('Non ponderabile')).toBeInTheDocument();
+    expect(within(squatCard).getByText('90 × 5')).toBeInTheDocument();
+    expect(within(squatCard).getByText('Valore storico — unità non verificabile')).toBeInTheDocument();
     expect(within(squatCard).getByText('Semantica non verificabile')).toBeInTheDocument();
+    expect(within(squatCard).getByText('80 × 5')).toBeInTheDocument();
     expect(within(squatCard).getByText('Snapshot non valido')).toBeInTheDocument();
     expect(within(squatCard).getAllByText('Vol —')).toHaveLength(3);
+  });
+
+  it('A23A-01 & A23A-02: metrica primaria senza fallback al catalogo e separazione aggregazioni S1 kg / S1 kg_lato / S2 unità sconosciuta / S3 / non ponderabile', () => {
+    const mutatedCardioVariant: ExerciseVariant = {
+      ...INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'panca_manubri')!,
+      defaultUnit: 'calorie',
+      category: 'cardio',
+      equipment: 'air_bike'
+    };
+
+    // S2 manuale e S2 sessione immuni a mutazioni del catalogo (nessun fallback a 'cal' o 'kg_lato')
+    const s2ManualEntry: VariantWeightHistoryEntry = {
+      date: '2026-11-10T10:00:00.000Z',
+      sets: [{ weight: 24, reps: 8, completed: true }],
+      maxWeight: 24,
+      volumeKg: 192,
+      source: 'manual',
+      timestampMs: Date.parse('2026-11-10T10:00:00.000Z')
+    };
+    const s2ManualPres = resolveHistoryEntryVolumePresentation({
+      entry: s2ManualEntry,
+      variantId: 'panca_manubri'
+    });
+    const s2ManualPrimary = resolveExpandedHistoryPrimaryMetric(
+      s2ManualEntry,
+      s2ManualPres.primaryMetricContext
+    );
+    expect(
+      formatExpandedHistoryPrimaryValue(s2ManualEntry, s2ManualPres.primaryMetricContext)
+    ).toBe('24 × 8');
+    expect(s2ManualPrimary.statusLabel).toBe('Valore storico — unità non verificabile');
+    expect(s2ManualPrimary.isVerified).toBe(false);
+
+    // S2 privo di valori grezzi recuperabili -> '—' + 'Semantica non verificabile'
+    const s2EmptyEntry: VariantWeightHistoryEntry = {
+      date: '2026-11-09T10:00:00.000Z',
+      sets: [],
+      maxWeight: 0,
+      volumeKg: 0,
+      source: 'legacy',
+      timestampMs: Date.parse('2026-11-09T10:00:00.000Z')
+    };
+    const s2EmptyPres = resolveHistoryEntryVolumePresentation({
+      entry: s2EmptyEntry,
+      variantId: 'panca_manubri'
+    });
+    const s2EmptyPrimary = resolveExpandedHistoryPrimaryMetric(
+      s2EmptyEntry,
+      s2EmptyPres.primaryMetricContext
+    );
+    expect(s2EmptyPrimary.text).toBe('—');
+    expect(s2EmptyPrimary.statusLabel).toBe('Semantica non verificabile');
+    expect(s2EmptyPres.unverifiedHistoricalVolumeUnknownUnit).toBeNull();
+
+    // S3 corrotto su variante mutata -> mai 'cal' né 'kg/lato'
+    const s3ManualEntry: VariantWeightHistoryEntry = {
+      date: '2026-11-08T10:00:00.000Z',
+      sets: [{ weight: 20, reps: 10, completed: true }],
+      maxWeight: 20,
+      volumeKg: 200,
+      source: 'manual',
+      timestampMs: Date.parse('2026-11-08T10:00:00.000Z'),
+      manualSnapshot: { formulaVersion: 99 } as unknown as ExerciseSemanticSnapshot
+    };
+    const s3Model = buildVariantPresentation({
+      variant: mutatedCardioVariant,
+      stats: {
+        variantId: 'panca_manubri',
+        variantName: 'Panca piana con manubri',
+        maxWeightKg: 24,
+        lastUsedWeightKg: 24,
+        lastUsedReps: 8,
+        lastTrainedDate: '2026-11-10T10:00:00.000Z',
+        progressionStreak: 0,
+        history: [s2ManualEntry, s2EmptyEntry, s3ManualEntry]
+      },
+      userProfile: DEFAULT_PROFILE,
+      prsResetAt: null,
+      estimated1RM: 0
+    });
+    const s3Primary = resolveExpandedHistoryPrimaryMetric(
+      s3Model.classifiedHistory[2].entry,
+      s3Model.classifiedHistory[2].volumePresentation.primaryMetricContext
+    );
+    expect(s3Primary.text).toBe('20 × 10');
+    expect(s3Primary.text).not.toMatch(/cal|kg/);
+    expect(s3Primary.statusLabel).toBe('Snapshot non valido');
+
+    // Aggregazione mista: S1 kg + S1 kg_lato + 2x S2 sconosciuto + S2 vuoto + S3 + non_ponderable + unresolved
+    const s1KgPres = resolveHistoryEntryVolumePresentation({
+      entry: {
+        date: '2026-11-18T10:00:00.000Z',
+        sets: [{ weight: 100, reps: 5, completed: true }],
+        maxWeight: 100,
+        volumeKg: 500,
+        source: 'manual',
+        manualSnapshot: {
+          formulaVersion: 1,
+          variantResolved: true,
+          resolvedVariantId: 'back_squat',
+          volumeSemantics: 'ponderable',
+          metricKind: 'weighted_bilateral',
+          defaultUnit: 'kg',
+          is1RmEligible: true,
+          isProgressionEligible: true,
+          isWeightedVolumeEligible: true,
+          isDynamicBodyweightStrength: false,
+          recordedVolumeKg: 500
+        }
+      }
+    });
+    const s1PerSidePres = resolveHistoryEntryVolumePresentation({
+      entry: {
+        date: '2026-11-18T10:00:00.000Z',
+        sets: [{ weight: 24, reps: 10, completed: true }],
+        maxWeight: 24,
+        volumeKg: 240,
+        source: 'manual',
+        manualSnapshot: {
+          formulaVersion: 1,
+          variantResolved: true,
+          resolvedVariantId: 'panca_manubri',
+          volumeSemantics: 'ponderable',
+          metricKind: 'weighted_per_side',
+          defaultUnit: 'kg_lato',
+          is1RmEligible: true,
+          isProgressionEligible: true,
+          isWeightedVolumeEligible: true,
+          isDynamicBodyweightStrength: false,
+          recordedVolumeKg: 240
+        }
+      }
+    });
+    const s1NonPondPres = resolveHistoryEntryVolumePresentation({
+      entry: {
+        date: '2026-11-18T10:00:00.000Z',
+        sets: [{ weight: 30, reps: 1, completed: true }],
+        maxWeight: 30,
+        volumeKg: 0,
+        source: 'manual',
+        manualSnapshot: {
+          formulaVersion: 1,
+          variantResolved: true,
+          resolvedVariantId: 'air_bike',
+          volumeSemantics: 'non_ponderable',
+          metricKind: 'cardio',
+          defaultUnit: 'calorie',
+          is1RmEligible: false,
+          isProgressionEligible: false,
+          isWeightedVolumeEligible: false,
+          isDynamicBodyweightStrength: false,
+          recordedVolumeKg: 0
+        }
+      }
+    });
+    const s1UnresolvedPres = resolveHistoryEntryVolumePresentation({
+      entry: {
+        date: '2026-11-18T10:00:00.000Z',
+        sets: [{ weight: 80, reps: 5, completed: true }],
+        maxWeight: 80,
+        volumeKg: 0,
+        source: 'manual',
+        manualSnapshot: {
+          formulaVersion: 1,
+          variantResolved: false,
+          volumeSemantics: 'unresolved',
+          is1RmEligible: false,
+          isProgressionEligible: false,
+          isWeightedVolumeEligible: false,
+          isDynamicBodyweightStrength: false,
+          recordedVolumeKg: 0
+        }
+      }
+    });
+    const secondS2WarmPres = resolveHistoryEntryVolumePresentation({
+      entry: {
+        date: '2026-11-05T10:00:00.000Z',
+        sets: [{ weight: 50, reps: 10, completed: true }],
+        maxWeight: 50,
+        volumeKg: 500,
+        source: 'manual'
+      }
+    });
+
+    const summary = summarizeHistoryVolumeSemantics([
+      s1KgPres,
+      s1PerSidePres,
+      s2ManualPres,
+      secondS2WarmPres,
+      s2EmptyPres,
+      s3Model.classifiedHistory[2].volumePresentation,
+      s1NonPondPres,
+      s1UnresolvedPres
+    ]);
+
+    expect(summary).toEqual({
+      verifiedVolumeKg: 500,
+      verifiedVolumeKgPerSide: 240,
+      unverifiedHistoricalVolumeUnknownUnit: 692,
+      s1PonderableCount: 1 + 1,
+      s1NonPonderableCount: 1,
+      s1UnresolvedCount: 1,
+      s2WithHistoricalVolumeCount: 2,
+      s2MissingCount: 1,
+      s3InvalidCount: 1
+    });
   });
 });
