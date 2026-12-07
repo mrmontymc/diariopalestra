@@ -16,6 +16,7 @@ import {
   resolveVariantForSemantics
 } from '../utils/exerciseSemantics';
 import { getEffectiveSetVolumeKg } from '../utils/bodyweight';
+import { buildExerciseSemanticSnapshot } from '../utils/semanticSnapshot';
 import { evaluateProgression } from '../utils/progression';
 import { getLatestCompletedWeightFromSessions } from '../utils/weightStats';
 import {
@@ -26,6 +27,7 @@ import { STORAGE_KEYS } from '../utils/storagePersistence';
 import type {
   ActiveProgressionPlan,
   CardioUserProfile,
+  ExerciseLogItem,
   ExerciseVariant,
   ExerciseVariantStats,
   SetEntry,
@@ -489,46 +491,55 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
       )
     ).toBe(488);
 
+    const withC51S1 = (item: ExerciseLogItem): ExerciseLogItem => ({
+      ...item,
+      semanticSnapshot: buildExerciseSemanticSnapshot({
+        item,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        userProfile: DEFAULT_PROFILE
+      })
+    });
+
     const mixedSession = makeSession({
       id: 'sess_mixed_c51',
       routineTitle: 'Seduta Mista C5.1',
       exerciseLogs: [
-        {
+        withC51S1({
           variantId: 'back_squat',
           variantName: 'Back Squat con Bilanciere',
           isFondamentale: true,
           sets: makeCompletedSets(1, 100, 5) // 500 kg vol
-        },
-        {
+        }),
+        withC51S1({
           variantId: 'panca_manubri',
           variantName: 'Panca piana con manubri',
           isFondamentale: true,
           sets: makeCompletedSets(1, 20, 10) // 200 kg/lato vol
-        },
-        {
+        }),
+        withC51S1({
           variantId: 'plank_isometrico',
           variantName: 'Plank isometrico / Pallof Hold',
           isFondamentale: false,
           sets: makeCompletedSets(1, 0, 60) // 0 vol
-        },
-        {
+        }),
+        withC51S1({
           variantId: 'air_bike',
           variantName: 'Air bike (Echo / Assault)',
           isFondamentale: false,
           sets: makeCompletedSets(1, 20, 1) // 0 vol
-        },
-        {
+        }),
+        withC51S1({
           variantId: 'vogatore_metcon',
           variantName: 'Vogatore Concept2 (RowErg)',
           isFondamentale: false,
           sets: makeCompletedSets(1, 500, 1) // 0 vol
-        },
-        {
+        }),
+        withC51S1({
           variantId: 'wall_ball',
           variantName: 'Wall ball (9/6 kg)',
           isFondamentale: false,
           sets: makeCompletedSets(1, 9, 15) // 0 vol
-        }
+        })
       ]
     });
 
@@ -564,7 +575,7 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
       userProfile: DEFAULT_PROFILE
     });
 
-    // Solo squat (500) + panca manubri (200) contribuiscono al tonnellaggio totale
+    // Solo squat (500) + panca manubri (200) contribuiscono al tonnellaggio totale PDF
     expect(pdfData.totalVolumeKg).toBe(700);
     const pdfPlank = pdfData.exercises.find(e => e.variantName === 'Plank isometrico / Pallof Hold')!;
     const pdfAirBike = pdfData.exercises.find(e => e.variantName === 'Air bike (Echo / Assault)')!;
@@ -597,21 +608,77 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
     expect(pdfMocks.textCalls.some(t => t.includes('200 kg/lato'))).toBe(true);
     expect(pdfMocks.canvasTextCalls.some(t => t.includes('m') || t.includes('cal'))).toBe(true);
 
-    window.localStorage.setItem(STORAGE_KEYS.SESSION_LOGS, JSON.stringify([mixedSession]));
+    // Seduta S2 senza snapshot per verificare assenza di reinterpretazione catalogo e separazione totali
+    const s2LegacySession = makeSession({
+      id: 'sess_s2_c51',
+      routineTitle: 'Seduta S2 Legacy C5.1',
+      date: '2026-11-18T10:00:00.000Z',
+      exerciseLogs: [
+        {
+          variantId: 'panca_piana',
+          variantName: 'Panca piana S2 Legacy',
+          isFondamentale: true,
+          sets: makeCompletedSets(1, 50, 7)
+        }
+      ]
+    });
+    const s2VariantWeights: Record<string, ExerciseVariantStats> = {
+      panca_piana: {
+        variantId: 'panca_piana',
+        variantName: 'Panca piana S2 Legacy',
+        maxWeightKg: 50,
+        lastUsedWeightKg: 50,
+        lastUsedReps: 7,
+        lastTrainedDate: '2026-11-18T10:00:00.000Z',
+        progressionStreak: 0,
+        history: [
+          {
+            date: '2026-11-18T10:00:00.000Z',
+            timestampMs: Date.parse('2026-11-18T10:00:00.000Z'),
+            sessionId: 'sess_s2_c51',
+            source: 'session',
+            sets: [{ weight: 50, reps: 7, completed: true }],
+            maxWeight: 50,
+            volumeKg: 350
+          }
+        ]
+      }
+    };
+
+    window.localStorage.setItem(
+      STORAGE_KEYS.SESSION_LOGS,
+      JSON.stringify([mixedSession, s2LegacySession])
+    );
+    window.localStorage.setItem(
+      STORAGE_KEYS.VARIANT_WEIGHTS,
+      JSON.stringify(s2VariantWeights)
+    );
     renderWithProviders(<WorkoutHistoryView />);
 
-    // Espandi seduta nel Diario: plank mostra '60s' (non '~39kg×60s')
+    // Espandi seduta S1 nel Diario: plank mostra '60s' (non '~39kg×60s')
     fireEvent.click(screen.getByText('Seduta Mista C5.1'));
     expect(screen.getByText('60s')).toBeInTheDocument();
     expect(screen.queryByText(/~39kg/)).not.toBeInTheDocument();
 
-    // Statistiche -> Volume sollevato = 700 kg (non contaminato da plank/bike/rower/wall_ball)
+    // Espandi seduta S2: nessuna unità dedotta dal catalogo, solo valore grezzo '50 × 7'
+    fireEvent.click(screen.getByText('Seduta S2 Legacy C5.1'));
+    expect(screen.getByText('50 × 7')).toBeInTheDocument();
+    expect(screen.queryByText('50kg×7')).not.toBeInTheDocument();
+    expect(screen.getByText(/Volume storico non verificato — unità sconosciuta: ~350/)).toBeInTheDocument();
+
+    // Statistiche -> Volume verificato in kg resta 500 kg (NO 700 kg, NO 850 kg), kg/lato e S2 separati
     fireEvent.click(screen.getByRole('button', { name: /Statistiche/i }));
-    expect(screen.getByText('700 kg')).toBeInTheDocument();
+    const volumeCard = screen.getByText('Volume sollevato').closest('div')!.parentElement!;
+    expect(within(volumeCard).getByText('500 kg')).toBeInTheDocument();
+    expect(within(volumeCard).getByText('200 kg/lato (separato)')).toBeInTheDocument();
+    expect(within(volumeCard).getByText(/Storico non verificato \(unità sconosciuta\): ~350/)).toBeInTheDocument();
+    expect(screen.queryByText('700 kg')).not.toBeInTheDocument();
+    expect(screen.queryByText('850 kg')).not.toBeInTheDocument();
     expect(screen.getByText('200 kg/lato vol')).toBeInTheDocument();
     expect(screen.getByText('500 m tot')).toBeInTheDocument();
     expect(screen.getByText('20 cal tot')).toBeInTheDocument();
     expect(screen.getByText('60 s tot')).toBeInTheDocument();
+    expect(screen.getByText('~350 non verif.')).toBeInTheDocument();
   });
 
   it('C5-04 — evaluateProgression per dinamici BW: trazioni 4x5/4x7 -> maintain, trazioni 4x8 -> increase (+2.5kg), dip_panche & push_up -> null + UI ActiveWorkoutView', () => {
@@ -745,10 +812,12 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
     expect(sitUp.isWeightedVolumeEligible).toBe(false);
   });
 
-  it('C5-06 — Nessun fallback sintetico a kg in ActiveWorkoutView e WorkoutHistoryView su varianti eliminate o incomplete', () => {
-    const unresolvedSession: WorkoutSessionLog = makeSession({
+  it('C5-06 — Nessun fallback sintetico a kg o rip in ActiveWorkoutView e WorkoutHistoryView su varianti eliminate o S2', () => {
+    // Caso S2 legacy senza snapshot (mantiene record intatto senza inventare snapshot o unità)
+    const unresolvedS2Session: WorkoutSessionLog = makeSession({
       id: 'sess_unresolved_c56',
-      routineTitle: 'Seduta Variante Eliminata',
+      routineTitle: 'Seduta Variante Eliminata S2',
+      date: '2026-11-22T10:00:00.000Z',
       exerciseLogs: [
         {
           variantId: 'missing_custom_v1',
@@ -759,22 +828,82 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
       ]
     });
 
-    window.localStorage.setItem(STORAGE_KEYS.SESSION_LOGS, JSON.stringify([unresolvedSession]));
+    // Caso S1 unresolved canonico (variantResolved: false) -> nessuna unità dedotta
+    const unresolvedS1Item: ExerciseLogItem = {
+      variantId: 'missing_custom_s1',
+      variantName: 'Esercizio Eliminato S1',
+      isFondamentale: false,
+      sets: makeCompletedSets(1, 50, 8)
+    };
+    const unresolvedS1Session: WorkoutSessionLog = makeSession({
+      id: 'sess_unresolved_s1_c56',
+      routineTitle: 'Seduta Variante Non Risolta S1',
+      date: '2026-11-21T10:00:00.000Z',
+      exerciseLogs: [
+        {
+          ...unresolvedS1Item,
+          semanticSnapshot: buildExerciseSemanticSnapshot({
+            item: unresolvedS1Item,
+            variants: INITIAL_EXERCISE_VARIANTS,
+            userProfile: DEFAULT_PROFILE
+          })
+        }
+      ]
+    });
+
+    // Caso S1 resolved con defaultUnit 'ripetizioni' (med_ball) -> dimostra '50 · 8 rip' solo quando lo snapshot lo prova
+    const wallBallItem: ExerciseLogItem = {
+      variantId: 'wall_ball',
+      variantName: 'Wall ball (9/6 kg)',
+      isFondamentale: false,
+      sets: makeCompletedSets(1, 50, 8)
+    };
+    const resolvedRepsSession: WorkoutSessionLog = makeSession({
+      id: 'sess_resolved_reps_c56',
+      routineTitle: 'Seduta Ripetizioni S1 Verificata',
+      date: '2026-11-20T10:00:00.000Z',
+      exerciseLogs: [
+        {
+          ...wallBallItem,
+          semanticSnapshot: buildExerciseSemanticSnapshot({
+            item: wallBallItem,
+            variants: INITIAL_EXERCISE_VARIANTS,
+            userProfile: DEFAULT_PROFILE
+          })
+        }
+      ]
+    });
+
+    window.localStorage.setItem(
+      STORAGE_KEYS.SESSION_LOGS,
+      JSON.stringify([unresolvedS2Session, unresolvedS1Session, resolvedRepsSession])
+    );
     renderWithProviders(<WorkoutHistoryView />);
 
-    // In Diario la pillola non mostra finto 'kg' né '~kg'
-    fireEvent.click(screen.getByText('Seduta Variante Eliminata'));
-    expect(screen.getAllByText('50 · 8 rip')).toHaveLength(2);
+    // In Diario S2 non mostra finto 'kg' né finto 'rip', mostra valore grezzo unitless '50 × 8'
+    fireEvent.click(screen.getByText('Seduta Variante Eliminata S2'));
+    expect(screen.getAllByText('50 × 8')).toHaveLength(2);
     expect(screen.queryByText(/50 kg/)).not.toBeInTheDocument();
+    expect(screen.queryByText('50 · 8 rip')).not.toBeInTheDocument();
+
+    // S1 unresolved mostra 'Variante non risolta' e valore grezzo senza unità
+    fireEvent.click(screen.getByText('Seduta Variante Non Risolta S1'));
+    expect(screen.getByText('50 × 8')).toBeInTheDocument();
+    expect(screen.getByText('Variante non risolta')).toBeInTheDocument();
+
+    // S1 resolved con defaultUnit 'ripetizioni' mostra '50 · 8 rip'
+    fireEvent.click(screen.getByText('Seduta Ripetizioni S1 Verificata'));
+    expect(screen.getByText('50 · 8 rip')).toBeInTheDocument();
 
     // In Statistiche il volume totale ponderabile resta 0
     fireEvent.click(screen.getByRole('button', { name: /Statistiche/i }));
     expect(screen.queryByText('800 kg vol')).not.toBeInTheDocument();
+    expect(screen.getByText('0 kg')).toBeInTheDocument();
 
     // Verifica in ActiveWorkoutView: nessuna stima 1RM o % su variante non risolta
     cleanup();
     const activeUnresolved: WorkoutSessionLog = {
-      ...unresolvedSession,
+      ...unresolvedS2Session,
       id: 'active_unresolved_c56',
       completed: false,
       exerciseLogs: [
@@ -867,18 +996,27 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
       resolveVariantForSemantics('press_dumbbell_same', 'Chest Press Custom', variantsList)?.id
     ).toBe('press_dumbbell_same');
 
-    // 2. Filtri Corpo libero in WorkoutHistoryView
+    // 2. Filtri Corpo libero in WorkoutHistoryView (S1 da snapshot + S2 escluso dal filtro semantico ma preservato in Tutti)
+    const withBwS1 = (item: ExerciseLogItem): ExerciseLogItem => ({
+      ...item,
+      semanticSnapshot: buildExerciseSemanticSnapshot({
+        item,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        userProfile: DEFAULT_PROFILE
+      })
+    });
+
     const sessPlankOnly = makeSession({
       id: 'sess_plank_only',
       routineTitle: 'Solo Plank Isometrico',
       date: '2026-11-24T10:00:00.000Z',
       exerciseLogs: [
-        {
+        withBwS1({
           variantId: 'plank_isometrico',
           variantName: 'Plank isometrico / Pallof Hold',
           isFondamentale: false,
           sets: makeCompletedSets(3, 0, 60)
-        }
+        })
       ]
     });
     const sessBurpeeOnly = makeSession({
@@ -886,18 +1024,31 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
       routineTitle: 'Solo Burpees Condizionamento',
       date: '2026-11-23T10:00:00.000Z',
       exerciseLogs: [
-        {
+        withBwS1({
           variantId: 'burpees_over_bar',
           variantName: 'Burpees over the bar',
           isFondamentale: false,
           sets: makeCompletedSets(3, 0, 12)
-        }
+        })
       ]
     });
     const sessTrazioni = makeSession({
       id: 'sess_trazioni_bw',
       routineTitle: 'Seduta Trazioni Forza',
       date: '2026-11-22T10:00:00.000Z',
+      exerciseLogs: [
+        withBwS1({
+          variantId: 'trazioni_sbarra',
+          variantName: 'Trazioni alla sbarra (Pull-up)',
+          isFondamentale: false,
+          sets: makeCompletedSets(4, 0, 6)
+        })
+      ]
+    });
+    const sessTrazioniS2Legacy = makeSession({
+      id: 'sess_trazioni_s2_legacy',
+      routineTitle: 'Seduta Trazioni Legacy S2',
+      date: '2026-11-21T10:00:00.000Z',
       exerciseLogs: [
         {
           variantId: 'trazioni_sbarra',
@@ -910,16 +1061,22 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
 
     window.localStorage.setItem(
       STORAGE_KEYS.SESSION_LOGS,
-      JSON.stringify([sessPlankOnly, sessBurpeeOnly, sessTrazioni])
+      JSON.stringify([sessPlankOnly, sessBurpeeOnly, sessTrazioni, sessTrazioniS2Legacy])
     );
 
     renderWithProviders(<WorkoutHistoryView />);
+    expect(screen.getByText('Seduta Trazioni Legacy S2')).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: /^Tipo$/i }));
     fireEvent.click(screen.getByRole('button', { name: /^Corpo libero$/i }));
 
     expect(screen.getByText('Seduta Trazioni Forza')).toBeInTheDocument();
+    expect(screen.queryByText('Seduta Trazioni Legacy S2')).not.toBeInTheDocument();
     expect(screen.queryByText('Solo Plank Isometrico')).not.toBeInTheDocument();
     expect(screen.queryByText('Solo Burpees Condizionamento')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Tutti$/i }));
+    expect(screen.getByText('Seduta Trazioni Legacy S2')).toBeInTheDocument();
 
     // 3. MetconCustomizerModal tab 'Corpo libero'
     cleanup();

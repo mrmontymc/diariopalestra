@@ -348,12 +348,6 @@ export const WeightTrackingView: React.FC = () => {
                       {variant.progressionRule}
                     </p>
 
-                    {model.isBwStrength && totalStoredHistoryCount > 0 && (
-                      <p className="text-[11px] text-zinc-500">
-                        I valori nello storico riportano il carico esterno registrato, separato dal carico totale stimato.
-                      </p>
-                    )}
-
                     {model.classifiedHistory.length > 0 ? (
                       <div className="divide-y divide-zinc-800/60">
                         {model.classifiedHistory.map((item, i) => {

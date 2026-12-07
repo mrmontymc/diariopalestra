@@ -13,6 +13,7 @@ import App from '../App';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { formatBlocksWithKg } from '../data/progressionPrograms';
 import { classifyExerciseSemantics } from '../utils/exerciseSemantics';
+import { buildExerciseSemanticSnapshot } from '../utils/semanticSnapshot';
 import { getBestEstimated1RMFromStats } from '../utils/weightStats';
 import { evaluateProgression } from '../utils/progression';
 import { buildVariantPresentation } from '../utils/weightTrackingPresentation';
@@ -25,6 +26,7 @@ import { STORAGE_KEYS } from '../utils/storagePersistence';
 import type {
   ActiveProgressionPlan,
   CardioUserProfile,
+  ExerciseLogItem,
   ExerciseVariant,
   ExerciseVariantStats,
   SetEntry,
@@ -544,40 +546,70 @@ describe('FASE C.5 — Semantica Estimated 1RM, progressione e metriche non pond
     expect(screen.queryByText(/80%/)).not.toBeInTheDocument();
   });
 
-  it('F — WorkoutHistoryView esclude il cardio dal filtro Corpo libero e usa unità corrette in statistiche e dettagli', () => {
+  it('F — WorkoutHistoryView esclude il cardio dal filtro Corpo libero, usa unità S1 da snapshot e non deduce unità da catalogo per S2', () => {
+    const withS1 = (item: ExerciseLogItem): ExerciseLogItem => ({
+      ...item,
+      semanticSnapshot: buildExerciseSemanticSnapshot({
+        item,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        userProfile: DEFAULT_PROFILE
+      })
+    });
+
     const sess = makeSession({
       id: 'hist_c5_units',
+      routineTitle: 'Seduta C5',
       exerciseLogs: [
-        {
+        withS1({
           variantId: 'vogatore_metcon',
           variantName: 'Vogatore Concept2 (RowErg)',
           isFondamentale: false,
           sets: [{ setNumber: 1, targetWeight: 500, actualWeight: 500, targetReps: 1, actualReps: 1, completed: true }]
-        },
-        {
+        }),
+        withS1({
           variantId: 'panca_manubri',
           variantName: 'Panca piana con manubri',
           isFondamentale: true,
           sets: [{ setNumber: 1, targetWeight: 26, actualWeight: 26, targetReps: 8, actualReps: 8, completed: true }]
-        },
-        {
+        }),
+        withS1({
           variantId: 'shuttle_run_metcon',
           variantName: 'Corsa a navetta (Shuttle run 10m sprint)',
           isFondamentale: false,
           sets: [{ setNumber: 1, targetWeight: 20, actualWeight: 20, targetReps: 1, actualReps: 1, completed: true }]
+        })
+      ]
+    });
+
+    const sessS2 = makeSession({
+      id: 'hist_c5_s2_legacy',
+      routineTitle: 'Seduta C5 Legacy S2',
+      date: '2026-11-19T10:00:00.000Z',
+      exerciseLogs: [
+        {
+          variantId: 'panca_manubri',
+          variantName: 'Panca piana con manubri',
+          isFondamentale: true,
+          sets: [{ setNumber: 1, targetWeight: 22, actualWeight: 22, targetReps: 10, actualReps: 10, completed: true }]
         }
       ]
     });
 
-    window.localStorage.setItem(STORAGE_KEYS.SESSION_LOGS, JSON.stringify([sess]));
+    window.localStorage.setItem(STORAGE_KEYS.SESSION_LOGS, JSON.stringify([sess, sessS2]));
 
     renderWithProviders(<WorkoutHistoryView />);
 
-    // Espandi seduta nel Diario per verificare unità corrette nelle pillole
+    // Espandi seduta S1 nel Diario per verificare unità corrette nelle pillole
     fireEvent.click(screen.getByText('Seduta C5'));
     expect(screen.getByText('500 m')).toBeInTheDocument();
     expect(screen.getByText(/26 kg\/lato×8/)).toBeInTheDocument();
     expect(screen.getByText('20 cal')).toBeInTheDocument();
+
+    // Espandi seduta S2: nessuna unità dedotta dal catalogo (nessun '22 kg/lato')
+    fireEvent.click(screen.getByText('Seduta C5 Legacy S2'));
+    expect(screen.getByText('22 × 10')).toBeInTheDocument();
+    expect(screen.queryByText(/22 kg\/lato/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/22 kg×10/)).not.toBeInTheDocument();
 
     // Passa a Statistiche -> verifica unità in classifica esercizi
     fireEvent.click(screen.getByRole('button', { name: /Statistiche/i }));
@@ -590,6 +622,7 @@ describe('FASE C.5 — Semantica Estimated 1RM, progressione e metriche non pond
     fireEvent.click(screen.getByRole('button', { name: /^Tipo$/i }));
     fireEvent.click(screen.getByRole('button', { name: /^Corpo libero$/i }));
     expect(screen.queryByText('Seduta C5')).not.toBeInTheDocument();
+    expect(screen.queryByText('Seduta C5 Legacy S2')).not.toBeInTheDocument();
   });
 
   it('G — VariantSelectorModal crea varianti custom con unità coerente (metri/calorie/kg_lato/secondi), override manuale e rule priva di "kg" impropri', () => {

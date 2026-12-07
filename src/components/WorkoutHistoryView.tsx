@@ -5,22 +5,30 @@ import {
   ExerciseCategory,
   ExerciseLogItem,
   ExerciseVariant,
+  ExerciseVariantStats,
+  ResolvedExerciseSemanticSnapshot,
+  UnresolvedExerciseSemanticSnapshot,
+  VariantWeightHistoryEntry,
   WorkoutSessionLog
 } from '../types/workout';
 import type { ValidatedBackupPayload } from '../utils/backupService';
 import { generateWorkoutStatisticsPdf } from '../utils/pdfExport';
 import { calculateSessionCalories } from '../utils/calorieCalculator';
 import {
-  getBodyweightBiomechanics,
-  getEffectiveSetVolumeKg
-} from '../utils/bodyweight';
-import {
   classifyExerciseSemantics,
-  ExerciseExternalUnitLabel,
   ExerciseUnitLabel,
+  getSemanticUnitLabel,
   isDynamicBodyweightStrengthName,
   resolveVariantForSemantics
 } from '../utils/exerciseSemantics';
+import {
+  HistoryVolumePresentation,
+  HistoryVolumeAggregationSummary,
+  resolveHistoryEntryVolumePresentation,
+  resolveSessionBlocksVolumePresentation,
+  summarizeHistoryVolumeSemantics
+} from '../utils/volumePresentation';
+import { isValidExerciseSemanticSnapshot } from '../utils/weightStats';
 import {
   HEART_RATE_ZONES,
   getRealHeartRateSessionMetrics
@@ -290,56 +298,130 @@ export const WorkoutHistoryView: React.FC = () => {
     });
   };
 
-  const getCategoryForExercise = (ex: ExerciseLogItem): ExerciseCategory => {
-    const v = resolveVariantForSemantics(ex.variantId, ex.variantName, variants);
-    if (v?.category) return v.category;
-    const name = ex.variantName.toLowerCase();
-    if (
-      name.includes('plank') ||
-      name.includes('pallof') ||
-      name.includes('crunch') ||
-      name.includes('sit-up') ||
-      name.includes('hollow') ||
-      name.includes('core') ||
-      name.includes('addom')
-    ) {
-      return 'core';
+  type ExerciseBlockSemanticState =
+    | { status: 's1_resolved'; snapshot: ResolvedExerciseSemanticSnapshot }
+    | { status: 's1_unresolved'; snapshot: UnresolvedExerciseSemanticSnapshot }
+    | { status: 's2' }
+    | { status: 's3' };
+
+  const classifyExerciseBlockSemantics = (
+    ex: ExerciseLogItem
+  ): ExerciseBlockSemanticState => {
+    if (ex.semanticSnapshot === undefined) {
+      return { status: 's2' };
     }
-    if (
-      name.includes('thruster') ||
-      name.includes('wall ball') ||
-      name.includes('devil') ||
-      name.includes('burpee') ||
-      name.includes('box jump') ||
-      name.includes('snatch')
-    ) {
-      return 'funzionale';
+    if (!isValidExerciseSemanticSnapshot(ex.semanticSnapshot)) {
+      return { status: 's3' };
     }
-    if (
-      name.includes('curl') ||
-      name.includes('french') ||
-      name.includes('tricipiti') ||
-      name.includes('bicipiti') ||
-      name.includes('pushdown') ||
-      name.includes('alzate')
-    ) {
-      return 'braccia';
+    if (ex.semanticSnapshot.variantResolved) {
+      return { status: 's1_resolved', snapshot: ex.semanticSnapshot };
     }
-    if (
-      name.includes('bike') ||
-      name.includes('skierg') ||
-      name.includes('vogatore') ||
-      name.includes('row') ||
-      name.includes('tapis') ||
-      name.includes('corsa') ||
-      name.includes('shuttle') ||
-      name.includes('navetta') ||
-      name.includes('jump rope') ||
-      name.includes('double under')
-    ) {
-      return 'cardio';
+    return { status: 's1_unresolved', snapshot: ex.semanticSnapshot };
+  };
+
+  const findMatchingSessionHistoryEntry = (
+    variantId: string,
+    sessionId: string
+  ): VariantWeightHistoryEntry | undefined => {
+    if (!variantId || !sessionId) return undefined;
+    const direct = variantWeights[variantId];
+    const stats: ExerciseVariantStats | undefined =
+      direct && (!direct.variantId || direct.variantId === variantId)
+        ? direct
+        : Object.values(variantWeights).find(vw => vw.variantId === variantId);
+    if (!stats || !Array.isArray(stats.history)) return undefined;
+    return stats.history.find(
+      h => h.source === 'session' && h.sessionId === sessionId
+    );
+  };
+
+  const buildFallbackSessionHistoryEntry = (
+    session: WorkoutSessionLog
+  ): VariantWeightHistoryEntry => ({
+    date: session.date,
+    sessionId: session.id,
+    source: 'session',
+    sets: [],
+    maxWeight: 0,
+    volumeKg: 0
+  });
+
+  const resolveSessionVariantVolumePresentation = (
+    session: WorkoutSessionLog,
+    variantId: string
+  ): HistoryVolumePresentation => {
+    const matchingBlocks = (session.exerciseLogs || []).filter(
+      b => b.variantId === variantId
+    );
+    const hasCompleted = matchingBlocks.some(b =>
+      (b.sets || []).some(s => s.completed)
+    );
+    const entry =
+      hasCompleted && variantId
+        ? findMatchingSessionHistoryEntry(variantId, session.id) ||
+          buildFallbackSessionHistoryEntry(session)
+        : buildFallbackSessionHistoryEntry(session);
+
+    if (!variantId) {
+      return resolveSessionBlocksVolumePresentation(matchingBlocks, entry);
     }
-    return ex.isFondamentale ? 'fondamentale' : 'metabolico';
+
+    return resolveHistoryEntryVolumePresentation({
+      entry,
+      variantId,
+      sessionLogs: [session]
+    });
+  };
+
+  const resolveSessionVolumeSummary = (
+    session: WorkoutSessionLog
+  ): {
+    summary: HistoryVolumeAggregationSummary;
+    byVariantId: Map<string, HistoryVolumePresentation>;
+  } => {
+    const byVariantId = new Map<string, HistoryVolumePresentation>();
+    const presentations: HistoryVolumePresentation[] = [];
+    const seenVariantIds = new Set<string>();
+
+    for (const ex of session.exerciseLogs || []) {
+      const hasCompleted = (ex.sets || []).some(s => s.completed);
+      if (!hasCompleted) continue;
+
+      if (!ex.variantId) {
+        const pres = resolveSessionBlocksVolumePresentation(
+          [ex],
+          buildFallbackSessionHistoryEntry(session)
+        );
+        presentations.push(pres);
+        continue;
+      }
+
+      if (seenVariantIds.has(ex.variantId)) continue;
+      seenVariantIds.add(ex.variantId);
+      const pres = resolveSessionVariantVolumePresentation(session, ex.variantId);
+      byVariantId.set(ex.variantId, pres);
+      presentations.push(pres);
+    }
+
+    return {
+      summary: summarizeHistoryVolumeSemantics(presentations),
+      byVariantId
+    };
+  };
+
+  const matchesExerciseTypeFilterSnapshotOnly = (
+    ex: ExerciseLogItem,
+    filter: ExerciseTypeFilterOption
+  ): boolean => {
+    if (filter === 'all') return true;
+    const blockState = classifyExerciseBlockSemantics(ex);
+    if (blockState.status !== 's1_resolved') {
+      return false;
+    }
+    if (filter === 'corpo_libero') {
+      return blockState.snapshot.isDynamicBodyweightStrength;
+    }
+    return blockState.snapshot.category === filter;
   };
 
   // Sessions filtered by time
@@ -360,11 +442,11 @@ export const WorkoutHistoryView: React.FC = () => {
     if (exerciseTypeFilter === 'all') return timeFilteredSessions;
     return timeFilteredSessions.filter(s => {
       if (exerciseTypeFilter === 'corpo_libero') {
-        const hasBwExercise = s.exerciseLogs.some(ex => {
-          const v = resolveVariantForSemantics(ex.variantId, ex.variantName, variants);
-          const sem = classifyExerciseSemantics(v || { id: ex.variantId, name: ex.variantName });
-          return sem.isDynamicBodyweightStrength && ex.sets.some(set => set.completed);
-        });
+        const hasBwExercise = s.exerciseLogs.some(
+          ex =>
+            ex.sets.some(set => set.completed) &&
+            matchesExerciseTypeFilterSnapshotOnly(ex, 'corpo_libero')
+        );
         const hasBwMetcon =
           isExecutedMetconLog(s.metconLog) &&
           (s.metconLog.movements?.some(m => {
@@ -379,7 +461,9 @@ export const WorkoutHistoryView: React.FC = () => {
         return (
           isExecutedCardioLog(s.cardioLog) ||
           s.exerciseLogs.some(
-            ex => ex.sets.some(set => set.completed) && getCategoryForExercise(ex) === 'cardio'
+            ex =>
+              ex.sets.some(set => set.completed) &&
+              matchesExerciseTypeFilterSnapshotOnly(ex, 'cardio')
           )
         );
       }
@@ -387,15 +471,19 @@ export const WorkoutHistoryView: React.FC = () => {
         return (
           isExecutedMetconLog(s.metconLog) ||
           s.exerciseLogs.some(
-            ex => ex.sets.some(set => set.completed) && getCategoryForExercise(ex) === 'funzionale'
+            ex =>
+              ex.sets.some(set => set.completed) &&
+              matchesExerciseTypeFilterSnapshotOnly(ex, 'funzionale')
           )
         );
       }
-    return s.exerciseLogs.some(
-      ex => ex.sets.some(set => set.completed) && getCategoryForExercise(ex) === exerciseTypeFilter
-    );
-  });
-}, [timeFilteredSessions, exerciseTypeFilter, variants]);
+      return s.exerciseLogs.some(
+        ex =>
+          ex.sets.some(set => set.completed) &&
+          matchesExerciseTypeFilterSnapshotOnly(ex, exerciseTypeFilter)
+      );
+    });
+  }, [timeFilteredSessions, exerciseTypeFilter, variants]);
 
   // Group displayed sessions by Month & Year
   const groupedSessions = useMemo(() => {
@@ -422,9 +510,29 @@ export const WorkoutHistoryView: React.FC = () => {
     return groups;
   }, [displayedSessions]);
 
-  // Aggregated statistics (aligned with displayedSessions)
+  type ExerciseAggregateBucket = {
+    aggregateKey: string;
+    group: 'weighted_kg' | 'weighted_kg_lato' | 'non_ponderable' | 'unverified';
+    semanticStatus: 's1_resolved' | 's1_unresolved' | 's2' | 's3';
+    variantName: string;
+    category?: ExerciseCategory;
+    metricKind?: ResolvedExerciseSemanticSnapshot['metricKind'];
+    defaultUnit?: ExerciseVariant['defaultUnit'];
+    unitLabel?: ExerciseUnitLabel;
+    isDynamicBodyweightStrength: boolean;
+    snapshotBiometricsNote: string | null;
+    verifiedVolumeKg: number;
+    verifiedVolumeKgPerSide: number;
+    unverifiedHistoricalVolumeUnknownUnit: number;
+    totalMetricAmount: number;
+    completedSets: number;
+    totalReps: number;
+    maxDurationOrReps: number;
+    maxExternalWeight: number;
+  };
+
+  // Aggregated statistics (aligned with displayedSessions, strictly snapshot-first)
   const filteredStats = useMemo(() => {
-    let totalVolumeKg = 0;
     let totalSetsCompleted = 0;
     let totalActualRestSec = 0;
     let totalRestPeriodsCount = 0;
@@ -440,30 +548,8 @@ export const WorkoutHistoryView: React.FC = () => {
     let totalHrSum = 0;
     let overallMaxBpm = 0;
 
-    const exerciseAggregates: Record<
-      string,
-      {
-        variantName: string;
-        category: ExerciseCategory;
-        isDynamicBodyweightStrength: boolean;
-        isWeightedVolumeEligible: boolean;
-        hasVerifiableMetadata: boolean;
-        defaultUnit: ExerciseVariant['defaultUnit'];
-        unitLabel: ExerciseUnitLabel;
-        displayExternalUnit: ExerciseExternalUnitLabel;
-        isCardio: boolean;
-        isCarry: boolean;
-        isIsometric: boolean;
-        supportsBwUi: boolean;
-        totalVolumeKg: number;
-        totalMetricAmount: number;
-        completedSets: number;
-        totalReps: number;
-        maxDurationOrReps: number;
-        maxWeightKg: number;
-        maxExtraWeightKg: number;
-      }
-    > = {};
+    const allSessionPresentations: HistoryVolumePresentation[] = [];
+    const exerciseAggregates: Record<string, ExerciseAggregateBucket> = {};
 
     const includeCardioContrib =
       exerciseTypeFilter === 'all' || exerciseTypeFilter === 'cardio';
@@ -503,81 +589,168 @@ export const WorkoutHistoryView: React.FC = () => {
         totalMetconRounds += s.metconLog.roundsCompleted || 0;
       }
 
-      s.exerciseLogs.forEach(ex => {
-        const matchedVariant = resolveVariantForSemantics(ex.variantId, ex.variantName, variants);
-        const cat: ExerciseCategory = matchedVariant?.category || getCategoryForExercise(ex);
-        const semantics = matchedVariant
-          ? classifyExerciseSemantics(matchedVariant)
-          : classifyExerciseSemantics({
-              id: ex.variantId,
-              name: ex.variantName,
-              category: cat === 'cardio' ? 'cardio' : undefined
-            });
-        const isDynamicBw = semantics.isDynamicBodyweightStrength;
-        const matchesCategory =
-          exerciseTypeFilter === 'all' ||
-          (exerciseTypeFilter === 'corpo_libero' ? isDynamicBw : exerciseTypeFilter === cat);
-        if (!matchesCategory) return;
+      const matchingBlocks = s.exerciseLogs.filter(
+        ex =>
+          ex.sets.some(set => set.completed) &&
+          matchesExerciseTypeFilterSnapshotOnly(ex, exerciseTypeFilter)
+      );
 
-        ex.sets.forEach(set => {
-          if (set.completed) {
-            totalSetsCompleted++;
-            const setVol = getEffectiveSetVolumeKg(
-              ex,
-              set.actualWeight || 0,
-              set.actualReps || 0,
-              userProfile,
-              matchedVariant
-            );
-            const bio =
-              isDynamicBw && semantics.supportsBodyweightBiomechanicsInUi
-                ? getBodyweightBiomechanics(
-                    matchedVariant || ex.variantName,
-                    set.actualWeight || 0,
-                    userProfile
-                  )
-                : null;
-            const effectiveLoad = bio ? bio.effectiveLoadKg : (set.actualWeight || 0);
-            totalVolumeKg += setVol;
+      // Group matching blocks by variantId to correlate S2 historical volume once per (sessionId, variantId)
+      const blocksByVariantKey = new Map<string, ExerciseLogItem[]>();
+      matchingBlocks.forEach((ex, idx) => {
+        const key = ex.variantId ? `id:${ex.variantId}` : `anon:${idx}`;
+        const list = blocksByVariantKey.get(key) || [];
+        list.push(ex);
+        blocksByVariantKey.set(key, list);
+      });
 
-            if (!exerciseAggregates[ex.variantName]) {
-              exerciseAggregates[ex.variantName] = {
+      blocksByVariantKey.forEach(blocks => {
+        const firstBlock = blocks[0];
+        const matchedEntry =
+          firstBlock.variantId
+            ? findMatchingSessionHistoryEntry(firstBlock.variantId, s.id) ||
+              buildFallbackSessionHistoryEntry(s)
+            : buildFallbackSessionHistoryEntry(s);
+
+        // If filtering for a specific S1 category, evaluate only those filtered blocks; otherwise evaluate all blocks for variantId
+        const pres =
+          exerciseTypeFilter === 'all' && firstBlock.variantId
+            ? resolveHistoryEntryVolumePresentation({
+                entry: matchedEntry,
+                variantId: firstBlock.variantId,
+                sessionLogs: [s]
+              })
+            : resolveSessionBlocksVolumePresentation(blocks, matchedEntry);
+
+        allSessionPresentations.push(pres);
+
+        // Track whether S2 unverified historical volume has already been attributed for this (session, variantId)
+        let s2UnverifiedAttributed = false;
+
+        blocks.forEach(ex => {
+          const completedSets = ex.sets.filter(set => set.completed);
+          if (completedSets.length === 0) return;
+          totalSetsCompleted += completedSets.length;
+
+          const blockState = classifyExerciseBlockSemantics(ex);
+          let aggregateKey: string;
+          let group: ExerciseAggregateBucket['group'];
+          let semanticStatus: ExerciseAggregateBucket['semanticStatus'] = blockState.status;
+
+          if (blockState.status === 's1_resolved') {
+            const snap = blockState.snapshot;
+            const isPerSide =
+              snap.volumeSemantics === 'ponderable' &&
+              (snap.metricKind === 'weighted_per_side' || snap.defaultUnit === 'kg_lato');
+            const isWeightedKg = snap.volumeSemantics === 'ponderable' && !isPerSide;
+            group = isWeightedKg
+              ? 'weighted_kg'
+              : isPerSide
+              ? 'weighted_kg_lato'
+              : 'non_ponderable';
+            aggregateKey = `s1:${ex.variantId || snap.resolvedVariantId || ex.variantName}:${snap.metricKind}:${snap.defaultUnit}`;
+
+            if (!exerciseAggregates[aggregateKey]) {
+              const bioNote =
+                snap.isDynamicBodyweightStrength &&
+                typeof snap.bodyweightKgUsed === 'number' &&
+                Number.isFinite(snap.bodyweightKgUsed)
+                  ? `Profilo ${snap.bodyweightKgUsed} kg${
+                      typeof snap.heightCmUsed === 'number' && Number.isFinite(snap.heightCmUsed)
+                        ? ` · ${snap.heightCmUsed} cm`
+                        : ''
+                    }`
+                  : null;
+
+              exerciseAggregates[aggregateKey] = {
+                aggregateKey,
+                group,
+                semanticStatus,
                 variantName: ex.variantName,
-                category: cat,
-                isDynamicBodyweightStrength: isDynamicBw,
-                isWeightedVolumeEligible: semantics.isWeightedVolumeEligible && Boolean(matchedVariant),
-                hasVerifiableMetadata: semantics.hasVerifiableMetadata && Boolean(matchedVariant),
-                defaultUnit: semantics.defaultUnit,
-                unitLabel: semantics.unitLabel,
-                displayExternalUnit: semantics.displayExternalUnit,
-                isCardio: semantics.isCardio,
-                isCarry: semantics.isCarry,
-                isIsometric: semantics.isIsometric,
-                supportsBwUi: semantics.supportsBodyweightBiomechanicsInUi,
-                totalVolumeKg: 0,
+                category: snap.category,
+                metricKind: snap.metricKind,
+                defaultUnit: snap.defaultUnit,
+                unitLabel: getSemanticUnitLabel(snap.defaultUnit),
+                isDynamicBodyweightStrength: snap.isDynamicBodyweightStrength,
+                snapshotBiometricsNote: bioNote,
+                verifiedVolumeKg: 0,
+                verifiedVolumeKgPerSide: 0,
+                unverifiedHistoricalVolumeUnknownUnit: 0,
                 totalMetricAmount: 0,
                 completedSets: 0,
                 totalReps: 0,
                 maxDurationOrReps: 0,
-                maxWeightKg: 0,
-                maxExtraWeightKg: 0
+                maxExternalWeight: 0
               };
             }
 
-            const agg = exerciseAggregates[ex.variantName];
-            agg.totalVolumeKg += setVol;
-            if (semantics.defaultUnit === 'calorie' || semantics.defaultUnit === 'metri') {
-              agg.totalMetricAmount += (set.actualWeight || 0) * Math.max(1, set.actualReps || 1);
+            const agg = exerciseAggregates[aggregateKey];
+            if (isWeightedKg) {
+              agg.verifiedVolumeKg =
+                Math.round((agg.verifiedVolumeKg + snap.recordedVolumeKg) * 10) / 10;
+            } else if (isPerSide) {
+              agg.verifiedVolumeKgPerSide =
+                Math.round((agg.verifiedVolumeKgPerSide + snap.recordedVolumeKg) * 10) / 10;
             }
-            agg.completedSets++;
-            agg.totalReps += set.actualReps || 0;
-            agg.maxDurationOrReps = Math.max(agg.maxDurationOrReps, set.actualReps || 0);
-            agg.maxWeightKg = Math.max(agg.maxWeightKg, effectiveLoad);
-            agg.maxExtraWeightKg = Math.max(agg.maxExtraWeightKg, set.actualWeight || 0);
+
+            completedSets.forEach(set => {
+              if (snap.defaultUnit === 'calorie' || snap.defaultUnit === 'metri') {
+                agg.totalMetricAmount +=
+                  (set.actualWeight || 0) * Math.max(1, set.actualReps || 1);
+              }
+              agg.completedSets++;
+              agg.totalReps += set.actualReps || 0;
+              agg.maxDurationOrReps = Math.max(agg.maxDurationOrReps, set.actualReps || 0);
+              agg.maxExternalWeight = Math.max(agg.maxExternalWeight, set.actualWeight || 0);
+            });
+          } else {
+            group = 'unverified';
+            aggregateKey = `${blockState.status}:${ex.variantId || ex.variantName}`;
+            if (!exerciseAggregates[aggregateKey]) {
+              exerciseAggregates[aggregateKey] = {
+                aggregateKey,
+                group,
+                semanticStatus,
+                variantName: ex.variantName,
+                isDynamicBodyweightStrength: false,
+                snapshotBiometricsNote: null,
+                verifiedVolumeKg: 0,
+                verifiedVolumeKgPerSide: 0,
+                unverifiedHistoricalVolumeUnknownUnit: 0,
+                totalMetricAmount: 0,
+                completedSets: 0,
+                totalReps: 0,
+                maxDurationOrReps: 0,
+                maxExternalWeight: 0
+              };
+            }
+            const agg = exerciseAggregates[aggregateKey];
+            if (
+              blockState.status === 's2' &&
+              !s2UnverifiedAttributed &&
+              pres.kind === 's2_unverified_volume' &&
+              pres.unverifiedHistoricalVolumeUnknownUnit !== null
+            ) {
+              agg.unverifiedHistoricalVolumeUnknownUnit =
+                Math.round(
+                  (agg.unverifiedHistoricalVolumeUnknownUnit +
+                    pres.unverifiedHistoricalVolumeUnknownUnit) *
+                    10
+                ) / 10;
+              s2UnverifiedAttributed = true;
+            }
+            completedSets.forEach(set => {
+              agg.completedSets++;
+              agg.totalReps += set.actualReps || 0;
+              agg.maxDurationOrReps = Math.max(agg.maxDurationOrReps, set.actualReps || 0);
+              agg.maxExternalWeight = Math.max(agg.maxExternalWeight, set.actualWeight || 0);
+            });
           }
         });
       });
     });
+
+    const volumeSummary = summarizeHistoryVolumeSemantics(allSessionPresentations);
 
     const avgRestSec =
       totalRestPeriodsCount > 0 ? Math.round(totalActualRestSec / totalRestPeriodsCount) : 0;
@@ -587,13 +760,33 @@ export const WorkoutHistoryView: React.FC = () => {
         ? Math.round(totalDurationSec / displayedSessions.length / 60)
         : 0;
 
-    const rankedExercises = Object.values(exerciseAggregates).sort(
-      (a, b) => b.totalVolumeKg - a.totalVolumeKg || b.completedSets - a.completedSets
-    );
+    const allBuckets = Object.values(exerciseAggregates);
+    const rankedWeightedKg = allBuckets
+      .filter(b => b.group === 'weighted_kg')
+      .sort((a, b) => b.verifiedVolumeKg - a.verifiedVolumeKg || b.completedSets - a.completedSets);
+    const rankedWeightedKgPerSide = allBuckets
+      .filter(b => b.group === 'weighted_kg_lato')
+      .sort(
+        (a, b) =>
+          b.verifiedVolumeKgPerSide - a.verifiedVolumeKgPerSide ||
+          b.completedSets - a.completedSets
+      );
+    const nonPonderableExercises = allBuckets
+      .filter(b => b.group === 'non_ponderable')
+      .sort((a, b) => b.completedSets - a.completedSets || b.totalReps - a.totalReps);
+    const unverifiedExercises = allBuckets
+      .filter(b => b.group === 'unverified')
+      .sort((a, b) => b.completedSets - a.completedSets);
+
+    const totalExerciseBucketsCount =
+      rankedWeightedKg.length +
+      rankedWeightedKgPerSide.length +
+      nonPonderableExercises.length +
+      unverifiedExercises.length;
 
     return {
       sessionsCount: displayedSessions.length,
-      totalVolumeKg,
+      volumeSummary,
       totalSetsCompleted,
       totalActualRestSec,
       avgRestSec,
@@ -610,9 +803,13 @@ export const WorkoutHistoryView: React.FC = () => {
       hrSessionsCount,
       avgHrOverall,
       overallMaxBpm,
-      rankedExercises
+      rankedWeightedKg,
+      rankedWeightedKgPerSide,
+      nonPonderableExercises,
+      unverifiedExercises,
+      totalExerciseBucketsCount
     };
-  }, [displayedSessions, exerciseTypeFilter, variants, userProfile]);
+  }, [displayedSessions, exerciseTypeFilter, variants, variantWeights, userProfile]);
 
   const hasActiveFilters = timeFilter !== 'all' || exerciseTypeFilter !== 'all';
   const activeTimeLabel =
@@ -644,9 +841,57 @@ export const WorkoutHistoryView: React.FC = () => {
     }
   };
 
-  const visibleRankedExercises = showAllRanked
-    ? filteredStats.rankedExercises
-    : filteredStats.rankedExercises.slice(0, 10);
+  const exerciseSections = useMemo(() => {
+    const sections: {
+      id: string;
+      title: string;
+      items: ExerciseAggregateBucket[];
+    }[] = [];
+    if (filteredStats.rankedWeightedKg.length > 0) {
+      sections.push({
+        id: 'weighted_kg',
+        title: 'Classifica Volume (kg)',
+        items: filteredStats.rankedWeightedKg
+      });
+    }
+    if (filteredStats.rankedWeightedKgPerSide.length > 0) {
+      sections.push({
+        id: 'weighted_kg_lato',
+        title: 'Classifica Volume per lato (kg/lato)',
+        items: filteredStats.rankedWeightedKgPerSide
+      });
+    }
+    if (filteredStats.nonPonderableExercises.length > 0) {
+      sections.push({
+        id: 'non_ponderable',
+        title: 'Altre Metriche Verificate (S1)',
+        items: filteredStats.nonPonderableExercises
+      });
+    }
+    if (filteredStats.unverifiedExercises.length > 0) {
+      sections.push({
+        id: 'unverified',
+        title: 'Storico Non Verificato (S2 / S3 / Non risolti)',
+        items: filteredStats.unverifiedExercises
+      });
+    }
+
+    if (showAllRanked || filteredStats.totalExerciseBucketsCount <= 10) {
+      return sections;
+    }
+
+    let remaining = 10;
+    const limited: typeof sections = [];
+    for (const sec of sections) {
+      if (remaining <= 0) break;
+      const slice = sec.items.slice(0, remaining);
+      if (slice.length > 0) {
+        limited.push({ ...sec, items: slice });
+        remaining -= slice.length;
+      }
+    }
+    return limited;
+  }, [filteredStats, showAllRanked]);
 
   return (
     <div className="space-y-5 pb-28 pt-4 px-4 max-w-lg mx-auto">
@@ -854,31 +1099,8 @@ export const WorkoutHistoryView: React.FC = () => {
                 <div className="space-y-2.5">
                   {group.sessions.map(log => {
                     const isExpanded = expandedLogId === log.id;
-
-                    const totalKgVolume = log.exerciseLogs.reduce((acc, ex) => {
-                      const matchedVar = resolveVariantForSemantics(
-                        ex.variantId,
-                        ex.variantName,
-                        variants
-                      );
-                      return (
-                        acc +
-                        ex.sets
-                          .filter(s => s.completed)
-                          .reduce(
-                            (sSum, s) =>
-                              sSum +
-                              getEffectiveSetVolumeKg(
-                                ex,
-                                s.actualWeight || 0,
-                                s.actualReps || 0,
-                                userProfile,
-                                matchedVar
-                              ),
-                            0
-                          )
-                      );
-                    }, 0);
+                    const { summary: sessionVolSummary, byVariantId: sessionVolByVariantId } =
+                      resolveSessionVolumeSummary(log);
 
                     const totalSetsCompleted = log.exerciseLogs.reduce(
                       (acc, ex) => acc + ex.sets.filter(s => s.completed).length,
@@ -1098,9 +1320,125 @@ export const WorkoutHistoryView: React.FC = () => {
                             <>
                               <div className="px-3 py-2.5 text-center">
                                 <div className="text-[11px] text-zinc-500">Volume</div>
-                                <div className="text-sm font-semibold text-emerald-400 tabular-nums mt-0.5">
-                                  {totalKgVolume.toLocaleString()} kg
-                                </div>
+                                {(() => {
+                                  const {
+                                    verifiedVolumeKg,
+                                    verifiedVolumeKgPerSide,
+                                    unverifiedHistoricalVolumeUnknownUnit,
+                                    s1PonderableCount,
+                                    s1NonPonderableCount,
+                                    s1UnresolvedCount,
+                                    s2MissingCount,
+                                    s3InvalidCount
+                                  } = sessionVolSummary;
+
+                                  if (
+                                    verifiedVolumeKg > 0 &&
+                                    verifiedVolumeKgPerSide > 0
+                                  ) {
+                                    return (
+                                      <>
+                                        <div className="text-sm font-semibold text-emerald-400 tabular-nums mt-0.5">
+                                          {verifiedVolumeKg.toLocaleString()} kg
+                                        </div>
+                                        <div className="text-[10px] text-emerald-400/85 tabular-nums">
+                                          {verifiedVolumeKgPerSide.toLocaleString()} kg/lato
+                                        </div>
+                                        {unverifiedHistoricalVolumeUnknownUnit > 0 && (
+                                          <div className="text-[10px] text-amber-400/90 tabular-nums">
+                                            ~{unverifiedHistoricalVolumeUnknownUnit.toLocaleString()} non verif.
+                                          </div>
+                                        )}
+                                      </>
+                                    );
+                                  }
+
+                                  if (verifiedVolumeKg > 0) {
+                                    return (
+                                      <>
+                                        <div className="text-sm font-semibold text-emerald-400 tabular-nums mt-0.5">
+                                          {verifiedVolumeKg.toLocaleString()} kg
+                                        </div>
+                                        {unverifiedHistoricalVolumeUnknownUnit > 0 && (
+                                          <div className="text-[10px] text-amber-400/90 tabular-nums">
+                                            ~{unverifiedHistoricalVolumeUnknownUnit.toLocaleString()} non verif.
+                                          </div>
+                                        )}
+                                      </>
+                                    );
+                                  }
+
+                                  if (verifiedVolumeKgPerSide > 0) {
+                                    return (
+                                      <>
+                                        <div className="text-sm font-semibold text-emerald-400 tabular-nums mt-0.5">
+                                          {verifiedVolumeKgPerSide.toLocaleString()} kg/lato
+                                        </div>
+                                        {unverifiedHistoricalVolumeUnknownUnit > 0 && (
+                                          <div className="text-[10px] text-amber-400/90 tabular-nums">
+                                            ~{unverifiedHistoricalVolumeUnknownUnit.toLocaleString()} non verif.
+                                          </div>
+                                        )}
+                                      </>
+                                    );
+                                  }
+
+                                  if (unverifiedHistoricalVolumeUnknownUnit > 0) {
+                                    return (
+                                      <>
+                                        <div className="text-sm font-semibold text-amber-300 tabular-nums mt-0.5">
+                                          ~{unverifiedHistoricalVolumeUnknownUnit.toLocaleString()}
+                                        </div>
+                                        <div className="text-[10px] text-amber-400/90">
+                                          Unità sconosciuta
+                                        </div>
+                                      </>
+                                    );
+                                  }
+
+                                  if (
+                                    s1PonderableCount > 0 &&
+                                    s3InvalidCount === 0 &&
+                                    s2MissingCount === 0 &&
+                                    s1UnresolvedCount === 0
+                                  ) {
+                                    return (
+                                      <div className="text-sm font-semibold text-emerald-400 tabular-nums mt-0.5">
+                                        0 kg
+                                      </div>
+                                    );
+                                  }
+
+                                  const statusHint =
+                                    s3InvalidCount > 0
+                                      ? 'Snapshot non valido'
+                                      : s1UnresolvedCount > 0
+                                      ? 'Non risolto'
+                                      : s2MissingCount > 0
+                                      ? 'Non verificabile'
+                                      : s1NonPonderableCount > 0
+                                      ? 'Non ponderabile'
+                                      : null;
+
+                                  return (
+                                    <>
+                                      <div className="text-sm font-semibold text-zinc-400 tabular-nums mt-0.5">
+                                        {totalSetsCompleted === 0 && !statusHint ? '0 kg' : '—'}
+                                      </div>
+                                      {statusHint && (
+                                        <div
+                                          className={`text-[10px] ${
+                                            s3InvalidCount > 0 || s1UnresolvedCount > 0
+                                              ? 'text-amber-400/90'
+                                              : 'text-zinc-500'
+                                          }`}
+                                        >
+                                          {statusHint}
+                                        </div>
+                                      )}
+                                    </>
+                                  );
+                                })()}
                               </div>
                               <div className="px-3 py-2.5 text-center">
                                 <div className="text-[11px] text-zinc-500">Serie</div>
@@ -1175,21 +1513,70 @@ export const WorkoutHistoryView: React.FC = () => {
                                 </div>
                                 <div className="divide-y divide-zinc-800/50">
                                   {log.exerciseLogs.map((ex, i) => {
-                                    const matchedVar = resolveVariantForSemantics(
-                                      ex.variantId,
-                                      ex.variantName,
-                                      variants
-                                    );
-                                    const cat = matchedVar
-                                      ? matchedVar.category
-                                      : getCategoryForExercise(ex);
-                                    const semantics = matchedVar
-                                      ? classifyExerciseSemantics(matchedVar)
-                                      : classifyExerciseSemantics({
-                                          id: ex.variantId,
-                                          name: ex.variantName,
-                                          category: cat === 'cardio' ? 'cardio' : undefined
-                                        });
+                                    const blockState = classifyExerciseBlockSemantics(ex);
+                                    const variantPres = ex.variantId
+                                      ? sessionVolByVariantId.get(ex.variantId)
+                                      : undefined;
+
+                                    let rightBadge = 'Semantica non verificabile';
+                                    let badgeTone: 'neutral' | 'caution' = 'neutral';
+                                    let sublineNote: string | null = null;
+
+                                    if (blockState.status === 's1_resolved') {
+                                      const snap = blockState.snapshot;
+                                      rightBadge = snap.isDynamicBodyweightStrength
+                                        ? 'Corpo libero'
+                                        : snap.metricKind === 'isometric'
+                                        ? 'Isometria'
+                                        : snap.metricKind === 'carry'
+                                        ? 'Carry'
+                                        : snap.category === 'cardio' ||
+                                          (snap.metricKind === 'cardio' && !snap.category)
+                                        ? 'Cardio'
+                                        : ex.isStandalone
+                                        ? 'Extra singolo'
+                                        : snap.category
+                                        ? CATEGORY_LABELS[snap.category]
+                                        : ex.isFondamentale
+                                        ? 'Fondamentale'
+                                        : 'Complementare';
+
+                                      if (snap.isDynamicBodyweightStrength) {
+                                        const bwPart =
+                                          typeof snap.bodyweightKgUsed === 'number' &&
+                                          Number.isFinite(snap.bodyweightKgUsed)
+                                            ? ` · Storico su profilo ${snap.bodyweightKgUsed} kg${
+                                                typeof snap.heightCmUsed === 'number' &&
+                                                Number.isFinite(snap.heightCmUsed)
+                                                  ? ` · ${snap.heightCmUsed} cm`
+                                                  : ''
+                                              }`
+                                            : '';
+                                        sublineNote = `Volume storico: ${snap.recordedVolumeKg.toLocaleString()} kg${bwPart}`;
+                                      }
+                                    } else if (blockState.status === 's1_unresolved') {
+                                      rightBadge = 'Variante non risolta';
+                                      badgeTone = 'caution';
+                                      sublineNote = 'Variante non risolta · nessuna unità dedotta';
+                                    } else if (blockState.status === 's3') {
+                                      rightBadge = 'Snapshot non valido';
+                                      badgeTone = 'caution';
+                                      sublineNote = 'Snapshot non valido · valori grezzi senza unità';
+                                    } else {
+                                      rightBadge = 'Semantica non verificabile';
+                                      badgeTone =
+                                        variantPres?.kind === 's2_unverified_volume'
+                                          ? 'caution'
+                                          : 'neutral';
+                                      if (
+                                        variantPres?.kind === 's2_unverified_volume' &&
+                                        variantPres.unverifiedHistoricalVolumeUnknownUnit !== null
+                                      ) {
+                                        sublineNote = `Volume storico non verificato — unità sconosciuta: ~${variantPres.unverifiedHistoricalVolumeUnknownUnit.toLocaleString()}`;
+                                      } else {
+                                        sublineNote = 'Valori grezzi storici senza unità verificabile';
+                                      }
+                                    }
 
                                     return (
                                       <div key={i} className="py-2.5 first:pt-0 last:pb-0 space-y-1.5">
@@ -1197,60 +1584,71 @@ export const WorkoutHistoryView: React.FC = () => {
                                           <span className="text-xs font-semibold text-zinc-100 truncate">
                                             {ex.variantName}
                                           </span>
-                                          <span className="text-[11px] text-zinc-500 shrink-0">
-                                            {semantics.isDynamicBodyweightStrength
-                                              ? 'Corpo libero'
-                                              : semantics.isIsometric
-                                              ? 'Isometria'
-                                              : semantics.isCarry
-                                              ? 'Carry'
-                                              : semantics.isCardio
-                                              ? 'Cardio'
-                                              : ex.isStandalone
-                                              ? 'Extra singolo'
-                                              : ex.isFondamentale
-                                              ? 'Fondamentale'
-                                              : 'Complementare'}
+                                          <span
+                                            className={`text-[11px] shrink-0 ${
+                                              badgeTone === 'caution'
+                                                ? 'text-amber-400/90'
+                                                : 'text-zinc-500'
+                                            }`}
+                                          >
+                                            {rightBadge}
                                           </span>
                                         </div>
 
                                         <div className="flex flex-wrap gap-x-2 gap-y-1 text-xs font-mono tabular-nums">
                                           {ex.sets.map((s, si) => {
-                                            const bio = semantics.isDynamicBodyweightStrength
-                                              ? getBodyweightBiomechanics(
-                                                  matchedVar || ex.variantName,
-                                                  s.actualWeight || 0,
-                                                  userProfile
-                                                )
-                                              : null;
-                                            const setDisplay = bio
-                                              ? `${
+                                            let setDisplay: string;
+                                            if (blockState.status === 's1_resolved') {
+                                              const snap = blockState.snapshot;
+                                              const unitLbl = getSemanticUnitLabel(snap.defaultUnit);
+                                              if (snap.isDynamicBodyweightStrength) {
+                                                const ext =
                                                   s.actualWeight > 0
-                                                    ? `+${s.actualWeight}kg (${bio.effectiveLoadKg}kg)`
-                                                    : `~${bio.effectiveLoadKg}kg`
-                                                }×${s.actualReps}`
-                                              : semantics.isCardio ||
-                                                semantics.defaultUnit === 'metri' ||
-                                                semantics.defaultUnit === 'calorie'
-                                              ? `${s.actualWeight} ${semantics.unitLabel}${
+                                                    ? `+${s.actualWeight} kg zavorra`
+                                                    : '0 kg zavorra';
+                                                setDisplay = `${ext} × ${s.actualReps} rip`;
+                                              } else if (
+                                                snap.metricKind === 'cardio' ||
+                                                snap.defaultUnit === 'metri' ||
+                                                snap.defaultUnit === 'calorie' ||
+                                                snap.metricKind === 'carry'
+                                              ) {
+                                                setDisplay = `${s.actualWeight} ${unitLbl}${
                                                   s.actualReps > 1 ? ` ×${s.actualReps}` : ''
-                                                }`
-                                              : semantics.displayExternalUnit === 'kg/lato'
-                                              ? `${s.actualWeight} kg/lato×${s.actualReps}`
-                                              : semantics.isIsometric
-                                              ? `${s.actualWeight > 0 ? `+${s.actualWeight}kg×` : ''}${s.actualReps}s`
-                                              : !matchedVar && !semantics.hasVerifiableMetadata
-                                              ? `${s.actualWeight > 0 ? `${s.actualWeight} · ` : ''}${s.actualReps} rip`
-                                              : semantics.defaultUnit === 'ripetizioni'
-                                              ? `${s.actualWeight > 0 ? `+${s.actualWeight}kg×` : ''}${s.actualReps} rip`
-                                              : `${s.actualWeight}kg×${s.actualReps}`;
+                                                }`;
+                                              } else if (
+                                                snap.metricKind === 'weighted_per_side' ||
+                                                snap.defaultUnit === 'kg_lato'
+                                              ) {
+                                                setDisplay = `${s.actualWeight} kg/lato×${s.actualReps}`;
+                                              } else if (snap.metricKind === 'isometric') {
+                                                setDisplay = `${
+                                                  s.actualWeight > 0 ? `+${s.actualWeight}kg×` : ''
+                                                }${s.actualReps}s`;
+                                              } else if (snap.defaultUnit === 'ripetizioni') {
+                                                setDisplay = `${
+                                                  s.actualWeight > 0 ? `${s.actualWeight} · ` : ''
+                                                }${s.actualReps} rip`;
+                                              } else {
+                                                setDisplay = `${s.actualWeight}kg×${s.actualReps}`;
+                                              }
+                                            } else {
+                                              setDisplay =
+                                                s.actualReps > 0
+                                                  ? `${s.actualWeight} × ${s.actualReps}`
+                                                  : `${s.actualWeight}`;
+                                            }
 
                                             return (
                                               <span
                                                 key={si}
                                                 className={
                                                   s.completed
-                                                    ? 'text-emerald-400/95'
+                                                    ? blockState.status === 's1_resolved'
+                                                      ? 'text-emerald-400/95'
+                                                      : badgeTone === 'caution'
+                                                      ? 'text-amber-300/95'
+                                                      : 'text-zinc-300'
                                                     : 'text-zinc-600 line-through'
                                                 }
                                               >
@@ -1262,6 +1660,18 @@ export const WorkoutHistoryView: React.FC = () => {
                                             );
                                           })}
                                         </div>
+
+                                        {sublineNote && (
+                                          <div
+                                            className={`text-[10px] tabular-nums ${
+                                              badgeTone === 'caution'
+                                                ? 'text-amber-400/90'
+                                                : 'text-zinc-500'
+                                            }`}
+                                          >
+                                            {sublineNote}
+                                          </div>
+                                        )}
                                       </div>
                                     );
                                   })}
@@ -1400,13 +1810,27 @@ export const WorkoutHistoryView: React.FC = () => {
               <div className="p-4">
                 <div className="text-xs text-zinc-500">Volume sollevato</div>
                 <div className="text-2xl font-semibold text-emerald-400 tabular-nums tracking-tight mt-1">
-                  {filteredStats.totalVolumeKg >= 1000
-                    ? `${(filteredStats.totalVolumeKg / 1000).toFixed(1)} t`
-                    : `${filteredStats.totalVolumeKg.toLocaleString()} kg`}
+                  {filteredStats.volumeSummary.verifiedVolumeKg === 0 &&
+                  filteredStats.volumeSummary.verifiedVolumeKgPerSide > 0
+                    ? `${filteredStats.volumeSummary.verifiedVolumeKgPerSide.toLocaleString()} kg/lato`
+                    : filteredStats.volumeSummary.verifiedVolumeKg >= 1000
+                    ? `${(filteredStats.volumeSummary.verifiedVolumeKg / 1000).toFixed(1)} t`
+                    : `${filteredStats.volumeSummary.verifiedVolumeKg.toLocaleString()} kg`}
                 </div>
                 <div className="text-[11px] text-zinc-500 tabular-nums mt-0.5">
-                  {filteredStats.totalVolumeKg.toLocaleString()} kg · {filteredStats.totalSetsCompleted} serie
+                  {filteredStats.volumeSummary.verifiedVolumeKg.toLocaleString()} kg · {filteredStats.totalSetsCompleted} serie
                 </div>
+                {filteredStats.volumeSummary.verifiedVolumeKgPerSide > 0 && (
+                  <div className="text-[11px] text-emerald-400/85 tabular-nums mt-0.5">
+                    {filteredStats.volumeSummary.verifiedVolumeKgPerSide.toLocaleString()} kg/lato (separato)
+                  </div>
+                )}
+                {filteredStats.volumeSummary.unverifiedHistoricalVolumeUnknownUnit > 0 && (
+                  <div className="text-[11px] text-amber-400/90 tabular-nums mt-0.5">
+                    Storico non verificato (unità sconosciuta): ~
+                    {filteredStats.volumeSummary.unverifiedHistoricalVolumeUnknownUnit.toLocaleString()}
+                  </div>
+                )}
               </div>
 
               <div className="p-4">
@@ -1564,19 +1988,19 @@ export const WorkoutHistoryView: React.FC = () => {
             </section>
           )}
 
-          {/* Exercise Leaderboard (Clean Tabular Hairline Rows) */}
+          {/* Exercise Leaderboard (Homogeneous Units Strictly Separated) */}
           <section className="space-y-2">
             <div className="flex items-baseline justify-between px-1">
               <h2 className="text-xs font-semibold text-zinc-400">
                 Carichi & Volume per Esercizio
               </h2>
               <span className="text-[11px] text-zinc-600 tabular-nums">
-                {filteredStats.rankedExercises.length} esercizi
+                {filteredStats.totalExerciseBucketsCount} esercizi
               </span>
             </div>
 
-            <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl overflow-hidden">
-              {filteredStats.rankedExercises.length === 0 ? (
+            {filteredStats.totalExerciseBucketsCount === 0 ? (
+              <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl overflow-hidden">
                 <div className="py-8 px-4 text-center space-y-3">
                   <p className="text-xs text-zinc-500">
                     {filteredStats.sessionsCount === 0
@@ -1593,87 +2017,166 @@ export const WorkoutHistoryView: React.FC = () => {
                     </button>
                   )}
                 </div>
-              ) : (
-                <>
-                  <div className="divide-y divide-zinc-800/60">
-                    {visibleRankedExercises.map((ex, idx) => (
-                      <div
-                        key={ex.variantName}
-                        className="px-4 py-3 flex items-center justify-between gap-3"
-                      >
-                        <div className="flex items-baseline gap-2.5 min-w-0">
-                          <span className="text-[11px] font-mono text-zinc-600 w-5 shrink-0 tabular-nums">
-                            {String(idx + 1).padStart(2, '0')}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="text-sm font-medium text-zinc-100 truncate">
-                              {ex.variantName}
-                            </div>
-                            <div className="text-[11px] text-zinc-500 truncate mt-0.5 tabular-nums">
-                              {ex.completedSets} serie · {ex.totalReps} {ex.isIsometric ? 's' : 'rip'} ·{' '}
-                              {ex.isDynamicBodyweightStrength ? 'Corpo libero' : CATEGORY_LABELS[ex.category]}
-                            </div>
-                          </div>
-                        </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {exerciseSections.map(section => (
+                  <div
+                    key={section.id}
+                    className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl overflow-hidden"
+                  >
+                    <div className="px-4 py-2 border-b border-zinc-800/70 bg-zinc-950/40 flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-zinc-400">
+                        {section.title}
+                      </span>
+                      <span className="text-[10px] text-zinc-600 tabular-nums">
+                        {section.items.length}
+                      </span>
+                    </div>
+                    <div className="divide-y divide-zinc-800/60">
+                      {section.items.map((ex, idx) => {
+                        const isWeightedKg = ex.group === 'weighted_kg';
+                        const isWeightedPerSide = ex.group === 'weighted_kg_lato';
+                        const isNonPonderable = ex.group === 'non_ponderable';
+                        const isUnverified = ex.group === 'unverified';
+                        const isIso = ex.metricKind === 'isometric';
+                        const isCarry = ex.metricKind === 'carry';
+                        const isCardio = ex.metricKind === 'cardio';
+                        const unitLbl = ex.unitLabel || 'kg';
 
-                        <div className="text-right shrink-0 tabular-nums">
-                          <div className="text-sm font-semibold text-emerald-400">
-                            {ex.isCardio || ex.defaultUnit === 'metri' || ex.defaultUnit === 'calorie'
-                              ? `${ex.maxExtraWeightKg} ${ex.unitLabel}`
-                              : ex.isIsometric
-                              ? ex.maxExtraWeightKg > 0
-                                ? `+${ex.maxExtraWeightKg} kg · ${ex.maxDurationOrReps} s`
-                                : `${ex.maxDurationOrReps} s`
-                              : ex.isCarry
-                              ? `${ex.maxExtraWeightKg} ${ex.unitLabel}`
-                              : ex.isDynamicBodyweightStrength && ex.supportsBwUi
-                              ? `${ex.maxWeightKg} kg${ex.maxExtraWeightKg > 0 ? ` (+${ex.maxExtraWeightKg})` : ''}`
-                              : ex.displayExternalUnit === 'kg/lato' && ex.isWeightedVolumeEligible
-                              ? `${ex.maxExtraWeightKg} kg/lato`
-                              : ex.isWeightedVolumeEligible
-                              ? `${ex.maxWeightKg} kg`
-                              : !ex.hasVerifiableMetadata
-                              ? ex.maxExtraWeightKg > 0
-                                ? `${ex.maxExtraWeightKg} · ${ex.maxDurationOrReps} rip`
-                                : `${ex.maxDurationOrReps} rip`
-                              : ex.maxExtraWeightKg > 0
-                              ? `${ex.maxExtraWeightKg} kg`
-                              : `${ex.maxDurationOrReps} rip`}
+                        let primaryRightText: string;
+                        let secondaryRightText: string;
+                        let leftSublineText: string;
+
+                        if (isWeightedKg) {
+                          if (ex.isDynamicBodyweightStrength) {
+                            primaryRightText =
+                              ex.maxExternalWeight > 0
+                                ? `+${ex.maxExternalWeight} kg zavorra`
+                                : '0 kg zavorra';
+                            secondaryRightText = `${ex.verifiedVolumeKg.toLocaleString()} kg vol`;
+                            leftSublineText = `${ex.completedSets} serie · ${ex.totalReps} rip · Corpo libero${
+                              ex.snapshotBiometricsNote ? ` · ${ex.snapshotBiometricsNote}` : ''
+                            }`;
+                          } else {
+                            primaryRightText = `${ex.maxExternalWeight} kg`;
+                            secondaryRightText = `${ex.verifiedVolumeKg.toLocaleString()} kg vol`;
+                            leftSublineText = `${ex.completedSets} serie · ${ex.totalReps} rip · ${
+                              ex.category ? CATEGORY_LABELS[ex.category] : 'Verificato'
+                            }`;
+                          }
+                        } else if (isWeightedPerSide) {
+                          primaryRightText = `${ex.maxExternalWeight} kg/lato`;
+                          secondaryRightText = `${ex.verifiedVolumeKgPerSide.toLocaleString()} kg/lato vol`;
+                          leftSublineText = `${ex.completedSets} serie · ${ex.totalReps} rip · ${
+                            ex.category ? CATEGORY_LABELS[ex.category] : 'Verificato'
+                          }`;
+                        } else if (isNonPonderable) {
+                          if (
+                            isCardio ||
+                            ex.defaultUnit === 'metri' ||
+                            ex.defaultUnit === 'calorie'
+                          ) {
+                            primaryRightText = `${ex.maxExternalWeight} ${unitLbl}`;
+                            secondaryRightText =
+                              ex.defaultUnit === 'calorie'
+                                ? `${ex.totalMetricAmount.toLocaleString()} cal tot`
+                                : ex.defaultUnit === 'metri'
+                                ? `${ex.totalMetricAmount.toLocaleString()} m tot`
+                                : `${ex.completedSets} serie`;
+                          } else if (isIso) {
+                            primaryRightText =
+                              ex.maxExternalWeight > 0
+                                ? `+${ex.maxExternalWeight} kg · ${ex.maxDurationOrReps} s`
+                                : `${ex.maxDurationOrReps} s`;
+                            secondaryRightText = `${ex.totalReps.toLocaleString()} s tot`;
+                          } else if (isCarry) {
+                            primaryRightText = `${ex.maxExternalWeight} ${unitLbl}`;
+                            secondaryRightText = `${ex.completedSets} serie`;
+                          } else {
+                            primaryRightText =
+                              ex.maxExternalWeight > 0
+                                ? `${ex.maxExternalWeight} · ${ex.maxDurationOrReps} rip`
+                                : `${ex.maxDurationOrReps} rip`;
+                            secondaryRightText = `${ex.totalReps.toLocaleString()} rip tot`;
+                          }
+                          leftSublineText = `${ex.completedSets} serie · ${ex.totalReps} ${
+                            isIso ? 's' : 'rip'
+                          } · ${ex.category ? CATEGORY_LABELS[ex.category] : 'Non ponderabile'}`;
+                        } else {
+                          primaryRightText =
+                            ex.maxDurationOrReps > 0
+                              ? `${ex.maxExternalWeight} × ${ex.maxDurationOrReps}`
+                              : `${ex.maxExternalWeight}`;
+                          secondaryRightText =
+                            ex.semanticStatus === 's2' &&
+                            ex.unverifiedHistoricalVolumeUnknownUnit > 0
+                              ? `~${ex.unverifiedHistoricalVolumeUnknownUnit.toLocaleString()} non verif.`
+                              : `${ex.completedSets} serie · unità n/d`;
+                          const statusTxt =
+                            ex.semanticStatus === 's3'
+                              ? 'Snapshot non valido'
+                              : ex.semanticStatus === 's1_unresolved'
+                              ? 'Variante non risolta'
+                              : 'Semantica non verificabile';
+                          leftSublineText = `${ex.completedSets} serie · ${statusTxt}`;
+                        }
+
+                        return (
+                          <div
+                            key={ex.aggregateKey}
+                            className="px-4 py-3 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-baseline gap-2.5 min-w-0">
+                              <span className="text-[11px] font-mono text-zinc-600 w-5 shrink-0 tabular-nums">
+                                {String(idx + 1).padStart(2, '0')}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium text-zinc-100 truncate">
+                                  {ex.variantName}
+                                </div>
+                                <div
+                                  className={`text-[11px] truncate mt-0.5 tabular-nums ${
+                                    isUnverified ? 'text-amber-400/85' : 'text-zinc-500'
+                                  }`}
+                                >
+                                  {leftSublineText}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="text-right shrink-0 tabular-nums">
+                              <div
+                                className={`text-sm font-semibold ${
+                                  isUnverified ? 'text-amber-300' : 'text-emerald-400'
+                                }`}
+                              >
+                                {primaryRightText}
+                              </div>
+                              <div className="text-[11px] text-zinc-500">
+                                {secondaryRightText}
+                              </div>
+                            </div>
                           </div>
-                          <div className="text-[11px] text-zinc-500">
-                            {ex.defaultUnit === 'calorie'
-                              ? `${ex.totalMetricAmount.toLocaleString()} cal tot`
-                              : ex.defaultUnit === 'metri'
-                              ? `${ex.totalMetricAmount.toLocaleString()} m tot`
-                              : ex.isIsometric
-                              ? `${ex.totalReps.toLocaleString()} s tot`
-                              : !ex.isWeightedVolumeEligible
-                              ? ex.isCarry
-                                ? `${ex.completedSets} serie`
-                                : `${ex.totalReps.toLocaleString()} rip tot`
-                              : `${ex.totalVolumeKg.toLocaleString()} ${
-                                  ex.displayExternalUnit === 'kg/lato' ? 'kg/lato' : 'kg'
-                                } vol`}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
+                        );
+                      })}
+                    </div>
                   </div>
+                ))}
 
-                  {filteredStats.rankedExercises.length > 10 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllRanked(prev => !prev)}
-                      className="w-full py-3 border-t border-zinc-800/70 text-xs font-medium text-zinc-400 hover:text-white transition-colors"
-                    >
-                      {showAllRanked
-                        ? 'Mostra meno'
-                        : `Mostra tutti (${filteredStats.rankedExercises.length})`}
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
+                {filteredStats.totalExerciseBucketsCount > 10 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllRanked(prev => !prev)}
+                    className="w-full py-3 bg-zinc-900/90 border border-zinc-800/80 rounded-2xl text-xs font-medium text-zinc-400 hover:text-white transition-colors"
+                  >
+                    {showAllRanked
+                      ? 'Mostra meno'
+                      : `Mostra tutti (${filteredStats.totalExerciseBucketsCount})`}
+                  </button>
+                )}
+              </div>
+            )}
           </section>
         </div>
       )}

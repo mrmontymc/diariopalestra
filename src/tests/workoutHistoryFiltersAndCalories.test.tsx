@@ -8,8 +8,20 @@ import { HeartRateProvider } from '../context/HeartRateContext';
 import { WorkoutHistoryView } from '../components/WorkoutHistoryView';
 import { STORAGE_KEYS } from '../utils/storagePersistence';
 import { calculateSessionCalories, DEFAULT_USER_PROFILE } from '../utils/calorieCalculator';
+import { buildExerciseSemanticSnapshot } from '../utils/semanticSnapshot';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
-import { WorkoutSessionLog } from '../types/workout';
+import type { ExerciseLogItem, WorkoutSessionLog } from '../types/workout';
+
+function withS1Snapshot(item: ExerciseLogItem): ExerciseLogItem {
+  return {
+    ...item,
+    semanticSnapshot: buildExerciseSemanticSnapshot({
+      item,
+      variants: INITIAL_EXERCISE_VARIANTS,
+      userProfile: DEFAULT_USER_PROFILE
+    })
+  };
+}
 
 const BASE_TIME = new Date('2026-11-28T12:00:00.000Z').getTime();
 
@@ -70,7 +82,7 @@ describe('WorkoutHistoryView C.2.1 — Filtri, Statistiche e Coerenza Calorie', 
         ],
         estimatedCaloriesKcal: 180,
         exerciseLogs: [
-          {
+          withS1Snapshot({
             variantId: 'back_squat',
             variantName: 'Back Squat',
             isFondamentale: true,
@@ -78,7 +90,7 @@ describe('WorkoutHistoryView C.2.1 — Filtri, Statistiche e Coerenza Calorie', 
               { setNumber: 1, targetWeight: 100, actualWeight: 100, targetReps: 5, actualReps: 5, completed: true },
               { setNumber: 2, targetWeight: 100, actualWeight: 100, targetReps: 5, actualReps: 5, completed: true }
             ]
-          }
+          })
         ]
       },
       {
@@ -173,7 +185,7 @@ describe('WorkoutHistoryView C.2.1 — Filtri, Statistiche e Coerenza Calorie', 
         ],
         estimatedCaloriesKcal: 310,
         exerciseLogs: [
-          {
+          withS1Snapshot({
             variantId: 'back_squat',
             variantName: 'Back Squat',
             isFondamentale: true,
@@ -181,7 +193,7 @@ describe('WorkoutHistoryView C.2.1 — Filtri, Statistiche e Coerenza Calorie', 
               { setNumber: 1, targetWeight: 80, actualWeight: 80, targetReps: 5, actualReps: 5, completed: true },
               { setNumber: 2, targetWeight: 80, actualWeight: 80, targetReps: 5, actualReps: 5, completed: true }
             ]
-          }
+          })
         ],
         cardioLog: {
           equipment: 'air_bike',
@@ -360,14 +372,14 @@ describe('WorkoutHistoryView C.2.1 — Filtri, Statistiche e Coerenza Calorie', 
         ],
         estimatedCaloriesKcal: 250,
         exerciseLogs: [
-          {
+          withS1Snapshot({
             variantId: 'back_squat',
             variantName: 'Back Squat',
             isFondamentale: true,
             sets: [
               { setNumber: 1, targetWeight: 120, actualWeight: 120, targetReps: 5, actualReps: 5, completed: true }
             ]
-          }
+          })
         ]
       }
     ];
@@ -409,7 +421,7 @@ describe('WorkoutHistoryView C.2.1 — Filtri, Statistiche e Coerenza Calorie', 
         restPeriods: [],
         estimatedCaloriesKcal: 210,
         exerciseLogs: [
-          {
+          withS1Snapshot({
             variantId: 'alzate_laterali',
             variantName: 'Alzate Laterali con Manubri',
             isFondamentale: false,
@@ -418,15 +430,15 @@ describe('WorkoutHistoryView C.2.1 — Filtri, Statistiche e Coerenza Calorie', 
               { setNumber: 2, targetWeight: 10, actualWeight: 10, targetReps: 12, actualReps: 12, completed: true },
               { setNumber: 3, targetWeight: 10, actualWeight: 10, targetReps: 12, actualReps: 12, completed: true }
             ]
-          },
-          {
+          }),
+          withS1Snapshot({
             variantId: 'back_squat',
             variantName: 'Back Squat',
             isFondamentale: true,
             sets: [
               { setNumber: 1, targetWeight: 100, actualWeight: 100, targetReps: 5, actualReps: 5, completed: true }
             ]
-          }
+          })
         ]
       },
       {
@@ -442,14 +454,14 @@ describe('WorkoutHistoryView C.2.1 — Filtri, Statistiche e Coerenza Calorie', 
         restPeriods: [],
         estimatedCaloriesKcal: 150,
         exerciseLogs: [
-          {
+          withS1Snapshot({
             variantId: 'back_squat',
             variantName: 'Back Squat',
             isFondamentale: true,
             sets: [
               { setNumber: 1, targetWeight: 100, actualWeight: 100, targetReps: 5, actualReps: 5, completed: true }
             ]
-          }
+          })
         ]
       }
     ];
@@ -465,7 +477,12 @@ describe('WorkoutHistoryView C.2.1 — Filtri, Statistiche e Coerenza Calorie', 
     fireEvent.click(screen.getByRole('button', { name: 'Statistiche' }));
     const seduteCard = screen.getByText('Sedute analizzate').closest('div')!.parentElement!;
     expect(within(seduteCard).getByText('1')).toBeInTheDocument();
-    expect(screen.getByText('360 kg · 3 serie')).toBeInTheDocument();
+    // alzate_laterali usa defaultUnit 'kg_lato': 360 kg/lato non viene mescolato in kg bilaterali
+    const volumeCard = screen.getByText('Volume sollevato').closest('div')!.parentElement!;
+    expect(within(volumeCard).getByText('360 kg/lato')).toBeInTheDocument();
+    expect(within(volumeCard).getByText('0 kg · 3 serie')).toBeInTheDocument();
+    expect(screen.queryByText('360 kg · 3 serie')).not.toBeInTheDocument();
+    expect(screen.getByText('360 kg/lato vol')).toBeInTheDocument();
     expect(screen.getByText('1 esercizi')).toBeInTheDocument();
     expect(screen.getByText('Alzate Laterali con Manubri')).toBeInTheDocument();
     expect(screen.queryByText('Back Squat')).not.toBeInTheDocument();
