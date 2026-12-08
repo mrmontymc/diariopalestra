@@ -147,22 +147,32 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
 
   if (!isOpen) return null;
 
-  const resolvePresetForVariant = (category: ExerciseCategory): StandaloneSetsPreset | undefined => {
+  const resolvePresetForVariant = (variant: ExerciseVariant): StandaloneSetsPreset | undefined => {
     if (!isStandaloneMode) return undefined;
     const preset = STANDALONE_SET_PRESETS.find(p => p.id === selectedSetPresetId);
     if (!preset) return undefined;
-    const defaultReps = category === 'fondamentale' ? 5 : category === 'core' ? 15 : 10;
+    const defaultReps =
+      variant.defaultUnit === 'secondi'
+        ? 45
+        : variant.category === 'cardio' ||
+          variant.defaultUnit === 'metri' ||
+          variant.defaultUnit === 'calorie' ||
+          variant.defaultUnit === 'ripetizioni'
+        ? 1
+        : variant.category === 'fondamentale'
+        ? 5
+        : 10;
     return {
       sets: preset.sets,
       reps: preset.reps ?? defaultReps
     };
   };
 
-  const handleSelectVariant = (variantId: string, category: ExerciseCategory) => {
+  const handleSelectVariant = (variant: ExerciseVariant) => {
     onSelect(
-      variantId,
+      variant.id,
       isStandaloneMode ? false : applyToMaster,
-      resolvePresetForVariant(category)
+      resolvePresetForVariant(variant)
     );
   };
 
@@ -238,7 +248,7 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
     onSelect(
       created.id,
       isStandaloneMode ? false : applyToMaster,
-      resolvePresetForVariant(created.category)
+      resolvePresetForVariant(created)
     );
     setShowAddForm(false);
     setNewName('');
@@ -411,7 +421,7 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                         <button
                           key={`qp_${v.id}`}
                           type="button"
-                          onClick={() => handleSelectVariant(v.id, v.category)}
+                          onClick={() => handleSelectVariant(v)}
                           className={`p-2.5 rounded-2xl border text-left transition-all active:scale-98 flex items-center justify-between gap-1.5 min-h-[48px] ${
                             isStandaloneMode
                               ? 'bg-violet-500/10 border-violet-500/30 hover:bg-violet-500/20'
@@ -481,7 +491,7 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                             <button
                               key={variant.id}
                               type="button"
-                              onClick={() => handleSelectVariant(variant.id, variant.category)}
+                              onClick={() => handleSelectVariant(variant)}
                               className={`w-full text-left px-3 py-2.5 rounded-2xl border transition-all flex items-center justify-between gap-2 min-h-[50px] active:scale-[0.99] ${
                                 isSelected
                                   ? 'bg-emerald-500/12 border-emerald-500/60 ring-1 ring-emerald-500/40'

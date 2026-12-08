@@ -517,6 +517,9 @@ export function buildVariantPresentation(params: {
       : `${variant.category} · Corpo libero (${profileRefSuffix}) · ${variant.muscleGroup.replace('_', ' ')}`
     : `${variant.category} · ${variant.equipment.replace('_', ' ')} · ${variant.muscleGroup.replace('_', ' ')}`;
 
+  const isNonCardioMetricInterval =
+    !isCardio && (variant.defaultUnit === 'metri' || variant.defaultUnit === 'calorie');
+
   // KPI labels & values
   const kpi1Label = isBwStrength ? 'Max Tot.' : 'PR';
   const kpi2Label = isBwStrength ? 'Zavorra / Tot.' : 'Ultimo';
@@ -526,6 +529,8 @@ export function buildVariantPresentation(params: {
     ? 'Metrica'
     : is1RmEligible
     ? '1RM stim.'
+    : isNonCardioMetricInterval
+    ? 'Serie / Intervalli'
     : 'Ripetizioni';
 
   let kpi1Value = '--';
@@ -533,6 +538,11 @@ export function buildVariantPresentation(params: {
   let kpi2Value = '--';
   let kpi2SubLabel: string | null = null;
   let kpi3Value = '--';
+
+  const hasExplicitZeroRepsFromHistory =
+    activeHistoryCount > 0 && lastReps !== null && lastReps === 0;
+  const hasUsableReps =
+    lastReps !== null && (lastReps > 0 || hasExplicitZeroRepsFromHistory);
 
   if (hasUsablePerformance) {
     if (isBwStrength && bioPr && bioLast) {
@@ -544,9 +554,9 @@ export function buildVariantPresentation(params: {
         safeLastExternal > 0
           ? `+${safeLastExternal} kg (${bioLast.effectiveLoadKg} kg)`
           : `0 kg (${bioLast.effectiveLoadKg} kg)`;
-      if (!isIsometric && lastReps !== null && lastReps > 0) {
+      if (!isIsometric && hasUsableReps && lastReps !== null) {
         kpi2SubLabel = `${lastReps} rip`;
-      } else if (isIsometric && lastReps !== null && lastReps > 0) {
+      } else if (isIsometric && hasUsableReps && lastReps !== null) {
         kpi2SubLabel = `${lastReps} s`;
       }
     } else if (isCardio) {
@@ -563,13 +573,17 @@ export function buildVariantPresentation(params: {
         variant.defaultUnit === 'ripetizioni' || isIsometric ? 'kg' : unitLabel;
       kpi1Value = prWeightKg !== null ? `${prWeightKg} ${displayExternalUnit}` : '--';
       kpi2Value = lastWeightKg !== null ? `${lastWeightKg} ${displayExternalUnit}` : '--';
-      if (lastReps !== null && lastReps > 0) {
-        kpi2SubLabel = isIsometric ? `${lastReps} s` : `${lastReps} rip`;
+      if (hasUsableReps && lastReps !== null) {
+        kpi2SubLabel = isIsometric
+          ? `${lastReps} s`
+          : isNonCardioMetricInterval
+          ? `${lastReps} serie`
+          : `${lastReps} rip`;
       }
     }
 
     if (isIsometric) {
-      kpi3Value = lastReps !== null && lastReps > 0 ? `${lastReps} s` : '--';
+      kpi3Value = hasUsableReps && lastReps !== null ? `${lastReps} s` : '--';
     } else if (is1RmEligible) {
       if (estimated1RM > 0) {
         kpi3Value =
@@ -580,7 +594,11 @@ export function buildVariantPresentation(params: {
         kpi3Value = '--';
       }
     } else if (!isCardio) {
-      kpi3Value = lastReps !== null && lastReps > 0 ? `${lastReps} rip` : '--';
+      if (hasUsableReps && lastReps !== null) {
+        kpi3Value = isNonCardioMetricInterval ? `${lastReps}` : `${lastReps} rip`;
+      } else {
+        kpi3Value = '--';
+      }
     }
   }
 
@@ -599,7 +617,7 @@ export function buildVariantPresentation(params: {
     if (isBwStrength) {
       const zavorraStr =
         lastWeightKg !== null && lastWeightKg > 0 ? `+${lastWeightKg} kg zavorra` : '0 kg zavorra';
-      if (lastReps !== null && lastReps > 0) {
+      if (hasUsableReps && lastReps !== null) {
         parts.push(`${zavorraStr} × ${lastReps} ${isIsometric ? 's' : 'rip'}`);
       } else {
         parts.push(zavorraStr);
@@ -610,8 +628,8 @@ export function buildVariantPresentation(params: {
       }
     } else {
       const extUnit = variant.defaultUnit === 'ripetizioni' || isIsometric ? 'kg' : unitLabel;
-      if (lastWeightKg !== null && lastReps !== null && lastReps > 0) {
-        parts.push(`${lastWeightKg} ${extUnit} × ${lastReps} ${isIsometric ? 's' : 'rip'}`);
+      if (lastWeightKg !== null && hasUsableReps && lastReps !== null) {
+        parts.push(`${lastWeightKg} ${extUnit} × ${lastReps} ${isIsometric ? 's' : isNonCardioMetricInterval ? 'serie' : 'rip'}`);
       } else if (lastWeightKg !== null) {
         parts.push(`${lastWeightKg} ${extUnit}`);
       }
@@ -626,13 +644,11 @@ export function buildVariantPresentation(params: {
     }
   }
 
-  // Manual modal configuration coherent with defaultUnit and zero preservation
+  // Manual modal configuration coherent with defaultUnit and zero preservation (C81-04 / C81-05)
   const defaultNewWeight = isBwStrength
     ? 0
-    : isCardio
-    ? variant.defaultUnit === 'metri'
-      ? 500
-      : 20
+    : isCardio || variant.defaultUnit === 'metri' || variant.defaultUnit === 'calorie'
+    ? 1
     : variant.defaultUnit === 'ripetizioni'
     ? 0
     : 20;
@@ -640,9 +656,21 @@ export function buildVariantPresentation(params: {
   const initialWeight =
     hasUsablePerformance && lastWeightKg !== null ? lastWeightKg : defaultNewWeight;
 
-  const defaultNewReps = isIsometric ? 45 : isCardio ? 1 : isBwStrength ? 10 : 5;
+  const defaultNewReps =
+    isIsometric || variant.defaultUnit === 'secondi'
+      ? 45
+      : isCardio ||
+        variant.defaultUnit === 'metri' ||
+        variant.defaultUnit === 'calorie' ||
+        variant.defaultUnit === 'ripetizioni'
+      ? 1
+      : isBwStrength
+      ? 10
+      : 5;
   const initialReps =
-    hasUsablePerformance && lastReps !== null && lastReps > 0 ? lastReps : defaultNewReps;
+    hasUsablePerformance && hasUsableReps && lastReps !== null
+      ? lastReps
+      : defaultNewReps;
 
   const weightLabel = isBwStrength
     ? 'Zavorra aggiuntiva (kg · 0 = solo corpo libero)'
@@ -656,11 +684,12 @@ export function buildVariantPresentation(params: {
     ? 'Carico attrezzo (kg · 0 = senza carico)'
     : 'Carico sollevato (kg)';
 
-  const repsLabel = isIsometric
-    ? 'Durata (secondi)'
-    : isCardio
-    ? 'Serie / Intervalli'
-    : 'Ripetizioni eseguite';
+  const repsLabel =
+    isIsometric || variant.defaultUnit === 'secondi'
+      ? 'Durata (secondi)'
+      : isCardio || variant.defaultUnit === 'metri' || variant.defaultUnit === 'calorie'
+      ? 'Serie / Intervalli'
+      : 'Ripetizioni eseguite';
 
   const weightStep =
     variant.defaultUnit === 'calorie'
@@ -758,7 +787,8 @@ export function resolveExpandedHistoryPrimaryMetric(
   if (semanticContext.status === 's1_resolved') {
     const snapshot = semanticContext.snapshot;
     const validSets = getValidCompletedSetsFromEntry(entry);
-    const maxRepsOrSec = validSets.length > 0 ? Math.max(...validSets.map(s => s.reps)) : 0;
+    const hasValidSets = validSets.length > 0;
+    const maxRepsOrSec = hasValidSets ? Math.max(...validSets.map(s => s.reps)) : 0;
 
     const isIsometric = snapshot.metricKind === 'isometric';
     const isBwIso =
@@ -780,26 +810,26 @@ export function resolveExpandedHistoryPrimaryMetric(
         ? `+${entry.maxWeight} kg carico est.`
         : '0 kg carico est.';
 
-      if (isIsometric && maxRepsOrSec > 0) {
+      if (isIsometric && (maxRepsOrSec > 0 || hasValidSets)) {
         text = `${weightPart} · ${maxRepsOrSec} s`;
-      } else if (!isIsometric && maxRepsOrSec > 0) {
+      } else if (!isIsometric && (maxRepsOrSec > 0 || hasValidSets)) {
         text = `${weightPart} · ${maxRepsOrSec} rip`;
       } else {
         text = weightPart;
       }
     } else if (isIsometric) {
       const loadPart = `${entry.maxWeight} kg`;
-      text = maxRepsOrSec > 0 ? `${loadPart} · ${maxRepsOrSec} s` : loadPart;
+      text = maxRepsOrSec > 0 || hasValidSets ? `${loadPart} · ${maxRepsOrSec} s` : loadPart;
     } else if (snapshot.defaultUnit === 'ripetizioni') {
       if (
         entry.maxWeight === 0 &&
-        maxRepsOrSec > 0 &&
+        (maxRepsOrSec > 0 || hasValidSets) &&
         snapshot.metricKind === 'bodyweight_non_ponderable'
       ) {
         text = `${maxRepsOrSec} rip`;
       } else {
         const loadPart = `${entry.maxWeight} kg`;
-        text = maxRepsOrSec > 0 ? `${loadPart} · ${maxRepsOrSec} rip` : loadPart;
+        text = maxRepsOrSec > 0 || hasValidSets ? `${loadPart} · ${maxRepsOrSec} rip` : loadPart;
       }
     } else {
       text = `${entry.maxWeight} ${unitLabel}`;

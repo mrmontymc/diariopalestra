@@ -271,6 +271,7 @@ describe('C.8.1-A2.3b — WorkoutHistoryView Snapshot-First + A23A-03', () => {
   });
 
   it('3 & 4. S3 (snapshot corrotto o null) e S1 unresolved: nessun fallback, etichette dedicate, dati grezzi senza unità', () => {
+    // S3 intenzionale: snapshot corrotto / null per verificare assenza di fallback
     const corruptSnap = {
       formulaVersion: 1,
       variantResolved: true,
@@ -284,17 +285,6 @@ describe('C.8.1-A2.3b — WorkoutHistoryView Snapshot-First + A23A-03', () => {
       isDynamicBodyweightStrength: false,
       recordedVolumeKg: 600
     } as unknown as ExerciseSemanticSnapshot;
-
-    const unresolvedSnap: ExerciseSemanticSnapshot = {
-      formulaVersion: 1,
-      variantResolved: false,
-      volumeSemantics: 'unresolved',
-      is1RmEligible: false,
-      isProgressionEligible: false,
-      isWeightedVolumeEligible: false,
-      isDynamicBodyweightStrength: false,
-      recordedVolumeKg: 0
-    };
 
     const s3CorruptSess = makeSession({
       id: 'sess_s3_corrupt',
@@ -332,13 +322,15 @@ describe('C.8.1-A2.3b — WorkoutHistoryView Snapshot-First + A23A-03', () => {
       date: '2026-11-25T10:00:00.000Z',
       startTime: BASE_TIME - 3 * 86_400_000,
       exerciseLogs: [
-        {
-          variantId: 'custom_unknown',
-          variantName: 'Esercizio Rimosso',
-          isFondamentale: false,
-          sets: [{ setNumber: 1, targetWeight: 45, actualWeight: 45, targetReps: 8, actualReps: 8, completed: true }],
-          semanticSnapshot: unresolvedSnap
-        }
+        withCanonicalS1(
+          {
+            variantId: 'custom_unknown',
+            variantName: 'Esercizio Rimosso',
+            isFondamentale: false,
+            sets: [{ setNumber: 1, targetWeight: 45, actualWeight: 45, targetReps: 8, actualReps: 8, completed: true }]
+          },
+          INITIAL_EXERCISE_VARIANTS
+        )
       ]
     });
 
@@ -516,58 +508,53 @@ describe('C.8.1-A2.3b — WorkoutHistoryView Snapshot-First + A23A-03', () => {
       }
     };
 
-    const s1PerSideSnapshotSameName: ExerciseSemanticSnapshot = {
-      formulaVersion: 1,
-      variantResolved: true,
-      resolvedVariantId: 'var_per_side_same_name',
-      volumeSemantics: 'ponderable',
-      metricKind: 'weighted_per_side',
-      defaultUnit: 'kg_lato',
-      category: 'fondamentale',
-      equipment: 'manubri',
-      parentPattern: 'bench',
-      is1RmEligible: true,
-      isProgressionEligible: true,
-      isWeightedVolumeEligible: true,
-      isDynamicBodyweightStrength: false,
-      recordedVolumeKg: 160
-    };
-
-    const s1BilateralSnapshotSameName: ExerciseSemanticSnapshot = {
-      formulaVersion: 1,
-      variantResolved: true,
-      resolvedVariantId: 'var_bilateral_same_name',
-      volumeSemantics: 'ponderable',
-      metricKind: 'weighted_bilateral',
-      defaultUnit: 'kg',
-      category: 'fondamentale',
-      equipment: 'bilanciere',
-      parentPattern: 'bench',
-      is1RmEligible: true,
-      isProgressionEligible: true,
-      isWeightedVolumeEligible: true,
-      isDynamicBodyweightStrength: false,
-      recordedVolumeKg: 400
-    };
+    const sameNameCustomVariants: ExerciseVariant[] = [
+      {
+        id: 'var_bilateral_same_name',
+        name: 'Panca Stesso Nome',
+        parentPattern: 'bench',
+        category: 'fondamentale',
+        muscleGroup: 'petto',
+        equipment: 'bilanciere',
+        defaultUnit: 'kg',
+        progressionRule: 'Standard',
+        isDefaultInPdf: false
+      },
+      {
+        id: 'var_per_side_same_name',
+        name: 'Panca Stesso Nome',
+        parentPattern: 'bench',
+        category: 'fondamentale',
+        muscleGroup: 'petto',
+        equipment: 'manubri',
+        defaultUnit: 'kg_lato',
+        progressionRule: 'Standard',
+        isDefaultInPdf: false
+      }
+    ];
 
     const mixedSession = makeSession({
       id: 'sess_mixed_multi',
       routineTitle: 'Seduta Multi Semantica',
       exerciseLogs: [
-        {
-          variantId: 'var_bilateral_same_name',
-          variantName: 'Panca Stesso Nome',
-          isFondamentale: true,
-          sets: [{ setNumber: 1, targetWeight: 80, actualWeight: 80, targetReps: 5, actualReps: 5, completed: true }],
-          semanticSnapshot: s1BilateralSnapshotSameName
-        },
-        {
-          variantId: 'var_per_side_same_name',
-          variantName: 'Panca Stesso Nome',
-          isFondamentale: true,
-          sets: [{ setNumber: 1, targetWeight: 20, actualWeight: 20, targetReps: 8, actualReps: 8, completed: true }],
-          semanticSnapshot: s1PerSideSnapshotSameName
-        },
+        withCanonicalS1(
+          {
+            variantId: 'var_bilateral_same_name',
+            variantName: 'Panca Stesso Nome',
+            isFondamentale: true,
+            sets: [{ setNumber: 1, targetWeight: 80, actualWeight: 80, targetReps: 5, actualReps: 5, completed: true }]
+          },
+          sameNameCustomVariants
+        ),
+        withCanonicalS1(
+          {
+            variantId: 'var_per_side_same_name',
+            variantName: 'Panca Stesso Nome',
+            isFondamentale: true,
+            sets: [{ setNumber: 1, targetWeight: 20, actualWeight: 20, targetReps: 8, actualReps: 8, completed: true }]
+          },
+          sameNameCustomVariants
+        ),
         withCanonicalS1({
           variantId: 'plank_isometrico',
           variantName: 'Plank Isometrico',
@@ -667,22 +654,15 @@ describe('C.8.1-A2.3b — WorkoutHistoryView Snapshot-First + A23A-03', () => {
       date: '2026-11-24T10:00:00.000Z',
       startTime: BASE_TIME - 4 * 86_400_000,
       exerciseLogs: [
-        {
-          variantId: 'custom_plank',
-          variantName: 'Plank Isometrico',
-          isFondamentale: false,
-          sets: [{ setNumber: 1, targetWeight: 0, actualWeight: 0, targetReps: 60, actualReps: 60, completed: true }],
-          semanticSnapshot: {
-            formulaVersion: 1,
-            variantResolved: false,
-            volumeSemantics: 'unresolved',
-            is1RmEligible: false,
-            isProgressionEligible: false,
-            isWeightedVolumeEligible: false,
-            isDynamicBodyweightStrength: false,
-            recordedVolumeKg: 0
-          }
-        }
+        withCanonicalS1(
+          {
+            variantId: 'custom_plank',
+            variantName: 'Plank Isometrico',
+            isFondamentale: false,
+            sets: [{ setNumber: 1, targetWeight: 0, actualWeight: 0, targetReps: 60, actualReps: 60, completed: true }]
+          },
+          []
+        )
       ]
     });
 
@@ -749,5 +729,278 @@ describe('C.8.1-A2.3b — WorkoutHistoryView Snapshot-First + A23A-03', () => {
       screen.queryByText(/I valori nello storico riportano il carico esterno registrato, separato dal carico totale stimato/i)
     ).not.toBeInTheDocument();
     expect(within(pullupCard).getByText('0 × 10')).toBeInTheDocument();
+  });
+
+  it('A23B-01: gruppi misti con stesso variantId (S1+S2, S1+S3, S2+S2) non perdono né duplicano il volume S1 verificato', () => {
+    const sessS1PlusS2 = makeSession({
+      id: 'sess_a23b01_s1_s2',
+      routineTitle: 'Stesso Variant S1 + S2',
+      date: '2026-11-27T10:00:00.000Z',
+      exerciseLogs: [
+        withCanonicalS1({
+          variantId: 'back_squat',
+          variantName: 'Back Squat',
+          isFondamentale: true,
+          sets: [{ setNumber: 1, targetWeight: 100, actualWeight: 100, targetReps: 3, actualReps: 3, completed: true }]
+        }),
+        {
+          variantId: 'back_squat',
+          variantName: 'Back Squat',
+          isFondamentale: true,
+          sets: [{ setNumber: 1, targetWeight: 60, actualWeight: 60, targetReps: 2, actualReps: 2, completed: true }]
+        }
+      ]
+    });
+
+    const sessS1PlusS3 = makeSession({
+      id: 'sess_a23b01_s1_s3',
+      routineTitle: 'Stesso Variant S1 + S3',
+      date: '2026-11-26T10:00:00.000Z',
+      startTime: BASE_TIME - 2 * 86_400_000,
+      exerciseLogs: [
+        withCanonicalS1({
+          variantId: 'panca_piana',
+          variantName: 'Panca Piana con Bilanciere',
+          isFondamentale: true,
+          sets: [{ setNumber: 1, targetWeight: 80, actualWeight: 80, targetReps: 5, actualReps: 5, completed: true }]
+        }),
+        {
+          variantId: 'panca_piana',
+          variantName: 'Panca Piana con Bilanciere',
+          isFondamentale: true,
+          sets: [{ setNumber: 1, targetWeight: 50, actualWeight: 50, targetReps: 5, actualReps: 5, completed: true }],
+          semanticSnapshot: null as unknown as ExerciseSemanticSnapshot
+        }
+      ]
+    });
+
+    const sessDoubleS2 = makeSession({
+      id: 'sess_a23b01_s2_s2',
+      routineTitle: 'Stesso Variant S2 + S2',
+      date: '2026-11-25T10:00:00.000Z',
+      startTime: BASE_TIME - 3 * 86_400_000,
+      exerciseLogs: [
+        {
+          variantId: 'stacco_rumeno',
+          variantName: 'Stacco Rumeno',
+          isFondamentale: false,
+          sets: [{ setNumber: 1, targetWeight: 70, actualWeight: 70, targetReps: 8, actualReps: 8, completed: true }]
+        },
+        {
+          variantId: 'stacco_rumeno',
+          variantName: 'Stacco Rumeno',
+          isFondamentale: false,
+          sets: [{ setNumber: 1, targetWeight: 50, actualWeight: 50, targetReps: 8, actualReps: 8, completed: true }]
+        }
+      ]
+    });
+
+    const stats: Record<string, ExerciseVariantStats> = {
+      back_squat: {
+        variantId: 'back_squat',
+        variantName: 'Back Squat',
+        maxWeightKg: 100,
+        lastUsedWeightKg: 100,
+        lastUsedReps: 3,
+        lastTrainedDate: '2026-11-27T10:00:00.000Z',
+        progressionStreak: 0,
+        history: [
+          {
+            date: '2026-11-27T10:00:00.000Z',
+            sets: [{ weight: 60, reps: 2, completed: true }],
+            maxWeight: 60,
+            volumeKg: 120,
+            source: 'session',
+            sessionId: 'sess_a23b01_s1_s2'
+          }
+        ]
+      },
+      stacco_rumeno: {
+        variantId: 'stacco_rumeno',
+        variantName: 'Stacco Rumeno',
+        maxWeightKg: 70,
+        lastUsedWeightKg: 70,
+        lastUsedReps: 8,
+        lastTrainedDate: '2026-11-25T10:00:00.000Z',
+        progressionStreak: 0,
+        history: [
+          {
+            date: '2026-11-25T10:00:00.000Z',
+            sets: [{ weight: 70, reps: 8, completed: true }],
+            maxWeight: 70,
+            volumeKg: 560,
+            source: 'session',
+            sessionId: 'sess_a23b01_s2_s2'
+          }
+        ]
+      }
+    };
+
+    // Prima verifica isolata sulla seduta S1 + S2 (stesso variantId):
+    // rebuildVariantWeightsFromHistory azzera matchedEntry.volumeKg su blocchi misti S1+S2 (weightStats.ts:355),
+    // ma WorkoutHistoryView conserva integralmente i 300 kg S1 in KPI, Diario e Classifica senza degradarli né sommarli a 420.
+    window.localStorage.setItem(STORAGE_KEYS.VARIANT_WEIGHTS, JSON.stringify(stats));
+    window.localStorage.setItem(STORAGE_KEYS.SESSION_LOGS, JSON.stringify([sessS1PlusS2]));
+    const firstRender = renderHistoryView();
+
+    const s1S2Card = screen.getByText('Stesso Variant S1 + S2').closest('article')!;
+    expect(within(s1S2Card).getByText('300 kg')).toBeInTheDocument();
+    expect(within(s1S2Card).queryByText('420 kg')).not.toBeInTheDocument();
+
+    fireEvent.click(within(s1S2Card).getByRole('button', { name: /Mostra dettagli/i }));
+    expect(within(s1S2Card).getByText('100kg×3')).toBeInTheDocument();
+    expect(within(s1S2Card).getByText('60 × 2')).toBeInTheDocument();
+    expect(within(s1S2Card).queryByText('60kg×2')).not.toBeInTheDocument();
+    expect(within(s1S2Card).getByText('Valori grezzi storici senza unità verificabile')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Statistiche' }));
+    const volCard1 = screen.getByText('Volume sollevato').closest('div')!.parentElement!;
+    expect(within(volCard1).getByText('300 kg')).toBeInTheDocument();
+    expect(within(volCard1).getByText('300 kg · 2 serie')).toBeInTheDocument();
+    expect(within(volCard1).queryByText(/kg\/lato/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/420/)).not.toBeInTheDocument();
+    expect(screen.getByText('300 kg vol')).toBeInTheDocument();
+    expect(screen.getByText('Storico Non Verificato (S2 / S3 / Non risolti)')).toBeInTheDocument();
+
+    firstRender.unmount();
+
+    // Seconda verifica combinata: S1+S2 (300 kg) + S1+S3 (400 kg) + S2+S2 (~560 recuperabile senza doppia somma)
+    window.localStorage.setItem(STORAGE_KEYS.VARIANT_WEIGHTS, JSON.stringify(stats));
+    window.localStorage.setItem(
+      STORAGE_KEYS.SESSION_LOGS,
+      JSON.stringify([sessS1PlusS2, sessS1PlusS3, sessDoubleS2])
+    );
+    renderHistoryView();
+
+    const s1S3Card = screen.getByText('Stesso Variant S1 + S3').closest('article')!;
+    expect(within(s1S3Card).getByText('400 kg')).toBeInTheDocument();
+    fireEvent.click(within(s1S3Card).getByRole('button', { name: /Mostra dettagli/i }));
+    expect(within(s1S3Card).getByText('80kg×5')).toBeInTheDocument();
+    expect(within(s1S3Card).getByText('50 × 5')).toBeInTheDocument();
+    expect(within(s1S3Card).queryByText('50kg×5')).not.toBeInTheDocument();
+
+    const s2S2Card = screen.getByText('Stesso Variant S2 + S2').closest('article')!;
+    expect(within(s2S2Card).getByText('~560')).toBeInTheDocument();
+    expect(within(s2S2Card).queryByText('~1,120')).not.toBeInTheDocument();
+    expect(within(s2S2Card).queryByText('~1120')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Statistiche' }));
+    const volCard2 = screen.getByText('Volume sollevato').closest('div')!.parentElement!;
+    expect(within(volCard2).getByText('700 kg')).toBeInTheDocument();
+    expect(within(volCard2).getByText('700 kg · 6 serie')).toBeInTheDocument();
+    expect(within(volCard2).getByText('Storico non verificato (unità sconosciuta): ~560')).toBeInTheDocument();
+    expect(screen.getByText('400 kg vol')).toBeInTheDocument();
+    expect(screen.getByText('300 kg vol')).toBeInTheDocument();
+    expect(screen.getByText('~560 non verif.')).toBeInTheDocument();
+  });
+
+  it('A23B-02: la chiave di aggregazione separa bucket S1 per category, volumeSemantics e isDynamicBodyweightStrength con builder canonici', () => {
+    // 1. Stesso variantId, stesso metricKind (weighted_bilateral), stessa defaultUnit (kg), category diversa
+    const variantFondamentale: ExerciseVariant = {
+      id: 'custom_same_unit_cat',
+      name: 'Rematore Bilanciere Custom',
+      parentPattern: 'row',
+      category: 'fondamentale',
+      muscleGroup: 'dorso',
+      equipment: 'bilanciere',
+      defaultUnit: 'kg',
+      progressionRule: 'Standard',
+      isDefaultInPdf: false
+    };
+    const variantAccessorio: ExerciseVariant = {
+      ...variantFondamentale,
+      category: 'accessorio'
+    };
+
+    // 2. Stesso variantId, stessa defaultUnit (ripetizioni), isDynamicBodyweightStrength & volumeSemantics & category diverse
+    // (Nel modello canonico isDynamicBodyweightStrength === true è valido solo con metricKind === 'bodyweight_dynamic_strength')
+    const variantBwStrength: ExerciseVariant = {
+      id: 'custom_same_bw_vs_nonpond',
+      name: 'Esercizio Corpo Libero Custom',
+      parentPattern: 'pullup',
+      category: 'fondamentale',
+      muscleGroup: 'dorso',
+      equipment: 'sbarra',
+      defaultUnit: 'ripetizioni',
+      progressionRule: 'Standard',
+      isDefaultInPdf: false
+    };
+    const variantBwNonPond: ExerciseVariant = {
+      ...variantBwStrength,
+      parentPattern: 'core',
+      category: 'core',
+      equipment: 'corpo libero'
+    };
+
+    const sess = makeSession({
+      id: 'sess_a23b02_buckets',
+      routineTitle: 'Seduta Bucket Semantici',
+      exerciseLogs: [
+        withCanonicalS1(
+          {
+            variantId: 'custom_same_unit_cat',
+            variantName: 'Rematore Bilanciere Custom',
+            isFondamentale: true,
+            sets: [{ setNumber: 1, targetWeight: 60, actualWeight: 60, targetReps: 5, actualReps: 5, completed: true }]
+          },
+          [variantFondamentale]
+        ),
+        withCanonicalS1(
+          {
+            variantId: 'custom_same_unit_cat',
+            variantName: 'Rematore Bilanciere Custom',
+            isFondamentale: false,
+            sets: [{ setNumber: 1, targetWeight: 40, actualWeight: 40, targetReps: 5, actualReps: 5, completed: true }]
+          },
+          [variantAccessorio]
+        ),
+        withCanonicalS1(
+          {
+            variantId: 'custom_same_bw_vs_nonpond',
+            variantName: 'Esercizio Corpo Libero Custom',
+            isFondamentale: true,
+            sets: [{ setNumber: 1, targetWeight: 10, actualWeight: 10, targetReps: 8, actualReps: 8, completed: true }]
+          },
+          [variantBwStrength]
+        ),
+        withCanonicalS1(
+          {
+            variantId: 'custom_same_bw_vs_nonpond',
+            variantName: 'Esercizio Corpo Libero Custom',
+            isFondamentale: false,
+            sets: [{ setNumber: 1, targetWeight: 0, actualWeight: 0, targetReps: 15, actualReps: 15, completed: true }]
+          },
+          [variantBwNonPond]
+        )
+      ]
+    });
+
+    const bwExpectedSnap = sess.exerciseLogs[2].semanticSnapshot;
+    const bwVol =
+      bwExpectedSnap && bwExpectedSnap.variantResolved ? bwExpectedSnap.recordedVolumeKg : 0;
+    expect(bwVol).toBeGreaterThan(0);
+
+    const expectedTotalKg = 300 + 200 + bwVol;
+
+    window.localStorage.setItem(STORAGE_KEYS.SESSION_LOGS, JSON.stringify([sess]));
+    renderHistoryView();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Statistiche' }));
+    const volCard = screen.getByText('Volume sollevato').closest('div')!.parentElement!;
+    expect(within(volCard).getByText(`${expectedTotalKg.toLocaleString()} kg · 4 serie`)).toBeInTheDocument();
+
+    // 2 bucket separati per Rematore Bilanciere Custom (Fondamentale 300 kg vol vs Accessorio 200 kg vol)
+    expect(screen.getAllByText('Rematore Bilanciere Custom')).toHaveLength(2);
+    expect(screen.getByText('300 kg vol')).toBeInTheDocument();
+    expect(screen.getByText('200 kg vol')).toBeInTheDocument();
+    expect(screen.getByText(/1 serie · 5 rip · Fondamentale/)).toBeInTheDocument();
+    expect(screen.getByText(/1 serie · 5 rip · Accessorio/)).toBeInTheDocument();
+
+    // 2 bucket separati per Esercizio Corpo Libero Custom: BW ponderabile (Classifica Volume kg) vs Non ponderabile Core (Altre Metriche Verificate)
+    expect(screen.getAllByText('Esercizio Corpo Libero Custom')).toHaveLength(2);
+    expect(screen.getByText(`${bwVol.toLocaleString()} kg vol`)).toBeInTheDocument();
+    expect(screen.getByText(/1 serie · 8 rip · Corpo libero/)).toBeInTheDocument();
+    expect(screen.getByText(/1 serie · 15 rip · Core/)).toBeInTheDocument();
+    expect(screen.getByText('15 rip tot')).toBeInTheDocument();
   });
 });

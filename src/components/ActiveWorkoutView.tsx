@@ -94,6 +94,7 @@ export const ActiveWorkoutView: React.FC = () => {
     saveSessionAsRoutine,
     variants,
     variantWeights,
+    sessionLogs,
     prsResetAt,
     startRestTimer,
     swapExerciseInRoutine,
@@ -646,12 +647,25 @@ export const ActiveWorkoutView: React.FC = () => {
       if (!tLog) return prev;
       const prevSet = tLog.sets[tLog.sets.length - 1];
       const nextSetNum = tLog.sets.length + 1;
+      const tVar = variants.find(v => v.id === tLog.variantId);
+      const tSem = classifyExerciseSemantics(tVar || { id: tLog.variantId, name: tLog.variantName });
+      const fallbackNewWeight =
+        tVar?.defaultUnit === 'metri' || tVar?.defaultUnit === 'calorie' || tSem.isCardio ? 1 : 0;
+      const fallbackNewReps =
+        tSem.isIsometric || tVar?.defaultUnit === 'secondi'
+          ? 45
+          : tSem.isCardio ||
+            tVar?.defaultUnit === 'metri' ||
+            tVar?.defaultUnit === 'calorie' ||
+            tVar?.defaultUnit === 'ripetizioni'
+          ? 1
+          : 10;
       const newSet = {
         setNumber: nextSetNum,
-        targetWeight: prevSet ? prevSet.actualWeight : 0,
-        actualWeight: prevSet ? prevSet.actualWeight : 0,
-        targetReps: prevSet ? prevSet.actualReps : 10,
-        actualReps: prevSet ? prevSet.actualReps : 10,
+        targetWeight: prevSet ? prevSet.actualWeight : fallbackNewWeight,
+        actualWeight: prevSet ? prevSet.actualWeight : fallbackNewWeight,
+        targetReps: prevSet ? prevSet.actualReps : fallbackNewReps,
+        actualReps: prevSet ? prevSet.actualReps : fallbackNewReps,
         completed: false,
         isExtra: true
       };
@@ -732,15 +746,30 @@ export const ActiveWorkoutView: React.FC = () => {
       const appendOneSet = (exIdx: number | undefined, defaultReps: number) => {
         if (exIdx === undefined || !logs[exIdx]) return;
         const ex = { ...logs[exIdx] };
+        const exVar = variants.find(v => v.id === ex.variantId);
+        const exSem = classifyExerciseSemantics(exVar || { id: ex.variantId, name: ex.variantName });
+        const fallbackNewWeight =
+          exVar?.defaultUnit === 'metri' || exVar?.defaultUnit === 'calorie' || exSem.isCardio
+            ? 1
+            : 0;
+        const fallbackNewReps =
+          exSem.isIsometric || exVar?.defaultUnit === 'secondi'
+            ? 45
+            : exSem.isCardio ||
+              exVar?.defaultUnit === 'metri' ||
+              exVar?.defaultUnit === 'calorie' ||
+              exVar?.defaultUnit === 'ripetizioni'
+            ? 1
+            : defaultReps;
         const prevSet = ex.sets[ex.sets.length - 1];
         ex.sets = [
           ...ex.sets,
           {
             setNumber: ex.sets.length + 1,
-            targetWeight: prevSet ? prevSet.actualWeight : 0,
-            actualWeight: prevSet ? prevSet.actualWeight : 0,
-            targetReps: prevSet ? prevSet.actualReps : defaultReps,
-            actualReps: prevSet ? prevSet.actualReps : defaultReps,
+            targetWeight: prevSet ? prevSet.actualWeight : fallbackNewWeight,
+            actualWeight: prevSet ? prevSet.actualWeight : fallbackNewWeight,
+            targetReps: prevSet ? prevSet.actualReps : fallbackNewReps,
+            actualReps: prevSet ? prevSet.actualReps : fallbackNewReps,
             completed: false,
             isExtra: true
           }
@@ -885,7 +914,51 @@ export const ActiveWorkoutView: React.FC = () => {
     const newVariant = variants.find(v => v.id === newVariantId);
     if (!newVariant) return;
 
-    const defaultWeight = getLastRecordedWeightForVariant(newVariant.id, newVariant.name);
+    const hasRecordedHistoryForVariant = (v: typeof newVariant) => {
+      const summary = getVariantSummaryMetrics({
+        variant: v,
+        stats: variantWeights[v.id],
+        userProfile,
+        prsResetAt,
+        sessionLogs
+      });
+      if (summary.hasUsablePerformance) return true;
+      return sessionLogs.some(sess =>
+        sess.exerciseLogs.some(
+          l =>
+            (l.variantId === v.id || l.variantName.toLowerCase() === v.name.toLowerCase()) &&
+            l.sets.some(s => s.completed)
+        )
+      );
+    };
+
+    const getInitialWeightForNewEntry = (v: typeof newVariant) => {
+      if (hasRecordedHistoryForVariant(v)) {
+        return getLastRecordedWeightForVariant(v.id, v.name);
+      }
+      const sem = classifyExerciseSemantics(v);
+      return v.defaultUnit === 'metri' || v.defaultUnit === 'calorie' || sem.isCardio ? 1 : 0;
+    };
+
+    const getDefaultRepsForNewEntry = (
+      v: typeof newVariant,
+      context: 'standalone' | 'pair'
+    ) => {
+      const sem = classifyExerciseSemantics(v);
+      if (sem.isIsometric || v.defaultUnit === 'secondi') return 45;
+      if (
+        sem.isCardio ||
+        v.defaultUnit === 'metri' ||
+        v.defaultUnit === 'calorie' ||
+        v.defaultUnit === 'ripetizioni'
+      ) {
+        return 1;
+      }
+      if (v.category === 'fondamentale') return context === 'pair' ? 6 : 5;
+      return 10;
+    };
+
+    const defaultWeight = getInitialWeightForNewEntry(newVariant);
 
     // Mode 1: Step 1 of creating a live Super Set pair -> pick 1° exercise, then prompt for 2°
     if (selectedVariantModal.mode === 'add_pair_1') {
@@ -905,10 +978,10 @@ export const ActiveWorkoutView: React.FC = () => {
       const primaryVar = variants.find(v => v.id === selectedVariantModal.pendingPrimaryId);
       if (!primaryVar) return;
 
-      const pWeight = getLastRecordedWeightForVariant(primaryVar.id, primaryVar.name);
+      const pWeight = getInitialWeightForNewEntry(primaryVar);
       const sWeight = defaultWeight;
-      const pReps = primaryVar.category === 'fondamentale' ? 6 : primaryVar.category === 'core' ? 15 : 10;
-      const sReps = newVariant.category === 'fondamentale' ? 6 : newVariant.category === 'core' ? 15 : 10;
+      const pReps = getDefaultRepsForNewEntry(primaryVar, 'pair');
+      const sReps = getDefaultRepsForNewEntry(newVariant, 'pair');
       const defaultRounds = 3;
 
       const primarySets = Array.from({ length: defaultRounds }, (_, i) => ({
@@ -958,14 +1031,9 @@ export const ActiveWorkoutView: React.FC = () => {
     // Mode 3: Adding a new standalone single exercise outside super sets
     if (selectedVariantModal.mode === 'add_standalone') {
       const newLogIndex = activeSession.exerciseLogs.length;
-      const fallbackReps =
-        newVariant.category === 'fondamentale'
-          ? 5
-          : newVariant.category === 'core'
-          ? 15
-          : 10;
+      const fallbackReps = getDefaultRepsForNewEntry(newVariant, 'standalone');
       const setCount = Math.max(1, initialSetsPreset?.sets || 1);
-      const repsPerSet = initialSetsPreset?.reps || fallbackReps;
+      const repsPerSet = initialSetsPreset?.reps ?? fallbackReps;
 
       const initialSets = Array.from({ length: setCount }, (_, i) => ({
         setNumber: i + 1,
@@ -1692,7 +1760,11 @@ export const ActiveWorkoutView: React.FC = () => {
                     pVariant || { id: primaryLog.variantId, name: primaryLog.variantName }
                   );
                   const pUnit = pSemantics.displayExternalUnit;
-                  const pRepsUnit = pSemantics.isIsometric ? 's' : 'r';
+                  const pIsInterval =
+                    pSemantics.isCardio ||
+                    pSemantics.defaultUnit === 'metri' ||
+                    pSemantics.defaultUnit === 'calorie';
+                  const pRepsUnit = pSemantics.isIsometric ? 's' : pIsInterval ? 'serie' : 'r';
                   const pStep = pVariant?.suggestedStepKg || (pSemantics.defaultUnit === 'kg_lato' ? 2 : 2.5);
                   const pBio = getBodyweightBiomechanics(pVariant || primaryLog.variantName, primarySet.actualWeight, userProfile);
                   return (
@@ -1701,7 +1773,7 @@ export const ActiveWorkoutView: React.FC = () => {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="text-[11px] font-semibold text-emerald-400 shrink-0">
-                            1° · {primarySet.targetReps || 5}{pRepsUnit}
+                            1° · {primarySet.targetReps || 5}{pIsInterval ? ' ' : ''}{pRepsUnit}
                           </span>
                           <h3 className="font-semibold text-sm text-white truncate">
                             {primaryLog.variantName}
@@ -1779,7 +1851,7 @@ export const ActiveWorkoutView: React.FC = () => {
                         </button>
                       </div>
 
-                      {/* Reps Inline Stepper */}
+                      {/* Reps / Duration / Intervals Inline Stepper */}
                       <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-800 p-0.5 flex-1 min-w-0">
                         <button
                           type="button"
@@ -1795,10 +1867,10 @@ export const ActiveWorkoutView: React.FC = () => {
                             max={200}
                             value={primarySet.actualReps}
                             onChange={val => handleSetInlineReps(currentPairGroup.primaryLogIndex, currentRoundIdx, val)}
-                            ariaLabel={`Ripetizioni ${primaryLog.variantName}`}
+                            ariaLabel={`${pSemantics.isIsometric ? 'Durata (sec)' : pIsInterval ? 'Serie / Intervalli' : 'Ripetizioni'} ${primaryLog.variantName}`}
                             className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800/80 rounded py-1"
                           />
-                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">{pRepsUnit}</span>
+                          <span className="text-[10px] text-zinc-500 pr-1 shrink-0">{pSemantics.isIsometric ? 's' : pIsInterval ? 's/i' : 'r'}</span>
                         </div>
                         <button
                           type="button"
@@ -1843,7 +1915,11 @@ export const ActiveWorkoutView: React.FC = () => {
                     sVariant || { id: secondaryLog.variantId, name: secondaryLog.variantName }
                   );
                   const sUnit = sSemantics.displayExternalUnit;
-                  const sRepsUnit = sSemantics.isIsometric ? 's' : 'r';
+                  const sIsInterval =
+                    sSemantics.isCardio ||
+                    sSemantics.defaultUnit === 'metri' ||
+                    sSemantics.defaultUnit === 'calorie';
+                  const sRepsUnit = sSemantics.isIsometric ? 's' : sIsInterval ? 's/i' : 'r';
                   const sStep = sVariant?.suggestedStepKg || (sSemantics.defaultUnit === 'kg_lato' ? 2 : 2);
                   const sBio = getBodyweightBiomechanics(sVariant || secondaryLog.variantName, secondarySet.actualWeight, userProfile);
                   return (
@@ -1944,7 +2020,7 @@ export const ActiveWorkoutView: React.FC = () => {
                             max={200}
                             value={secondarySet.actualReps}
                             onChange={val => handleSetInlineReps(currentPairGroup.secondaryLogIndex!, currentRoundIdx, val)}
-                            ariaLabel={`Ripetizioni ${secondaryLog.variantName}`}
+                            ariaLabel={`${sSemantics.isIsometric ? 'Durata (sec)' : sIsInterval ? 'Serie / Intervalli' : 'Ripetizioni'} ${secondaryLog.variantName}`}
                             className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none focus:bg-zinc-800/80 rounded py-1"
                           />
                           <span className="text-[10px] text-zinc-500 pr-1 shrink-0">{sRepsUnit}</span>
@@ -2135,7 +2211,11 @@ export const ActiveWorkoutView: React.FC = () => {
                         pVariant || { id: primaryLog.variantId, name: primaryLog.variantName }
                       );
                       const pUnit = pSemantics.displayExternalUnit;
-                      const pRepsUnit = pSemantics.isIsometric ? 's' : 'r';
+                      const pIsInterval =
+                        pSemantics.isCardio ||
+                        pSemantics.defaultUnit === 'metri' ||
+                        pSemantics.defaultUnit === 'calorie';
+                      const pRepsUnit = pSemantics.isIsometric ? 's' : pIsInterval ? 's/i' : 'r';
                       const pStep = pVariant?.suggestedStepKg || (pSemantics.defaultUnit === 'kg_lato' ? 2 : 2.5);
                       const pBioMatrix = getBodyweightBiomechanics(pVariant || primaryLog.variantName, pSet.actualWeight, userProfile);
                       return (
@@ -2208,7 +2288,7 @@ export const ActiveWorkoutView: React.FC = () => {
                                 max={200}
                                 value={pSet.actualReps}
                                 onChange={val => handleSetInlineReps(currentPairGroup.primaryLogIndex, rIdx, val)}
-                                ariaLabel={`Ripetizioni giro ${rIdx + 1}`}
+                                ariaLabel={`${pSemantics.isIsometric ? 'Durata (sec)' : pIsInterval ? 'Serie / Intervalli' : 'Ripetizioni'} giro ${rIdx + 1}`}
                                 className="w-full min-w-0 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
                               />
                               <span className="text-[10px] text-zinc-500 pr-1 shrink-0">{pRepsUnit}</span>
@@ -2234,7 +2314,13 @@ export const ActiveWorkoutView: React.FC = () => {
                           )
                         : null;
                       const sUnit = sSemantics?.displayExternalUnit || 'kg';
-                      const sRepsUnit = sSemantics?.isIsometric ? 's' : 'r';
+                      const sIsInterval = Boolean(
+                        sSemantics &&
+                          (sSemantics.isCardio ||
+                            sSemantics.defaultUnit === 'metri' ||
+                            sSemantics.defaultUnit === 'calorie')
+                      );
+                      const sRepsUnit = sSemantics?.isIsometric ? 's' : sIsInterval ? 's/i' : 'r';
                       const sStep = sVariant?.suggestedStepKg || (sSemantics?.defaultUnit === 'kg_lato' ? 2 : 2);
                       const sBioMatrix = secondaryLog
                         ? getBodyweightBiomechanics(sVariant || secondaryLog.variantName, sSet.actualWeight, userProfile)
@@ -2309,7 +2395,7 @@ export const ActiveWorkoutView: React.FC = () => {
                                 max={200}
                                 value={sSet.actualReps}
                                 onChange={val => handleSetInlineReps(currentPairGroup.secondaryLogIndex!, rIdx, val)}
-                                ariaLabel={`Ripetizioni metabolico giro ${rIdx + 1}`}
+                                ariaLabel={`${sSemantics?.isIsometric ? 'Durata (sec)' : sIsInterval ? 'Serie / Intervalli' : 'Ripetizioni'} metabolico giro ${rIdx + 1}`}
                                 className="w-full min-w-0 bg-transparent text-center text-xs font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
                               />
                               <span className="text-[10px] text-zinc-500 pr-1 shrink-0">{sRepsUnit}</span>
@@ -2775,7 +2861,13 @@ export const ActiveWorkoutView: React.FC = () => {
 
                       <div className="space-y-1">
                         <label className="block text-[11px] font-medium text-zinc-400 px-0.5">
-                          {activeBio.isIsometric || sVar?.defaultUnit === 'secondi' ? 'Durata (sec)' : 'Ripetizioni'}
+                          {activeBio.isIsometric || sVar?.defaultUnit === 'secondi'
+                            ? 'Durata (sec)'
+                            : sSummary.isCardio ||
+                              sVar?.defaultUnit === 'metri' ||
+                              sVar?.defaultUnit === 'calorie'
+                            ? 'Serie / Intervalli'
+                            : 'Ripetizioni'}
                         </label>
                         <div className="flex items-center bg-zinc-950 rounded-xl border border-zinc-700/80 focus-within:border-emerald-500/80 p-0.5 transition-colors">
                           <button
@@ -2791,7 +2883,15 @@ export const ActiveWorkoutView: React.FC = () => {
                             max={200}
                             value={activeSet.actualReps}
                             onChange={val => handleSetInlineReps(sIdx, activeSetIdx, val)}
-                            ariaLabel="Ripetizioni eseguite"
+                            ariaLabel={
+                              activeBio.isIsometric || sVar?.defaultUnit === 'secondi'
+                                ? 'Durata (secondi)'
+                                : sSummary.isCardio ||
+                                  sVar?.defaultUnit === 'metri' ||
+                                  sVar?.defaultUnit === 'calorie'
+                                ? 'Serie / Intervalli'
+                                : 'Ripetizioni eseguite'
+                            }
                             className="w-full min-w-0 bg-transparent text-center text-lg font-bold font-mono text-white tabular-nums focus:outline-none py-1"
                           />
                           <button
@@ -2923,11 +3023,25 @@ export const ActiveWorkoutView: React.FC = () => {
                             max={200}
                             value={set.actualReps}
                             onChange={val => handleSetInlineReps(sIdx, setIdx, val)}
-                            ariaLabel={`Ripetizioni serie ${set.setNumber}`}
+                            ariaLabel={`${
+                              sSummary.isIsometric || sVar?.defaultUnit === 'secondi'
+                                ? 'Durata'
+                                : sSummary.isCardio ||
+                                  sVar?.defaultUnit === 'metri' ||
+                                  sVar?.defaultUnit === 'calorie'
+                                ? 'Serie / Intervalli'
+                                : 'Ripetizioni'
+                            } serie ${set.setNumber}`}
                             className="w-full min-w-0 bg-transparent text-center text-sm font-bold font-mono text-white tabular-nums focus:outline-none py-0.5"
                           />
                           <span className="text-[10px] text-zinc-500 pr-1 shrink-0">
-                            {sSummary.isIsometric ? 's' : 'r'}
+                            {sSummary.isIsometric
+                              ? 's'
+                              : sSummary.isCardio ||
+                                sVar?.defaultUnit === 'metri' ||
+                                sVar?.defaultUnit === 'calorie'
+                              ? 's/i'
+                              : 'r'}
                           </span>
                         </div>
                         <button

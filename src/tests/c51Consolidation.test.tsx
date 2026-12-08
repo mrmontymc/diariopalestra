@@ -28,6 +28,7 @@ import type {
   ActiveProgressionPlan,
   CardioUserProfile,
   ExerciseLogItem,
+  ExerciseSemanticSnapshot,
   ExerciseVariant,
   ExerciseVariantStats,
   SetEntry,
@@ -566,6 +567,44 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
       }
     };
 
+    const s2ForPdfSession = makeSession({
+      id: 'sess_s2_pdf_c51',
+      routineTitle: 'Seduta S2 PDF C5.1',
+      date: '2026-11-19T10:00:00.000Z',
+      exerciseLogs: [
+        {
+          variantId: 'panca_piana',
+          variantName: 'Panca piana S2 PDF',
+          isFondamentale: true,
+          sets: makeCompletedSets(1, 50, 7)
+        }
+      ]
+    });
+
+    const pdfVariantWeights: Record<string, ExerciseVariantStats> = {
+      ...legacyVariantWeights,
+      panca_piana: {
+        variantId: 'panca_piana',
+        variantName: 'Panca piana S2 PDF',
+        maxWeightKg: 50,
+        lastUsedWeightKg: 50,
+        lastUsedReps: 7,
+        lastTrainedDate: '2026-11-19T10:00:00.000Z',
+        progressionStreak: 0,
+        history: [
+          {
+            date: '2026-11-19T10:00:00.000Z',
+            timestampMs: Date.parse('2026-11-19T10:00:00.000Z'),
+            sessionId: 'sess_s2_pdf_c51',
+            source: 'session',
+            sets: [{ weight: 50, reps: 7, completed: true }],
+            maxWeight: 50,
+            volumeKg: 350
+          }
+        ]
+      }
+    };
+
     const pdfData = buildWorkoutPdfReportData({
       sessionLogs: [mixedSession],
       variants: INITIAL_EXERCISE_VARIANTS,
@@ -575,8 +614,13 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
       userProfile: DEFAULT_PROFILE
     });
 
-    // Solo squat (500) + panca manubri (200) contribuiscono al tonnellaggio totale PDF
-    expect(pdfData.totalVolumeKg).toBe(700);
+    // Separazione rigorosa: 500 kg verificati e 200 kg/lato verificati separatamente (mai 700 kg né x2 = 400 kg),
+    // e l'orfano S2 (1000) resta confinato in unverifiedHistoricalVolumeUnknownUnit
+    expect(pdfData.verifiedVolumeKg).toBe(500);
+    expect(pdfData.verifiedVolumeKgPerSide).toBe(200);
+    expect(pdfData.unverifiedHistoricalVolumeUnknownUnit).toBe(1000);
+    expect('totalVolumeKg' in pdfData).toBe(false);
+
     const pdfPlank = pdfData.exercises.find(e => e.variantName === 'Plank isometrico / Pallof Hold')!;
     const pdfAirBike = pdfData.exercises.find(e => e.variantName === 'Air bike (Echo / Assault)')!;
     const pdfRower = pdfData.exercises.find(e => e.variantName === 'Vogatore Concept2 (RowErg)')!;
@@ -591,12 +635,15 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
     expect(pdfDb.maxValueLabel).toBe('20 kg/lato');
     expect(pdfDb.volumeOrMetricLabel).toBe('200 kg/lato');
     expect(pdfWallBall.volumeOrMetricLabel).toBe('15 rip');
-    expect(pdfLegacyRower.totalVolumeKg).toBe(0);
+    expect(pdfLegacyRower.verifiedVolumeKg).toBe(0);
+    expect(pdfLegacyRower.verifiedVolumeKgPerSide).toBe(0);
+    expect(pdfLegacyRower.unverifiedHistoricalVolumeUnknownUnit).toBe(1000);
+    expect(pdfLegacyRower.maxValueLabel).toBe('1000 × 1');
 
     await generateWorkoutStatisticsPdf({
-      sessionLogs: [mixedSession],
+      sessionLogs: [mixedSession, s2ForPdfSession],
       variants: INITIAL_EXERCISE_VARIANTS,
-      variantWeights: {},
+      variantWeights: pdfVariantWeights,
       timeFilterLabel: 'Tutto',
       exerciseTypeFilterLabel: 'Tutti',
       userProfile: DEFAULT_PROFILE
@@ -604,8 +651,21 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
 
     expect(pdfMocks.savedFiles).toHaveLength(1);
     expect(pdfMocks.textCalls.some(t => t.includes('VOLUME / METRICA'))).toBe(true);
-    expect(pdfMocks.textCalls.some(t => t.includes('60 s'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('500 kg'))).toBe(true);
     expect(pdfMocks.textCalls.some(t => t.includes('200 kg/lato'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('60 s'))).toBe(true);
+    expect(
+      pdfMocks.textCalls.some(
+        t => t.includes('Volume storico non verificato') && t.includes('~1,350')
+      ) ||
+        pdfMocks.textCalls.some(
+          t => t.includes('Volume storico non verificato') && t.includes('~1350')
+        )
+    ).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('700 kg'))).toBe(false);
+    expect(pdfMocks.textCalls.some(t => t.includes('900 kg'))).toBe(false);
+    expect(pdfMocks.textCalls.some(t => t.includes('850 kg'))).toBe(false);
+    expect(pdfMocks.textCalls.some(t => t.includes('400 kg'))).toBe(false);
     expect(pdfMocks.canvasTextCalls.some(t => t.includes('m') || t.includes('cal'))).toBe(true);
 
     // Seduta S2 senza snapshot per verificare assenza di reinterpretazione catalogo e separazione totali
@@ -1097,5 +1157,528 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
     expect(optionTexts.some(t => t.includes('Box jump'))).toBe(false);
     expect(optionTexts.some(t => t.includes('Sit-up'))).toBe(false);
     expect(optionTexts.some(t => t.includes('Farmer walk'))).toBe(false);
+  });
+
+  it('C8.1-A2.4 (1-7, 14) — PDF Snapshot-First: S1 kg vs kg/lato separati, S2 freddo e recuperabile, S3 invalido/null, S1 unresolved e conservazione valori grezzi', async () => {
+    const withS1 = (
+      item: ExerciseLogItem,
+      variantsList: ExerciseVariant[] = INITIAL_EXERCISE_VARIANTS,
+      profile: CardioUserProfile = DEFAULT_PROFILE
+    ): ExerciseLogItem => ({
+      ...item,
+      semanticSnapshot: buildExerciseSemanticSnapshot({
+        item,
+        variants: variantsList,
+        userProfile: profile
+      })
+    });
+
+    // S3 intenzionali (invalidi / null per testare assenza di fallback)
+    const corruptSnapshot = {
+      formulaVersion: 1,
+      variantResolved: true,
+      resolvedVariantId: 'back_squat',
+      volumeSemantics: 'ponderable',
+      metricKind: 'cardio',
+      defaultUnit: 'kg',
+      is1RmEligible: true,
+      isProgressionEligible: true,
+      isWeightedVolumeEligible: true,
+      isDynamicBodyweightStrength: false,
+      recordedVolumeKg: 500
+    } as unknown as ExerciseSemanticSnapshot;
+
+    const sessionAllStates = makeSession({
+      id: 'sess_pdf_states',
+      routineTitle: 'Seduta Stati PDF',
+      exerciseLogs: [
+        // 1. S1 kg
+        withS1({
+          variantId: 'back_squat',
+          variantName: 'Back Squat S1',
+          isFondamentale: true,
+          sets: makeCompletedSets(1, 100, 5) // 500 kg
+        }),
+        // 2. S1 kg/lato
+        withS1({
+          variantId: 'panca_manubri',
+          variantName: 'Panca Manubri S1',
+          isFondamentale: true,
+          sets: makeCompletedSets(1, 20, 10) // 200 kg/lato
+        }),
+        // 4. S2 senza snapshot e senza entry recuperabile -> nessuna unità dedotta
+        {
+          variantId: 'stacco_rumeno',
+          variantName: 'Stacco S2 Freddo',
+          isFondamentale: false,
+          sets: makeCompletedSets(1, 70, 8)
+        },
+        // 5. S2 con volume storico recuperabile ma unità sconosciuta
+        {
+          variantId: 'rematore_bilanciere',
+          variantName: 'Rematore S2 Recuperabile',
+          isFondamentale: true,
+          sets: makeCompletedSets(1, 60, 6)
+        },
+        // 6a. S3 snapshot corrotto
+        {
+          variantId: 'military_press',
+          variantName: 'Military S3 Corrotto',
+          isFondamentale: true,
+          sets: makeCompletedSets(1, 40, 6),
+          semanticSnapshot: corruptSnapshot
+        },
+        // 6b. S3 snapshot esplicitamente null
+        {
+          variantId: 'hip_thrust',
+          variantName: 'Hip Thrust S3 Null',
+          isFondamentale: true,
+          sets: makeCompletedSets(1, 120, 8),
+          semanticSnapshot: null as unknown as ExerciseSemanticSnapshot
+        },
+        // 7. S1 unresolved tramite builder canonico
+        withS1(
+          {
+            variantId: 'variante_rimossa_pdf',
+            variantName: 'Esercizio Rimosso S1',
+            isFondamentale: false,
+            sets: makeCompletedSets(1, 45, 8)
+          },
+          INITIAL_EXERCISE_VARIANTS
+        )
+      ]
+    });
+
+    const statsForS2: Record<string, ExerciseVariantStats> = {
+      rematore_bilanciere: {
+        variantId: 'rematore_bilanciere',
+        variantName: 'Rematore S2 Recuperabile',
+        maxWeightKg: 60,
+        lastUsedWeightKg: 60,
+        lastUsedReps: 6,
+        lastTrainedDate: '2026-11-25T10:00:00.000Z',
+        progressionStreak: 0,
+        history: [
+          {
+            date: '2026-11-25T10:00:00.000Z',
+            timestampMs: Date.parse('2026-11-25T10:00:00.000Z'),
+            sessionId: 'sess_pdf_states',
+            source: 'session',
+            sets: [{ weight: 60, reps: 6, completed: true }],
+            maxWeight: 60,
+            volumeKg: 360
+          }
+        ]
+      }
+    };
+
+    const report = buildWorkoutPdfReportData({
+      sessionLogs: [sessionAllStates],
+      variants: INITIAL_EXERCISE_VARIANTS,
+      variantWeights: statsForS2,
+      timeFilterLabel: 'Tutto',
+      exerciseTypeFilterLabel: 'Tutti',
+      userProfile: DEFAULT_PROFILE
+    });
+
+    // 3. Separazione rigorosa kg / kg_lato / S2 non verificato
+    expect(report.verifiedVolumeKg).toBe(500);
+    expect(report.verifiedVolumeKgPerSide).toBe(200);
+    expect(report.unverifiedHistoricalVolumeUnknownUnit).toBe(360);
+
+    const exS1Kg = report.exercises.find(e => e.variantName === 'Back Squat S1')!;
+    const exS1PerSide = report.exercises.find(e => e.variantName === 'Panca Manubri S1')!;
+    const exS2Cold = report.exercises.find(e => e.variantName === 'Stacco S2 Freddo')!;
+    const exS2Rec = report.exercises.find(e => e.variantName === 'Rematore S2 Recuperabile')!;
+    const exS3Corrupt = report.exercises.find(e => e.variantName === 'Military S3 Corrotto')!;
+    const exS3Null = report.exercises.find(e => e.variantName === 'Hip Thrust S3 Null')!;
+    const exUnresolved = report.exercises.find(e => e.variantName === 'Esercizio Rimosso S1')!;
+
+    expect(exS1Kg.maxValueLabel).toBe('100 kg');
+    expect(exS1Kg.volumeOrMetricLabel).toBe('500 kg');
+    expect(exS1Kg.chartCanRenderScale).toBe(true);
+
+    expect(exS1PerSide.maxValueLabel).toBe('20 kg/lato');
+    expect(exS1PerSide.volumeOrMetricLabel).toBe('200 kg/lato');
+    expect(exS1PerSide.verifiedVolumeKg).toBe(0);
+    expect(exS1PerSide.verifiedVolumeKgPerSide).toBe(200);
+
+    // 4 & 14. S2 freddo: valori grezzi unitless conservati
+    expect(exS2Cold.semanticStatus).toBe('s2');
+    expect(exS2Cold.maxValueLabel).toBe('70 × 8');
+    expect(exS2Cold.volumeOrMetricLabel).toBe('Non verificabile');
+    expect(exS2Cold.verifiedVolumeKg).toBe(0);
+    expect(exS2Cold.chartCanRenderScale).toBe(false);
+
+    // 5. S2 recuperabile: ~360 separato con unità sconosciuta
+    expect(exS2Rec.semanticStatus).toBe('s2');
+    expect(exS2Rec.maxValueLabel).toBe('60 × 6');
+    expect(exS2Rec.unverifiedHistoricalVolumeUnknownUnit).toBe(360);
+    expect(exS2Rec.verifiedVolumeKg).toBe(0);
+    expect(exS2Rec.statusLabel).toBe('Volume storico non verificato — unità sconosciuta');
+
+    // 6. S3 corrotto & null: nessun fallback, valori grezzi conservati
+    expect(exS3Corrupt.semanticStatus).toBe('s3');
+    expect(exS3Corrupt.maxValueLabel).toBe('40 × 6');
+    expect(exS3Corrupt.volumeOrMetricLabel).toBe('Snapshot non valido');
+    expect(exS3Corrupt.verifiedVolumeKg).toBe(0);
+    expect(exS3Corrupt.chartCanRenderScale).toBe(false);
+
+    expect(exS3Null.semanticStatus).toBe('s3');
+    expect(exS3Null.maxValueLabel).toBe('120 × 8');
+    expect(exS3Null.volumeOrMetricLabel).toBe('Snapshot non valido');
+    expect(exS3Null.verifiedVolumeKg).toBe(0);
+
+    // 7. S1 unresolved: nessuna unità inventata, valori grezzi conservati
+    expect(exUnresolved.semanticStatus).toBe('s1_unresolved');
+    expect(exUnresolved.maxValueLabel).toBe('45 × 8');
+    expect(exUnresolved.volumeOrMetricLabel).toBe('Variante non risolta');
+    expect(exUnresolved.verifiedVolumeKg).toBe(0);
+    expect(exUnresolved.chartCanRenderScale).toBe(false);
+
+    await generateWorkoutStatisticsPdf({
+      sessionLogs: [sessionAllStates],
+      variants: INITIAL_EXERCISE_VARIANTS,
+      variantWeights: statsForS2,
+      timeFilterLabel: 'Tutto',
+      exerciseTypeFilterLabel: 'Tutti',
+      userProfile: DEFAULT_PROFILE
+    });
+
+    expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato: 500 kg'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato per lato: 200 kg/lato'))).toBe(
+      true
+    );
+    expect(
+      pdfMocks.textCalls.some(t =>
+        t.includes('Volume storico non verificato — unità sconosciuta: ~360')
+      )
+    ).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Snapshot non valido'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Variante non risolta'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('70 × 8'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('120 × 8'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('45 × 8'))).toBe(true);
+    // Mai somma incompatibile 700 / 1060 né x2 = 400
+    expect(pdfMocks.textCalls.some(t => t.includes('700 kg') || t.includes('1,060 kg'))).toBe(
+      false
+    );
+    expect(pdfMocks.textCalls.some(t => t.includes('400 kg'))).toBe(false);
+    // I grafici S2/S3/unresolved non devono disegnare scale finte in kg
+    expect(
+      pdfMocks.canvasTextCalls.some(t => t.includes('Snapshot semantico non valido (S3)'))
+    ).toBe(true);
+    expect(
+      pdfMocks.canvasTextCalls.some(t => t.includes('Storico privo di snapshot (S2)'))
+    ).toBe(true);
+  });
+
+  it('C8.1-A2.4 (8-10) — PDF immutabile rispetto a mutazioni post-registrazione di profilo corporeo (bodyweight S1) e catalogo varianti', async () => {
+    const pullupItem: ExerciseLogItem = {
+      variantId: 'trazioni_sbarra',
+      variantName: 'Trazioni alla sbarra (Pull-up)',
+      isFondamentale: false,
+      sets: makeCompletedSets(1, 10, 8)
+    };
+    const squatItem: ExerciseLogItem = {
+      variantId: 'back_squat',
+      variantName: 'Back Squat con Bilanciere',
+      isFondamentale: true,
+      sets: makeCompletedSets(1, 100, 5)
+    };
+
+    const pullupSnapshot = buildExerciseSemanticSnapshot({
+      item: pullupItem,
+      variants: INITIAL_EXERCISE_VARIANTS,
+      userProfile: DEFAULT_PROFILE // 75 kg, 175 cm
+    });
+    const squatSnapshot = buildExerciseSemanticSnapshot({
+      item: squatItem,
+      variants: INITIAL_EXERCISE_VARIANTS,
+      userProfile: DEFAULT_PROFILE
+    });
+
+    expect(pullupSnapshot.variantResolved).toBe(true);
+    const expectedPullupVol = pullupSnapshot.variantResolved ? pullupSnapshot.recordedVolumeKg : 0;
+    expect(expectedPullupVol).toBeGreaterThan(0);
+
+    const historicalSession = makeSession({
+      id: 'sess_pdf_immutable',
+      routineTitle: 'Seduta Immutabile PDF',
+      exerciseLogs: [
+        { ...pullupItem, semanticSnapshot: pullupSnapshot },
+        { ...squatItem, semanticSnapshot: squatSnapshot },
+        // S2 privo di snapshot che condivide l'ID 'back_squat' ma NON deve ereditare il catalogo mutato
+        {
+          variantId: 'back_squat',
+          variantName: 'Back Squat S2 Legacy',
+          isFondamentale: true,
+          sets: makeCompletedSets(1, 80, 4)
+        }
+      ]
+    });
+
+    // Mutazione drastica sia del profilo corporeo (120 kg, 200 cm) sia del catalogo varianti
+    const mutatedProfile: CardioUserProfile = {
+      gender: 'uomo',
+      weightKg: 120,
+      heightCm: 200,
+      age: 40
+    };
+    const mutatedVariants = INITIAL_EXERCISE_VARIANTS.map(v => {
+      if (v.id === 'back_squat') {
+        return {
+          ...v,
+          category: 'cardio' as const,
+          equipment: 'vogatore' as const,
+          defaultUnit: 'calorie' as const
+        };
+      }
+      if (v.id === 'trazioni_sbarra') {
+        return {
+          ...v,
+          category: 'core' as const,
+          equipment: 'cavi' as const,
+          defaultUnit: 'secondi' as const
+        };
+      }
+      return v;
+    });
+
+    const report = buildWorkoutPdfReportData({
+      sessionLogs: [historicalSession],
+      variants: mutatedVariants,
+      variantWeights: {},
+      timeFilterLabel: 'Tutto',
+      exerciseTypeFilterLabel: 'Tutti',
+      userProfile: mutatedProfile
+    });
+
+    expect(report.verifiedVolumeKg).toBe(500 + expectedPullupVol);
+
+    const pdfPullup = report.exercises.find(
+      e => e.variantName === 'Trazioni alla sbarra (Pull-up)'
+    )!;
+    const pdfSquatS1 = report.exercises.find(
+      e => e.variantName === 'Back Squat con Bilanciere'
+    )!;
+    const pdfSquatS2 = report.exercises.find(e => e.variantName === 'Back Squat S2 Legacy')!;
+
+    expect(pdfPullup.verifiedVolumeKg).toBe(expectedPullupVol);
+    expect(pdfPullup.biometricsNote).toBe('Storico su profilo 75 kg · 175 cm');
+    expect(pdfPullup.maxValueLabel).toBe('+10 kg zav. · 8 rip');
+
+    // Squat S1 rimane kg nonostante il catalogo ora dica cardio/calorie
+    expect(pdfSquatS1.verifiedVolumeKg).toBe(500);
+    expect(pdfSquatS1.maxValueLabel).toBe('100 kg');
+    expect(pdfSquatS1.volumeOrMetricLabel).toBe('500 kg');
+
+    // Squat S2 non adotta né kg né cal dal catalogo mutato
+    expect(pdfSquatS2.semanticStatus).toBe('s2');
+    expect(pdfSquatS2.maxValueLabel).toBe('80 × 4');
+    expect(pdfSquatS2.verifiedVolumeKg).toBe(0);
+
+    await generateWorkoutStatisticsPdf({
+      sessionLogs: [historicalSession],
+      variants: mutatedVariants,
+      variantWeights: {},
+      timeFilterLabel: 'Tutto',
+      exerciseTypeFilterLabel: 'Tutti',
+      userProfile: mutatedProfile
+    });
+
+    expect(pdfMocks.textCalls.some(t => t.includes('Storico su profilo 75 kg · 175 cm'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('120 kg'))).toBe(false);
+    expect(pdfMocks.textCalls.some(t => t.includes('100 cal'))).toBe(false);
+    expect(pdfMocks.textCalls.some(t => t.includes('80 cal'))).toBe(false);
+  });
+
+  it('C8.1-A2.4 (11-13) — PDF blocchi misti (S1+S2, S1+S3, S2+S2 stesso variantId) e varianti con stesso variantName ma unità diverse', () => {
+    const sameNameBarbell: ExerciseVariant = {
+      id: 'same_name_kg_pdf',
+      name: 'Spinte Stesso Nome PDF',
+      parentPattern: 'bench',
+      category: 'fondamentale',
+      muscleGroup: 'petto',
+      equipment: 'bilanciere',
+      defaultUnit: 'kg',
+      progressionRule: 'Standard',
+      isDefaultInPdf: false
+    };
+    const sameNameDumbbell: ExerciseVariant = {
+      id: 'same_name_kglato_pdf',
+      name: 'Spinte Stesso Nome PDF',
+      parentPattern: 'bench',
+      category: 'fondamentale',
+      muscleGroup: 'petto',
+      equipment: 'manubri',
+      defaultUnit: 'kg_lato',
+      progressionRule: 'Standard',
+      isDefaultInPdf: false
+    };
+    const customCatalog = [...INITIAL_EXERCISE_VARIANTS, sameNameBarbell, sameNameDumbbell];
+
+    const withCustomS1 = (item: ExerciseLogItem): ExerciseLogItem => ({
+      ...item,
+      semanticSnapshot: buildExerciseSemanticSnapshot({
+        item,
+        variants: customCatalog,
+        userProfile: DEFAULT_PROFILE
+      })
+    });
+
+    const mixedBlocksSession = makeSession({
+      id: 'sess_pdf_mixed_blocks',
+      routineTitle: 'Seduta Blocchi Misti PDF',
+      exerciseLogs: [
+        // 11. Stesso variantId 'back_squat': S1 (300 kg) + S2 (60x2)
+        withCustomS1({
+          variantId: 'back_squat',
+          variantName: 'Back Squat',
+          isFondamentale: true,
+          sets: makeCompletedSets(1, 100, 3)
+        }),
+        {
+          variantId: 'back_squat',
+          variantName: 'Back Squat',
+          isFondamentale: true,
+          sets: makeCompletedSets(1, 60, 2)
+        },
+        // 12a. Stesso variantId 'panca_piana': S1 (400 kg) + S3 (50x5)
+        withCustomS1({
+          variantId: 'panca_piana',
+          variantName: 'Panca Piana',
+          isFondamentale: true,
+          sets: makeCompletedSets(1, 80, 5)
+        }),
+        {
+          variantId: 'panca_piana',
+          variantName: 'Panca Piana',
+          isFondamentale: true,
+          sets: makeCompletedSets(1, 50, 5),
+          semanticSnapshot: null as unknown as ExerciseSemanticSnapshot
+        },
+        // 12b. Stesso variantId 'stacco_rumeno': S2 + S2 -> volume recuperabile attribuito una sola volta (~560)
+        {
+          variantId: 'stacco_rumeno',
+          variantName: 'Stacco Rumeno',
+          isFondamentale: false,
+          sets: makeCompletedSets(1, 70, 8)
+        },
+        {
+          variantId: 'stacco_rumeno',
+          variantName: 'Stacco Rumeno',
+          isFondamentale: false,
+          sets: makeCompletedSets(1, 50, 8)
+        },
+        // 13. Stesso variantName ma unità differenti: kg (300 kg) vs kg_lato (160 kg/lato)
+        withCustomS1({
+          variantId: 'same_name_kg_pdf',
+          variantName: 'Spinte Stesso Nome PDF',
+          isFondamentale: true,
+          sets: makeCompletedSets(1, 60, 5)
+        }),
+        withCustomS1({
+          variantId: 'same_name_kglato_pdf',
+          variantName: 'Spinte Stesso Nome PDF',
+          isFondamentale: true,
+          sets: makeCompletedSets(1, 20, 8)
+        })
+      ]
+    });
+
+    const mixedVariantWeights: Record<string, ExerciseVariantStats> = {
+      back_squat: {
+        variantId: 'back_squat',
+        variantName: 'Back Squat',
+        maxWeightKg: 100,
+        lastUsedWeightKg: 100,
+        lastUsedReps: 3,
+        lastTrainedDate: '2026-11-25T10:00:00.000Z',
+        progressionStreak: 0,
+        history: [
+          {
+            date: '2026-11-25T10:00:00.000Z',
+            timestampMs: Date.parse('2026-11-25T10:00:00.000Z'),
+            sessionId: 'sess_pdf_mixed_blocks',
+            source: 'session',
+            sets: [{ weight: 60, reps: 2, completed: true }],
+            maxWeight: 60,
+            volumeKg: 120
+          }
+        ]
+      },
+      stacco_rumeno: {
+        variantId: 'stacco_rumeno',
+        variantName: 'Stacco Rumeno',
+        maxWeightKg: 70,
+        lastUsedWeightKg: 70,
+        lastUsedReps: 8,
+        lastTrainedDate: '2026-11-25T10:00:00.000Z',
+        progressionStreak: 0,
+        history: [
+          {
+            date: '2026-11-25T10:00:00.000Z',
+            timestampMs: Date.parse('2026-11-25T10:00:00.000Z'),
+            sessionId: 'sess_pdf_mixed_blocks',
+            source: 'session',
+            sets: [{ weight: 70, reps: 8, completed: true }],
+            maxWeight: 70,
+            volumeKg: 560
+          }
+        ]
+      }
+    };
+
+    const report = buildWorkoutPdfReportData({
+      sessionLogs: [mixedBlocksSession],
+      variants: customCatalog,
+      variantWeights: mixedVariantWeights,
+      timeFilterLabel: 'Tutto',
+      exerciseTypeFilterLabel: 'Tutti',
+      userProfile: DEFAULT_PROFILE
+    });
+
+    // Totali verificati: Squat S1 (300) + Panca S1 (400) + Spinte kg (300) = 1000 kg; Spinte kg_lato = 160 kg/lato
+    // S2 non verificato: Back Squat S2 (120) + Stacco S2 (560 senza doppia somma) = 680
+    expect(report.verifiedVolumeKg).toBe(1000);
+    expect(report.verifiedVolumeKgPerSide).toBe(160);
+    expect(report.unverifiedHistoricalVolumeUnknownUnit).toBe(680);
+
+    const squatS1Bucket = report.exercises.find(
+      e => e.variantId === 'back_squat' && e.semanticStatus === 's1_resolved'
+    )!;
+    const squatS2Bucket = report.exercises.find(
+      e => e.variantId === 'back_squat' && e.semanticStatus === 's2'
+    )!;
+    expect(squatS1Bucket.verifiedVolumeKg).toBe(300);
+    expect(squatS2Bucket.unverifiedHistoricalVolumeUnknownUnit).toBe(120);
+    expect(squatS2Bucket.maxValueLabel).toBe('60 × 2');
+
+    const pancaS1Bucket = report.exercises.find(
+      e => e.variantId === 'panca_piana' && e.semanticStatus === 's1_resolved'
+    )!;
+    const pancaS3Bucket = report.exercises.find(
+      e => e.variantId === 'panca_piana' && e.semanticStatus === 's3'
+    )!;
+    expect(pancaS1Bucket.verifiedVolumeKg).toBe(400);
+    expect(pancaS3Bucket.verifiedVolumeKg).toBe(0);
+    expect(pancaS3Bucket.maxValueLabel).toBe('50 × 5');
+
+    const staccoS2Bucket = report.exercises.find(
+      e => e.variantId === 'stacco_rumeno' && e.semanticStatus === 's2'
+    )!;
+    expect(staccoS2Bucket.unverifiedHistoricalVolumeUnknownUnit).toBe(560);
+    expect(staccoS2Bucket.totalSets).toBe(2);
+
+    // 13. Due bucket distinti per 'Spinte Stesso Nome PDF' (kg vs kg_lato)
+    const sameNameBuckets = report.exercises.filter(
+      e => e.variantName === 'Spinte Stesso Nome PDF'
+    );
+    expect(sameNameBuckets).toHaveLength(2);
+    expect(sameNameBuckets.find(b => b.defaultUnit === 'kg')?.verifiedVolumeKg).toBe(300);
+    expect(
+      sameNameBuckets.find(b => b.defaultUnit === 'kg_lato')?.verifiedVolumeKgPerSide
+    ).toBe(160);
   });
 });
