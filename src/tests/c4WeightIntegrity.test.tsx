@@ -205,7 +205,7 @@ describe('FASE C.4 — Integrità dati R-01 e coerenza cross-modulo R-02', () =>
     expect(screen.getByTestId('prs-reset-at')).toHaveTextContent(String(resetTs));
     expect(screen.getByTestId('squat-max')).toHaveTextContent('85');
     expect(screen.getByTestId('squat-last')).toHaveTextContent('85');
-    expect(screen.getByTestId('bench-max')).toHaveTextContent('0');
+    expect(screen.getByTestId('bench-max')).toHaveTextContent('none');
 
     // Anche in localStorage i dati riconciliati sono salvati correttamente e lo storico pre-reset è conservato
     const persistedWeights = JSON.parse(
@@ -215,7 +215,7 @@ describe('FASE C.4 — Integrità dati R-01 e coerenza cross-modulo R-02', () =>
     expect(persistedWeights.back_squat.lastUsedWeightKg).toBe(85);
     expect(persistedWeights.back_squat.history.some(h => h.maxWeight === 140)).toBe(true);
     expect(persistedWeights.back_squat.history.some(h => h.maxWeight === 85 && h.source === 'manual')).toBe(true);
-    expect(persistedWeights.panca_piana.maxWeightKg).toBe(0);
+    expect(persistedWeights.panca_piana.maxWeightKg).toBeNull();
     expect(persistedWeights.panca_piana.history.some(h => h.maxWeight === 120)).toBe(true);
     expect(JSON.parse(window.localStorage.getItem(STORAGE_KEYS.PRS_RESET_AT) || 'null')).toBe(resetTs);
   });

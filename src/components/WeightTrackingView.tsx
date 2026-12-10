@@ -11,6 +11,11 @@ import {
 } from '../utils/weightTrackingPresentation';
 import { EditableNumberInput } from './EditableNumberInput';
 import {
+  clampNumericValue,
+  getExerciseSetInputConstraints,
+  stepNumericValue
+} from '../utils/numericInputRules';
+import {
   Trophy,
   Search,
   Calendar,
@@ -85,7 +90,32 @@ export const WeightTrackingView: React.FC = () => {
   const handleSaveManualLog = (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualLogModal) return;
-    recordExerciseSetWeight(manualLogModal.variantId, manualLogModal.weight, manualLogModal.reps);
+    const modalVar = variants.find(v => v.id === manualLogModal.variantId);
+    let safeWeight = manualLogModal.weight;
+    let safeReps = manualLogModal.reps;
+    if (modalVar) {
+      const modalStats = variantWeights[modalVar.id];
+      const modalEst1RM = getBestEstimated1RMFromStats(modalStats, modalVar, userProfile, prsResetAt);
+      const modalModel = buildVariantPresentation({
+        variant: modalVar,
+        stats: modalStats,
+        userProfile,
+        prsResetAt,
+        estimated1RM: modalEst1RM
+      });
+      const modalConstraints = getExerciseSetInputConstraints({
+        variant: modalVar,
+        isFondamentale: modalVar.category === 'fondamentale',
+        stepOverride: modalModel.manualModalConfig.weightStep,
+        secondaryMin: 1
+      });
+      safeWeight = clampNumericValue(manualLogModal.weight, {
+        ...modalConstraints.primary,
+        allowDecimal: modalModel.manualModalConfig.allowDecimalWeight
+      });
+      safeReps = clampNumericValue(manualLogModal.reps, modalConstraints.secondary);
+    }
+    recordExerciseSetWeight(manualLogModal.variantId, safeWeight, safeReps);
     setManualLogModal(null);
   };
 
@@ -444,7 +474,9 @@ export const WeightTrackingView: React.FC = () => {
                         </div>
                         <div className="font-mono text-[11px] text-zinc-300 tabular-nums">
                           PR: {model.kpi1Value} · Ultimo: {model.kpi2Value}
-                          {model.lastReps !== null && model.lastReps > 0
+                          {!model.isNonPonderableReps &&
+                          model.lastReps !== null &&
+                          model.lastReps > 0
                             ? ` × ${model.lastReps} ${model.isIsometric ? 's' : 'rip'}`
                             : ''}
                           {' · '}
@@ -481,10 +513,16 @@ export const WeightTrackingView: React.FC = () => {
           ? getBodyweightBiomechanics(modalVar, manualLogModal.weight, userProfile)
           : null;
         const step = modalModel.manualModalConfig.weightStep;
-        const roundStep = (val: number) =>
-          modalModel.manualModalConfig.allowDecimalWeight
-            ? Math.round(val * 100) / 100
-            : Math.round(val);
+        const modalConstraints = getExerciseSetInputConstraints({
+          variant: modalVar,
+          isFondamentale: modalVar.category === 'fondamentale',
+          stepOverride: step,
+          secondaryMin: 1
+        });
+        const primaryConstraint = {
+          ...modalConstraints.primary,
+          allowDecimal: modalModel.manualModalConfig.allowDecimalWeight
+        };
 
         return (
           <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
@@ -514,7 +552,7 @@ export const WeightTrackingView: React.FC = () => {
                       type="button"
                       onClick={() =>
                         setManualLogModal(prev =>
-                          prev ? { ...prev, weight: Math.max(0, roundStep(prev.weight - step)) } : null
+                          prev ? { ...prev, weight: stepNumericValue(prev.weight, -step, primaryConstraint) } : null
                         )
                       }
                       aria-label="Diminuisci valore"
@@ -523,9 +561,9 @@ export const WeightTrackingView: React.FC = () => {
                       -
                     </button>
                     <EditableNumberInput
-                      min={0}
-                      max={modalVar.defaultUnit === 'metri' ? 50000 : 500}
-                      allowDecimal={modalModel.manualModalConfig.allowDecimalWeight}
+                      min={primaryConstraint.min}
+                      max={primaryConstraint.max}
+                      allowDecimal={primaryConstraint.allowDecimal}
                       fallbackValue={0}
                       value={manualLogModal.weight}
                       onChange={val =>
@@ -538,7 +576,7 @@ export const WeightTrackingView: React.FC = () => {
                       type="button"
                       onClick={() =>
                         setManualLogModal(prev =>
-                          prev ? { ...prev, weight: roundStep(prev.weight + step) } : null
+                          prev ? { ...prev, weight: stepNumericValue(prev.weight, +step, primaryConstraint) } : null
                         )
                       }
                       aria-label="Aumenta valore"
@@ -554,8 +592,9 @@ export const WeightTrackingView: React.FC = () => {
                     {modalModel.manualModalConfig.repsLabel}
                   </label>
                   <EditableNumberInput
-                    min={1}
-                    max={modalModel.isIsometric ? 3600 : 200}
+                    min={modalConstraints.secondary.min}
+                    max={modalConstraints.secondary.max}
+                    allowDecimal={modalConstraints.secondary.allowDecimal}
                     fallbackValue={modalModel.manualModalConfig.initialReps}
                     value={manualLogModal.reps}
                     onChange={val =>

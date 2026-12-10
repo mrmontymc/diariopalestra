@@ -1,7 +1,6 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import {
-  CardioUserProfile,
   ExerciseCategory,
   ExerciseLogItem,
   ExerciseVariant,
@@ -12,8 +11,14 @@ import {
   WorkoutSessionLog
 } from '../types/workout';
 import type { ValidatedBackupPayload } from '../utils/backupService';
-import { generateWorkoutStatisticsPdf } from '../utils/pdfExport';
-import { calculateSessionCalories } from '../utils/calorieCalculator';
+import {
+  ExerciseTypeFilterOption,
+  generateWorkoutStatisticsPdf,
+  isExecutedCardioLog,
+  isExecutedMetconLog,
+  matchesExerciseTypeFilterSnapshotOnly,
+  resolveSessionCaloriesKcal
+} from '../utils/pdfExport';
 import {
   classifyExerciseSemantics,
   ExerciseUnitLabel,
@@ -52,16 +57,6 @@ import {
 } from 'lucide-react';
 
 type TimeFilterOption = 'all' | '7d' | '30d' | '90d' | 'year';
-type ExerciseTypeFilterOption =
-  | 'all'
-  | 'corpo_libero'
-  | 'fondamentale'
-  | 'metabolico'
-  | 'braccia'
-  | 'core'
-  | 'accessorio'
-  | 'funzionale'
-  | 'cardio';
 
 const TIME_OPTIONS: { id: TimeFilterOption; label: string; longLabel: string }[] = [
   { id: 'all', label: 'Tutto', longLabel: 'Tutto lo storico' },
@@ -125,44 +120,6 @@ const formatCompactZoneTime = (seconds: number): string => {
   return secs > 0 ? `${mins}m${secs < 10 ? '0' : ''}${secs}s` : `${mins}m`;
 };
 
-const isExecutedCardioLog = (
-  c?: WorkoutSessionLog['cardioLog'] | null
-): c is NonNullable<WorkoutSessionLog['cardioLog']> =>
-  Boolean(
-    c &&
-      c.executionStatus !== 'planned' &&
-      c.executionStatus !== 'skipped' &&
-      ((c.durationMin || 0) > 0 ||
-        (c.caloriesKcal || 0) > 0 ||
-        (c.distanceMeters || 0) > 0 ||
-        c.executionStatus === 'completed' ||
-        c.executionStatus === 'started')
-  );
-
-const isExecutedMetconLog = (
-  m?: WorkoutSessionLog['metconLog'] | null
-): m is NonNullable<WorkoutSessionLog['metconLog']> =>
-  Boolean(
-    m &&
-      ((m.executionStatus === 'planned' && !m.activeTimerStartedAt) ||
-      m.executionStatus === 'skipped'
-        ? false
-        : (m.elapsedTimeSec || 0) > 0 ||
-          (m.roundsCompleted || 0) > 0 ||
-          (m.partialReps || 0) > 0 ||
-          Boolean(m.finishedBeforeCap) ||
-          m.executionStatus === 'completed' ||
-          m.executionStatus === 'started')
-  );
-
-const resolveSessionCaloriesKcal = (
-  session: WorkoutSessionLog,
-  variants: ExerciseVariant[],
-  userProfile: CardioUserProfile
-): number =>
-  session.estimatedCaloriesKcal ??
-  calculateSessionCalories(session, variants, userProfile).totalKcal;
-
 export const WorkoutHistoryView: React.FC = () => {
   const {
     sessionLogs,
@@ -173,6 +130,7 @@ export const WorkoutHistoryView: React.FC = () => {
     prepareBackupImport,
     commitBackupImport,
     resetAllPRs,
+    prsResetAt,
     userProfile
   } = useWorkout();
 
@@ -393,21 +351,6 @@ export const WorkoutHistoryView: React.FC = () => {
     };
   };
 
-  const matchesExerciseTypeFilterSnapshotOnly = (
-    ex: ExerciseLogItem,
-    filter: ExerciseTypeFilterOption
-  ): boolean => {
-    if (filter === 'all') return true;
-    const blockState = classifyExerciseBlockSemantics(ex);
-    if (blockState.status !== 's1_resolved') {
-      return false;
-    }
-    if (filter === 'corpo_libero') {
-      return blockState.snapshot.isDynamicBodyweightStrength;
-    }
-    return blockState.snapshot.category === filter;
-  };
-
   // Sessions filtered by time
   const timeFilteredSessions = useMemo(() => {
     const now = Date.now();
@@ -505,14 +448,18 @@ export const WorkoutHistoryView: React.FC = () => {
     unitLabel?: ExerciseUnitLabel;
     isDynamicBodyweightStrength: boolean;
     snapshotBiometricsNote: string | null;
-    verifiedVolumeKg: number;
-    verifiedVolumeKgPerSide: number;
+    verifiedVolumeKg: number | null;
+    verifiedVolumeKgPerSide: number | null;
+    hasIncompleteVolume: boolean;
     unverifiedHistoricalVolumeUnknownUnit: number;
     totalMetricAmount: number | null;
     completedSets: number;
     totalReps: number | null;
     maxDurationOrReps: number | null;
     maxExternalWeight: number | null;
+    hasIncompleteMetricAmount: boolean;
+    hasIncompleteReps: boolean;
+    hasIncompleteWeights: boolean;
   };
 
   const toFiniteNumber = (value: unknown): number | null =>
@@ -643,12 +590,16 @@ export const WorkoutHistoryView: React.FC = () => {
               snapshotBiometricsNote: bioNote,
               verifiedVolumeKg: 0,
               verifiedVolumeKgPerSide: 0,
+              hasIncompleteVolume: false,
               unverifiedHistoricalVolumeUnknownUnit: 0,
               totalMetricAmount: null,
               completedSets: 0,
               totalReps: null,
               maxDurationOrReps: null,
-              maxExternalWeight: null
+              maxExternalWeight: null,
+              hasIncompleteMetricAmount: false,
+              hasIncompleteReps: false,
+              hasIncompleteWeights: false
             };
           }
 
@@ -656,35 +607,60 @@ export const WorkoutHistoryView: React.FC = () => {
           if (agg.snapshotBiometricsNote !== null && bioNote !== agg.snapshotBiometricsNote) {
             agg.snapshotBiometricsNote = 'Profili storici multipli';
           }
+          const recordedVol =
+            snap.hasIncompleteVolumeData === true ? null : toFiniteNumber(snap.recordedVolumeKg);
           if (isWeightedKg) {
-            agg.verifiedVolumeKg =
-              Math.round((agg.verifiedVolumeKg + snap.recordedVolumeKg) * 10) / 10;
+            if (recordedVol !== null && !agg.hasIncompleteVolume) {
+              agg.verifiedVolumeKg =
+                Math.round(((agg.verifiedVolumeKg ?? 0) + recordedVol) * 10) / 10;
+            } else {
+              agg.hasIncompleteVolume = true;
+              agg.verifiedVolumeKg = null;
+            }
           } else if (isPerSide) {
-            agg.verifiedVolumeKgPerSide =
-              Math.round((agg.verifiedVolumeKgPerSide + snap.recordedVolumeKg) * 10) / 10;
+            if (recordedVol !== null && !agg.hasIncompleteVolume) {
+              agg.verifiedVolumeKgPerSide =
+                Math.round(((agg.verifiedVolumeKgPerSide ?? 0) + recordedVol) * 10) / 10;
+            } else {
+              agg.hasIncompleteVolume = true;
+              agg.verifiedVolumeKgPerSide = null;
+            }
           }
 
           completedSets.forEach(set => {
             const weightVal = toFiniteNumber(set.actualWeight);
             const repsVal = toFiniteNumber(set.actualReps);
+            agg.completedSets++;
+
             if (snap.defaultUnit === 'calorie' || snap.defaultUnit === 'metri') {
-              if (weightVal !== null && repsVal !== null) {
+              if (weightVal !== null && repsVal !== null && !agg.hasIncompleteMetricAmount) {
                 agg.totalMetricAmount = (agg.totalMetricAmount ?? 0) + weightVal * repsVal;
+              } else {
+                agg.hasIncompleteMetricAmount = true;
+                agg.totalMetricAmount = null;
               }
             }
-            agg.completedSets++;
-            if (repsVal !== null) {
+
+            if (repsVal !== null && !agg.hasIncompleteReps) {
               agg.totalReps = (agg.totalReps ?? 0) + repsVal;
               agg.maxDurationOrReps =
                 agg.maxDurationOrReps === null
                   ? repsVal
                   : Math.max(agg.maxDurationOrReps, repsVal);
+            } else {
+              agg.hasIncompleteReps = true;
+              agg.totalReps = null;
+              agg.maxDurationOrReps = null;
             }
-            if (weightVal !== null) {
+
+            if (weightVal !== null && !agg.hasIncompleteWeights) {
               agg.maxExternalWeight =
                 agg.maxExternalWeight === null
                   ? weightVal
                   : Math.max(agg.maxExternalWeight, weightVal);
+            } else {
+              agg.hasIncompleteWeights = true;
+              agg.maxExternalWeight = null;
             }
           });
         } else {
@@ -700,12 +676,16 @@ export const WorkoutHistoryView: React.FC = () => {
               snapshotBiometricsNote: null,
               verifiedVolumeKg: 0,
               verifiedVolumeKgPerSide: 0,
+              hasIncompleteVolume: false,
               unverifiedHistoricalVolumeUnknownUnit: 0,
               totalMetricAmount: null,
               completedSets: 0,
               totalReps: null,
               maxDurationOrReps: null,
-              maxExternalWeight: null
+              maxExternalWeight: null,
+              hasIncompleteMetricAmount: false,
+              hasIncompleteReps: false,
+              hasIncompleteWeights: false
             };
           }
           const agg = exerciseAggregates[aggregateKey];
@@ -725,18 +705,27 @@ export const WorkoutHistoryView: React.FC = () => {
             const weightVal = toFiniteNumber(set.actualWeight);
             const repsVal = toFiniteNumber(set.actualReps);
             agg.completedSets++;
-            if (repsVal !== null) {
+
+            if (repsVal !== null && !agg.hasIncompleteReps) {
               agg.totalReps = (agg.totalReps ?? 0) + repsVal;
               agg.maxDurationOrReps =
                 agg.maxDurationOrReps === null
                   ? repsVal
                   : Math.max(agg.maxDurationOrReps, repsVal);
+            } else {
+              agg.hasIncompleteReps = true;
+              agg.totalReps = null;
+              agg.maxDurationOrReps = null;
             }
-            if (weightVal !== null) {
+
+            if (weightVal !== null && !agg.hasIncompleteWeights) {
               agg.maxExternalWeight =
                 agg.maxExternalWeight === null
                   ? weightVal
                   : Math.max(agg.maxExternalWeight, weightVal);
+            } else {
+              agg.hasIncompleteWeights = true;
+              agg.maxExternalWeight = null;
             }
           });
         }
@@ -744,6 +733,17 @@ export const WorkoutHistoryView: React.FC = () => {
     });
 
     const volumeSummary = summarizeHistoryVolumeSemantics(allSessionPresentations);
+    const hasIncompletePonderableData = allSessionPresentations.some(
+      p =>
+        p.kind === 's1_ponderable' &&
+        (p.statusLabel === 'Dati set incompleti' ||
+          p.statusLabel === 'Volume parzialmente incompleto — dati set mancanti')
+    );
+    const hasCompletePonderableBlock = allSessionPresentations.some(
+      p =>
+        p.kind === 's1_ponderable' &&
+        (p.verifiedVolumeKg !== null || p.verifiedVolumeKgPerSide !== null)
+    );
 
     const avgRestSec =
       totalRestPeriodsCount > 0 ? Math.round(totalActualRestSec / totalRestPeriodsCount) : 0;
@@ -756,12 +756,16 @@ export const WorkoutHistoryView: React.FC = () => {
     const allBuckets = Object.values(exerciseAggregates);
     const rankedWeightedKg = allBuckets
       .filter(b => b.group === 'weighted_kg')
-      .sort((a, b) => b.verifiedVolumeKg - a.verifiedVolumeKg || b.completedSets - a.completedSets);
+      .sort(
+        (a, b) =>
+          (b.verifiedVolumeKg ?? -1) - (a.verifiedVolumeKg ?? -1) ||
+          b.completedSets - a.completedSets
+      );
     const rankedWeightedKgPerSide = allBuckets
       .filter(b => b.group === 'weighted_kg_lato')
       .sort(
         (a, b) =>
-          b.verifiedVolumeKgPerSide - a.verifiedVolumeKgPerSide ||
+          (b.verifiedVolumeKgPerSide ?? -1) - (a.verifiedVolumeKgPerSide ?? -1) ||
           b.completedSets - a.completedSets
       );
     const nonPonderableExercises = allBuckets
@@ -783,6 +787,8 @@ export const WorkoutHistoryView: React.FC = () => {
     return {
       sessionsCount: displayedSessions.length,
       volumeSummary,
+      hasIncompletePonderableData,
+      hasCompletePonderableBlock,
       totalSetsCompleted,
       totalActualRestSec,
       avgRestSec,
@@ -818,13 +824,17 @@ export const WorkoutHistoryView: React.FC = () => {
   };
 
   const handleExportPdf = async () => {
+    if (displayedSessions.length === 0) return;
     try {
       setIsExportingPdf(true);
       await generateWorkoutStatisticsPdf({
-        sessionLogs: displayedSessions.length > 0 ? displayedSessions : sessionLogs,
+        sessionLogs: displayedSessions,
+        allSessionIds: sessionLogs.map(s => s.id).filter(Boolean),
         variants,
         variantWeights,
         userProfile,
+        exerciseTypeFilter,
+        prsResetAt,
         timeFilterLabel: activeTimeLabel,
         exerciseTypeFilterLabel:
           exerciseTypeFilter === 'all' ? 'Tutti gli esercizi' : activeTypeLabel.toUpperCase(),
@@ -908,7 +918,7 @@ export const WorkoutHistoryView: React.FC = () => {
           <button
             type="button"
             onClick={handleExportPdf}
-            disabled={isExportingPdf || sessionLogs.length === 0}
+            disabled={isExportingPdf || displayedSessions.length === 0}
             className="h-9 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-xs font-medium text-zinc-200 flex items-center gap-1.5 border border-zinc-800 transition-colors"
             title="Esporta report PDF"
           >
@@ -1327,6 +1337,16 @@ export const WorkoutHistoryView: React.FC = () => {
                                     s2MissingCount,
                                     s3InvalidCount
                                   } = sessionVolSummary;
+                                  const sessionBlockPresList = Array.from(
+                                    sessionVolByBlockIndex.values()
+                                  );
+                                  const hasIncompletePonderableBlocks = sessionBlockPresList.some(
+                                    p =>
+                                      p.kind === 's1_ponderable' &&
+                                      (p.statusLabel === 'Dati set incompleti' ||
+                                        p.statusLabel ===
+                                          'Volume parzialmente incompleto — dati set mancanti')
+                                  );
 
                                   if (
                                     verifiedVolumeKg > 0 &&
@@ -1345,6 +1365,11 @@ export const WorkoutHistoryView: React.FC = () => {
                                             ~{unverifiedHistoricalVolumeUnknownUnit.toLocaleString()} non verif.
                                           </div>
                                         )}
+                                        {hasIncompletePonderableBlocks && (
+                                          <div className="text-[10px] text-amber-400/90">
+                                            Dati set incompleti
+                                          </div>
+                                        )}
                                       </>
                                     );
                                   }
@@ -1360,6 +1385,11 @@ export const WorkoutHistoryView: React.FC = () => {
                                             ~{unverifiedHistoricalVolumeUnknownUnit.toLocaleString()} non verif.
                                           </div>
                                         )}
+                                        {hasIncompletePonderableBlocks && (
+                                          <div className="text-[10px] text-amber-400/90">
+                                            Dati set incompleti
+                                          </div>
+                                        )}
                                       </>
                                     );
                                   }
@@ -1373,6 +1403,11 @@ export const WorkoutHistoryView: React.FC = () => {
                                         {unverifiedHistoricalVolumeUnknownUnit > 0 && (
                                           <div className="text-[10px] text-amber-400/90 tabular-nums">
                                             ~{unverifiedHistoricalVolumeUnknownUnit.toLocaleString()} non verif.
+                                          </div>
+                                        )}
+                                        {hasIncompletePonderableBlocks && (
+                                          <div className="text-[10px] text-amber-400/90">
+                                            Dati set incompleti
                                           </div>
                                         )}
                                       </>
@@ -1394,6 +1429,7 @@ export const WorkoutHistoryView: React.FC = () => {
 
                                   if (
                                     s1PonderableCount > 0 &&
+                                    !hasIncompletePonderableBlocks &&
                                     s3InvalidCount === 0 &&
                                     s2MissingCount === 0 &&
                                     s1UnresolvedCount === 0
@@ -1412,6 +1448,8 @@ export const WorkoutHistoryView: React.FC = () => {
                                       ? 'Non risolto'
                                       : s2MissingCount > 0
                                       ? 'Non verificabile'
+                                      : hasIncompletePonderableBlocks
+                                      ? 'Dati set incompleti'
                                       : s1NonPonderableCount > 0
                                       ? 'Non ponderabile'
                                       : null;
@@ -1424,7 +1462,9 @@ export const WorkoutHistoryView: React.FC = () => {
                                       {statusHint && (
                                         <div
                                           className={`text-[10px] ${
-                                            s3InvalidCount > 0 || s1UnresolvedCount > 0
+                                            s3InvalidCount > 0 ||
+                                            s1UnresolvedCount > 0 ||
+                                            hasIncompletePonderableBlocks
                                               ? 'text-amber-400/90'
                                               : 'text-zinc-500'
                                           }`}
@@ -1546,7 +1586,14 @@ export const WorkoutHistoryView: React.FC = () => {
                                                   : ''
                                               }`
                                             : '';
-                                        sublineNote = `Volume storico: ${snap.recordedVolumeKg.toLocaleString()} kg${bwPart}`;
+                                        const recordedVol =
+                                          snap.hasIncompleteVolumeData === true
+                                            ? null
+                                            : toFiniteNumber(snap.recordedVolumeKg);
+                                        sublineNote =
+                                          recordedVol !== null
+                                            ? `Volume storico: ${recordedVol.toLocaleString()} kg${bwPart}`
+                                            : `Volume storico: — (dati set incompleti)${bwPart}`;
                                       }
                                     } else if (blockState.status === 's1_unresolved') {
                                       rightBadge = 'Variante non risolta';
@@ -1833,22 +1880,42 @@ export const WorkoutHistoryView: React.FC = () => {
             <div className="grid grid-cols-2 divide-x divide-zinc-800/70 border-b border-zinc-800/70">
               <div className="p-4">
                 <div className="text-xs text-zinc-500">Volume sollevato</div>
-                <div className="text-2xl font-semibold text-emerald-400 tabular-nums tracking-tight mt-1">
-                  {filteredStats.volumeSummary.verifiedVolumeKg === 0 &&
-                  filteredStats.volumeSummary.verifiedVolumeKgPerSide > 0
-                    ? `${filteredStats.volumeSummary.verifiedVolumeKgPerSide.toLocaleString()} kg/lato`
-                    : filteredStats.volumeSummary.verifiedVolumeKg >= 1000
-                    ? `${(filteredStats.volumeSummary.verifiedVolumeKg / 1000).toFixed(1)} t`
-                    : `${filteredStats.volumeSummary.verifiedVolumeKg.toLocaleString()} kg`}
-                </div>
-                <div className="text-[11px] text-zinc-500 tabular-nums mt-0.5">
-                  {filteredStats.volumeSummary.verifiedVolumeKg.toLocaleString()} kg · {filteredStats.totalSetsCompleted} serie
-                </div>
+                {filteredStats.hasIncompletePonderableData &&
+                !filteredStats.hasCompletePonderableBlock ? (
+                  <>
+                    <div className="text-2xl font-semibold text-amber-300 tabular-nums tracking-tight mt-1">
+                      —
+                    </div>
+                    <div className="text-[11px] text-amber-400/90 tabular-nums mt-0.5">
+                      Dati set incompleti · {filteredStats.totalSetsCompleted} serie
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-2xl font-semibold text-emerald-400 tabular-nums tracking-tight mt-1">
+                      {filteredStats.volumeSummary.verifiedVolumeKg === 0 &&
+                      filteredStats.volumeSummary.verifiedVolumeKgPerSide > 0
+                        ? `${filteredStats.volumeSummary.verifiedVolumeKgPerSide.toLocaleString()} kg/lato`
+                        : filteredStats.volumeSummary.verifiedVolumeKg >= 1000
+                        ? `${(filteredStats.volumeSummary.verifiedVolumeKg / 1000).toFixed(1)} t`
+                        : `${filteredStats.volumeSummary.verifiedVolumeKg.toLocaleString()} kg`}
+                    </div>
+                    <div className="text-[11px] text-zinc-500 tabular-nums mt-0.5">
+                      {filteredStats.volumeSummary.verifiedVolumeKg.toLocaleString()} kg · {filteredStats.totalSetsCompleted} serie
+                    </div>
+                  </>
+                )}
                 {filteredStats.volumeSummary.verifiedVolumeKgPerSide > 0 && (
                   <div className="text-[11px] text-emerald-400/85 tabular-nums mt-0.5">
                     {filteredStats.volumeSummary.verifiedVolumeKgPerSide.toLocaleString()} kg/lato (separato)
                   </div>
                 )}
+                {filteredStats.hasIncompletePonderableData &&
+                  filteredStats.hasCompletePonderableBlock && (
+                    <div className="text-[11px] text-amber-400/90 tabular-nums mt-0.5">
+                      Alcuni set hanno dati incompleti (esclusi)
+                    </div>
+                  )}
                 {filteredStats.volumeSummary.unverifiedHistoricalVolumeUnknownUnit > 0 && (
                   <div className="text-[11px] text-amber-400/90 tabular-nums mt-0.5">
                     Storico non verificato (unità sconosciuta): ~
@@ -2084,20 +2151,29 @@ export const WorkoutHistoryView: React.FC = () => {
                                 : maxExt > 0
                                 ? `+${maxExt} kg zavorra`
                                 : '0 kg zavorra';
-                            secondaryRightText = `${ex.verifiedVolumeKg.toLocaleString()} kg vol`;
+                            secondaryRightText =
+                              ex.verifiedVolumeKg !== null
+                                ? `${ex.verifiedVolumeKg.toLocaleString()} kg vol`
+                                : '—';
                             leftSublineText = `${ex.completedSets} serie · ${totalRepsText} rip · Corpo libero${
                               ex.snapshotBiometricsNote ? ` · ${ex.snapshotBiometricsNote}` : ''
                             }`;
                           } else {
                             primaryRightText = maxExt !== null ? `${maxExt} kg` : '—';
-                            secondaryRightText = `${ex.verifiedVolumeKg.toLocaleString()} kg vol`;
+                            secondaryRightText =
+                              ex.verifiedVolumeKg !== null
+                                ? `${ex.verifiedVolumeKg.toLocaleString()} kg vol`
+                                : '—';
                             leftSublineText = `${ex.completedSets} serie · ${totalRepsText} rip · ${
                               ex.category ? CATEGORY_LABELS[ex.category] : 'Verificato'
                             }`;
                           }
                         } else if (isWeightedPerSide) {
                           primaryRightText = maxExt !== null ? `${maxExt} kg/lato` : '—';
-                          secondaryRightText = `${ex.verifiedVolumeKgPerSide.toLocaleString()} kg/lato vol`;
+                          secondaryRightText =
+                            ex.verifiedVolumeKgPerSide !== null
+                              ? `${ex.verifiedVolumeKgPerSide.toLocaleString()} kg/lato vol`
+                              : '—';
                           leftSublineText = `${ex.completedSets} serie · ${totalRepsText} rip · ${
                             ex.category ? CATEGORY_LABELS[ex.category] : 'Verificato'
                           }`;

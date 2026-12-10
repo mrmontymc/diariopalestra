@@ -18,6 +18,21 @@ export interface ProgressionFeedback {
   badgeText: string;
 }
 
+function toNonNegativeFiniteOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function hasCompletedSetHitTargetReps(set: SetEntry, requiredReps: unknown): boolean {
+  if (set.completed !== true) return false;
+  const actualReps = toNonNegativeFiniteOrNull(set.actualReps);
+  const actualWeight = toNonNegativeFiniteOrNull(set.actualWeight);
+  const targetReps = toNonNegativeFiniteOrNull(requiredReps);
+  if (actualReps === null || actualWeight === null || targetReps === null) {
+    return false;
+  }
+  return actualReps >= targetReps;
+}
+
 /**
  * Evaluates completed sets for an exercise against its target and PDF rules
  */
@@ -29,7 +44,7 @@ export function evaluateProgression(
 ): ProgressionFeedback | null {
   if (!completedSets || completedSets.length === 0) return null;
 
-  const validSets = completedSets.filter(s => s.completed);
+  const validSets = completedSets.filter(s => s.completed === true);
   if (validSets.length === 0) return null;
 
   const semantics = classifyExerciseSemantics(variant);
@@ -38,6 +53,7 @@ export function evaluateProgression(
   }
 
   const unitText = semantics.displayExternalUnit;
+  const safeCurrentWeightKg = toNonNegativeFiniteOrNull(currentWeightKg);
 
   // Check if consecutive fatigue drop occurred
   if (consecutiveDropCount >= 2 && variant.category === 'fondamentale') {
@@ -58,9 +74,10 @@ export function evaluateProgression(
       (variant.parentPattern === 'pullup' &&
         !/australian|rematore inverso|inverted row|ring row/.test(pullText));
     if (isVerticalPullUp) {
-      const all8Reps = validSets.length >= 4 && validSets.every(s => s.actualReps >= 8);
+      const baseBallast = safeCurrentWeightKg ?? 0;
+      const all8Reps =
+        validSets.length >= 4 && validSets.every(s => hasCompletedSetHitTargetReps(s, 8));
       if (all8Reps) {
-        const baseBallast = Math.max(0, currentWeightKg || 0);
         const step = baseBallast > 0 ? variant.suggestedStepKg || 2.5 : 2.5;
         return {
           type: 'increase',
@@ -82,7 +99,7 @@ export function evaluateProgression(
         message:
           'Consolida tutte le 4×8 ripetizioni pulite a corpo libero prima di aggiungere zavorra.',
         suggestedWeightChangeKg: 0,
-        newSuggestedWeightKg: Math.max(0, currentWeightKg || 0)
+        newSuggestedWeightKg: baseBallast
       };
     }
 
@@ -94,24 +111,30 @@ export function evaluateProgression(
   // Fondamentali progression: chiudi tutti i 4x5 puliti -> aggiungi step
   if (variant.category === 'fondamentale') {
     const isHipThrust = variant.parentPattern === 'thrust';
-    const allTargetCompleted = validSets.length >= 4 && validSets.every(s => s.actualReps >= (s.targetReps || 5));
+    const allTargetCompleted =
+      safeCurrentWeightKg !== null &&
+      validSets.length >= 4 &&
+      validSets.every(s => hasCompletedSetHitTargetReps(s, s.targetReps || 5));
     if (allTargetCompleted) {
       const step = variant.suggestedStepKg || (isHipThrust ? 5.0 : unitText === 'kg/lato' ? 2.0 : 2.5);
       return {
         type: 'increase',
         badgeText: `🔥 Progressione +${step} ${unitText}`,
         message: variant.progressionRule
-          ? `${variant.progressionRule} (Prossima seduta: carica ${currentWeightKg + step} ${unitText})`
-          : `Hai chiuso tutti i 4×5 puliti con margine! Prossima seduta: carica ${currentWeightKg + step} ${unitText} (+${step} ${unitText}).`,
+          ? `${variant.progressionRule} (Prossima seduta: carica ${safeCurrentWeightKg + step} ${unitText})`
+          : `Hai chiuso tutti i 4×5 puliti con margine! Prossima seduta: carica ${safeCurrentWeightKg + step} ${unitText} (+${step} ${unitText}).`,
         suggestedWeightChangeKg: step,
-        newSuggestedWeightKg: currentWeightKg + step
+        newSuggestedWeightKg: safeCurrentWeightKg + step
       };
     }
   }
 
   // Metabolici progression: chiudi 4x12 -> passa al manubrio/kb successivo
   if (variant.category === 'metabolico') {
-    const all12Hit = validSets.length >= 4 && validSets.every(s => s.actualReps >= 12);
+    const all12Hit =
+      safeCurrentWeightKg !== null &&
+      validSets.length >= 4 &&
+      validSets.every(s => hasCompletedSetHitTargetReps(s, 12));
     if (all12Hit) {
       const step = variant.suggestedStepKg || (variant.equipment === 'kettlebell' ? 4 : 2);
       return {
@@ -121,14 +144,17 @@ export function evaluateProgression(
           ? `${variant.progressionRule} (+${step} ${unitText})`
           : `Hai chiuso 4×12 completi! Ottimo stimolo metabolico: passa al carico successivo (+${step} ${unitText}).`,
         suggestedWeightChangeKg: step,
-        newSuggestedWeightKg: currentWeightKg + step
+        newSuggestedWeightKg: safeCurrentWeightKg + step
       };
     }
   }
 
   // Braccia progression
   if (variant.category === 'braccia' || variant.category === 'accessorio') {
-    const allHit = validSets.length >= 3 && validSets.every(s => s.actualReps >= s.targetReps);
+    const allHit =
+      safeCurrentWeightKg !== null &&
+      validSets.length >= 3 &&
+      validSets.every(s => hasCompletedSetHitTargetReps(s, s.targetReps));
     if (allHit) {
       const step = variant.suggestedStepKg || (unitText === 'kg/lato' ? 2.0 : 1.25);
       return {
@@ -138,22 +164,25 @@ export function evaluateProgression(
           ? `${variant.progressionRule} (+${step} ${unitText})`
           : `Serie completate con margine. Puoi aumentare di ${step} ${unitText} al prossimo allenamento.`,
         suggestedWeightChangeKg: step,
-        newSuggestedWeightKg: currentWeightKg + step
+        newSuggestedWeightKg: safeCurrentWeightKg + step
       };
     }
   }
 
   // Custom or functional ponderable exercise progression
   if (semantics.isProgressionEligible && variant.progressionRule && (variant.suggestedStepKg || 0) > 0) {
-    const allHit = validSets.length >= 3 && validSets.every(s => s.actualReps >= (s.targetReps || 5));
+    const allHit =
+      safeCurrentWeightKg !== null &&
+      validSets.length >= 3 &&
+      validSets.every(s => hasCompletedSetHitTargetReps(s, s.targetReps || 5));
     if (allHit) {
       const step = variant.suggestedStepKg || 2.5;
       return {
         type: 'increase',
         badgeText: `🔥 Progressione +${step} ${unitText}`,
-        message: `${variant.progressionRule} (Prossimo target: ${currentWeightKg + step} ${unitText})`,
+        message: `${variant.progressionRule} (Prossimo target: ${safeCurrentWeightKg + step} ${unitText})`,
         suggestedWeightChangeKg: step,
-        newSuggestedWeightKg: currentWeightKg + step
+        newSuggestedWeightKg: safeCurrentWeightKg + step
       };
     }
   }
@@ -165,6 +194,6 @@ export function evaluateProgression(
       ? `Regola: ${variant.progressionRule}`
       : 'Continua a consolidare la tecnica e la velocità delle ripetizioni con questo carico prima di salire.',
     suggestedWeightChangeKg: 0,
-    newSuggestedWeightKg: currentWeightKg
+    ...(safeCurrentWeightKg !== null ? { newSuggestedWeightKg: safeCurrentWeightKg } : {})
   };
 }

@@ -11,6 +11,7 @@ import {
   VariantWeightHistoryEntry,
   WorkoutSessionLog
 } from '../types/workout';
+import { calculateSessionCalories } from './calorieCalculator';
 import { getSemanticUnitLabel } from './exerciseSemantics';
 import { getRealHeartRateSessionMetrics } from './heartRateZones';
 import {
@@ -20,7 +21,18 @@ import {
   resolveSessionBlocksVolumePresentation,
   summarizeHistoryVolumeSemantics
 } from './volumePresentation';
-import { isValidExerciseSemanticSnapshot } from './weightStats';
+import { getHistoryEntryTimestampMs, isValidExerciseSemanticSnapshot } from './weightStats';
+
+export type ExerciseTypeFilterOption =
+  | 'all'
+  | 'corpo_libero'
+  | 'fondamentale'
+  | 'metabolico'
+  | 'braccia'
+  | 'core'
+  | 'accessorio'
+  | 'funzionale'
+  | 'cardio';
 
 export interface PdfExportOptions {
   sessionLogs: WorkoutSessionLog[];
@@ -30,6 +42,9 @@ export interface PdfExportOptions {
   exerciseTypeFilterLabel: string;
   athleteName?: string;
   userProfile?: CardioUserProfile;
+  exerciseTypeFilter?: ExerciseTypeFilterOption;
+  prsResetAt?: number | null;
+  allSessionIds?: Iterable<string>;
 }
 
 export type PdfExerciseSemanticStatus =
@@ -79,6 +94,7 @@ export interface ExercisePdfData {
   verifiedVolumeKg: number;
   /** Verified S1 ponderable volume in kg/lato (per-side). Never multiplied by 2. */
   verifiedVolumeKgPerSide: number;
+  hasIncompleteVolumeData?: boolean;
   /** Recoverable S2 historical volume whose original unit cannot be verified. */
   unverifiedHistoricalVolumeUnknownUnit: number;
   totalMetricAmount: number | null;
@@ -118,6 +134,7 @@ export interface WorkoutPdfReportData {
   /** Recoverable S2 historical volume with unknown unit. Strictly separated from verified totals. */
   unverifiedHistoricalVolumeUnknownUnit: number;
   volumeSummary: HistoryVolumeAggregationSummary;
+  hasIncompletePonderableData?: boolean;
   totalSetsCompleted: number;
   hrSessionsCount: number;
   avgBpmOverall: number;
@@ -173,6 +190,64 @@ function classifyExerciseBlockSemantics(ex: ExerciseLogItem): BlockSemanticClass
     return { status: 's1_resolved', snapshot: ex.semanticSnapshot };
   }
   return { status: 's1_unresolved', snapshot: ex.semanticSnapshot };
+}
+
+export function isExecutedCardioLog(
+  c?: WorkoutSessionLog['cardioLog'] | null
+): c is NonNullable<WorkoutSessionLog['cardioLog']> {
+  return Boolean(
+    c &&
+      c.executionStatus !== 'planned' &&
+      c.executionStatus !== 'skipped' &&
+      ((c.durationMin || 0) > 0 ||
+        (c.caloriesKcal || 0) > 0 ||
+        (c.distanceMeters || 0) > 0 ||
+        c.executionStatus === 'completed' ||
+        c.executionStatus === 'started')
+  );
+}
+
+export function isExecutedMetconLog(
+  m?: WorkoutSessionLog['metconLog'] | null
+): m is NonNullable<WorkoutSessionLog['metconLog']> {
+  return Boolean(
+    m &&
+      ((m.executionStatus === 'planned' && !m.activeTimerStartedAt) ||
+      m.executionStatus === 'skipped'
+        ? false
+        : (m.elapsedTimeSec || 0) > 0 ||
+          (m.roundsCompleted || 0) > 0 ||
+          (m.partialReps || 0) > 0 ||
+          Boolean(m.finishedBeforeCap) ||
+          m.executionStatus === 'completed' ||
+          m.executionStatus === 'started')
+  );
+}
+
+export function resolveSessionCaloriesKcal(
+  session: WorkoutSessionLog,
+  variants: ExerciseVariant[],
+  userProfile?: CardioUserProfile
+): number {
+  return (
+    session.estimatedCaloriesKcal ??
+    calculateSessionCalories(session, variants, userProfile).totalKcal
+  );
+}
+
+export function matchesExerciseTypeFilterSnapshotOnly(
+  ex: ExerciseLogItem,
+  filter: ExerciseTypeFilterOption
+): boolean {
+  if (filter === 'all') return true;
+  const blockState = classifyExerciseBlockSemantics(ex);
+  if (blockState.status !== 's1_resolved') {
+    return false;
+  }
+  if (filter === 'corpo_libero') {
+    return blockState.snapshot.isDynamicBodyweightStrength;
+  }
+  return blockState.snapshot.category === filter;
 }
 
 function findMatchingSessionHistoryEntry(
@@ -308,8 +383,8 @@ function formatPrimaryValueFromPresentation(params: {
 function formatVolumeOrMetricLabel(params: {
   semanticStatus: PdfExerciseSemanticStatus;
   snapshot?: ResolvedExerciseSemanticSnapshot;
-  verifiedVolumeKg: number;
-  verifiedVolumeKgPerSide: number;
+  verifiedVolumeKg: number | null;
+  verifiedVolumeKgPerSide: number | null;
   unverifiedHistoricalVolumeUnknownUnit: number;
   totalMetricAmount: number | null;
   totalReps: number | null;
@@ -341,9 +416,11 @@ function formatVolumeOrMetricLabel(params: {
     }
     if (snapshot.volumeSemantics === 'ponderable') {
       if (snapshot.metricKind === 'weighted_per_side' || snapshot.defaultUnit === 'kg_lato') {
-        return `${verifiedVolumeKgPerSide.toLocaleString()} kg/lato`;
+        return verifiedVolumeKgPerSide !== null
+          ? `${verifiedVolumeKgPerSide.toLocaleString()} kg/lato`
+          : '—';
       }
-      return `${verifiedVolumeKg.toLocaleString()} kg`;
+      return verifiedVolumeKg !== null ? `${verifiedVolumeKg.toLocaleString()} kg` : '—';
     }
     return totalReps !== null ? `${totalReps.toLocaleString()} rip` : '—';
   }
@@ -493,6 +570,11 @@ function buildBucketKeyFromPresentation(params: {
 interface InternalExerciseAccumulator {
   data: ExercisePdfData;
   resolvedSnapshot?: ResolvedExerciseSemanticSnapshot;
+  hasIncompleteVolume: boolean;
+  hasIncompleteMetricAmount: boolean;
+  hasIncompleteReps: boolean;
+  hasIncompleteWeights: boolean;
+  lastBlockTimestampMs: number | null;
 }
 
 /**
@@ -500,7 +582,22 @@ interface InternalExerciseAccumulator {
  * Never consults the current exercise catalog (`variants`) or current `userProfile` to reinterpret historical records.
  */
 export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdfReportData {
-  const { sessionLogs, variantWeights } = options;
+  const { sessionLogs, variants, variantWeights, userProfile } = options;
+  const exerciseTypeFilter: ExerciseTypeFilterOption = options.exerciseTypeFilter ?? 'all';
+  const prsResetAt =
+    typeof options.prsResetAt === 'number' &&
+    Number.isFinite(options.prsResetAt) &&
+    options.prsResetAt > 0
+      ? options.prsResetAt
+      : null;
+  const allKnownSessionIds = options.allSessionIds
+    ? new Set(Array.from(options.allSessionIds).filter(Boolean))
+    : null;
+
+  const includeCardioContrib =
+    exerciseTypeFilter === 'all' || exerciseTypeFilter === 'cardio';
+  const includeMetconContrib =
+    exerciseTypeFilter === 'all' || exerciseTypeFilter === 'funzionale';
 
   const totalSessions = sessionLogs.length;
   const totalDurationSec = sessionLogs.reduce((acc, s) => acc + (s.durationSec || 0), 0);
@@ -508,23 +605,31 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
   const totalRestPeriods = sessionLogs.reduce((acc, s) => acc + (s.restPeriods?.length || 0), 0);
   const avgRestSec = totalRestPeriods > 0 ? Math.round(totalActualRestSec / totalRestPeriods) : 0;
 
-  const totalCardioMinutes = sessionLogs.reduce(
-    (acc, s) => acc + (s.cardioLog?.durationMin || 0),
-    0
-  );
-  const totalCardioCalories = sessionLogs.reduce(
-    (acc, s) => acc + (s.cardioLog?.caloriesKcal || 0),
-    0
-  );
-  const totalCardioMeters = sessionLogs.reduce(
-    (acc, s) => acc + (s.cardioLog?.distanceMeters || 0),
-    0
-  );
-  const totalMetconRounds = sessionLogs.reduce(
-    (acc, s) => acc + (s.metconLog?.roundsCompleted || 0),
-    0
-  );
-  const totalMetconSessions = sessionLogs.filter(s => !!s.metconLog).length;
+  let totalCardioMinutes = 0;
+  let totalCardioCalories = 0;
+  let totalCardioMeters = 0;
+  let totalMetconRounds = 0;
+  let totalMetconSessions = 0;
+
+  sessionLogs.forEach(s => {
+    const hasExecutedCardio = isExecutedCardioLog(s.cardioLog);
+    const hasExecutedMetcon = isExecutedMetconLog(s.metconLog);
+    const isPureCardioSession =
+      (s.exerciseLogs?.length || 0) === 0 && hasExecutedCardio && !hasExecutedMetcon;
+
+    if (includeCardioContrib && hasExecutedCardio && s.cardioLog) {
+      totalCardioMinutes += s.cardioLog.durationMin || 0;
+      totalCardioCalories += isPureCardioSession
+        ? resolveSessionCaloriesKcal(s, variants, userProfile)
+        : (s.cardioLog.caloriesKcal || 0);
+      totalCardioMeters += s.cardioLog.distanceMeters || 0;
+    }
+
+    if (includeMetconContrib && hasExecutedMetcon && s.metconLog) {
+      totalMetconSessions++;
+      totalMetconRounds += s.metconLog.roundsCompleted || 0;
+    }
+  });
 
   let totalSetsCompleted = 0;
   const allPresentations: HistoryVolumePresentation[] = [];
@@ -543,6 +648,7 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
     setsCount: number;
     totalReps: number | null;
     metricAmount: number | null;
+    hasSetRecords?: boolean;
   }) => {
     const {
       pres,
@@ -555,7 +661,8 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
       lastDurationOrReps,
       setsCount,
       totalReps,
-      metricAmount
+      metricAmount,
+      hasSetRecords = true
     } = params;
 
     allPresentations.push(pres);
@@ -583,6 +690,11 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
 
       bucketMap[aggregateKey] = {
         resolvedSnapshot,
+        hasIncompleteVolume: false,
+        hasIncompleteMetricAmount: false,
+        hasIncompleteReps: false,
+        hasIncompleteWeights: false,
+        lastBlockTimestampMs: null,
         data: {
           aggregateKey,
           variantId,
@@ -636,37 +748,75 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
     const blockVerifiedKg = pres.verifiedVolumeKg ?? 0;
     const blockVerifiedPerSide = pres.verifiedVolumeKgPerSide ?? 0;
     const blockUnverifiedUnknown = pres.unverifiedHistoricalVolumeUnknownUnit ?? 0;
+    const isS1PonderableIncomplete =
+      semanticStatus === 's1_resolved' &&
+      resolvedSnapshot?.volumeSemantics === 'ponderable' &&
+      (resolvedSnapshot.hasIncompleteVolumeData === true ||
+        resolvedSnapshot.recordedVolumeKg === null ||
+        (item.isWeightedKg && pres.verifiedVolumeKg === null) ||
+        (item.isWeightedPerSide && pres.verifiedVolumeKgPerSide === null));
 
-    item.verifiedVolumeKg = Math.round((item.verifiedVolumeKg + blockVerifiedKg) * 10) / 10;
-    item.verifiedVolumeKgPerSide =
-      Math.round((item.verifiedVolumeKgPerSide + blockVerifiedPerSide) * 10) / 10;
+    if (isS1PonderableIncomplete) {
+      acc.hasIncompleteVolume = true;
+      item.hasIncompleteVolumeData = true;
+      item.verifiedVolumeKg = 0;
+      item.verifiedVolumeKgPerSide = 0;
+    } else if (!acc.hasIncompleteVolume) {
+      item.verifiedVolumeKg = Math.round((item.verifiedVolumeKg + blockVerifiedKg) * 10) / 10;
+      item.verifiedVolumeKgPerSide =
+        Math.round((item.verifiedVolumeKgPerSide + blockVerifiedPerSide) * 10) / 10;
+    }
     item.unverifiedHistoricalVolumeUnknownUnit =
       Math.round(
         (item.unverifiedHistoricalVolumeUnknownUnit + blockUnverifiedUnknown) * 10
       ) / 10;
 
-    if (metricAmount !== null) {
-      item.totalMetricAmount = (item.totalMetricAmount ?? 0) + metricAmount;
+    if (
+      resolvedSnapshot &&
+      (resolvedSnapshot.defaultUnit === 'calorie' || resolvedSnapshot.defaultUnit === 'metri')
+    ) {
+      if (metricAmount !== null && !acc.hasIncompleteMetricAmount) {
+        item.totalMetricAmount = (item.totalMetricAmount ?? 0) + metricAmount;
+      } else {
+        acc.hasIncompleteMetricAmount = true;
+        item.totalMetricAmount = null;
+      }
     }
     item.totalSets += setsCount;
-    if (totalReps !== null) {
-      item.totalReps = (item.totalReps ?? 0) + totalReps;
-    }
-    if (rawMaxWeight !== null) {
+    if (hasSetRecords) {
+      if (totalReps !== null && maxDurationOrReps !== null && !acc.hasIncompleteReps) {
+        item.totalReps = (item.totalReps ?? 0) + totalReps;
+        item.maxDurationOrReps =
+          item.maxDurationOrReps === null
+            ? maxDurationOrReps
+            : Math.max(item.maxDurationOrReps, maxDurationOrReps);
+      } else {
+        acc.hasIncompleteReps = true;
+        item.totalReps = null;
+        item.maxDurationOrReps = null;
+      }
+      if (rawMaxWeight !== null && !acc.hasIncompleteWeights) {
+        item.rawMaxWeight =
+          item.rawMaxWeight === null ? rawMaxWeight : Math.max(item.rawMaxWeight, rawMaxWeight);
+      } else {
+        acc.hasIncompleteWeights = true;
+        item.rawMaxWeight = null;
+      }
+    } else if (rawMaxWeight !== null && !acc.hasIncompleteWeights) {
       item.rawMaxWeight =
         item.rawMaxWeight === null ? rawMaxWeight : Math.max(item.rawMaxWeight, rawMaxWeight);
     }
-    if (rawLastWeight !== null) {
+
+    const parsedTs = Date.parse(rawDate);
+    const blockTs = Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : 0;
+    if (hasSetRecords) {
+      if (acc.lastBlockTimestampMs === null || blockTs >= acc.lastBlockTimestampMs) {
+        acc.lastBlockTimestampMs = blockTs;
+        item.rawLastWeight = rawLastWeight;
+        item.lastDurationOrReps = lastDurationOrReps;
+      }
+    } else if (acc.lastBlockTimestampMs === null && item.rawLastWeight === null && rawLastWeight !== null) {
       item.rawLastWeight = rawLastWeight;
-    }
-    if (maxDurationOrReps !== null) {
-      item.maxDurationOrReps =
-        item.maxDurationOrReps === null
-          ? maxDurationOrReps
-          : Math.max(item.maxDurationOrReps, maxDurationOrReps);
-    }
-    if (lastDurationOrReps !== null) {
-      item.lastDurationOrReps = lastDurationOrReps;
     }
 
     if (
@@ -688,8 +838,8 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
     const secondaryLabel = formatVolumeOrMetricLabel({
       semanticStatus,
       snapshot: resolvedSnapshot,
-      verifiedVolumeKg: blockVerifiedKg,
-      verifiedVolumeKgPerSide: blockVerifiedPerSide,
+      verifiedVolumeKg: pres.verifiedVolumeKg,
+      verifiedVolumeKgPerSide: pres.verifiedVolumeKgPerSide,
       unverifiedHistoricalVolumeUnknownUnit: blockUnverifiedUnknown,
       totalMetricAmount: metricAmount,
       totalReps,
@@ -713,7 +863,12 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
         secondaryChartValue = totalReps ?? 0;
       } else if (resolvedSnapshot.volumeSemantics === 'ponderable') {
         primaryChartValue = rawMaxWeight ?? 0;
-        secondaryChartValue = resolvedSnapshot.recordedVolumeKg;
+        secondaryChartValue =
+          resolvedSnapshot.hasIncompleteVolumeData === true ||
+          resolvedSnapshot.recordedVolumeKg === null ||
+          !Number.isFinite(resolvedSnapshot.recordedVolumeKg)
+            ? 0
+            : resolvedSnapshot.recordedVolumeKg;
       } else {
         primaryChartValue = maxDurationOrReps ?? 0;
         secondaryChartValue = totalReps ?? 0;
@@ -747,6 +902,7 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
     (session.exerciseLogs || []).forEach(ex => {
       const completedSets = (ex.sets || []).filter(s => s.completed === true);
       if (completedSets.length === 0) return;
+      if (!matchesExerciseTypeFilterSnapshotOnly(ex, exerciseTypeFilter)) return;
 
       const pres = resolveSingleBlockVolumePresentation(
         session,
@@ -758,37 +914,41 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
       const blockState = classifyExerciseBlockSemantics(ex);
       const snap = blockState.status === 's1_resolved' ? blockState.snapshot : undefined;
 
-      const finiteWeights = completedSets
-        .map(s => toFiniteNumber(s.actualWeight))
-        .filter((v): v is number => v !== null);
-      const finiteReps = completedSets
-        .map(s => toFiniteNumber(s.actualReps))
-        .filter((v): v is number => v !== null);
+      const weightValues = completedSets.map(s => toFiniteNumber(s.actualWeight));
+      const repValues = completedSets.map(s => toFiniteNumber(s.actualReps));
+      const hasMissingWeight = weightValues.some(v => v === null);
+      const hasMissingReps = repValues.some(v => v === null);
 
-      const rawMaxWeight = finiteWeights.length > 0 ? Math.max(...finiteWeights) : null;
+      const rawMaxWeight = !hasMissingWeight
+        ? Math.max(...(weightValues as number[]))
+        : null;
       const rawLastWeight = toFiniteNumber(
         completedSets[completedSets.length - 1]?.actualWeight
       );
-      const maxDurationOrReps = finiteReps.length > 0 ? Math.max(...finiteReps) : null;
+      const maxDurationOrReps = !hasMissingReps
+        ? Math.max(...(repValues as number[]))
+        : null;
       const lastDurationOrReps = toFiniteNumber(
         completedSets[completedSets.length - 1]?.actualReps
       );
-      const totalReps =
-        finiteReps.length > 0 ? finiteReps.reduce((sum, val) => sum + val, 0) : null;
+      const totalReps = !hasMissingReps
+        ? (repValues as number[]).reduce((sum, val) => sum + val, 0)
+        : null;
 
       let metricAmount: number | null = null;
       if (snap && (snap.defaultUnit === 'calorie' || snap.defaultUnit === 'metri')) {
         let sum = 0;
-        let hasPair = false;
+        let hasIncompletePair = false;
         completedSets.forEach(s => {
           const w = toFiniteNumber(s.actualWeight);
           const r = toFiniteNumber(s.actualReps);
           if (w !== null && r !== null) {
             sum += w * r;
-            hasPair = true;
+          } else {
+            hasIncompletePair = true;
           }
         });
-        metricAmount = hasPair ? sum : null;
+        metricAmount = hasIncompletePair ? null : sum;
       }
 
       appendBlockToBucket({
@@ -802,7 +962,8 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
         lastDurationOrReps,
         setsCount: completedSets.length,
         totalReps,
-        metricAmount
+        metricAmount,
+        hasSetRecords: true
       });
     });
   });
@@ -810,11 +971,23 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
   // Include manual / orphan variantWeights entries not already covered by sessionLogs (strictly Snapshot-First)
   Object.values(variantWeights || {}).forEach(vw => {
     (vw.history || []).forEach(h => {
-      if (h.source === 'session' && h.sessionId && sessionIdsInLogs.has(h.sessionId)) {
+      if (
+        h.source === 'session' &&
+        h.sessionId &&
+        (sessionIdsInLogs.has(h.sessionId) ||
+          (allKnownSessionIds !== null && allKnownSessionIds.has(h.sessionId)))
+      ) {
         return;
       }
 
-      const validSets = (h.sets || []).filter(s => s.completed !== false);
+      if (prsResetAt !== null) {
+        const entryTs = getHistoryEntryTimestampMs(h);
+        if (entryTs === null || entryTs < prsResetAt) {
+          return;
+        }
+      }
+
+      const validSets = (h.sets || []).filter(s => s.completed === true);
       const hasSets = validSets.length > 0;
       const hasPositiveVolume =
         typeof h.volumeKg === 'number' && Number.isFinite(h.volumeKg) && h.volumeKg > 0;
@@ -829,41 +1002,59 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
       });
 
       const ctx = pres.primaryMetricContext;
+      if (exerciseTypeFilter !== 'all') {
+        if (ctx.status !== 's1_resolved') {
+          return;
+        }
+        const matchesCategory =
+          exerciseTypeFilter === 'corpo_libero'
+            ? ctx.snapshot.isDynamicBodyweightStrength
+            : ctx.snapshot.category === exerciseTypeFilter;
+        if (!matchesCategory) {
+          return;
+        }
+      }
+
       const snap = ctx.status === 's1_resolved' ? ctx.snapshot : undefined;
 
-      const finiteWeights = validSets
-        .map(s => toFiniteNumber(s.weight))
-        .filter((v): v is number => v !== null);
-      const finiteReps = validSets
-        .map(s => toFiniteNumber(s.reps))
-        .filter((v): v is number => v !== null);
+      const weightValues = validSets.map(s => toFiniteNumber(s.weight));
+      const repValues = validSets.map(s => toFiniteNumber(s.reps));
+      const hasMissingWeight = hasSets ? weightValues.some(v => v === null) : false;
+      const hasMissingReps = hasSets ? repValues.some(v => v === null) : true;
       const fallbackWeight = toFiniteNumber(h.maxWeight);
 
-      const rawMaxWeight =
-        finiteWeights.length > 0 ? Math.max(...finiteWeights) : fallbackWeight;
+      const rawMaxWeight = hasSets
+        ? !hasMissingWeight
+          ? Math.max(...(weightValues as number[]))
+          : null
+        : fallbackWeight;
       const rawLastWeight = hasSets
         ? toFiniteNumber(validSets[validSets.length - 1]?.weight)
         : fallbackWeight;
-      const maxDurationOrReps = finiteReps.length > 0 ? Math.max(...finiteReps) : null;
+      const maxDurationOrReps =
+        hasSets && !hasMissingReps ? Math.max(...(repValues as number[])) : null;
       const lastDurationOrReps = hasSets
         ? toFiniteNumber(validSets[validSets.length - 1]?.reps)
         : null;
       const totalReps =
-        finiteReps.length > 0 ? finiteReps.reduce((acc, val) => acc + val, 0) : null;
+        hasSets && !hasMissingReps
+          ? (repValues as number[]).reduce((acc, val) => acc + val, 0)
+          : null;
 
       let metricAmount: number | null = null;
-      if (snap && (snap.defaultUnit === 'calorie' || snap.defaultUnit === 'metri')) {
+      if (snap && (snap.defaultUnit === 'calorie' || snap.defaultUnit === 'metri') && hasSets) {
         let sum = 0;
-        let hasPair = false;
+        let hasIncompletePair = false;
         validSets.forEach(s => {
           const w = toFiniteNumber(s.weight);
           const r = toFiniteNumber(s.reps);
           if (w !== null && r !== null) {
             sum += w * r;
-            hasPair = true;
+          } else {
+            hasIncompletePair = true;
           }
         });
-        metricAmount = hasPair ? sum : null;
+        metricAmount = hasIncompletePair ? null : sum;
       }
 
       appendBlockToBucket({
@@ -877,15 +1068,22 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
         lastDurationOrReps,
         setsCount: validSets.length,
         totalReps,
-        metricAmount
+        metricAmount,
+        hasSetRecords: hasSets
       });
     });
   });
 
   const volumeSummary = summarizeHistoryVolumeSemantics(allPresentations);
+  const hasIncompletePonderableData = allPresentations.some(
+    p =>
+      p.kind === 's1_ponderable' &&
+      (p.statusLabel === 'Dati set incompleti' ||
+        p.statusLabel === 'Volume parzialmente incompleto — dati set mancanti')
+  );
 
   const exercises = Object.values(bucketMap)
-    .map(({ data: item, resolvedSnapshot }) => {
+    .map(({ data: item, resolvedSnapshot, hasIncompleteVolume }) => {
       const dummyPres: HistoryVolumePresentation = {
         snapshotStatus:
           item.semanticStatus === 's2'
@@ -905,7 +1103,7 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
             : resolvedSnapshot?.volumeSemantics === 'ponderable'
             ? 's1_ponderable'
             : 's1_non_ponderable',
-        tone: item.isVerified ? 'verified' : 'caution',
+        tone: item.isVerified && !hasIncompleteVolume ? 'verified' : 'caution',
         primaryMetricContext:
           item.semanticStatus === 's1_resolved' && resolvedSnapshot
             ? { status: 's1_resolved', snapshot: resolvedSnapshot }
@@ -930,15 +1128,16 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
                 hasRecoverableHistoricalData:
                   item.unverifiedHistoricalVolumeUnknownUnit > 0 || item.totalSets > 0
               },
-        verifiedVolumeKg: item.isWeightedKg ? item.verifiedVolumeKg : null,
-        verifiedVolumeKgPerSide: item.isWeightedPerSide ? item.verifiedVolumeKgPerSide : null,
+        verifiedVolumeKg: item.isWeightedKg && !hasIncompleteVolume ? item.verifiedVolumeKg : null,
+        verifiedVolumeKgPerSide:
+          item.isWeightedPerSide && !hasIncompleteVolume ? item.verifiedVolumeKgPerSide : null,
         unverifiedHistoricalVolumeUnknownUnit:
           item.semanticStatus === 's2' && item.unverifiedHistoricalVolumeUnknownUnit > 0
             ? item.unverifiedHistoricalVolumeUnknownUnit
             : null,
         valueText: '',
         compactText: '',
-        statusLabel: item.statusLabel,
+        statusLabel: hasIncompleteVolume ? 'Dati set incompleti' : item.statusLabel,
         biometricsNote: item.biometricsNote,
         mixedBlocksNote: null,
         ariaLabel: '',
@@ -960,8 +1159,8 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
       item.volumeOrMetricLabel = formatVolumeOrMetricLabel({
         semanticStatus: item.semanticStatus,
         snapshot: resolvedSnapshot,
-        verifiedVolumeKg: item.verifiedVolumeKg,
-        verifiedVolumeKgPerSide: item.verifiedVolumeKgPerSide,
+        verifiedVolumeKg: hasIncompleteVolume ? null : item.verifiedVolumeKg,
+        verifiedVolumeKgPerSide: hasIncompleteVolume ? null : item.verifiedVolumeKgPerSide,
         unverifiedHistoricalVolumeUnknownUnit: item.unverifiedHistoricalVolumeUnknownUnit,
         totalMetricAmount: item.totalMetricAmount,
         totalReps: item.totalReps,
@@ -981,6 +1180,9 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
       }
       if (b.isVerified !== a.isVerified) {
         return Number(b.isVerified) - Number(a.isVerified);
+      }
+      if (Boolean(a.hasIncompleteVolumeData) !== Boolean(b.hasIncompleteVolumeData)) {
+        return Number(Boolean(a.hasIncompleteVolumeData)) - Number(Boolean(b.hasIncompleteVolumeData));
       }
       return b.totalSets - a.totalSets;
     });
@@ -1009,6 +1211,7 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
     unverifiedHistoricalVolumeUnknownUnit:
       volumeSummary.unverifiedHistoricalVolumeUnknownUnit,
     volumeSummary,
+    hasIncompletePonderableData,
     totalSetsCompleted,
     hrSessionsCount: hrSessions.length,
     avgBpmOverall,
@@ -1137,8 +1340,10 @@ function renderEvolutionChartToDataUrl(
     ctx.fillStyle = '#fde68a';
     ctx.font = 'bold 10px monospace';
     ctx.textAlign = 'center';
+    const secondaryChartText =
+      c.p.secondaryLabel === '—' ? '—' : `${c.p.secondaryChartValue} ${unitSuffix}`;
     ctx.fillText(
-      `${c.p.secondaryChartValue} ${unitSuffix}`,
+      secondaryChartText,
       c.x,
       Math.min(paddingTop + chartH - 8, c.ySecondary + 15)
     );
@@ -1169,8 +1374,10 @@ function renderEvolutionChartToDataUrl(
     ctx.fillStyle = '#6ee7b7';
     ctx.font = 'bold 11px monospace';
     ctx.textAlign = 'center';
+    const primaryChartText =
+      c.p.primaryLabel === '—' ? '—' : `${c.p.primaryChartValue} ${unitSuffix}`;
     ctx.fillText(
-      `${c.p.primaryChartValue} ${unitSuffix}`,
+      primaryChartText,
       c.x,
       Math.max(paddingTop + 14, c.yPrimary - 10)
     );
@@ -1279,19 +1486,27 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
   const cardW = (contentWidth - 8) / 3;
   const cardH = 22;
 
-  const volumeKpiSub =
-    report.verifiedVolumeKgPerSide > 0
-      ? `Per lato: ${report.verifiedVolumeKgPerSide.toLocaleString()} kg/lato`
-      : report.unverifiedHistoricalVolumeUnknownUnit > 0
-      ? `Non verif.: ~${report.unverifiedHistoricalVolumeUnknownUnit.toLocaleString()}`
-      : 'Solo snapshot S1 verificati';
+  const onlyIncompletePonderable =
+    Boolean(report.hasIncompletePonderableData) &&
+    report.verifiedVolumeKg === 0 &&
+    report.verifiedVolumeKgPerSide === 0;
+
+  const volumeKpiSub = onlyIncompletePonderable
+    ? 'Dati set incompleti'
+    : report.verifiedVolumeKgPerSide > 0
+    ? `Per lato: ${report.verifiedVolumeKgPerSide.toLocaleString()} kg/lato`
+    : report.unverifiedHistoricalVolumeUnknownUnit > 0
+    ? `Non verif.: ~${report.unverifiedHistoricalVolumeUnknownUnit.toLocaleString()}`
+    : report.hasIncompletePonderableData
+    ? 'Alcuni set incompleti esclusi'
+    : 'Solo snapshot S1 verificati';
 
   const kpis = [
     {
       title: 'VOLUME VERIFICATO (S1)',
-      val: `${report.verifiedVolumeKg.toLocaleString()} kg`,
+      val: onlyIncompletePonderable ? '—' : `${report.verifiedVolumeKg.toLocaleString()} kg`,
       sub: volumeKpiSub,
-      color: [16, 185, 129]
+      color: onlyIncompletePonderable ? [245, 158, 11] : [16, 185, 129]
     },
     {
       title: 'SEDUTE & FREQUENZA',
@@ -1375,8 +1590,14 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
     report.volumeSummary.s1UnresolvedCount > 0;
 
   if (hasSecondarySemanticSummary) {
+    const hasIncompleteKgVolume =
+      onlyIncompletePonderable ||
+      (report.verifiedVolumeKg === 0 &&
+        report.exercises.some(e => e.isWeightedKg && e.hasIncompleteVolumeData));
     const breakdownParts: string[] = [
-      `Volume verificato: ${report.verifiedVolumeKg.toLocaleString()} kg`
+      hasIncompleteKgVolume
+        ? 'Volume verificato: — (dati set incompleti)'
+        : `Volume verificato: ${report.verifiedVolumeKg.toLocaleString()} kg`
     ];
     if (report.verifiedVolumeKgPerSide > 0) {
       breakdownParts.push(
@@ -1466,8 +1687,9 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
     doc.text(ex.lastValueLabel, margin + 122, curY + 4.5);
 
     const setsSuffix = ex.isVerified ? (ex.isIsometric ? ' s' : ' r') : '';
+    const totalRepsText = ex.totalReps !== null ? `${ex.totalReps}${setsSuffix}` : '—';
     doc.text(
-      `${ex.totalSets} s (${ex.totalReps}${setsSuffix})`,
+      `${ex.totalSets} s (${totalRepsText})`,
       margin + 145,
       curY + 4.5
     );
@@ -1543,8 +1765,9 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
 
       doc.setTextColor(71, 85, 105);
       const unitDetail = ex.isVerified ? (ex.isIsometric ? ' sec' : ' reps') : ' val.';
+      const totalRepsDetail = ex.totalReps !== null ? `${ex.totalReps}${unitDetail}` : '—';
       doc.text(
-        `SERIE: ${ex.totalSets} (${ex.totalReps}${unitDetail})`,
+        `SERIE: ${ex.totalSets} (${totalRepsDetail})`,
         margin + 158,
         pageY + 9
       );

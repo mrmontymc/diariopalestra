@@ -54,7 +54,8 @@ import {
   getHistoryEntryTimestampMs,
   getLatestCompletedWeightFromSessions,
   rebuildVariantWeightsFromHistory,
-  reconcileActiveProgressionAfterSessionDelete
+  reconcileActiveProgressionAfterSessionDelete,
+  toNonNegativeFiniteOrNull
 } from '../utils/weightStats';
 import {
   STORAGE_KEYS,
@@ -129,7 +130,13 @@ interface WorkoutContextType {
   // Weight & History Tracking
   getWeightStatsForVariant: (variantId: string) => ExerciseVariantStats | undefined;
   getLastRecordedWeightForVariant: (variantId: string, variantName?: string) => number;
-  recordExerciseSetWeight: (variantId: string, weightKg: number, reps: number, dateIso?: string, explicitVariantName?: string) => void;
+  recordExerciseSetWeight: (
+    variantId: string,
+    weightKg: number | null | undefined,
+    reps: number | null | undefined,
+    dateIso?: string,
+    explicitVariantName?: string
+  ) => void;
   resetAllPRs: () => void;
   
   // Session actions
@@ -824,8 +831,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   // Manual weight logging from Tracker only: provenance 'manual', never touches progressionStreak
   const recordExerciseSetWeight = (
     variantId: string,
-    weightKg: number,
-    reps: number,
+    weightKg: number | null | undefined,
+    reps: number | null | undefined,
     dateIso?: string,
     explicitVariantName?: string
   ) => {
@@ -839,8 +846,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       resolvedVariant?.name ||
       prevEntry?.variantName?.trim() ||
       variantId;
-    const cleanWeight = Math.max(0, Number.isFinite(weightKg) ? weightKg : 0);
-    const cleanReps = Math.max(0, Math.round(Number.isFinite(reps) ? reps : 0));
+    const cleanWeight = toNonNegativeFiniteOrNull(weightKg);
+    const rawReps = toNonNegativeFiniteOrNull(reps);
+    const cleanReps = rawReps !== null ? Math.round(rawReps) : null;
 
     let resolvedTs: number;
     let resolvedDateIso: string;
@@ -873,9 +881,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     const existingStats: ExerciseVariantStats = prevEntry || {
       variantId,
       variantName,
-      maxWeightKg: 0,
-      lastUsedWeightKg: 0,
-      lastUsedReps: 0,
+      maxWeightKg: null,
+      lastUsedWeightKg: null,
+      lastUsedReps: null,
       lastTrainedDate: resolvedDateIso,
       progressionStreak: 0,
       history: []
@@ -886,6 +894,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       sets: [{ weight: cleanWeight, reps: cleanReps, completed: true }],
       maxWeight: cleanWeight,
       volumeKg: setVol,
+      ...(manualSnapshot.variantResolved && manualSnapshot.hasIncompleteVolumeData
+        ? { hasIncompleteVolumeData: true }
+        : {}),
       volumeSemantics,
       source: 'manual',
       timestampMs: resolvedTs,
@@ -940,16 +951,20 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         return (entry.sets || []).some(
           s =>
             s.completed === true &&
-            typeof s.weight === 'number' &&
-            Number.isFinite(s.weight) &&
-            s.weight >= 0
+            (toNonNegativeFiniteOrNull(s.weight) !== null ||
+              toNonNegativeFiniteOrNull(s.reps) !== null)
         );
       });
     }
     if (prsResetAt !== null) return false;
+    const maxW = toNonNegativeFiniteOrNull(stats.maxWeightKg);
+    const lastW = toNonNegativeFiniteOrNull(stats.lastUsedWeightKg);
+    const lastR = toNonNegativeFiniteOrNull(stats.lastUsedReps);
     return (
       Boolean(stats.lastTrainedDate?.trim()) &&
-      (stats.lastUsedReps > 0 || stats.lastUsedWeightKg > 0 || stats.maxWeightKg > 0)
+      ((lastR !== null && lastR > 0) ||
+        (lastW !== null && lastW > 0) ||
+        (maxW !== null && maxW > 0))
     );
   };
 
@@ -963,25 +978,22 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         if (prsResetAt !== null && (ts === null || ts < prsResetAt)) {
           continue;
         }
-        const validSets = (entry.sets || []).filter(
-          s =>
-            s.completed === true &&
-            typeof s.weight === 'number' &&
-            Number.isFinite(s.weight) &&
-            s.weight >= 0
-        );
-        if (validSets.length === 0) continue;
+        const validWeights = (entry.sets || [])
+          .filter(s => s.completed === true)
+          .map(s => toNonNegativeFiniteOrNull(s.weight))
+          .filter((w): w is number => w !== null);
+        if (validWeights.length === 0) continue;
         const candidateTs = ts ?? 0;
         if (latestValidWeight === null || candidateTs > bestTs) {
           bestTs = candidateTs;
-          latestValidWeight = validSets[validSets.length - 1].weight;
+          latestValidWeight = validWeights[validWeights.length - 1];
         }
       }
       if (latestValidWeight !== null) {
         return Math.max(0, latestValidWeight);
       }
     }
-    return Math.max(0, stats.lastUsedWeightKg || 0);
+    return Math.max(0, toNonNegativeFiniteOrNull(stats.lastUsedWeightKg) ?? 0);
   };
 
   // Lookup last recorded weight: respects prsResetAt, accepts 0 kg as valid, returns 0 if no real history
@@ -1717,33 +1729,27 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       const meta = completedSession.progressionMeta;
       const liftsSummary: ProgressionLiftSessionSummary[] = completedSession.exerciseLogs.map(log => {
         const matchedVar = resolveVariantForSemantics(log.variantId, log.variantName, variants);
-        const targetVol = log.sets.reduce(
-          (sum, s) =>
-            sum +
-            getEffectiveSetVolumeKg(
-              log,
-              s.targetWeight || 0,
-              s.targetReps || 0,
-              userProfile,
-              matchedVar
-            ),
-          0
-        );
+        const targetVol = log.sets.reduce((sum, s) => {
+          const tw = toNonNegativeFiniteOrNull(s.targetWeight);
+          const tr = toNonNegativeFiniteOrNull(s.targetReps);
+          if (tw === null || tr === null) return sum;
+          return sum + getEffectiveSetVolumeKg(log, tw, tr, userProfile, matchedVar);
+        }, 0);
         const completedSets = log.sets.filter(s => s.completed);
-        const actualVol = completedSets.reduce(
-          (sum, s) =>
-            sum +
-            getEffectiveSetVolumeKg(
-              log,
-              s.actualWeight || 0,
-              s.actualReps || 0,
-              userProfile,
-              matchedVar
-            ),
-          0
-        );
-        const targetRepsTotal = log.sets.reduce((sum, s) => sum + (s.targetReps || 0), 0);
-        const actualRepsTotal = completedSets.reduce((sum, s) => sum + (s.actualReps || 0), 0);
+        const actualVol = completedSets.reduce((sum, s) => {
+          const aw = toNonNegativeFiniteOrNull(s.actualWeight);
+          const ar = toNonNegativeFiniteOrNull(s.actualReps);
+          if (aw === null || ar === null) return sum;
+          return sum + getEffectiveSetVolumeKg(log, aw, ar, userProfile, matchedVar);
+        }, 0);
+        const targetRepsTotal = log.sets.reduce((sum, s) => {
+          const tr = toNonNegativeFiniteOrNull(s.targetReps);
+          return tr !== null ? sum + tr : sum;
+        }, 0);
+        const actualRepsTotal = completedSets.reduce((sum, s) => {
+          const ar = toNonNegativeFiniteOrNull(s.actualReps);
+          return ar !== null ? sum + ar : sum;
+        }, 0);
 
         const adherencePct =
           targetVol > 0
@@ -1755,10 +1761,13 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         const logSemantics = classifyExerciseSemantics(matchedVar);
         const bestEstimated1RM = logSemantics.is1RmEligible
           ? completedSets.reduce((best, s) => {
+              const aw = toNonNegativeFiniteOrNull(s.actualWeight);
+              const ar = toNonNegativeFiniteOrNull(s.actualReps);
+              if (aw === null || ar === null) return best;
               const est = estimateSemanticHistorical1RM(
                 matchedVar,
-                s.actualWeight || 0,
-                s.actualReps || 0,
+                aw,
+                ar,
                 userProfile
               );
               return Math.max(best, est);

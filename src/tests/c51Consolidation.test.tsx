@@ -1399,7 +1399,10 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
     });
 
     expect(pullupSnapshot.variantResolved).toBe(true);
-    const expectedPullupVol = pullupSnapshot.variantResolved ? pullupSnapshot.recordedVolumeKg : 0;
+    if (!pullupSnapshot.variantResolved || pullupSnapshot.recordedVolumeKg === null) {
+      throw new Error('Expected resolved pullup snapshot with numeric recordedVolumeKg');
+    }
+    const expectedPullupVol = pullupSnapshot.recordedVolumeKg;
     expect(expectedPullupVol).toBeGreaterThan(0);
 
     const historicalSession = makeSession({

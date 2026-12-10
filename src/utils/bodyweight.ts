@@ -374,9 +374,18 @@ export function getEffectiveSetVolumeKg(
   profile?: CardioUserProfile,
   resolvedVariant?: Partial<ExerciseVariant> | null
 ): number {
-  const safeReps = Math.max(0, Number(repsOrSeconds) || 0);
-  const safeWeight = Math.max(0, Number(extraOrActualWeightKg) || 0);
-  if (safeReps <= 0) return 0;
+  if (
+    typeof repsOrSeconds !== 'number' ||
+    !Number.isFinite(repsOrSeconds) ||
+    repsOrSeconds <= 0 ||
+    typeof extraOrActualWeightKg !== 'number' ||
+    !Number.isFinite(extraOrActualWeightKg) ||
+    extraOrActualWeightKg < 0
+  ) {
+    return 0;
+  }
+  const safeReps = repsOrSeconds;
+  const safeWeight = extraOrActualWeightKg;
 
   if (resolvedVariant) {
     const semantics = classifyExerciseSemantics(resolvedVariant);
@@ -430,11 +439,20 @@ export function estimateBodyweightAware1RM(
   reps: number,
   profile?: CardioUserProfile
 ): number {
-  const safeReps = Math.max(0, Number(reps) || 0);
-  if (safeReps <= 0) return 0;
+  if (
+    typeof reps !== 'number' ||
+    !Number.isFinite(reps) ||
+    reps <= 0 ||
+    typeof extraOrExternalWeightKg !== 'number' ||
+    !Number.isFinite(extraOrExternalWeightKg) ||
+    extraOrExternalWeightKg < 0
+  ) {
+    return 0;
+  }
+  const safeReps = reps;
 
   const bio = getBodyweightBiomechanics(variantOrName, extraOrExternalWeightKg, profile);
-  const totalLoadKg = bio.isBodyweight ? bio.effectiveLoadKg : Math.max(0, extraOrExternalWeightKg);
+  const totalLoadKg = bio.isBodyweight ? bio.effectiveLoadKg : extraOrExternalWeightKg;
   if (totalLoadKg <= 0) return 0;
   if (safeReps === 1) return Math.round(totalLoadKg * 10) / 10;
   return Math.round(totalLoadKg * (1 + safeReps / 30) * 10) / 10;

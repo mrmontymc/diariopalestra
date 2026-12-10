@@ -14,6 +14,7 @@ import {
   toNavySealMetconResultLog
 } from '../data/navySealWorkouts';
 import { EditableNumberInput } from './EditableNumberInput';
+import { METRIC_LIMITS } from '../utils/numericInputRules';
 import {
   X,
   Plus,
@@ -196,10 +197,17 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       }
     }
 
+    const normalizedMovements = movements.map(m => ({
+      ...m,
+      weightKg: m.weightKg && m.weightKg > 0 ? m.weightKg : undefined,
+      caloriesKcal: m.caloriesKcal && m.caloriesKcal > 0 ? m.caloriesKcal : undefined,
+      distanceMeters: m.distanceMeters && m.distanceMeters > 0 ? m.distanceMeters : undefined
+    }));
+
     const draftLog: MetconResultLog = {
       title: title.trim() || 'Metcon Personalizzato',
       type,
-      movements,
+      movements: normalizedMovements,
       roundsCompleted: currentMetcon?.roundsCompleted || 0,
       partialReps: currentMetcon?.partialReps || 0,
       elapsedTimeSec: preservedElapsed,
@@ -476,7 +484,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 </label>
                 <EditableNumberInput
                   min={1}
-                  max={120}
+                  max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
                   fallbackValue={10}
                   value={timeCapMin}
                   onChange={val => setTimeCapMin(val)}
@@ -523,7 +531,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 </div>
                 <EditableNumberInput
                   min={1}
-                  max={50}
+                  max={METRIC_LIMITS.METCON_ROUNDS_MAX}
                   fallbackValue={3}
                   value={targetRounds}
                   onChange={val => setTargetRounds(val)}
@@ -587,7 +595,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                       <span className="block text-[9px] text-zinc-400 mb-0.5">Carico (kg)</span>
                       <EditableNumberInput
                         min={0}
-                        max={400}
+                        max={METRIC_LIMITS.METCON_WEIGHT_KG_MAX}
                         allowDecimal={true}
                         allowEmptyZero={true}
                         placeholder="-"
@@ -597,25 +605,45 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                         className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-[11px] font-mono text-white text-center focus:outline-none focus:border-orange-500"
                       />
                     </div>
-                    <div>
-                      <span className="block text-[9px] text-zinc-400 mb-0.5">Cal / Metri</span>
-                      <EditableNumberInput
-                        min={0}
-                        max={20000}
-                        allowEmptyZero={true}
-                        placeholder="-"
-                        value={mov.caloriesKcal || mov.distanceMeters || 0}
-                        onChange={val => {
-                          if (mov.distanceMeters !== undefined && !mov.caloriesKcal) {
-                            handleUpdateMovement(idx, { distanceMeters: val > 0 ? val : undefined });
-                          } else {
-                            handleUpdateMovement(idx, { caloriesKcal: val > 0 ? val : undefined });
-                          }
-                        }}
-                        ariaLabel={`Calorie o metri movimento ${idx + 1}`}
-                        className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-[11px] font-mono text-cyan-300 text-center focus:outline-none focus:border-orange-500"
-                      />
-                    </div>
+                    {(() => {
+                      const isDistanceMovement =
+                        mov.distanceMeters !== undefined ||
+                        (!mov.caloriesKcal &&
+                          /\b\d*\s*(?:m|km|metr[io]?)\b/i.test(mov.repsOrDist || ''));
+                      return (
+                        <div>
+                          <span className="block text-[9px] text-zinc-400 mb-0.5">
+                            {isDistanceMovement ? 'Metri (m)' : 'Cal / Metri'}
+                          </span>
+                          <EditableNumberInput
+                            min={0}
+                            max={
+                              isDistanceMovement
+                                ? METRIC_LIMITS.DISTANCE_METERS_MAX
+                                : METRIC_LIMITS.CALORIES_MAX
+                            }
+                            allowEmptyZero={true}
+                            placeholder="-"
+                            value={
+                              isDistanceMovement
+                                ? (mov.distanceMeters ?? 0)
+                                : (mov.caloriesKcal ?? 0)
+                            }
+                            onChange={val => {
+                              if (isDistanceMovement) {
+                                handleUpdateMovement(idx, { distanceMeters: val });
+                              } else {
+                                handleUpdateMovement(idx, {
+                                  caloriesKcal: val > 0 ? val : undefined
+                                });
+                              }
+                            }}
+                            ariaLabel={`Calorie o metri movimento ${idx + 1}`}
+                            className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-[11px] font-mono text-cyan-300 text-center focus:outline-none focus:border-orange-500"
+                          />
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               ))}
@@ -689,7 +717,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 </label>
                 <EditableNumberInput
                   min={0}
-                  max={400}
+                  max={METRIC_LIMITS.METCON_WEIGHT_KG_MAX}
                   allowDecimal={true}
                   allowEmptyZero={true}
                   placeholder="Opzionale"
@@ -706,7 +734,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 </label>
                 <EditableNumberInput
                   min={0}
-                  max={1000}
+                  max={METRIC_LIMITS.CALORIES_MAX}
                   allowEmptyZero={true}
                   placeholder="Per bike/row"
                   value={caloriesInput}
@@ -722,7 +750,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 </label>
                 <EditableNumberInput
                   min={0}
-                  max={20000}
+                  max={METRIC_LIMITS.DISTANCE_METERS_MAX}
                   allowEmptyZero={true}
                   placeholder="Es. 250m"
                   value={distanceInput}

@@ -78,7 +78,13 @@ export const EditableNumberInput: React.FC<EditableNumberInputProps> = ({
     const raw = e.target.value.replace(',', '.');
 
     // Allow clearing field or typing partial decimal like "12."
-    if (raw === '' || raw === '-' || (allowDecimal && /^\d*\.?\d*$/.test(raw)) || (!allowDecimal && /^\d*$/.test(raw))) {
+    const allowMinus = (min === undefined || min < 0) && raw === '-';
+    if (
+      raw === '' ||
+      allowMinus ||
+      (allowDecimal && /^\d*\.?\d*$/.test(raw)) ||
+      (!allowDecimal && /^\d*$/.test(raw))
+    ) {
       setDraft(raw);
 
       if (raw === '') {

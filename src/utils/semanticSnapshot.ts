@@ -46,10 +46,14 @@ function buildUnresolvedSemanticSnapshot(): UnresolvedExerciseSemanticSnapshot {
   };
 }
 
+function toNonNegativeFiniteOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 function buildResolvedSemanticSnapshot(params: {
   logTarget: Pick<ExerciseLogItem, 'variantId' | 'variantName'>;
   resolvedVariant: Partial<ExerciseVariant>;
-  completedSets: Array<{ weight: number; reps: number }>;
+  completedSets: Array<{ weight: number | null; reps: number | null }>;
   userProfile: CardioUserProfile;
 }): ResolvedExerciseSemanticSnapshot {
   const { logTarget, resolvedVariant, completedSets, userProfile } = params;
@@ -57,27 +61,38 @@ function buildResolvedSemanticSnapshot(params: {
   const volumeSemantics: 'ponderable' | 'non_ponderable' =
     semantics.isWeightedVolumeEligible ? 'ponderable' : 'non_ponderable';
 
-  let recordedVolumeKg = 0;
-  if (semantics.isWeightedVolumeEligible && completedSets.length > 0) {
-    const rawVolume = completedSets.reduce(
-      (sum, set) =>
-        sum +
-        getEffectiveSetVolumeKg(
-          logTarget,
-          set.weight,
-          set.reps,
-          userProfile,
-          resolvedVariant
-        ),
-      0
-    );
-    recordedVolumeKg = semantics.isDynamicBodyweightStrength
-      ? Math.round(rawVolume)
-      : Math.round(rawVolume * 10) / 10;
-  }
+  let recordedVolumeKg: number | null = 0;
+  let hasIncompleteVolumeData = false;
+  let usedBodyweightBiomechanics = false;
 
-  const usedBodyweightBiomechanics =
-    semantics.isDynamicBodyweightStrength && completedSets.some(s => s.reps > 0);
+  if (semantics.isWeightedVolumeEligible && completedSets.length > 0) {
+    const hasMissingOperand = completedSets.some(
+      set => set.weight === null || set.reps === null
+    );
+    if (hasMissingOperand) {
+      recordedVolumeKg = null;
+      hasIncompleteVolumeData = true;
+    } else {
+      const completeSets = completedSets as Array<{ weight: number; reps: number }>;
+      const rawVolume = completeSets.reduce(
+        (sum, set) =>
+          sum +
+          getEffectiveSetVolumeKg(
+            logTarget,
+            set.weight,
+            set.reps,
+            userProfile,
+            resolvedVariant
+          ),
+        0
+      );
+      recordedVolumeKg = semantics.isDynamicBodyweightStrength
+        ? Math.round(rawVolume)
+        : Math.round(rawVolume * 10) / 10;
+      usedBodyweightBiomechanics =
+        semantics.isDynamicBodyweightStrength && completeSets.some(s => s.reps > 0);
+    }
+  }
 
   const snapshot: ResolvedExerciseSemanticSnapshot = {
     formulaVersion: 1,
@@ -91,6 +106,10 @@ function buildResolvedSemanticSnapshot(params: {
     isDynamicBodyweightStrength: semantics.isDynamicBodyweightStrength,
     recordedVolumeKg
   };
+
+  if (hasIncompleteVolumeData) {
+    snapshot.hasIncompleteVolumeData = true;
+  }
 
   if (typeof resolvedVariant.id === 'string' && resolvedVariant.id.trim().length > 0) {
     snapshot.resolvedVariantId = resolvedVariant.id;
@@ -134,8 +153,8 @@ export function buildExerciseSemanticSnapshot(params: {
   const completedSets = (item.sets || [])
     .filter(s => s.completed === true)
     .map(s => ({
-      weight: Math.max(0, Number.isFinite(s.actualWeight) ? s.actualWeight : 0),
-      reps: Math.max(0, Number.isFinite(s.actualReps) ? s.actualReps : 0)
+      weight: toNonNegativeFiniteOrNull(s.actualWeight),
+      reps: toNonNegativeFiniteOrNull(s.actualReps)
     }));
 
   return buildResolvedSemanticSnapshot({
@@ -150,8 +169,8 @@ export function buildManualSemanticSnapshot(params: {
   variantId: string;
   variantName: string;
   resolvedVariant: Partial<ExerciseVariant> | null;
-  weightKg: number;
-  reps: number;
+  weightKg: number | null | undefined;
+  reps: number | null | undefined;
   userProfile: CardioUserProfile;
 }): ExerciseSemanticSnapshot {
   const { variantId, variantName, resolvedVariant, weightKg, reps, userProfile } = params;
@@ -159,8 +178,9 @@ export function buildManualSemanticSnapshot(params: {
     return buildUnresolvedSemanticSnapshot();
   }
 
-  const cleanWeight = Math.max(0, Number.isFinite(weightKg) ? weightKg : 0);
-  const cleanReps = Math.max(0, Math.round(Number.isFinite(reps) ? reps : 0));
+  const cleanWeight = toNonNegativeFiniteOrNull(weightKg);
+  const rawReps = toNonNegativeFiniteOrNull(reps);
+  const cleanReps = rawReps !== null ? Math.round(rawReps) : null;
 
   return buildResolvedSemanticSnapshot({
     logTarget: { variantId, variantName },

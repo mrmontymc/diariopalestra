@@ -9,6 +9,10 @@ import {
   inferDefaultUnitForVariantForm
 } from '../utils/exerciseSemantics';
 import { EditableNumberInput } from './EditableNumberInput';
+import {
+  clampNumericValue,
+  getVariantStepInputConstraints
+} from '../utils/numericInputRules';
 import { X, Check, Plus, Trophy, Sparkles, Search, Zap, ChevronRight } from 'lucide-react';
 
 export interface StandaloneSetsPreset {
@@ -224,9 +228,19 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
     setShowAddForm(true);
   };
 
+  const stepConstraints = getVariantStepInputConstraints(newDefaultUnit, false);
+  const stepFallbackValue = getSuggestedProgressionStepForForm({
+    equipment: newEquipment,
+    category: newCategory,
+    defaultUnit: newDefaultUnit,
+    name: newName
+  });
+
   const handleCreateNew = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
+
+    const clampedStep = clampNumericValue(newStepKg, stepConstraints);
 
     const created = addVariant({
       name: newName.trim(),
@@ -237,10 +251,10 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
       defaultUnit: newDefaultUnit,
       progressionRule: buildProgressionRuleForUnit({
         defaultUnit: newDefaultUnit,
-        stepValue: newStepKg,
+        stepValue: clampedStep,
         equipment: newEquipment
       }),
-      suggestedStepKg: newStepKg,
+      suggestedStepKg: clampedStep,
       isDefaultInPdf: false,
       notes: newNotes.trim()
     });
@@ -409,14 +423,25 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                         userProfile,
                         prsResetAt
                       });
-                      const quickLoadText =
-                        summary.hasUsablePerformance && summary.lastWeightKg !== null
-                          ? summary.isBwStrength
-                            ? summary.lastWeightKg > 0
-                              ? `+${summary.lastWeightKg} kg zav.`
-                              : '0 kg zavorra'
-                            : `${summary.lastWeightKg} ${summary.displayExternalUnit}`
-                          : v.equipment;
+                      const quickLoadText = summary.hasUsablePerformance
+                        ? summary.isNonPonderableReps
+                          ? summary.lastReps !== null
+                            ? summary.isMedBallReps &&
+                              summary.lastWeightKg !== null &&
+                              summary.lastWeightKg > 0
+                              ? `${summary.lastReps} rip (${summary.lastWeightKg} kg)`
+                              : `${summary.lastReps} rip`
+                            : v.equipment
+                          : summary.isBwStrength && summary.lastWeightKg !== null
+                          ? summary.lastWeightKg > 0
+                            ? `+${summary.lastWeightKg} kg zav.`
+                            : '0 kg zavorra'
+                          : summary.lastWeightKg !== null
+                          ? `${summary.lastWeightKg} ${summary.displayExternalUnit}`
+                          : summary.lastReps !== null
+                          ? `${summary.lastReps} ${summary.isIsometric ? 's' : 'rip'}`
+                          : v.equipment
+                        : v.equipment;
                       return (
                         <button
                           key={`qp_${v.id}`}
@@ -712,10 +737,10 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                     : 'Step incremento (+ kg)'}
                 </label>
                 <EditableNumberInput
-                  min={0.5}
-                  max={500}
-                  allowDecimal={true}
-                  fallbackValue={2.5}
+                  min={stepConstraints.min}
+                  max={stepConstraints.max}
+                  allowDecimal={stepConstraints.allowDecimal}
+                  fallbackValue={stepFallbackValue}
                   value={newStepKg}
                   onChange={val => setNewStepKg(val)}
                   ariaLabel="Step incremento"

@@ -89,4 +89,62 @@ describe('utils/progression — estimate1RM e evaluateProgression', () => {
     expect(hold?.suggestedWeightChangeKg).toBe(0);
     expect(hold?.newSuggestedWeightKg).toBe(100);
   });
+
+  it('C8.2-C.1: actualReps o actualWeight mancanti (null/undefined/NaN) non vengono mai trattati come 0 né raggiungono il target', () => {
+    // 1. Fondamentale con actualReps: null su un set (anche con targetReps: 0!)
+    const missingRepsFondamentale: SetEntry[] = [
+      { setNumber: 1, targetWeight: 100, actualWeight: 100, targetReps: 5, actualReps: 5, completed: true },
+      { setNumber: 2, targetWeight: 100, actualWeight: 100, targetReps: 5, actualReps: 5, completed: true },
+      { setNumber: 3, targetWeight: 100, actualWeight: 100, targetReps: 5, actualReps: 5, completed: true },
+      { setNumber: 4, targetWeight: 100, actualWeight: 100, targetReps: 0, actualReps: null, completed: true }
+    ];
+    const resMissingReps = evaluateProgression(makeVariant(), missingRepsFondamentale, 100);
+    expect(resMissingReps?.type).toBe('maintain');
+    expect(resMissingReps?.suggestedWeightChangeKg).toBe(0);
+
+    // 2. Fondamentale con actualWeight: null nonostante actualReps: 5
+    const missingWeightFondamentale: SetEntry[] = [
+      { setNumber: 1, targetWeight: 100, actualWeight: 100, targetReps: 5, actualReps: 5, completed: true },
+      { setNumber: 2, targetWeight: 100, actualWeight: 100, targetReps: 5, actualReps: 5, completed: true },
+      { setNumber: 3, targetWeight: 100, actualWeight: 100, targetReps: 5, actualReps: 5, completed: true },
+      { setNumber: 4, targetWeight: 100, actualWeight: null, targetReps: 5, actualReps: 5, completed: true }
+    ];
+    expect(evaluateProgression(makeVariant(), missingWeightFondamentale, 100)?.type).toBe('maintain');
+
+    // 3. Trazioni BW con actualReps: undefined o NaN
+    const pullupVar = makeVariant({ id: 'trazioni_sbarra', parentPattern: 'pullup', equipment: 'sbarra' });
+    const missingPullupSets: SetEntry[] = [
+      { setNumber: 1, targetWeight: 0, actualWeight: 0, targetReps: 8, actualReps: 8, completed: true },
+      { setNumber: 2, targetWeight: 0, actualWeight: 0, targetReps: 8, actualReps: 8, completed: true },
+      { setNumber: 3, targetWeight: 0, actualWeight: 0, targetReps: 8, actualReps: 8, completed: true },
+      { setNumber: 4, targetWeight: 0, actualWeight: 0, targetReps: 8, actualReps: undefined, completed: true }
+    ];
+    expect(evaluateProgression(pullupVar, missingPullupSets, 0)?.type).toBe('maintain');
+
+    // 4. Metabolico e Braccia con targetReps: 0 / actualReps: NaN / actualWeight: null
+    const metabVar = makeVariant({ id: 'kb_swing', category: 'metabolico', equipment: 'kettlebell', parentPattern: 'swing' });
+    expect(
+      evaluateProgression(
+        metabVar,
+        makeSets(4, Number.NaN, 12),
+        20
+      )?.type
+    ).toBe('maintain');
+
+    const armsVar = makeVariant({ id: 'curl', category: 'braccia', parentPattern: 'biceps' });
+    const zeroTargetNullRepsArms: SetEntry[] = [
+      { setNumber: 1, targetWeight: 14, actualWeight: 14, targetReps: 0, actualReps: null, completed: true },
+      { setNumber: 2, targetWeight: 14, actualWeight: 14, targetReps: 0, actualReps: 12, completed: true },
+      { setNumber: 3, targetWeight: 14, actualWeight: 14, targetReps: 0, actualReps: 12, completed: true }
+    ];
+    expect(evaluateProgression(armsVar, zeroTargetNullRepsArms, 14)?.type).toBe('maintain');
+
+    // 5. Explicit 0 actualReps su fondamentale -> maintain valido senza eccezioni
+    expect(evaluateProgression(makeVariant(), makeSets(4, 0, 5), 100)?.type).toBe('maintain');
+
+    // 6. currentWeightKg non finito non produce NaN in newSuggestedWeightKg
+    const nanWeightRes = evaluateProgression(makeVariant(), makeSets(4, 5, 5), Number.NaN);
+    expect(nanWeightRes?.type).toBe('maintain');
+    expect(nanWeightRes?.newSuggestedWeightKg).toBeUndefined();
+  });
 });

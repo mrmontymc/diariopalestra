@@ -8,6 +8,7 @@ import {
 import { BodyweightBiomechanics, getBodyweightBiomechanics } from './bodyweight';
 import {
   classifyExerciseSemantics,
+  ExerciseMetricKind,
   getSemanticUnitLabel
 } from './exerciseSemantics';
 import {
@@ -15,7 +16,7 @@ import {
   PrimaryMetricSemanticContext,
   resolveHistoryEntryVolumePresentation
 } from './volumePresentation';
-import { getHistoryEntryTimestampMs } from './weightStats';
+import { getHistoryEntryTimestampMs, toNonNegativeFiniteOrNull } from './weightStats';
 
 export type VariantPerformanceState =
   | 'no_performance'
@@ -41,10 +42,13 @@ export interface ClassifiedHistoryEntry {
 
 export interface VariantPresentationModel {
   state: VariantPerformanceState;
+  metricKind: ExerciseMetricKind;
   isCardio: boolean;
   isIsometric: boolean;
   isBwStrength: boolean;
   is1RmEligible: boolean;
+  isMedBallReps: boolean;
+  isNonPonderableReps: boolean;
   unitLabel: string;
   hasUsablePerformance: boolean;
   hasValidProfileWeight: boolean;
@@ -61,6 +65,7 @@ export interface VariantPresentationModel {
   statusMessage: string | null;
   lastPerformanceLine: string | null;
   prWeightKg: number | null;
+  prReps: number | null;
   lastWeightKg: number | null;
   lastReps: number | null;
   lastTrainedDateLabel: string | null;
@@ -111,23 +116,27 @@ export function formatHistoryDateLabel(rawDate?: string | null, timestampMs?: nu
   return 'Data non disponibile';
 }
 
-function getValidCompletedSetsFromEntry(
-  entry: VariantWeightHistoryEntry
-): { weight: number; reps: number; completed: boolean }[] {
-  return (entry.sets || []).filter(
-    s =>
-      s.completed === true &&
-      typeof s.weight === 'number' &&
-      Number.isFinite(s.weight) &&
-      s.weight >= 0 &&
-      typeof s.reps === 'number' &&
-      Number.isFinite(s.reps) &&
-      s.reps >= 0
-  );
+function getCompletedSetValidWeights(entry: VariantWeightHistoryEntry): number[] {
+  return (entry.sets || [])
+    .filter(s => s.completed === true)
+    .map(s => toNonNegativeFiniteOrNull(s.weight))
+    .filter((w): w is number => w !== null);
+}
+
+function getCompletedSetValidReps(entry: VariantWeightHistoryEntry): number[] {
+  return (entry.sets || [])
+    .filter(s => s.completed === true)
+    .map(s => toNonNegativeFiniteOrNull(s.reps))
+    .filter((r): r is number => r !== null);
 }
 
 function hasValidCompletedSets(entry: VariantWeightHistoryEntry): boolean {
-  return getValidCompletedSetsFromEntry(entry).length > 0;
+  return (entry.sets || []).some(
+    s =>
+      s.completed === true &&
+      (toNonNegativeFiniteOrNull(s.weight) !== null ||
+        toNonNegativeFiniteOrNull(s.reps) !== null)
+  );
 }
 
 function hasUsableLegacyAggregateWithoutHistory(
@@ -138,23 +147,30 @@ function hasUsableLegacyAggregateWithoutHistory(
   if ((stats.history?.length ?? 0) > 0) return false;
   if (prsResetAt !== null) return false;
   if (!stats.lastTrainedDate || stats.lastTrainedDate.trim().length === 0) return false;
+  const maxW = toNonNegativeFiniteOrNull(stats.maxWeightKg);
+  const lastW = toNonNegativeFiniteOrNull(stats.lastUsedWeightKg);
+  const lastR = toNonNegativeFiniteOrNull(stats.lastUsedReps);
   return (
-    (Number.isFinite(stats.maxWeightKg) && stats.maxWeightKg > 0) ||
-    (Number.isFinite(stats.lastUsedWeightKg) && stats.lastUsedWeightKg > 0) ||
-    (Number.isFinite(stats.lastUsedReps) && stats.lastUsedReps > 0)
+    (maxW !== null && maxW > 0) ||
+    (lastW !== null && lastW > 0) ||
+    (lastR !== null && lastR > 0)
   );
 }
 
 export interface VariantSummaryMetrics {
   state: VariantPerformanceState;
+  metricKind: ExerciseMetricKind;
   isCardio: boolean;
   isIsometric: boolean;
   isBwStrength: boolean;
   is1RmEligible: boolean;
+  isMedBallReps: boolean;
+  isNonPonderableReps: boolean;
   unitLabel: string;
   displayExternalUnit: string;
   hasUsablePerformance: boolean;
   prWeightKg: number | null;
+  prReps: number | null;
   lastWeightKg: number | null;
   lastReps: number | null;
   lastTrainedTimestampMs: number | null;
@@ -168,10 +184,13 @@ export interface VariantSummaryMetrics {
 
 interface ResolvedVariantCoreMetrics {
   state: VariantPerformanceState;
+  metricKind: ExerciseMetricKind;
   isCardio: boolean;
   isIsometric: boolean;
   isBwStrength: boolean;
   is1RmEligible: boolean;
+  isMedBallReps: boolean;
+  isNonPonderableReps: boolean;
   unitLabel: string;
   displayExternalUnit: string;
   hasValidProfileWeight: boolean;
@@ -182,6 +201,7 @@ interface ResolvedVariantCoreMetrics {
   isLegacyAggregateOnly: boolean;
   hasUsablePerformance: boolean;
   prWeightKg: number | null;
+  prReps: number | null;
   lastWeightKg: number | null;
   lastReps: number | null;
   lastTrainedTimestampMs: number | null;
@@ -201,10 +221,17 @@ function resolveVariantCoreMetrics(params: {
   const { variant, stats, userProfile, prsResetAt, estimated1RM = 0, sessionLogs } = params;
 
   const semantics = classifyExerciseSemantics(variant);
+  const metricKind = semantics.metricKind;
   const isCardio = semantics.isCardio;
   const isIsometric = semantics.isIsometric;
   const isBwStrength = semantics.supportsBodyweightBiomechanicsInUi;
   const is1RmEligible = semantics.is1RmEligible;
+  const isMedBallReps = metricKind === 'med_ball_reps';
+  const isNonPonderableReps =
+    !isCardio &&
+    !isIsometric &&
+    !isBwStrength &&
+    semantics.defaultUnit === 'ripetizioni';
 
   const unitLabel = semantics.unitLabel;
   const displayExternalUnit = semantics.displayExternalUnit;
@@ -335,62 +362,74 @@ function resolveVariantCoreMetrics(params: {
     : 'recorded_no_1rm';
 
   let prWeightKg: number | null = null;
+  let prReps: number | null = null;
   let lastWeightKg: number | null = null;
   let lastReps: number | null = null;
   let lastTrainedTimestampMs: number | null = null;
   let lastTrainedDateLabel: string | null = null;
 
   if (activeEntries.length > 0) {
-    let computedMax = 0;
-    let hasComputedMax = false;
+    let computedMaxWeight = 0;
+    let hasComputedMaxWeight = false;
+    let computedMaxReps = 0;
+    let hasComputedMaxReps = false;
     for (const activeItem of activeEntries) {
-      for (const s of getValidCompletedSetsFromEntry(activeItem.entry)) {
-        if (!hasComputedMax || s.weight > computedMax) {
-          computedMax = s.weight;
-          hasComputedMax = true;
+      for (const w of getCompletedSetValidWeights(activeItem.entry)) {
+        if (!hasComputedMaxWeight || w > computedMaxWeight) {
+          computedMaxWeight = w;
+          hasComputedMaxWeight = true;
+        }
+      }
+      for (const r of getCompletedSetValidReps(activeItem.entry)) {
+        if (!hasComputedMaxReps || r > computedMaxReps) {
+          computedMaxReps = r;
+          hasComputedMaxReps = true;
         }
       }
     }
-    prWeightKg = hasComputedMax ? computedMax : null;
+    prWeightKg = hasComputedMaxWeight ? computedMaxWeight : null;
+    prReps = hasComputedMaxReps ? computedMaxReps : null;
 
     const latestActiveEntry = activeEntries[0];
-    const latestValidSets = getValidCompletedSetsFromEntry(latestActiveEntry.entry);
-    const latestSet = latestValidSets[latestValidSets.length - 1];
-    lastWeightKg = latestSet ? latestSet.weight : null;
-    lastReps = latestSet ? latestSet.reps : null;
+    const latestValidWeights = getCompletedSetValidWeights(latestActiveEntry.entry);
+    const latestValidReps = getCompletedSetValidReps(latestActiveEntry.entry);
+    lastWeightKg =
+      latestValidWeights.length > 0 ? latestValidWeights[latestValidWeights.length - 1] : null;
+    lastReps = latestValidReps.length > 0 ? latestValidReps[latestValidReps.length - 1] : null;
     lastTrainedTimestampMs = getHistoryEntryTimestampMs(latestActiveEntry.entry);
     lastTrainedDateLabel = formatHistoryDateLabel(
       latestActiveEntry.entry.date,
       lastTrainedTimestampMs ?? undefined
     );
   } else if (isLegacyAggregateOnly && stats) {
-    prWeightKg =
-      Number.isFinite(stats.maxWeightKg) && stats.maxWeightKg >= 0 ? stats.maxWeightKg : null;
-    lastWeightKg =
-      Number.isFinite(stats.lastUsedWeightKg) && stats.lastUsedWeightKg >= 0
-        ? stats.lastUsedWeightKg
-        : null;
-    lastReps =
-      Number.isFinite(stats.lastUsedReps) && stats.lastUsedReps >= 0 ? stats.lastUsedReps : null;
+    prWeightKg = toNonNegativeFiniteOrNull(stats.maxWeightKg);
+    lastWeightKg = toNonNegativeFiniteOrNull(stats.lastUsedWeightKg);
+    lastReps = toNonNegativeFiniteOrNull(stats.lastUsedReps);
+    prReps = lastReps;
     const parsedLegacyTs = stats.lastTrainedDate ? Date.parse(stats.lastTrainedDate) : NaN;
     lastTrainedTimestampMs =
       Number.isFinite(parsedLegacyTs) && parsedLegacyTs > 0 ? parsedLegacyTs : null;
     lastTrainedDateLabel = formatHistoryDateLabel(stats.lastTrainedDate);
   }
 
-  const bioPr: BodyweightBiomechanics | null = isBwStrength
-    ? getBodyweightBiomechanics(variant, prWeightKg ?? 0, userProfile)
-    : null;
-  const bioLast: BodyweightBiomechanics | null = isBwStrength
-    ? getBodyweightBiomechanics(variant, lastWeightKg ?? 0, userProfile)
-    : null;
+  const bioPr: BodyweightBiomechanics | null =
+    isBwStrength && prWeightKg !== null
+      ? getBodyweightBiomechanics(variant, prWeightKg, userProfile)
+      : null;
+  const bioLast: BodyweightBiomechanics | null =
+    isBwStrength && lastWeightKg !== null
+      ? getBodyweightBiomechanics(variant, lastWeightKg, userProfile)
+      : null;
 
   return {
     state,
+    metricKind,
     isCardio,
     isIsometric,
     isBwStrength,
     is1RmEligible,
+    isMedBallReps,
+    isNonPonderableReps,
     unitLabel,
     displayExternalUnit,
     hasValidProfileWeight,
@@ -401,6 +440,7 @@ function resolveVariantCoreMetrics(params: {
     isLegacyAggregateOnly,
     hasUsablePerformance,
     prWeightKg,
+    prReps,
     lastWeightKg,
     lastReps,
     lastTrainedTimestampMs,
@@ -425,35 +465,52 @@ export function getVariantSummaryMetrics(params: {
   let lastBadgeText: string | null = null;
 
   if (core.hasUsablePerformance) {
-    if (core.prWeightKg !== null) {
-      if (core.isBwStrength) {
-        prValueText = core.prWeightKg > 0 ? `+${core.prWeightKg} kg` : '0 kg';
-        prBadgeText = core.prWeightKg > 0 ? `Zavorra +${core.prWeightKg} kg` : 'Zavorra 0 kg';
-      } else {
-        prValueText = `${core.prWeightKg} ${core.displayExternalUnit}`;
+    if (core.isNonPonderableReps) {
+      if (core.prReps !== null) {
+        prValueText = `${core.prReps} rip`;
         prBadgeText = `PR ${prValueText}`;
       }
-    }
-    if (core.lastWeightKg !== null) {
-      if (core.isBwStrength) {
+      if (core.lastReps !== null) {
         lastBadgeText =
-          core.lastWeightKg > 0 ? `Zavorra +${core.lastWeightKg} kg` : 'Zavorra 0 kg';
-      } else {
-        lastBadgeText = `Ultimo ${core.lastWeightKg} ${core.displayExternalUnit}`;
+          core.isMedBallReps && core.lastWeightKg !== null && core.lastWeightKg > 0
+            ? `Ultimo ${core.lastReps} rip · attrezzo ${core.lastWeightKg} kg`
+            : `Ultimo ${core.lastReps} rip`;
+      }
+    } else {
+      if (core.prWeightKg !== null) {
+        if (core.isBwStrength) {
+          prValueText = core.prWeightKg > 0 ? `+${core.prWeightKg} kg` : '0 kg';
+          prBadgeText = core.prWeightKg > 0 ? `Zavorra +${core.prWeightKg} kg` : 'Zavorra 0 kg';
+        } else {
+          prValueText = `${core.prWeightKg} ${core.displayExternalUnit}`;
+          prBadgeText = `PR ${prValueText}`;
+        }
+      }
+      if (core.lastWeightKg !== null) {
+        if (core.isBwStrength) {
+          lastBadgeText =
+            core.lastWeightKg > 0 ? `Zavorra +${core.lastWeightKg} kg` : 'Zavorra 0 kg';
+        } else {
+          lastBadgeText = `Ultimo ${core.lastWeightKg} ${core.displayExternalUnit}`;
+        }
       }
     }
   }
 
   return {
     state: core.state,
+    metricKind: core.metricKind,
     isCardio: core.isCardio,
     isIsometric: core.isIsometric,
     isBwStrength: core.isBwStrength,
     is1RmEligible: core.is1RmEligible,
+    isMedBallReps: core.isMedBallReps,
+    isNonPonderableReps: core.isNonPonderableReps,
     unitLabel: core.unitLabel,
     displayExternalUnit: core.displayExternalUnit,
     hasUsablePerformance: core.hasUsablePerformance,
     prWeightKg: core.prWeightKg,
+    prReps: core.prReps,
     lastWeightKg: core.lastWeightKg,
     lastReps: core.lastReps,
     lastTrainedTimestampMs: core.lastTrainedTimestampMs,
@@ -487,10 +544,13 @@ export function buildVariantPresentation(params: {
   });
   const {
     state,
+    metricKind,
     isCardio,
     isIsometric,
     isBwStrength,
     is1RmEligible,
+    isMedBallReps,
+    isNonPonderableReps,
     unitLabel,
     hasValidProfileWeight,
     effectiveReferenceBodyweightKg,
@@ -500,6 +560,7 @@ export function buildVariantPresentation(params: {
     isLegacyAggregateOnly,
     hasUsablePerformance,
     prWeightKg,
+    prReps,
     lastWeightKg,
     lastReps,
     lastTrainedDateLabel,
@@ -531,6 +592,10 @@ export function buildVariantPresentation(params: {
     ? '1RM stim.'
     : isNonCardioMetricInterval
     ? 'Serie / Intervalli'
+    : isMedBallReps
+    ? 'Attrezzo'
+    : isNonPonderableReps
+    ? 'Metrica'
     : 'Ripetizioni';
 
   let kpi1Value = '--';
@@ -545,15 +610,29 @@ export function buildVariantPresentation(params: {
     lastReps !== null && (lastReps > 0 || hasExplicitZeroRepsFromHistory);
 
   if (hasUsablePerformance) {
-    if (isBwStrength && bioPr && bioLast) {
-      const safePrExternal = prWeightKg ?? 0;
-      const safeLastExternal = lastWeightKg ?? 0;
+    if (isBwStrength && bioPr && bioLast && prWeightKg !== null && lastWeightKg !== null) {
       kpi1Value = `${bioPr.effectiveLoadKg} kg`;
-      kpi1SubLabel = safePrExternal > 0 ? `+${safePrExternal} kg zav.` : '0 kg zavorra';
+      kpi1SubLabel = prWeightKg > 0 ? `+${prWeightKg} kg zav.` : '0 kg zavorra';
       kpi2Value =
-        safeLastExternal > 0
-          ? `+${safeLastExternal} kg (${bioLast.effectiveLoadKg} kg)`
+        lastWeightKg > 0
+          ? `+${lastWeightKg} kg (${bioLast.effectiveLoadKg} kg)`
           : `0 kg (${bioLast.effectiveLoadKg} kg)`;
+      if (!isIsometric && hasUsableReps && lastReps !== null) {
+        kpi2SubLabel = `${lastReps} rip`;
+      } else if (isIsometric && hasUsableReps && lastReps !== null) {
+        kpi2SubLabel = `${lastReps} s`;
+      }
+    } else if (isBwStrength) {
+      if (bioPr && prWeightKg !== null) {
+        kpi1Value = `${bioPr.effectiveLoadKg} kg`;
+        kpi1SubLabel = prWeightKg > 0 ? `+${prWeightKg} kg zav.` : '0 kg zavorra';
+      }
+      if (bioLast && lastWeightKg !== null) {
+        kpi2Value =
+          lastWeightKg > 0
+            ? `+${lastWeightKg} kg (${bioLast.effectiveLoadKg} kg)`
+            : `0 kg (${bioLast.effectiveLoadKg} kg)`;
+      }
       if (!isIsometric && hasUsableReps && lastReps !== null) {
         kpi2SubLabel = `${lastReps} rip`;
       } else if (isIsometric && hasUsableReps && lastReps !== null) {
@@ -568,9 +647,26 @@ export function buildVariantPresentation(params: {
           : variant.defaultUnit === 'metri'
           ? 'Distanza (m)'
           : unitLabel;
+    } else if (isNonPonderableReps) {
+      kpi1Value = prReps !== null ? `${prReps} rip` : '--';
+      kpi1SubLabel =
+        isMedBallReps && prWeightKg !== null && prWeightKg > 0
+          ? `Attrezzo ${prWeightKg} kg`
+          : null;
+      kpi2Value = hasUsableReps && lastReps !== null ? `${lastReps} rip` : '--';
+      kpi2SubLabel =
+        isMedBallReps && lastWeightKg !== null && lastWeightKg > 0
+          ? `Attrezzo ${lastWeightKg} kg`
+          : null;
+      kpi3Value = isMedBallReps
+        ? lastWeightKg !== null
+          ? lastWeightKg > 0
+            ? `${lastWeightKg} kg`
+            : 'Senza carico'
+          : '--'
+        : 'Corpo libero';
     } else {
-      const displayExternalUnit =
-        variant.defaultUnit === 'ripetizioni' || isIsometric ? 'kg' : unitLabel;
+      const displayExternalUnit = isIsometric ? 'kg' : unitLabel;
       kpi1Value = prWeightKg !== null ? `${prWeightKg} ${displayExternalUnit}` : '--';
       kpi2Value = lastWeightKg !== null ? `${lastWeightKg} ${displayExternalUnit}` : '--';
       if (hasUsableReps && lastReps !== null) {
@@ -593,7 +689,7 @@ export function buildVariantPresentation(params: {
       } else {
         kpi3Value = '--';
       }
-    } else if (!isCardio) {
+    } else if (!isCardio && !isNonPonderableReps) {
       if (hasUsableReps && lastReps !== null) {
         kpi3Value = isNonCardioMetricInterval ? `${lastReps}` : `${lastReps} rip`;
       } else {
@@ -615,27 +711,50 @@ export function buildVariantPresentation(params: {
   if (hasUsablePerformance) {
     const parts: string[] = [];
     if (isBwStrength) {
-      const zavorraStr =
-        lastWeightKg !== null && lastWeightKg > 0 ? `+${lastWeightKg} kg zavorra` : '0 kg zavorra';
-      if (hasUsableReps && lastReps !== null) {
-        parts.push(`${zavorraStr} × ${lastReps} ${isIsometric ? 's' : 'rip'}`);
-      } else {
-        parts.push(zavorraStr);
+      if (lastWeightKg !== null) {
+        const zavorraStr = lastWeightKg > 0 ? `+${lastWeightKg} kg zavorra` : '0 kg zavorra';
+        if (hasUsableReps && lastReps !== null) {
+          parts.push(`${zavorraStr} × ${lastReps} ${isIsometric ? 's' : 'rip'}`);
+        } else {
+          parts.push(zavorraStr);
+        }
+      } else if (hasUsableReps && lastReps !== null) {
+        parts.push(`${lastReps} ${isIsometric ? 's' : 'rip'}`);
       }
     } else if (isCardio) {
       if (lastWeightKg !== null) {
         parts.push(`${lastWeightKg} ${unitLabel}`);
+      } else if (hasUsableReps && lastReps !== null) {
+        parts.push(`${lastReps} serie`);
+      }
+    } else if (isNonPonderableReps) {
+      if (hasUsableReps && lastReps !== null) {
+        parts.push(
+          isMedBallReps && lastWeightKg !== null && lastWeightKg > 0
+            ? `${lastReps} rip · attrezzo ${lastWeightKg} kg`
+            : `${lastReps} rip`
+        );
+      } else if (isMedBallReps && lastWeightKg !== null && lastWeightKg > 0) {
+        parts.push(`Attrezzo ${lastWeightKg} kg`);
       }
     } else {
-      const extUnit = variant.defaultUnit === 'ripetizioni' || isIsometric ? 'kg' : unitLabel;
+      const extUnit = isIsometric ? 'kg' : unitLabel;
       if (lastWeightKg !== null && hasUsableReps && lastReps !== null) {
-        parts.push(`${lastWeightKg} ${extUnit} × ${lastReps} ${isIsometric ? 's' : isNonCardioMetricInterval ? 'serie' : 'rip'}`);
+        parts.push(
+          `${lastWeightKg} ${extUnit} × ${lastReps} ${
+            isIsometric ? 's' : isNonCardioMetricInterval ? 'serie' : 'rip'
+          }`
+        );
       } else if (lastWeightKg !== null) {
         parts.push(`${lastWeightKg} ${extUnit}`);
+      } else if (hasUsableReps && lastReps !== null) {
+        parts.push(
+          `${lastReps} ${isIsometric ? 's' : isNonCardioMetricInterval ? 'serie' : 'rip'}`
+        );
       }
     }
 
-    if (lastTrainedDateLabel) {
+    if (lastTrainedDateLabel && parts.length > 0) {
       parts.push(lastTrainedDateLabel);
     }
 
@@ -708,10 +827,13 @@ export function buildVariantPresentation(params: {
 
   return {
     state,
+    metricKind,
     isCardio,
     isIsometric,
     isBwStrength,
     is1RmEligible,
+    isMedBallReps,
+    isNonPonderableReps,
     unitLabel,
     hasUsablePerformance,
     hasValidProfileWeight,
@@ -728,6 +850,7 @@ export function buildVariantPresentation(params: {
     statusMessage,
     lastPerformanceLine,
     prWeightKg,
+    prReps,
     lastWeightKg,
     lastReps,
     lastTrainedDateLabel,
@@ -761,23 +884,26 @@ function formatRawPrimaryNumber(value: number): string {
 }
 
 function formatUnitlessRawPerformance(entry: VariantWeightHistoryEntry): string | null {
-  const validSets = getValidCompletedSetsFromEntry(entry);
-  if (validSets.length === 0) {
-    return null;
-  }
-  const maxRepsOrSec = Math.max(...validSets.map(s => s.reps));
+  const validWeights = getCompletedSetValidWeights(entry);
+  const validReps = getCompletedSetValidReps(entry);
+  const entryMaxWeight = toNonNegativeFiniteOrNull(entry.maxWeight);
   const rawWeight =
-    typeof entry.maxWeight === 'number' && Number.isFinite(entry.maxWeight) && entry.maxWeight >= 0
-      ? entry.maxWeight
-      : Math.max(...validSets.map(s => s.weight));
+    entryMaxWeight ?? (validWeights.length > 0 ? Math.max(...validWeights) : null);
+  const maxRepsOrSec = validReps.length > 0 ? Math.max(...validReps) : null;
 
-  if (rawWeight === 0 && maxRepsOrSec === 0) {
+  if (rawWeight === null && maxRepsOrSec === null) {
     return null;
   }
-  if (maxRepsOrSec > 0) {
+  if ((rawWeight === null || rawWeight === 0) && (maxRepsOrSec === null || maxRepsOrSec === 0)) {
+    return null;
+  }
+  if (rawWeight !== null && maxRepsOrSec !== null && maxRepsOrSec > 0) {
     return `${formatRawPrimaryNumber(rawWeight)} × ${formatRawPrimaryNumber(maxRepsOrSec)}`;
   }
-  return formatRawPrimaryNumber(rawWeight);
+  if (rawWeight === null && maxRepsOrSec !== null) {
+    return `— × ${formatRawPrimaryNumber(maxRepsOrSec)}`;
+  }
+  return formatRawPrimaryNumber(rawWeight!);
 }
 
 export function resolveExpandedHistoryPrimaryMetric(
@@ -786,9 +912,12 @@ export function resolveExpandedHistoryPrimaryMetric(
 ): ExpandedHistoryPrimaryMetric {
   if (semanticContext.status === 's1_resolved') {
     const snapshot = semanticContext.snapshot;
-    const validSets = getValidCompletedSetsFromEntry(entry);
-    const hasValidSets = validSets.length > 0;
-    const maxRepsOrSec = hasValidSets ? Math.max(...validSets.map(s => s.reps)) : 0;
+    const validWeights = getCompletedSetValidWeights(entry);
+    const validReps = getCompletedSetValidReps(entry);
+    const effectiveMaxWeight =
+      toNonNegativeFiniteOrNull(entry.maxWeight) ??
+      (validWeights.length > 0 ? Math.max(...validWeights) : null);
+    const maxRepsOrSec = validReps.length > 0 ? Math.max(...validReps) : null;
 
     const isIsometric = snapshot.metricKind === 'isometric';
     const isBwIso =
@@ -799,40 +928,70 @@ export function resolveExpandedHistoryPrimaryMetric(
     const isBwStrength = snapshot.isDynamicBodyweightStrength || isBwIso;
     const unitLabel = getSemanticUnitLabel(snapshot.defaultUnit);
 
-    let text: string;
+    let text = '—';
     if (isBwStrength) {
-      const hasConfirmedSource = entry.source === 'session' || entry.source === 'manual';
-      const weightPart = hasConfirmedSource
-        ? entry.maxWeight > 0
-          ? `+${entry.maxWeight} kg zavorra`
-          : '0 kg zavorra'
-        : entry.maxWeight > 0
-        ? `+${entry.maxWeight} kg carico est.`
-        : '0 kg carico est.';
+      if (effectiveMaxWeight !== null) {
+        const hasConfirmedSource = entry.source === 'session' || entry.source === 'manual';
+        const weightPart = hasConfirmedSource
+          ? effectiveMaxWeight > 0
+            ? `+${effectiveMaxWeight} kg zavorra`
+            : '0 kg zavorra'
+          : effectiveMaxWeight > 0
+          ? `+${effectiveMaxWeight} kg carico est.`
+          : '0 kg carico est.';
 
-      if (isIsometric && (maxRepsOrSec > 0 || hasValidSets)) {
-        text = `${weightPart} · ${maxRepsOrSec} s`;
-      } else if (!isIsometric && (maxRepsOrSec > 0 || hasValidSets)) {
-        text = `${weightPart} · ${maxRepsOrSec} rip`;
-      } else {
-        text = weightPart;
+        if (isIsometric && maxRepsOrSec !== null) {
+          text = `${weightPart} · ${maxRepsOrSec} s`;
+        } else if (!isIsometric && maxRepsOrSec !== null) {
+          text = `${weightPart} · ${maxRepsOrSec} rip`;
+        } else {
+          text = weightPart;
+        }
+      } else if (maxRepsOrSec !== null) {
+        text = isIsometric ? `${maxRepsOrSec} s` : `${maxRepsOrSec} rip`;
       }
     } else if (isIsometric) {
-      const loadPart = `${entry.maxWeight} kg`;
-      text = maxRepsOrSec > 0 || hasValidSets ? `${loadPart} · ${maxRepsOrSec} s` : loadPart;
+      if (effectiveMaxWeight !== null && maxRepsOrSec !== null) {
+        text = `${effectiveMaxWeight} kg · ${maxRepsOrSec} s`;
+      } else if (effectiveMaxWeight !== null) {
+        text = `${effectiveMaxWeight} kg`;
+      } else if (maxRepsOrSec !== null) {
+        text = `${maxRepsOrSec} s`;
+      }
     } else if (snapshot.defaultUnit === 'ripetizioni') {
-      if (
-        entry.maxWeight === 0 &&
-        (maxRepsOrSec > 0 || hasValidSets) &&
-        snapshot.metricKind === 'bodyweight_non_ponderable'
-      ) {
+      if (snapshot.metricKind === 'med_ball_reps') {
+        if (effectiveMaxWeight !== null && effectiveMaxWeight > 0 && maxRepsOrSec !== null) {
+          text = `${maxRepsOrSec} rip · attrezzo ${effectiveMaxWeight} kg`;
+        } else if (maxRepsOrSec !== null) {
+          text = `${maxRepsOrSec} rip`;
+        } else if (effectiveMaxWeight !== null && effectiveMaxWeight > 0) {
+          text = `Attrezzo ${effectiveMaxWeight} kg`;
+        }
+      } else if (maxRepsOrSec !== null) {
         text = `${maxRepsOrSec} rip`;
-      } else {
-        const loadPart = `${entry.maxWeight} kg`;
-        text = maxRepsOrSec > 0 || hasValidSets ? `${loadPart} · ${maxRepsOrSec} rip` : loadPart;
       }
     } else {
-      text = `${entry.maxWeight} ${unitLabel}`;
+      if (effectiveMaxWeight !== null) {
+        text = `${effectiveMaxWeight} ${unitLabel}`;
+      } else if (maxRepsOrSec !== null) {
+        const repsSuffix =
+          snapshot.metricKind === 'cardio' ||
+          snapshot.defaultUnit === 'metri' ||
+          snapshot.defaultUnit === 'calorie'
+            ? 'serie'
+            : 'rip';
+        text = `— · ${maxRepsOrSec} ${repsSuffix}`;
+      }
+    }
+
+    if (text === '—') {
+      return {
+        text: '—',
+        statusLabel: 'Dati set incompleti',
+        ariaLabel: 'Prestazione non disponibile: dati set incompleti',
+        hasRecoverableRawValue: false,
+        isVerified: false
+      };
     }
 
     return {

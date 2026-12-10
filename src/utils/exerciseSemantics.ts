@@ -9,7 +9,7 @@ import { estimateBodyweightAware1RM } from './bodyweight';
 export type { ExerciseMetricKind };
 
 export type ExerciseUnitLabel = 'kg' | 'kg/lato' | 'rip' | 's' | 'm' | 'cal';
-export type ExerciseExternalUnitLabel = 'kg' | 'kg/lato' | 'm' | 'cal';
+export type ExerciseExternalUnitLabel = 'kg' | 'kg/lato' | 'm' | 'cal' | 'rip';
 
 export interface ExerciseSemanticProfile {
   metricKind: ExerciseMetricKind;
@@ -256,8 +256,9 @@ export function getExternalDisplayUnit(defaultUnit: ExerciseVariant['defaultUnit
       return 'cal';
     case 'metri':
       return 'm';
-    case 'secondi':
     case 'ripetizioni':
+      return 'rip';
+    case 'secondi':
     case 'kg':
     default:
       return 'kg';
@@ -277,7 +278,7 @@ export function classifyExerciseSemantics(
       metricKind: 'bodyweight_non_ponderable',
       defaultUnit: 'ripetizioni',
       unitLabel: 'rip',
-      displayExternalUnit: 'kg',
+      displayExternalUnit: 'rip',
       hasVerifiableMetadata: false,
       isCardio: false,
       isCarry: false,
@@ -409,7 +410,7 @@ export function classifyExerciseSemantics(
       metricKind: 'med_ball_reps',
       defaultUnit: variant.defaultUnit || 'ripetizioni',
       unitLabel: getSemanticUnitLabel(variant.defaultUnit || 'ripetizioni'),
-      displayExternalUnit: 'kg',
+      displayExternalUnit: 'rip',
       hasVerifiableMetadata,
       isCardio: false,
       isCarry: false,
@@ -486,7 +487,7 @@ export function classifyExerciseSemantics(
       metricKind: 'bodyweight_non_ponderable',
       defaultUnit,
       unitLabel,
-      displayExternalUnit: 'kg',
+      displayExternalUnit: 'rip',
       hasVerifiableMetadata,
       isCardio: false,
       isCarry: false,
@@ -518,7 +519,7 @@ export function classifyExerciseSemantics(
       metricKind: 'bodyweight_non_ponderable',
       defaultUnit,
       unitLabel,
-      displayExternalUnit,
+      displayExternalUnit: 'rip',
       hasVerifiableMetadata: false,
       isCardio: false,
       isCarry: false,
@@ -621,8 +622,17 @@ export function estimateSemanticHistorical1RM(
   const semantics = classifyExerciseSemantics(variant);
   if (!semantics.is1RmEligible) return 0;
 
-  const safeReps = Number.isFinite(reps) ? Math.floor(reps) : 0;
-  const safeWeight = Number.isFinite(externalOrExtraWeightKg) ? externalOrExtraWeightKg : 0;
+  if (
+    typeof reps !== 'number' ||
+    !Number.isFinite(reps) ||
+    typeof externalOrExtraWeightKg !== 'number' ||
+    !Number.isFinite(externalOrExtraWeightKg)
+  ) {
+    return 0;
+  }
+
+  const safeReps = Math.floor(reps);
+  const safeWeight = externalOrExtraWeightKg;
   if (safeReps <= 0 || safeWeight < 0) return 0;
 
   if (semantics.isDynamicBodyweightStrength) {

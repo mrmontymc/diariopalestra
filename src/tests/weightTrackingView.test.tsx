@@ -306,14 +306,17 @@ describe('C.2.3 — WeightTrackingView UI, classificazione prestazioni e coerenz
     expect(within(squatCard).getByText(/Ultima: 90 kg × 5 rip/)).toBeInTheDocument();
     expect(within(squatCard).queryByText(/non calcolabile/i)).not.toBeInTheDocument();
 
-    // C.10/C.11: Wall ball (non-BW con defaultUnit 'ripetizioni' -> 1RM non applicabile) mostra stato recorded_no_1rm
+    // C.10/C.11: Wall ball (med_ball_reps -> metrica primaria in rip, attrezzo 9 kg separato, 1RM non calcolabile)
     act(() => {
       workoutRef.recordExerciseSetWeight('wall_ball', 9, 15);
     });
     const wallBallCard = getCard('Wall ball shot (Palla medica 9/6kg)');
     expect(within(wallBallCard).getByText('Prestazioni registrate · 1RM non calcolabile')).toBeInTheDocument();
     expect(within(wallBallCard).getAllByText('15 rip')).toHaveLength(2);
-    expect(within(wallBallCard).getAllByText('9 kg')).toHaveLength(2);
+    expect(within(wallBallCard).getByText('Attrezzo')).toBeInTheDocument();
+    expect(within(wallBallCard).getAllByText('9 kg')).toHaveLength(1);
+    expect(within(wallBallCard).getAllByText('Attrezzo 9 kg')).toHaveLength(2);
+    expect(within(wallBallCard).getByText(/Ultima: 15 rip · attrezzo 9 kg/)).toBeInTheDocument();
   });
 
   it('D.12, D.13, D.14, D.15, D.16: date legacy, pre-reset conservato, legacy untimed post-reset, aggregato senza history e post-reset misto', () => {

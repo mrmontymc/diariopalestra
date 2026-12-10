@@ -57,7 +57,8 @@ export interface ResolvedExerciseSemanticSnapshot {
   isDynamicBodyweightStrength: boolean;
   bodyweightKgUsed?: number;
   heightCmUsed?: number;
-  recordedVolumeKg: number;
+  recordedVolumeKg: number | null;
+  hasIncompleteVolumeData?: boolean;
 }
 
 export interface UnresolvedExerciseSemanticSnapshot {
@@ -92,9 +93,9 @@ export interface ExerciseVariant {
 export interface SetEntry {
   setNumber: number;
   targetWeight: number;
-  actualWeight: number;
+  actualWeight?: number | null;
   targetReps: number;
-  actualReps: number;
+  actualReps?: number | null;
   completed: boolean;
   rpe?: number;
   targetPercent?: number;
@@ -481,9 +482,10 @@ export type VolumeSemanticsState =
 
 export interface VariantWeightHistoryEntry {
   date: string;
-  sets: { weight: number; reps: number; completed: boolean }[];
-  maxWeight: number;
-  volumeKg: number;
+  sets: { weight?: number | null; reps?: number | null; completed: boolean }[];
+  maxWeight: number | null;
+  volumeKg: number | null;
+  hasIncompleteVolumeData?: boolean;
   volumeSemantics?: VolumeSemanticsState;
   source?: VariantWeightHistorySource;
   sessionId?: string;
@@ -495,9 +497,9 @@ export interface VariantWeightHistoryEntry {
 export interface ExerciseVariantStats {
   variantId: string;
   variantName: string;
-  maxWeightKg: number;
-  lastUsedWeightKg: number;
-  lastUsedReps: number;
+  maxWeightKg: number | null;
+  lastUsedWeightKg: number | null;
+  lastUsedReps: number | null;
   lastTrainedDate: string;
   history: VariantWeightHistoryEntry[];
   progressionStreak: number; // sessions closed with target reps

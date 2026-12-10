@@ -445,10 +445,14 @@ describe('C.8.1-A2.3b — WorkoutHistoryView Snapshot-First + A23A-03', () => {
       INITIAL_EXERCISE_VARIANTS,
       BASE_PROFILE
     );
-    const snapVol =
-      pullupBlock.semanticSnapshot && pullupBlock.semanticSnapshot.variantResolved
-        ? pullupBlock.semanticSnapshot.recordedVolumeKg
-        : 0;
+    if (
+      !pullupBlock.semanticSnapshot ||
+      !pullupBlock.semanticSnapshot.variantResolved ||
+      pullupBlock.semanticSnapshot.recordedVolumeKg === null
+    ) {
+      throw new Error('Expected resolved pullup snapshot with numeric recordedVolumeKg');
+    }
+    const snapVol = pullupBlock.semanticSnapshot.recordedVolumeKg;
     expect(snapVol).toBeGreaterThan(0);
 
     const bwSession = makeSession({
@@ -976,8 +980,14 @@ describe('C.8.1-A2.3b — WorkoutHistoryView Snapshot-First + A23A-03', () => {
     });
 
     const bwExpectedSnap = sess.exerciseLogs[2].semanticSnapshot;
-    const bwVol =
-      bwExpectedSnap && bwExpectedSnap.variantResolved ? bwExpectedSnap.recordedVolumeKg : 0;
+    if (
+      !bwExpectedSnap ||
+      !bwExpectedSnap.variantResolved ||
+      bwExpectedSnap.recordedVolumeKg === null
+    ) {
+      throw new Error('Expected resolved bodyweight snapshot with numeric recordedVolumeKg');
+    }
+    const bwVol = bwExpectedSnap.recordedVolumeKg;
     expect(bwVol).toBeGreaterThan(0);
 
     const expectedTotalKg = 300 + 200 + bwVol;

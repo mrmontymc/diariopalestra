@@ -27,6 +27,12 @@ import { STANDARD_PROGRAM_TEMPLATES, DAY_OPTIONS } from '../data/programTemplate
 import { EditableNumberInput } from './EditableNumberInput';
 import { VariantSelectorModal, StandaloneSetsPreset } from './VariantSelectorModal';
 import {
+  clampNumericValue,
+  getInitialTargetInputConstraints,
+  getVariantStepInputConstraints,
+  METRIC_LIMITS
+} from '../utils/numericInputRules';
+import {
   X,
   Save,
   Trash2,
@@ -536,6 +542,13 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
       defaultUnit: newExForm.defaultUnit,
       name: newExForm.name.trim()
     });
+    const stepConstraints = getVariantStepInputConstraints(newExForm.defaultUnit, true);
+    const initialTargetConstraints = getInitialTargetInputConstraints(newExForm.defaultUnit);
+    const sanitizedStep = clampNumericValue(Number(newExForm.suggestedStepKg), stepConstraints);
+    const sanitizedInitialTarget = clampNumericValue(
+      Number(newExForm.initialWeightKg),
+      initialTargetConstraints
+    );
     const createdVariant = addVariant(
       {
         name: newExForm.name.trim(),
@@ -545,11 +558,11 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
         equipment: newExForm.equipment,
         defaultUnit: newExForm.defaultUnit,
         progressionRule: newExForm.progressionRule.trim(),
-        suggestedStepKg: Number(newExForm.suggestedStepKg) || fallbackStep,
+        suggestedStepKg: sanitizedStep || fallbackStep,
         isDefaultInPdf: false,
         notes: `Esercizio personalizzato (${newExForm.category}).`
       },
-      newExForm.initialWeightKg > 0 ? Number(newExForm.initialWeightKg) : undefined
+      sanitizedInitialTarget > 0 ? sanitizedInitialTarget : undefined
     );
 
     if (newExForm.placement === 'standalone_block') {
@@ -1466,7 +1479,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                       <label className="block text-[10px] text-zinc-400 mb-0.5">Cap (min)</label>
                       <EditableNumberInput
                         min={1}
-                        max={90}
+                        max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
                         value={Math.max(1, Math.round((editedRoutine.metcon.timeCapSec || editedRoutine.metcon.durationSec || 600) / 60))}
                         onChange={mins =>
                           setEditedRoutine(prev => ({
@@ -1484,7 +1497,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                       <label className="block text-[10px] text-zinc-400 mb-0.5">Giri Target</label>
                       <EditableNumberInput
                         min={0}
-                        max={30}
+                        max={METRIC_LIMITS.METCON_ROUNDS_MAX}
                         allowEmptyZero
                         value={editedRoutine.metcon.targetRounds || 0}
                         onChange={rounds =>
@@ -1555,7 +1568,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                               allowDecimal
                               allowEmptyZero
                               min={0}
-                              max={300}
+                              max={METRIC_LIMITS.METCON_WEIGHT_KG_MAX}
                               value={mov.weightKg || 0}
                               onChange={val =>
                                 handleUpdateMetconMovement(mIdx, { weightKg: val > 0 ? val : undefined })
@@ -1569,7 +1582,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                             <EditableNumberInput
                               allowEmptyZero
                               min={0}
-                              max={500}
+                              max={METRIC_LIMITS.CALORIES_MAX}
                               value={mov.caloriesKcal || 0}
                               onChange={val =>
                                 handleUpdateMetconMovement(mIdx, { caloriesKcal: val > 0 ? val : undefined })
@@ -1881,6 +1894,10 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                         name: nextName,
                         defaultUnit: nextUnit,
                         suggestedStepKg: nextStep,
+                        initialWeightKg: clampNumericValue(
+                          prev.initialWeightKg,
+                          getInitialTargetInputConstraints(nextUnit)
+                        ),
                         progressionRule: buildProgressionRuleForUnit({
                           defaultUnit: nextUnit,
                           stepValue: nextStep,
@@ -1959,16 +1976,24 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                   <span className="text-[11px] text-zinc-400">
                     Incremento ({getSemanticUnitLabel(newExForm.defaultUnit)}):
                   </span>
-                  <EditableNumberInput
-                    allowDecimal
-                    allowEmptyZero
-                    min={0}
-                    max={500}
-                    value={newExForm.suggestedStepKg}
-                    onChange={val => setNewExForm(prev => ({ ...prev, suggestedStepKg: val }))}
-                    ariaLabel="Incremento personalizzato"
-                    className="w-16 bg-zinc-900 border border-zinc-700 rounded-lg py-0.5 text-center font-mono text-xs text-white"
-                  />
+                  {(() => {
+                    const stepConstraints = getVariantStepInputConstraints(
+                      newExForm.defaultUnit,
+                      true
+                    );
+                    return (
+                      <EditableNumberInput
+                        allowDecimal={stepConstraints.allowDecimal}
+                        allowEmptyZero
+                        min={stepConstraints.min}
+                        max={stepConstraints.max}
+                        value={newExForm.suggestedStepKg}
+                        onChange={val => setNewExForm(prev => ({ ...prev, suggestedStepKg: val }))}
+                        ariaLabel="Incremento personalizzato"
+                        className="w-16 bg-zinc-900 border border-zinc-700 rounded-lg py-0.5 text-center font-mono text-xs text-white"
+                      />
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -2024,6 +2049,10 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                           equipment: nextEq,
                           defaultUnit: nextUnit,
                           suggestedStepKg: nextStep,
+                          initialWeightKg: clampNumericValue(
+                            prev.initialWeightKg,
+                            getInitialTargetInputConstraints(nextUnit)
+                          ),
                           progressionRule: buildProgressionRuleForUnit({
                             defaultUnit: nextUnit,
                             stepValue: nextStep,
@@ -2071,6 +2100,10 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                           defaultUnit: nextUnit,
                           unitManuallyEdited: true,
                           suggestedStepKg: nextStep,
+                          initialWeightKg: clampNumericValue(
+                            prev.initialWeightKg,
+                            getInitialTargetInputConstraints(nextUnit)
+                          ),
                           progressionRule: buildProgressionRuleForUnit({
                             defaultUnit: nextUnit,
                             stepValue: nextStep,
@@ -2104,15 +2137,31 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                       ? 'Zavorra (kg)'
                       : 'Carico (kg)'}
                   </label>
-                  <EditableNumberInput
-                    allowDecimal
-                    allowEmptyZero
-                    min={0}
-                    max={5000}
-                    value={newExForm.initialWeightKg}
-                    onChange={val => setNewExForm(prev => ({ ...prev, initialWeightKg: val }))}
-                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
-                  />
+                  {(() => {
+                    const targetConstraints = getInitialTargetInputConstraints(newExForm.defaultUnit);
+                    const targetAriaLabel =
+                      newExForm.defaultUnit === 'kg_lato'
+                        ? 'Carico iniziale (kg/lato)'
+                        : newExForm.defaultUnit === 'calorie'
+                        ? 'Target iniziale (cal)'
+                        : newExForm.defaultUnit === 'metri'
+                        ? 'Target iniziale (m)'
+                        : newExForm.defaultUnit === 'ripetizioni' || newExForm.defaultUnit === 'secondi'
+                        ? 'Zavorra iniziale (kg)'
+                        : 'Carico iniziale (kg)';
+                    return (
+                      <EditableNumberInput
+                        allowDecimal={targetConstraints.allowDecimal}
+                        allowEmptyZero
+                        min={targetConstraints.min}
+                        max={targetConstraints.max}
+                        value={newExForm.initialWeightKg}
+                        onChange={val => setNewExForm(prev => ({ ...prev, initialWeightKg: val }))}
+                        ariaLabel={targetAriaLabel}
+                        className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
+                      />
+                    );
+                  })()}
                 </div>
                 <div>
                   <label className="block text-[10px] font-semibold text-zinc-300 mb-1">Serie</label>

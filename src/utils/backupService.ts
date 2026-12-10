@@ -282,9 +282,21 @@ function validateSetEntry(value: unknown, path: string): string | null {
   if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto SetEntry');
   if (!isNonNegativeFinite(value.setNumber)) return failValidation(`${path}.setNumber`, 'numero non valido');
   if (!isNonNegativeFinite(value.targetWeight)) return failValidation(`${path}.targetWeight`, 'peso target non valido');
-  if (!isNonNegativeFinite(value.actualWeight)) return failValidation(`${path}.actualWeight`, 'peso reale non valido');
+  if (
+    value.actualWeight !== undefined &&
+    value.actualWeight !== null &&
+    !isNonNegativeFinite(value.actualWeight)
+  ) {
+    return failValidation(`${path}.actualWeight`, 'peso reale non valido');
+  }
   if (!isNonNegativeFinite(value.targetReps)) return failValidation(`${path}.targetReps`, 'ripetizioni target non valide');
-  if (!isNonNegativeFinite(value.actualReps)) return failValidation(`${path}.actualReps`, 'ripetizioni reali non valide');
+  if (
+    value.actualReps !== undefined &&
+    value.actualReps !== null &&
+    !isNonNegativeFinite(value.actualReps)
+  ) {
+    return failValidation(`${path}.actualReps`, 'ripetizioni reali non valide');
+  }
   if (typeof value.completed !== 'boolean') return failValidation(`${path}.completed`, 'atteso booleano');
   if (value.rpe !== undefined && !isFiniteNumber(value.rpe)) return failValidation(`${path}.rpe`, 'RPE non valido');
   if (value.targetPercent !== undefined && !isNonNegativeFinite(value.targetPercent)) {
@@ -319,7 +331,13 @@ function validateExerciseSemanticSnapshot(value: unknown, path: string): string 
   if (typeof value.isDynamicBodyweightStrength !== 'boolean') {
     return failValidation(`${path}.isDynamicBodyweightStrength`, 'atteso booleano');
   }
-  if (!isNonNegativeFinite(value.recordedVolumeKg)) {
+  if (
+    value.hasIncompleteVolumeData !== undefined &&
+    typeof value.hasIncompleteVolumeData !== 'boolean'
+  ) {
+    return failValidation(`${path}.hasIncompleteVolumeData`, 'atteso booleano');
+  }
+  if (value.recordedVolumeKg !== null && !isNonNegativeFinite(value.recordedVolumeKg)) {
     return failValidation(`${path}.recordedVolumeKg`, 'volume registrato non valido');
   }
 
@@ -353,6 +371,7 @@ function validateExerciseSemanticSnapshot(value: unknown, path: string): string 
       'parentPattern',
       'bodyweightKgUsed',
       'heightCmUsed',
+      'hasIncompleteVolumeData',
     ] as const;
     for (const key of forbiddenKeys) {
       if (value[key] !== undefined) {
@@ -406,7 +425,8 @@ function validateExerciseSemanticSnapshot(value: unknown, path: string): string 
       value.isDynamicBodyweightStrength !== false ||
       value.is1RmEligible !== false ||
       value.isProgressionEligible !== false ||
-      value.recordedVolumeKg !== 0
+      value.recordedVolumeKg !== 0 ||
+      value.hasIncompleteVolumeData === true
     ) {
       return failValidation(
         path,
@@ -418,6 +438,19 @@ function validateExerciseSemanticSnapshot(value: unknown, path: string): string 
       return failValidation(
         `${path}.metricKind`,
         `metricKind "${metricKind}" incompatibile con volumeSemantics "ponderable"`
+      );
+    }
+    if (value.hasIncompleteVolumeData === true) {
+      if (value.recordedVolumeKg !== null) {
+        return failValidation(
+          `${path}.recordedVolumeKg`,
+          'atteso null quando hasIncompleteVolumeData è true'
+        );
+      }
+    } else if (!isNonNegativeFinite(value.recordedVolumeKg)) {
+      return failValidation(
+        `${path}.recordedVolumeKg`,
+        'atteso numero non negativo per snapshot ponderable completo'
       );
     }
     if (value.isWeightedVolumeEligible !== true) {
@@ -516,7 +549,7 @@ function validateExerciseSemanticSnapshot(value: unknown, path: string): string 
         'bodyweightKgUsed e heightCmUsed devono essere entrambi presenti o entrambi assenti'
       );
     }
-    if (value.recordedVolumeKg > 0 && !hasBw) {
+    if (typeof value.recordedVolumeKg === 'number' && value.recordedVolumeKg > 0 && !hasBw) {
       return failValidation(
         path,
         'parametri biometrici richiesti per snapshot body-weight dinamico con volume positivo'
@@ -709,11 +742,15 @@ function validateVariantWeightsMap(value: unknown, path: string): string | null 
     if (!isPlainObject(entry)) return failValidation(ePath, 'atteso oggetto ExerciseVariantStats');
     if (!isNonEmptyString(entry.variantId)) return failValidation(`${ePath}.variantId`, 'variantId mancante');
     if (typeof entry.variantName !== 'string') return failValidation(`${ePath}.variantName`, 'variantName non valido');
-    if (!isNonNegativeFinite(entry.maxWeightKg)) return failValidation(`${ePath}.maxWeightKg`, 'numero non valido');
-    if (!isNonNegativeFinite(entry.lastUsedWeightKg)) {
+    if (entry.maxWeightKg !== null && !isNonNegativeFinite(entry.maxWeightKg)) {
+      return failValidation(`${ePath}.maxWeightKg`, 'numero non valido');
+    }
+    if (entry.lastUsedWeightKg !== null && !isNonNegativeFinite(entry.lastUsedWeightKg)) {
       return failValidation(`${ePath}.lastUsedWeightKg`, 'numero non valido');
     }
-    if (!isNonNegativeFinite(entry.lastUsedReps)) return failValidation(`${ePath}.lastUsedReps`, 'numero non valido');
+    if (entry.lastUsedReps !== null && !isNonNegativeFinite(entry.lastUsedReps)) {
+      return failValidation(`${ePath}.lastUsedReps`, 'numero non valido');
+    }
     if (typeof entry.lastTrainedDate !== 'string') {
       return failValidation(`${ePath}.lastTrainedDate`, 'data non valida');
     }
@@ -726,8 +763,28 @@ function validateVariantWeightsMap(value: unknown, path: string): string | null 
       const hPath = `${ePath}.history[${i}]`;
       if (!isPlainObject(h)) return failValidation(hPath, 'atteso oggetto history');
       if (!isValidDateString(h.date)) return failValidation(`${hPath}.date`, 'data non valida');
-      if (!isNonNegativeFinite(h.maxWeight)) return failValidation(`${hPath}.maxWeight`, 'numero non valido');
-      if (!isNonNegativeFinite(h.volumeKg)) return failValidation(`${hPath}.volumeKg`, 'numero non valido');
+      if (h.maxWeight !== null && !isNonNegativeFinite(h.maxWeight)) {
+        return failValidation(`${hPath}.maxWeight`, 'numero non valido');
+      }
+      if (
+        h.hasIncompleteVolumeData !== undefined &&
+        typeof h.hasIncompleteVolumeData !== 'boolean'
+      ) {
+        return failValidation(`${hPath}.hasIncompleteVolumeData`, 'atteso booleano');
+      }
+      if (h.hasIncompleteVolumeData === true) {
+        if (h.volumeSemantics !== 'ponderable') {
+          return failValidation(
+            `${hPath}.hasIncompleteVolumeData`,
+            'ammesso solo quando volumeSemantics è "ponderable"'
+          );
+        }
+        if (h.volumeKg !== null) {
+          return failValidation(`${hPath}.volumeKg`, 'atteso null quando hasIncompleteVolumeData è true');
+        }
+      } else if (h.volumeKg !== null && !isNonNegativeFinite(h.volumeKg)) {
+        return failValidation(`${hPath}.volumeKg`, 'numero non valido');
+      }
       if (!Array.isArray(h.sets)) return failValidation(`${hPath}.sets`, 'atteso array');
       if (
         h.volumeSemantics !== undefined &&
@@ -758,7 +815,11 @@ function validateVariantWeightsMap(value: unknown, path: string): string | null 
       for (let j = 0; j < h.sets.length; j++) {
         const s = h.sets[j];
         if (!isPlainObject(s)) return failValidation(`${hPath}.sets[${j}]`, 'atteso oggetto');
-        if (!isNonNegativeFinite(s.weight) || !isNonNegativeFinite(s.reps) || typeof s.completed !== 'boolean') {
+        const validWeight =
+          s.weight === undefined || s.weight === null || isNonNegativeFinite(s.weight);
+        const validReps =
+          s.reps === undefined || s.reps === null || isNonNegativeFinite(s.reps);
+        if (!validWeight || !validReps || typeof s.completed !== 'boolean') {
           return failValidation(`${hPath}.sets[${j}]`, 'valori serie non validi');
         }
       }

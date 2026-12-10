@@ -75,20 +75,25 @@ export function calculateHistoricalEpley1RM(weightKg: number, reps: number): num
   return Math.round(weightKg * (1 + reps / 30) * 10) / 10;
 }
 
+export function toNonNegativeFiniteOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 /**
  * Evaluates whether a single prescribed set hit its target under rule D1 / H3.
- * Note: targetWeight === 0 allows actualWeight >= 0 (valid for bodyweight without ballast).
+ * Note: targetWeight === 0 allows explicit actualWeight >= 0 (never coerces missing/null fields to 0).
  */
 export function isSetTargetHit(
   set: Pick<SetEntry, 'completed' | 'actualReps' | 'targetReps' | 'actualWeight' | 'targetWeight'>
 ): boolean {
   if (!set.completed) return false;
-  const actualReps = Number.isFinite(set.actualReps) ? set.actualReps : 0;
-  const targetReps = Number.isFinite(set.targetReps) ? set.targetReps : 0;
-  if (actualReps < targetReps) return false;
+  const actualReps = toNonNegativeFiniteOrNull(set.actualReps);
+  const targetReps = toNonNegativeFiniteOrNull(set.targetReps);
+  if (actualReps === null || targetReps === null || actualReps < targetReps) return false;
 
-  const actualWeight = Number.isFinite(set.actualWeight) ? set.actualWeight : 0;
-  const targetWeight = Number.isFinite(set.targetWeight) ? set.targetWeight : 0;
+  const actualWeight = toNonNegativeFiniteOrNull(set.actualWeight);
+  const targetWeight = toNonNegativeFiniteOrNull(set.targetWeight);
+  if (actualWeight === null || targetWeight === null) return false;
   if (targetWeight > 0) {
     return actualWeight >= targetWeight;
   }
@@ -173,7 +178,13 @@ export function isValidExerciseSemanticSnapshot(value: unknown): value is Exerci
   if (typeof value.isProgressionEligible !== 'boolean') return false;
   if (typeof value.isWeightedVolumeEligible !== 'boolean') return false;
   if (typeof value.isDynamicBodyweightStrength !== 'boolean') return false;
-  if (!isNonNegativeFinite(value.recordedVolumeKg)) return false;
+  if (
+    value.hasIncompleteVolumeData !== undefined &&
+    typeof value.hasIncompleteVolumeData !== 'boolean'
+  ) {
+    return false;
+  }
+  if (value.recordedVolumeKg !== null && !isNonNegativeFinite(value.recordedVolumeKg)) return false;
 
   if (value.variantResolved === false) {
     if (value.volumeSemantics !== 'unresolved') return false;
@@ -195,7 +206,8 @@ export function isValidExerciseSemanticSnapshot(value: unknown): value is Exerci
       'equipment',
       'parentPattern',
       'bodyweightKgUsed',
-      'heightCmUsed'
+      'heightCmUsed',
+      'hasIncompleteVolumeData'
     ] as const;
     for (const key of forbiddenKeys) {
       if (value[key] !== undefined) return false;
@@ -238,12 +250,18 @@ export function isValidExerciseSemanticSnapshot(value: unknown): value is Exerci
       value.isDynamicBodyweightStrength !== false ||
       value.is1RmEligible !== false ||
       value.isProgressionEligible !== false ||
-      value.recordedVolumeKg !== 0
+      value.recordedVolumeKg !== 0 ||
+      value.hasIncompleteVolumeData === true
     ) {
       return false;
     }
   } else {
     if (!PONDERABLE_SNAPSHOT_METRIC_KINDS.has(metricKind)) return false;
+    if (value.hasIncompleteVolumeData === true) {
+      if (value.recordedVolumeKg !== null) return false;
+    } else if (!isNonNegativeFinite(value.recordedVolumeKg)) {
+      return false;
+    }
     if (value.isWeightedVolumeEligible !== true) return false;
     if (value.is1RmEligible !== true) return false;
 
@@ -271,7 +289,9 @@ export function isValidExerciseSemanticSnapshot(value: unknown): value is Exerci
     const hasBw = value.bodyweightKgUsed !== undefined;
     const hasHeight = value.heightCmUsed !== undefined;
     if (hasBw !== hasHeight) return false;
-    if (value.recordedVolumeKg > 0 && !hasBw) return false;
+    if (typeof value.recordedVolumeKg === 'number' && value.recordedVolumeKg > 0 && !hasBw) {
+      return false;
+    }
     if (hasBw && (!isFiniteNumber(value.bodyweightKgUsed) || value.bodyweightKgUsed <= 30)) {
       return false;
     }
@@ -287,9 +307,10 @@ export interface VariantSessionEvaluation {
   executed: boolean;
   variantName: string;
   targetHit: boolean;
-  completedHistorySets: { weight: number; reps: number; completed: boolean }[];
-  maxWeight: number;
-  volumeKg: number;
+  completedHistorySets: { weight: number | null; reps: number | null; completed: boolean }[];
+  maxWeight: number | null;
+  volumeKg: number | null;
+  hasIncompleteVolumeData?: boolean;
   volumeSemantics: VolumeSemanticsState;
 }
 
@@ -298,10 +319,11 @@ function resolveSessionBlocksVolumeAndSemantics(
   hasCompletedSets: boolean,
   sessionId: string,
   existingSessionHistoryEntry?: VariantWeightHistoryEntry
-): { volumeKg: number; volumeSemantics: VolumeSemanticsState } {
+): { volumeKg: number | null; hasIncompleteVolumeData?: boolean; volumeSemantics: VolumeSemanticsState } {
   let hasS3Invalid = false;
   let hasS2Missing = false;
   let hasValidPonderable = false;
+  let hasIncompletePonderable = false;
   let hasValidNonPonderable = false;
   let hasValidUnresolved = false;
   let validPonderableVolumeSum = 0;
@@ -313,7 +335,11 @@ function resolveSessionBlocksVolumeAndSemantics(
         const snap = block.semanticSnapshot;
         if (snap.volumeSemantics === 'ponderable') {
           hasValidPonderable = true;
-          validPonderableVolumeSum += snap.recordedVolumeKg;
+          if (snap.hasIncompleteVolumeData === true || snap.recordedVolumeKg === null) {
+            hasIncompletePonderable = true;
+          } else {
+            validPonderableVolumeSum += snap.recordedVolumeKg;
+          }
         } else if (snap.volumeSemantics === 'non_ponderable') {
           hasValidNonPonderable = true;
         } else {
@@ -336,10 +362,18 @@ function resolveSessionBlocksVolumeAndSemantics(
 
   // S1: All inspected blocks have valid snapshots
   if (!hasS2Missing) {
-    const cleanSum = hasCompletedSets
-      ? Math.round(validPonderableVolumeSum * 10) / 10
-      : 0;
     if (hasValidPonderable) {
+      if (!hasCompletedSets) {
+        return { volumeKg: 0, volumeSemantics: 'ponderable' };
+      }
+      if (hasIncompletePonderable) {
+        return {
+          volumeKg: null,
+          hasIncompleteVolumeData: true,
+          volumeSemantics: 'ponderable'
+        };
+      }
+      const cleanSum = Math.round(validPonderableVolumeSum * 10) / 10;
       return { volumeKg: cleanSum, volumeSemantics: 'ponderable' };
     }
     if (hasValidNonPonderable) {
@@ -360,14 +394,16 @@ function resolveSessionBlocksVolumeAndSemantics(
   if (
     existingSessionHistoryEntry &&
     existingSessionHistoryEntry.source === 'session' &&
-    existingSessionHistoryEntry.sessionId === sessionId &&
-    isNonNegativeFinite(existingSessionHistoryEntry.volumeKg)
+    existingSessionHistoryEntry.sessionId === sessionId
   ) {
     const preserved = resolveLegacyEntrySemantics(existingSessionHistoryEntry);
-    return {
-      volumeKg: hasCompletedSets ? preserved.volumeKg : 0,
-      volumeSemantics: preserved.volumeSemantics
-    };
+    if (!hasCompletedSets) {
+      return {
+        volumeKg: 0,
+        volumeSemantics: preserved.volumeSemantics
+      };
+    }
+    return preserved;
   }
 
   // Cold S2 without snapshot or prior reliable session entry -> unknown, 0 volume, no catalog/profile lookup
@@ -403,7 +439,7 @@ export function evaluateVariantInSession(
       variantName,
       targetHit: false,
       completedHistorySets: [],
-      maxWeight: 0,
+      maxWeight: null,
       volumeKg: 0,
       volumeSemantics: 'unknown'
     };
@@ -413,19 +449,21 @@ export function evaluateVariantInSession(
   const completedSets = allSets.filter(s => s.completed === true);
 
   if (completedSets.length === 0) {
-    const { volumeKg, volumeSemantics } = resolveSessionBlocksVolumeAndSemantics(
-      matchingBlocks,
-      false,
-      session.id,
-      existingSessionHistoryEntry
-    );
+    const { volumeKg, volumeSemantics, hasIncompleteVolumeData } =
+      resolveSessionBlocksVolumeAndSemantics(
+        matchingBlocks,
+        false,
+        session.id,
+        existingSessionHistoryEntry
+      );
     return {
       executed: false,
       variantName,
       targetHit: false,
       completedHistorySets: [],
-      maxWeight: 0,
+      maxWeight: null,
       volumeKg,
+      ...(hasIncompleteVolumeData ? { hasIncompleteVolumeData: true } : {}),
       volumeSemantics
     };
   }
@@ -435,21 +473,26 @@ export function evaluateVariantInSession(
   const targetHit = prescribedSets.length > 0 && prescribedSets.every(isSetTargetHit);
 
   const completedHistorySets = completedSets.map(s => ({
-    weight: Math.max(0, Number.isFinite(s.actualWeight) ? s.actualWeight : 0),
-    reps: Math.max(0, Number.isFinite(s.actualReps) ? s.actualReps : 0),
+    weight: toNonNegativeFiniteOrNull(s.actualWeight),
+    reps: toNonNegativeFiniteOrNull(s.actualReps),
     completed: true
   }));
 
-  const maxWeight = Math.max(...completedHistorySets.map(s => s.weight));
+  const validWeights = completedHistorySets
+    .map(s => s.weight)
+    .filter((w): w is number => w !== null);
+  const maxWeight = validWeights.length > 0 ? Math.max(...validWeights) : null;
+
   const executedBlocks = matchingBlocks.filter(block =>
     (block.sets || []).some(s => s.completed === true)
   );
-  const { volumeKg, volumeSemantics } = resolveSessionBlocksVolumeAndSemantics(
-    executedBlocks,
-    true,
-    session.id,
-    existingSessionHistoryEntry
-  );
+  const { volumeKg, volumeSemantics, hasIncompleteVolumeData } =
+    resolveSessionBlocksVolumeAndSemantics(
+      executedBlocks,
+      true,
+      session.id,
+      existingSessionHistoryEntry
+    );
 
   return {
     executed: true,
@@ -458,6 +501,7 @@ export function evaluateVariantInSession(
     completedHistorySets,
     maxWeight,
     volumeKg,
+    ...(hasIncompleteVolumeData ? { hasIncompleteVolumeData: true } : {}),
     volumeSemantics
   };
 }
@@ -493,8 +537,8 @@ export function getBestEstimated1RMFromStats(
 
     for (const s of entry.sets || []) {
       if (s.completed !== true) continue;
-      if (!Number.isFinite(s.reps) || s.reps <= 0) continue;
-      if (!Number.isFinite(s.weight) || s.weight < 0) continue;
+      if (typeof s.reps !== 'number' || !Number.isFinite(s.reps) || s.reps <= 0) continue;
+      if (typeof s.weight !== 'number' || !Number.isFinite(s.weight) || s.weight < 0) continue;
 
       const est = estimateSemanticHistorical1RM(variant, s.weight, s.reps, userProfile);
       if (est > best) {
@@ -506,9 +550,9 @@ export function getBestEstimated1RMFromStats(
   // Fallback for pre-C.2.2 legacy aggregated records without history when no reset is active:
   // use strictly (lastUsedWeightKg, lastUsedReps) from the same performance, never maxWeightKg * lastUsedReps.
   if (best === 0 && history.length === 0 && prsResetAt === null) {
-    const reps = Number.isFinite(stats.lastUsedReps) ? stats.lastUsedReps : 0;
-    const weight = Number.isFinite(stats.lastUsedWeightKg) ? stats.lastUsedWeightKg : 0;
-    if (reps > 0 && weight >= 0) {
+    const reps = toNonNegativeFiniteOrNull(stats.lastUsedReps);
+    const weight = toNonNegativeFiniteOrNull(stats.lastUsedWeightKg);
+    if (reps !== null && reps > 0 && weight !== null) {
       best = estimateSemanticHistorical1RM(variant, weight, reps, userProfile);
     }
   }
@@ -521,9 +565,10 @@ interface TimedRebuildEvent {
   originalSource?: 'session' | 'manual' | 'legacy';
   timestampMs: number;
   date: string;
-  sets: { weight: number; reps: number; completed: boolean }[];
-  maxWeight: number;
-  volumeKg: number;
+  sets: { weight?: number | null; reps?: number | null; completed: boolean }[];
+  maxWeight: number | null;
+  volumeKg: number | null;
+  hasIncompleteVolumeData?: boolean;
   volumeSemantics: VolumeSemanticsState;
   sessionId?: string;
   targetHit?: boolean;
@@ -549,30 +594,41 @@ function compareTimedEventsAsc(a: TimedRebuildEvent, b: TimedRebuildEvent): numb
   if (a.tieKey !== b.tieKey) {
     return a.tieKey < b.tieKey ? -1 : 1;
   }
-  if (a.maxWeight !== b.maxWeight) {
-    return a.maxWeight - b.maxWeight;
+  const aMax = a.maxWeight ?? -1;
+  const bMax = b.maxWeight ?? -1;
+  if (aMax !== bMax) {
+    return aMax - bMax;
   }
-  return a.volumeKg - b.volumeKg;
+  return (a.volumeKg ?? -1) - (b.volumeKg ?? -1);
 }
 
-function getValidCompletedSets(
-  sets: { weight: number; reps: number; completed: boolean }[] | undefined
-): { weight: number; reps: number; completed: boolean }[] {
-  return (sets || []).filter(
-    s =>
-      s.completed === true &&
-      typeof s.weight === 'number' &&
-      Number.isFinite(s.weight) &&
-      s.weight >= 0 &&
-      typeof s.reps === 'number' &&
-      Number.isFinite(s.reps) &&
-      s.reps >= 0
-  );
+function getCompletedSetValidWeights(
+  sets: { weight?: number | null; reps?: number | null; completed: boolean }[] | undefined
+): number[] {
+  const weights: number[] = [];
+  for (const s of sets || []) {
+    if (s.completed !== true) continue;
+    const w = toNonNegativeFiniteOrNull(s.weight);
+    if (w !== null) weights.push(w);
+  }
+  return weights;
+}
+
+function getCompletedSetValidReps(
+  sets: { weight?: number | null; reps?: number | null; completed: boolean }[] | undefined
+): number[] {
+  const repsList: number[] = [];
+  for (const s of sets || []) {
+    if (s.completed !== true) continue;
+    const r = toNonNegativeFiniteOrNull(s.reps);
+    if (r !== null) repsList.push(r);
+  }
+  return repsList;
 }
 
 function resolveLegacyEntrySemantics(
   entry: VariantWeightHistoryEntry
-): { volumeKg: number; volumeSemantics: VolumeSemanticsState } {
+): { volumeKg: number | null; hasIncompleteVolumeData?: boolean; volumeSemantics: VolumeSemanticsState } {
   // Records without a semantic snapshot MUST NOT be reinterpreted via current catalog/profile:
   // preserve reliable historical volumeKg (>= 0 finite) and valid historical semantics, else 'unknown'.
   const hasValidVolume = isNonNegativeFinite(entry.volumeKg);
@@ -587,26 +643,52 @@ function resolveLegacyEntrySemantics(
     };
   }
   if (entry.volumeSemantics === 'ponderable') {
+    if (entry.hasIncompleteVolumeData === true || entry.volumeKg === null) {
+      return {
+        volumeKg: null,
+        hasIncompleteVolumeData: true,
+        volumeSemantics: 'ponderable'
+      };
+    }
     if (hasValidVolume) {
       return { volumeKg: entry.volumeKg, volumeSemantics: 'ponderable' };
     }
     return { volumeKg: 0, volumeSemantics: 'unknown' };
   }
   return {
-    volumeKg: hasValidVolume ? entry.volumeKg : 0,
+    volumeKg: hasValidVolume ? entry.volumeKg : entry.volumeKg === null ? null : 0,
+    ...(entry.hasIncompleteVolumeData === true && entry.volumeKg === null
+      ? { hasIncompleteVolumeData: true }
+      : {}),
     volumeSemantics: 'unknown'
   };
 }
 
 function resolveManualEntrySemanticsAndVolume(
   entry: VariantWeightHistoryEntry
-): { volumeKg: number; volumeSemantics: VolumeSemanticsState } {
+): { volumeKg: number | null; hasIncompleteVolumeData?: boolean; volumeSemantics: VolumeSemanticsState } {
   if (entry.manualSnapshot !== undefined) {
     if (isValidExerciseSemanticSnapshot(entry.manualSnapshot)) {
       // S1: Valid manualSnapshot is authoritative over current catalog/profile
       const volumeSemantics = entry.manualSnapshot.volumeSemantics;
+      if (volumeSemantics === 'ponderable') {
+        if (
+          entry.manualSnapshot.hasIncompleteVolumeData === true ||
+          entry.manualSnapshot.recordedVolumeKg === null
+        ) {
+          return {
+            volumeKg: null,
+            hasIncompleteVolumeData: true,
+            volumeSemantics
+          };
+        }
+        return {
+          volumeKg: entry.manualSnapshot.recordedVolumeKg,
+          volumeSemantics
+        };
+      }
       return {
-        volumeKg: volumeSemantics === 'ponderable' ? entry.manualSnapshot.recordedVolumeKg : 0,
+        volumeKg: 0,
         volumeSemantics
       };
     }
@@ -698,6 +780,7 @@ export function rebuildVariantWeightsFromHistory(
         sets: evaluation.completedHistorySets,
         maxWeight: evaluation.maxWeight,
         volumeKg: evaluation.volumeKg,
+        ...(evaluation.hasIncompleteVolumeData ? { hasIncompleteVolumeData: true } : {}),
         volumeSemantics: evaluation.volumeSemantics,
         sessionId: session.id,
         targetHit: evaluation.targetHit,
@@ -715,11 +798,16 @@ export function rebuildVariantWeightsFromHistory(
 
       const ts = getHistoryEntryTimestampMs(entry);
       if (entry.source === 'manual') {
-        const validSets = getValidCompletedSets(entry.sets);
+        const validWeights = getCompletedSetValidWeights(entry.sets);
         const computedMax =
-          validSets.length > 0 ? Math.max(...validSets.map(s => s.weight)) : entry.maxWeight;
-        const { volumeKg: manualVolumeKg, volumeSemantics: manualVolumeSemantics } =
-          resolveManualEntrySemanticsAndVolume(entry);
+          validWeights.length > 0
+            ? Math.max(...validWeights)
+            : toNonNegativeFiniteOrNull(entry.maxWeight);
+        const {
+          volumeKg: manualVolumeKg,
+          hasIncompleteVolumeData: manualIncomplete,
+          volumeSemantics: manualVolumeSemantics
+        } = resolveManualEntrySemanticsAndVolume(entry);
 
         if (ts === null) {
           // Malformed manual entry without timestamp cannot be treated as reliable post-reset data.
@@ -727,8 +815,10 @@ export function rebuildVariantWeightsFromHistory(
             ...entry,
             maxWeight: computedMax,
             volumeKg: manualVolumeKg,
+            ...(manualIncomplete ? { hasIncompleteVolumeData: true } : {}),
             volumeSemantics: manualVolumeSemantics
           };
+          if (!manualIncomplete) delete normalizedUntimedManual.hasIncompleteVolumeData;
           if (prsResetAt !== null) {
             preResetPreservedEntries.push(normalizedUntimedManual);
           } else {
@@ -737,12 +827,15 @@ export function rebuildVariantWeightsFromHistory(
           continue;
         }
         if (prsResetAt !== null && ts < prsResetAt) {
-          preResetPreservedEntries.push({
+          const preResetEntry: VariantWeightHistoryEntry = {
             ...entry,
             maxWeight: computedMax,
             volumeKg: manualVolumeKg,
+            ...(manualIncomplete ? { hasIncompleteVolumeData: true } : {}),
             volumeSemantics: manualVolumeSemantics
-          });
+          };
+          if (!manualIncomplete) delete preResetEntry.hasIncompleteVolumeData;
+          preResetPreservedEntries.push(preResetEntry);
           continue;
         }
         timedEvents.push({
@@ -753,32 +846,44 @@ export function rebuildVariantWeightsFromHistory(
           sets: entry.sets,
           maxWeight: computedMax,
           volumeKg: manualVolumeKg,
+          ...(manualIncomplete ? { hasIncompleteVolumeData: true } : {}),
           volumeSemantics: manualVolumeSemantics,
           ...(entry.manualSnapshot !== undefined ? { manualSnapshot: entry.manualSnapshot } : {}),
-          tieKey: `manual|${entry.date}|${computedMax}|${manualVolumeKg}`
+          tieKey: `manual|${entry.date}|${computedMax ?? 'null'}|${manualVolumeKg ?? 'null'}`
         });
       } else {
         // Legacy entry ('legacy' or undefined source): preserve original volume & metadata;
         // records without a semantic snapshot must stay 'unknown'.
-        const { volumeKg: legacyVolumeKg, volumeSemantics: legacyVolumeSemantics } =
-          resolveLegacyEntrySemantics(entry);
+        const {
+          volumeKg: legacyVolumeKg,
+          hasIncompleteVolumeData: legacyIncomplete,
+          volumeSemantics: legacyVolumeSemantics
+        } = resolveLegacyEntrySemantics(entry);
 
         if (ts === null) {
-          untimedLegacyEntries.push({
+          const untimedOut: VariantWeightHistoryEntry = {
             ...entry,
             volumeKg: legacyVolumeKg,
+            ...(legacyIncomplete ? { hasIncompleteVolumeData: true } : {}),
             volumeSemantics: legacyVolumeSemantics
-          });
+          };
+          if (!legacyIncomplete) delete untimedOut.hasIncompleteVolumeData;
+          untimedLegacyEntries.push(untimedOut);
         } else if (prsResetAt !== null && ts < prsResetAt) {
-          preResetPreservedEntries.push({
+          const preResetOut: VariantWeightHistoryEntry = {
             ...entry,
             volumeKg: legacyVolumeKg,
+            ...(legacyIncomplete ? { hasIncompleteVolumeData: true } : {}),
             volumeSemantics: legacyVolumeSemantics
-          });
+          };
+          if (!legacyIncomplete) delete preResetOut.hasIncompleteVolumeData;
+          preResetPreservedEntries.push(preResetOut);
         } else {
-          const validSets = getValidCompletedSets(entry.sets);
+          const validWeights = getCompletedSetValidWeights(entry.sets);
           const computedMax =
-            validSets.length > 0 ? Math.max(...validSets.map(s => s.weight)) : entry.maxWeight;
+            validWeights.length > 0
+              ? Math.max(...validWeights)
+              : toNonNegativeFiniteOrNull(entry.maxWeight);
           timedEvents.push({
             kind: 'legacy',
             originalSource: entry.source,
@@ -787,9 +892,10 @@ export function rebuildVariantWeightsFromHistory(
             sets: entry.sets,
             maxWeight: computedMax,
             volumeKg: legacyVolumeKg,
+            ...(legacyIncomplete ? { hasIncompleteVolumeData: true } : {}),
             volumeSemantics: legacyVolumeSemantics,
             targetHit: entry.targetHit,
-            tieKey: `legacy|${entry.date}|${computedMax}|${legacyVolumeKg}`
+            tieKey: `legacy|${entry.date}|${computedMax ?? 'null'}|${legacyVolumeKg ?? 'null'}`
           });
         }
       }
@@ -813,27 +919,26 @@ export function rebuildVariantWeightsFromHistory(
     }
 
     // 6. Compute maxWeightKg, lastUsedWeightKg, lastUsedReps, lastTrainedDate (D2)
-    let maxWeightKg = 0;
-    let hasComputedMax = false;
-    let lastUsedWeightKg = 0;
-    let lastUsedReps = 0;
+    // Distinguishes explicit 0 from missing/null without coercing missing fields to 0.
+    let maxWeightKg: number | null = null;
+    let lastUsedWeightKg: number | null = null;
+    let lastUsedReps: number | null = null;
     let lastTrainedDate = '';
     let hasTimedLast = false;
 
     for (const ev of sortedTimed) {
-      const validSets = getValidCompletedSets(ev.sets);
-      if (validSets.length === 0) continue;
+      const validWeights = getCompletedSetValidWeights(ev.sets);
+      const validReps = getCompletedSetValidReps(ev.sets);
+      if (validWeights.length === 0 && validReps.length === 0) continue;
 
-      for (const s of validSets) {
-        if (!hasComputedMax || s.weight > maxWeightKg) {
-          maxWeightKg = s.weight;
-          hasComputedMax = true;
+      for (const w of validWeights) {
+        if (maxWeightKg === null || w > maxWeightKg) {
+          maxWeightKg = w;
         }
       }
 
-      const lastSet = validSets[validSets.length - 1];
-      lastUsedWeightKg = lastSet.weight;
-      lastUsedReps = lastSet.reps;
+      lastUsedWeightKg = validWeights.length > 0 ? validWeights[validWeights.length - 1] : null;
+      lastUsedReps = validReps.length > 0 ? validReps[validReps.length - 1] : null;
       lastTrainedDate = ev.date;
       hasTimedLast = true;
     }
@@ -842,38 +947,43 @@ export function rebuildVariantWeightsFromHistory(
     let usedLegacyAggregateFallback = false;
     if (prsResetAt === null) {
       for (const leg of untimedLegacyEntries) {
-        const validSets = getValidCompletedSets(leg.sets);
-        for (const s of validSets) {
-          if (!hasComputedMax || s.weight > maxWeightKg) {
-            maxWeightKg = s.weight;
-            hasComputedMax = true;
+        const validWeights = getCompletedSetValidWeights(leg.sets);
+        const validReps = getCompletedSetValidReps(leg.sets);
+        for (const w of validWeights) {
+          if (maxWeightKg === null || w > maxWeightKg) {
+            maxWeightKg = w;
           }
         }
-        if (!hasTimedLast && validSets.length > 0 && !lastTrainedDate && lastUsedReps === 0) {
-          const lastSet = validSets[validSets.length - 1];
-          lastUsedWeightKg = lastSet.weight;
-          lastUsedReps = lastSet.reps;
+        if (
+          !hasTimedLast &&
+          (validWeights.length > 0 || validReps.length > 0) &&
+          !lastTrainedDate &&
+          (lastUsedReps === null || lastUsedReps === 0)
+        ) {
+          lastUsedWeightKg =
+            validWeights.length > 0 ? validWeights[validWeights.length - 1] : null;
+          lastUsedReps = validReps.length > 0 ? validReps[validReps.length - 1] : null;
           lastTrainedDate = leg.date;
         }
       }
 
+      const existingMax = toNonNegativeFiniteOrNull(existing?.maxWeightKg);
+      const existingLastW = toNonNegativeFiniteOrNull(existing?.lastUsedWeightKg);
+      const existingLastR = toNonNegativeFiniteOrNull(existing?.lastUsedReps);
       const hadLegacyAggregateWithoutHistory =
         Boolean(existing) &&
         (existing?.history?.length ?? 0) === 0 &&
         Boolean(existing?.lastTrainedDate?.trim()) &&
-        ((existing?.maxWeightKg ?? 0) > 0 ||
-          (existing?.lastUsedWeightKg ?? 0) > 0 ||
-          (existing?.lastUsedReps ?? 0) > 0);
+        ((existingMax ?? 0) > 0 || (existingLastW ?? 0) > 0 || (existingLastR ?? 0) > 0);
 
       if (hadLegacyAggregateWithoutHistory && existing) {
         usedLegacyAggregateFallback = true;
-        if (!hasComputedMax || existing.maxWeightKg > maxWeightKg) {
-          maxWeightKg = existing.maxWeightKg;
-          hasComputedMax = true;
+        if (existingMax !== null && (maxWeightKg === null || existingMax > maxWeightKg)) {
+          maxWeightKg = existingMax;
         }
         if (!hasTimedLast) {
-          lastUsedWeightKg = existing.lastUsedWeightKg;
-          lastUsedReps = existing.lastUsedReps;
+          lastUsedWeightKg = existingLastW;
+          lastUsedReps = existingLastR;
           lastTrainedDate = existing.lastTrainedDate;
           progressionStreak = existing.progressionStreak || 0;
         }
@@ -890,6 +1000,7 @@ export function rebuildVariantWeightsFromHistory(
             sets: ev.sets,
             maxWeight: ev.maxWeight,
             volumeKg: ev.volumeKg,
+            ...(ev.hasIncompleteVolumeData ? { hasIncompleteVolumeData: true } : {}),
             volumeSemantics: ev.volumeSemantics,
             source: 'session',
             sessionId: ev.sessionId,
@@ -903,6 +1014,7 @@ export function rebuildVariantWeightsFromHistory(
             sets: ev.sets,
             maxWeight: ev.maxWeight,
             volumeKg: ev.volumeKg,
+            ...(ev.hasIncompleteVolumeData ? { hasIncompleteVolumeData: true } : {}),
             volumeSemantics: ev.volumeSemantics,
             source: 'manual',
             timestampMs: ev.timestampMs,
@@ -915,6 +1027,7 @@ export function rebuildVariantWeightsFromHistory(
           sets: ev.sets,
           maxWeight: ev.maxWeight,
           volumeKg: ev.volumeKg,
+          ...(ev.hasIncompleteVolumeData ? { hasIncompleteVolumeData: true } : {}),
           volumeSemantics: ev.volumeSemantics
         };
         if (ev.originalSource !== undefined) legacyOut.source = ev.originalSource;
@@ -960,7 +1073,7 @@ export function rebuildVariantWeightsFromHistory(
     rebuilt[variantId] = {
       variantId,
       variantName: resolvedDisplayName,
-      maxWeightKg: hasComputedMax ? maxWeightKg : 0,
+      maxWeightKg,
       lastUsedWeightKg,
       lastUsedReps,
       lastTrainedDate,
@@ -1032,10 +1145,15 @@ export function getLatestCompletedWeightFromSessions(
       );
 
     if (completedSets.length > 0) {
-      return {
-        found: true,
-        weight: completedSets[completedSets.length - 1].actualWeight
-      };
+      const lastWeight = toNonNegativeFiniteOrNull(
+        completedSets[completedSets.length - 1].actualWeight
+      );
+      if (lastWeight !== null) {
+        return {
+          found: true,
+          weight: lastWeight
+        };
+      }
     }
   }
 

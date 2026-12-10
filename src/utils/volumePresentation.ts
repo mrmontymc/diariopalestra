@@ -89,6 +89,7 @@ function formatVolumeNumber(value: number): string {
 
 function hasRecoverablePositiveVolume(entry: VariantWeightHistoryEntry): boolean {
   return (
+    entry.hasIncompleteVolumeData !== true &&
     typeof entry.volumeKg === 'number' &&
     Number.isFinite(entry.volumeKg) &&
     entry.volumeKg > 0 &&
@@ -98,23 +99,27 @@ function hasRecoverablePositiveVolume(entry: VariantWeightHistoryEntry): boolean
 }
 
 function hasRecoverableRawSets(entry: VariantWeightHistoryEntry): boolean {
-  const validSets = (entry.sets || []).filter(
-    s =>
-      s.completed === true &&
-      typeof s.weight === 'number' &&
-      Number.isFinite(s.weight) &&
-      s.weight >= 0 &&
-      typeof s.reps === 'number' &&
-      Number.isFinite(s.reps) &&
-      s.reps >= 0
-  );
-  if (validSets.length === 0) return false;
-  const maxReps = Math.max(...validSets.map(s => s.reps));
-  const rawWeight =
+  const completedSets = (entry.sets || []).filter(s => s.completed === true);
+  if (completedSets.length === 0) return false;
+
+  const validWeights = completedSets
+    .map(s => s.weight)
+    .filter((w): w is number => typeof w === 'number' && Number.isFinite(w) && w >= 0);
+  const validReps = completedSets
+    .map(s => s.reps)
+    .filter((r): r is number => typeof r === 'number' && Number.isFinite(r) && r >= 0);
+
+  if (validWeights.length === 0 && validReps.length === 0) return false;
+
+  const entryMaxWeight =
     typeof entry.maxWeight === 'number' && Number.isFinite(entry.maxWeight) && entry.maxWeight >= 0
       ? entry.maxWeight
-      : Math.max(...validSets.map(s => s.weight));
-  return rawWeight > 0 || maxReps > 0;
+      : null;
+  const bestWeight =
+    entryMaxWeight ?? (validWeights.length > 0 ? Math.max(...validWeights) : null);
+  const bestReps = validReps.length > 0 ? Math.max(...validReps) : null;
+
+  return (bestWeight !== null && bestWeight > 0) || (bestReps !== null && bestReps > 0);
 }
 
 function buildS2Presentation(
@@ -128,8 +133,9 @@ function buildS2Presentation(
     hasRecoverableHistoricalData: hasVolume || hasRawSets
   };
 
-  if (hasVolume) {
-    const formatted = formatVolumeNumber(entry.volumeKg);
+  const volumeKg = entry.volumeKg;
+  if (hasVolume && typeof volumeKg === 'number') {
+    const formatted = formatVolumeNumber(volumeKg);
     const statusLabel = 'Volume storico non verificato — unità sconosciuta';
     return {
       snapshotStatus: 's2',
@@ -254,29 +260,74 @@ function buildS1PresentationFromSnapshots(
 
   const hasPonderable = ponderableKgSnaps.length > 0 || ponderablePerSideSnaps.length > 0;
   if (hasPonderable) {
+    const isSnapIncomplete = (s: ResolvedExerciseSemanticSnapshot): boolean =>
+      s.hasIncompleteVolumeData === true ||
+      typeof s.recordedVolumeKg !== 'number' ||
+      !Number.isFinite(s.recordedVolumeKg);
+
+    const hasIncompleteKg = ponderableKgSnaps.some(isSnapIncomplete);
+    const hasIncompletePerSide = ponderablePerSideSnaps.some(isSnapIncomplete);
+
     const sumKg =
-      Math.round(
-        ponderableKgSnaps.reduce((acc, s) => acc + s.recordedVolumeKg, 0) * 10
-      ) / 10;
+      ponderableKgSnaps.length > 0 && !hasIncompleteKg
+        ? Math.round(
+            ponderableKgSnaps.reduce((acc, s) => acc + (s.recordedVolumeKg ?? 0), 0) * 10
+          ) / 10
+        : null;
     const sumPerSide =
-      Math.round(
-        ponderablePerSideSnaps.reduce((acc, s) => acc + s.recordedVolumeKg, 0) * 10
-      ) / 10;
+      ponderablePerSideSnaps.length > 0 && !hasIncompletePerSide
+        ? Math.round(
+            ponderablePerSideSnaps.reduce((acc, s) => acc + (s.recordedVolumeKg ?? 0), 0) * 10
+          ) / 10
+        : null;
 
     let valueText: string;
-    let verifiedVolumeKg: number | null = null;
-    let verifiedVolumeKgPerSide: number | null = null;
+    const verifiedVolumeKg: number | null = sumKg;
+    const verifiedVolumeKgPerSide: number | null = sumPerSide;
+    let tone: HistoryVolumeTone = 'verified';
+    let statusLabel: string | null = null;
+    let ariaLabel: string;
 
     if (ponderableKgSnaps.length > 0 && ponderablePerSideSnaps.length > 0) {
-      valueText = `${formatVolumeNumber(sumKg)} kg + ${formatVolumeNumber(sumPerSide)} kg/lato`;
-      verifiedVolumeKg = sumKg;
-      verifiedVolumeKgPerSide = sumPerSide;
+      const kgPart = verifiedVolumeKg !== null ? `${formatVolumeNumber(verifiedVolumeKg)} kg` : '—';
+      const perSidePart =
+        verifiedVolumeKgPerSide !== null
+          ? `${formatVolumeNumber(verifiedVolumeKgPerSide)} kg/lato`
+          : '—';
+      if (verifiedVolumeKg === null && verifiedVolumeKgPerSide === null) {
+        valueText = '—';
+        tone = 'caution';
+        statusLabel = 'Dati set incompleti';
+        ariaLabel = 'Volume non disponibile: dati set incompleti';
+      } else if (verifiedVolumeKg === null || verifiedVolumeKgPerSide === null) {
+        valueText = `${kgPart} + ${perSidePart}`;
+        tone = 'caution';
+        statusLabel = 'Volume parzialmente incompleto — dati set mancanti';
+        ariaLabel = `Volume parzialmente incompleto (${valueText}) — dati set mancanti`;
+      } else {
+        valueText = `${kgPart} + ${perSidePart}`;
+        ariaLabel = `Volume verificato: ${valueText}`;
+      }
     } else if (ponderablePerSideSnaps.length > 0) {
-      valueText = `${formatVolumeNumber(sumPerSide)} kg/lato`;
-      verifiedVolumeKgPerSide = sumPerSide;
+      if (verifiedVolumeKgPerSide !== null) {
+        valueText = `${formatVolumeNumber(verifiedVolumeKgPerSide)} kg/lato`;
+        ariaLabel = `Volume verificato: ${valueText}`;
+      } else {
+        valueText = '—';
+        tone = 'caution';
+        statusLabel = 'Dati set incompleti';
+        ariaLabel = 'Volume non disponibile: dati set incompleti';
+      }
     } else {
-      valueText = `${formatVolumeNumber(sumKg)} kg`;
-      verifiedVolumeKg = sumKg;
+      if (verifiedVolumeKg !== null) {
+        valueText = `${formatVolumeNumber(verifiedVolumeKg)} kg`;
+        ariaLabel = `Volume verificato: ${valueText}`;
+      } else {
+        valueText = '—';
+        tone = 'caution';
+        statusLabel = 'Dati set incompleti';
+        ariaLabel = 'Volume non disponibile: dati set incompleti';
+      }
     }
 
     const excludedParts: string[] = [];
@@ -288,17 +339,17 @@ function buildS1PresentationFromSnapshots(
     return {
       snapshotStatus: 's1',
       kind: 's1_ponderable',
-      tone: 'verified',
+      tone,
       primaryMetricContext,
       verifiedVolumeKg,
       verifiedVolumeKgPerSide,
       unverifiedHistoricalVolumeUnknownUnit: null,
       valueText,
-      compactText: `Vol ${valueText}`,
-      statusLabel: null,
+      compactText: valueText === '—' ? 'Vol —' : `Vol ${valueText}`,
+      statusLabel,
       biometricsNote: buildBiometricsNoteFromSnapshots(allResolvedSnaps),
       mixedBlocksNote,
-      ariaLabel: `Volume verificato: ${valueText}`,
+      ariaLabel,
       resolvedSnapshot: primarySnapshot
     };
   }
