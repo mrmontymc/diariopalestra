@@ -3,7 +3,8 @@ import { useWorkout } from '../context/WorkoutContext';
 import { useHeartRate } from '../context/HeartRateContext';
 import { WorkoutCalorieEstimate, calculateBmrPerMin } from '../utils/calorieCalculator';
 import { EditableNumberInput } from './EditableNumberInput';
-import { X, Flame, Heart, User, Activity, Dumbbell, Bluetooth } from 'lucide-react';
+import { BottomSheet } from './ui/BottomSheet';
+import { Flame, Heart, User, Activity, Dumbbell, Bluetooth } from 'lucide-react';
 
 interface UserBiometricsModalProps {
   isOpen: boolean;
@@ -21,52 +22,35 @@ export const UserBiometricsModal: React.FC<UserBiometricsModalProps> = ({
   const { userProfile, updateUserProfile } = useWorkout();
   const { isConnected: isHrConnected, deviceName, currentBpm, avgBpm } = useHeartRate();
 
-  if (!isOpen) return null;
-
   const dailyBmrKcal = Math.round(calculateBmrPerMin(userProfile) * 1440);
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
-      onClick={onClose}
-    >
-      <div
-        className="bg-zinc-900 border-t sm:border border-zinc-800 rounded-t-3xl sm:rounded-3xl w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
-        onClick={e => e.stopPropagation()}
-      >
-        {/* Drag Handle on Mobile */}
-        <div className="sm:hidden w-10 h-1 bg-zinc-700 rounded-full mx-auto mt-2.5 shrink-0" />
-
-        {/* Header */}
-        <div className="px-5 pt-3.5 pb-3 border-b border-zinc-800/80 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
-              {calorieEstimate ? <Flame className="w-4 h-4 fill-current" /> : <User className="w-4 h-4" />}
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-base font-bold text-white truncate">
-                {calorieEstimate ? 'Stima Consumo Calorico' : 'Profilo Atleta & Kcal'}
-              </h2>
-              <p className="text-[11px] text-zinc-400 truncate">
-                {calorieEstimate
-                  ? 'Calibrata su profilo, corpo libero, esercizi e fascia FC'
-                  : 'Parametri usati per calorie e carichi a corpo libero'}
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-9 h-9 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center shrink-0 transition-colors"
-            aria-label="Chiudi"
-          >
-            <X className="w-4 h-4" />
-          </button>
+    <BottomSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      size="md"
+      title={calorieEstimate ? 'Stima Consumo Calorico' : 'Profilo Atleta & Kcal'}
+      subtitle={
+        calorieEstimate
+          ? 'Calibrata su profilo, corpo libero, esercizi e fascia FC'
+          : 'Parametri usati per calorie e carichi a corpo libero'
+      }
+      icon={
+        <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center">
+          {calorieEstimate ? <Flame className="w-4 h-4 fill-current" /> : <User className="w-4 h-4" />}
         </div>
-
-        {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+      }
+      footer={
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-full min-h-[44px] h-11 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs uppercase tracking-wider transition-all"
+        >
+          Salva e Chiudi
+        </button>
+      }
+    >
+      <div className="space-y-5">
           {/* Active Workout Calorie Breakdown (when open inside a session) */}
           {calorieEstimate && (
             <div className="space-y-3">
@@ -170,7 +154,7 @@ export const UserBiometricsModal: React.FC<UserBiometricsModalProps> = ({
                       onClose();
                       onOpenHeartRateModal();
                     }}
-                    className="h-9 px-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-rose-300 border border-zinc-700/80 whitespace-nowrap shrink-0 transition-colors"
+                    className="min-h-[44px] h-11 px-3.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-rose-300 border border-zinc-700/80 whitespace-nowrap shrink-0 transition-colors"
                   >
                     {isHrConnected ? 'Gestisci' : 'Connetti'}
                   </button>
@@ -199,8 +183,9 @@ export const UserBiometricsModal: React.FC<UserBiometricsModalProps> = ({
                 <div className="grid grid-cols-2 gap-1.5 bg-zinc-950/80 p-1 rounded-xl border border-zinc-800">
                   <button
                     type="button"
+                    aria-pressed={userProfile.gender === 'uomo'}
                     onClick={() => updateUserProfile({ gender: 'uomo' })}
-                    className={`h-9 rounded-lg text-xs font-semibold transition-all ${
+                    className={`min-h-[44px] h-11 rounded-lg text-xs font-semibold transition-all ${
                       userProfile.gender === 'uomo'
                         ? 'bg-emerald-500 text-zinc-950 shadow-sm'
                         : 'text-zinc-400 hover:text-zinc-200'
@@ -210,8 +195,9 @@ export const UserBiometricsModal: React.FC<UserBiometricsModalProps> = ({
                   </button>
                   <button
                     type="button"
+                    aria-pressed={userProfile.gender === 'donna'}
                     onClick={() => updateUserProfile({ gender: 'donna' })}
-                    className={`h-9 rounded-lg text-xs font-semibold transition-all ${
+                    className={`min-h-[44px] h-11 rounded-lg text-xs font-semibold transition-all ${
                       userProfile.gender === 'donna'
                         ? 'bg-emerald-500 text-zinc-950 shadow-sm'
                         : 'text-zinc-400 hover:text-zinc-200'
@@ -272,19 +258,7 @@ export const UserBiometricsModal: React.FC<UserBiometricsModalProps> = ({
               </div>
             </div>
           </div>
-        </div>
-
-        {/* Footer */}
-        <div className="p-4 border-t border-zinc-800/80 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-full h-11 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs uppercase tracking-wider transition-all"
-          >
-            Salva e Chiudi
-          </button>
-        </div>
       </div>
-    </div>
+    </BottomSheet>
   );
 };

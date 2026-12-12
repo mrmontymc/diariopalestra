@@ -79,7 +79,8 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
         <button
           type="button"
           onClick={onClose}
-          className="absolute top-4 right-4 w-8 h-8 rounded-full bg-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center transition-colors"
+          aria-label="Chiudi"
+          className="absolute top-3 right-3 min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center transition-colors"
         >
           <X className="w-4 h-4" />
         </button>
@@ -397,7 +398,7 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
         <button
           type="button"
           onClick={onClose}
-          className="w-full py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white font-bold rounded-2xl text-xs uppercase tracking-wider text-center transition-colors"
+          className="w-full min-h-[44px] py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white font-bold rounded-2xl text-xs uppercase tracking-wider text-center transition-colors"
         >
           Chiudi
         </button>

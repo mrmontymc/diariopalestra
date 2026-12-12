@@ -132,8 +132,110 @@
   }
 }
 
+@keyframes irontrackFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes irontrackSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes irontrackSlideUpSmall {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes irontrackPanelScaleIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .tab-enter {
   animation: tabEnter 160ms ease-out;
+}
+
+.animate-in {
+  animation-duration: 180ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.animate-in.duration-150 {
+  animation-duration: 150ms;
+}
+
+.animate-in.duration-200 {
+  animation-duration: 200ms;
+}
+
+.animate-in.fade-in {
+  animation-name: irontrackFadeIn;
+}
+
+.animate-in.slide-in-from-bottom {
+  animation-name: irontrackSlideUp;
+}
+
+.animate-in.slide-in-from-bottom-2 {
+  animation-name: irontrackSlideUpSmall;
+}
+
+.modal-backdrop-enter {
+  animation: irontrackFadeIn 150ms ease-out both;
+}
+
+.modal-panel-enter {
+  animation: irontrackPanelScaleIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sheet-panel-enter {
+  animation: irontrackSlideUp 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html,
+  body {
+    scroll-behavior: auto;
+    transition: none;
+  }
+
+  .tab-enter,
+  .animate-in,
+  .modal-backdrop-enter,
+  .modal-panel-enter,
+  .sheet-panel-enter {
+    animation: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /* ============================================================================
@@ -370,7 +472,7 @@
     border-color: transparent;
   }
   [data-ui-theme="apple3d"] :where(input, textarea, select)::placeholder {
-    color: #94a3b8;
+    color: #64748b;
   }
 
   /* Active emerald-bordered hero cards (Progression, Completed Focus Set) */
@@ -443,12 +545,12 @@
       inset 0 1px 0 rgba(255, 255, 255, 0.35);
   }
 
-  /* Gradient Hero CTAs (Cardio Rose->Orange & CrossFit Amber->Orange) */
-  [data-ui-theme="apple3d"] :where(button[class*="from-rose-500"][class*="to-orange-500"]) {
-    background: linear-gradient(180deg, #fb7185 0%, #f43f5e 45%, #e11d48 100%);
+  /* Gradient Hero CTAs (Cardio Rose->Orange, Rose BLE & CrossFit Amber->Orange) */
+  [data-ui-theme="apple3d"] :where(button[class*="from-rose-500"][class*="to-orange-500"], button[class*="from-rose-500"][class*="to-rose-600"]) {
+    background: linear-gradient(180deg, #fb7185 0%, #f43f5e 45%, #be123c 100%);
     color: #ffffff;
     box-shadow:
-      0 3px 0 #be123c,
+      0 3px 0 #9f1239,
       0 10px 22px -6px rgba(244, 63, 94, 0.42),
       inset 0 1.5px 0 rgba(255, 255, 255, 0.45);
     text-shadow: 0 1px 1px rgba(159, 18, 57, 0.35);
@@ -462,12 +564,20 @@
       inset 0 1.5px 0 rgba(255, 255, 255, 0.65);
   }
   [data-ui-theme="apple3d"] :where(button.bg-red-600, button.bg-red-500) {
-    background: linear-gradient(180deg, #f87171 0%, #ef4444 48%, #dc2626 100%);
+    background: linear-gradient(180deg, #ef4444 0%, #dc2626 48%, #b91c1c 100%);
     color: #ffffff;
     box-shadow:
-      0 2px 0 #b91c1c,
+      0 2px 0 #991b1b,
       0 8px 16px -6px rgba(220, 38, 38, 0.38),
       inset 0 1px 0 rgba(255, 255, 255, 0.40);
+  }
+  [data-ui-theme="apple3d"] :where(.bg-sky-500, .bg-sky-600):not(.h-1):not(.h-1\.5):not(.h-2):not(.h-2\.5):not(.h-3):not(.h-full):not(.w-1\.5):not(.w-2) {
+    background: linear-gradient(180deg, #0284c7 0%, #0369a1 100%);
+    color: #ffffff;
+  }
+  [data-ui-theme="apple3d"] :where(.bg-cyan-500, .bg-cyan-600):not(.h-1):not(.h-1\.5):not(.h-2):not(.h-2\.5):not(.h-3):not(.h-full):not(.w-1\.5):not(.w-2) {
+    background: linear-gradient(180deg, #0891b2 0%, #0e7490 100%);
+    color: #ffffff;
   }
 
   /* Soft Icon / Badge Containers (3D Squircle Sheen) */
@@ -549,13 +659,13 @@
     color: #3f3f46;
   }
   [data-ui-theme="apple3d"] :where(.text-zinc-400) {
-    color: #52525b;
+    color: #475569;
   }
   [data-ui-theme="apple3d"] :where(.text-zinc-500) {
-    color: #64748b;
+    color: #475569;
   }
   [data-ui-theme="apple3d"] :where(.text-zinc-600, .text-zinc-700) {
-    color: #71717a;
+    color: #52525b;
   }
 
   /* Preserve pure white ink inside vibrant solid-fill buttons & icon tiles */
@@ -565,10 +675,15 @@
     .bg-rose-500,
     .bg-rose-600,
     .bg-emerald-600,
+    .bg-sky-500,
+    .bg-sky-600,
+    .bg-cyan-500,
     .bg-cyan-600,
+    .bg-orange-600,
     .bg-violet-500,
     .from-emerald-400.to-emerald-600,
     .from-rose-500.to-orange-500,
+    .from-rose-500.to-rose-600,
     .apple3d-keep-white
   ) {
     color: #ffffff;
@@ -579,10 +694,15 @@
     .bg-rose-500,
     .bg-rose-600,
     .bg-emerald-600,
+    .bg-sky-500,
+    .bg-sky-600,
+    .bg-cyan-500,
     .bg-cyan-600,
+    .bg-orange-600,
     .bg-violet-500,
     .from-emerald-400.to-emerald-600,
     .from-rose-500.to-orange-500,
+    .from-rose-500.to-rose-600,
     .apple3d-keep-white
   ) :where(.text-white, .text-zinc-950, .text-zinc-100, svg) {
     color: #ffffff;
@@ -593,10 +713,10 @@
     color: #047857;
   }
   [data-ui-theme="apple3d"] :where(.text-cyan-400, .text-cyan-300, .text-cyan-300\/80, .text-cyan-200, .text-cyan-500) {
-    color: #0369a1;
+    color: #0e7490;
   }
   [data-ui-theme="apple3d"] :where(.text-sky-400, .text-blue-400, .text-blue-300\/80) {
-    color: #0284c7;
+    color: #0369a1;
   }
   [data-ui-theme="apple3d"] :where(.text-amber-400, .text-amber-400\/95, .text-amber-400\/90, .text-amber-300, .text-amber-300\/90, .text-amber-300\/80, .text-amber-200, .text-amber-500) {
     color: #b45309;
@@ -608,7 +728,7 @@
     color: #be123c;
   }
   [data-ui-theme="apple3d"] :where(.text-red-400, .text-red-400\/80, .text-red-300, .text-red-300\/80, .text-red-200) {
-    color: #dc2626;
+    color: #b91c1c;
   }
   [data-ui-theme="apple3d"] :where(.text-violet-400, .text-violet-300, .text-violet-200) {
     color: #6d28d9;

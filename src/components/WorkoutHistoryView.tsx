@@ -1,5 +1,7 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
+import { useTabSectionState } from '../context/TabUiStateContext';
+import { useToast } from '../context/ToastContext';
 import {
   ExerciseCategory,
   ExerciseLogItem,
@@ -11,6 +13,9 @@ import {
   WorkoutSessionLog
 } from '../types/workout';
 import type { ValidatedBackupPayload } from '../utils/backupService';
+import { FilterChipsBar } from './ui/FilterChipsBar';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import {
   ExerciseTypeFilterOption,
   generateWorkoutStatisticsPdf,
@@ -142,10 +147,32 @@ export const WorkoutHistoryView: React.FC = () => {
     userProfile
   } = useWorkout();
 
-  const [activeSubTab, setActiveSubTab] = useState<'sedute' | 'statistiche'>('sedute');
-  const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
-  const [showFiltersPanel, setShowFiltersPanel] = useState(false);
-  const [showAllRanked, setShowAllRanked] = useState(false);
+  const [tabUiState, setTabUiState] = useTabSectionState('storico');
+  const { showToast } = useToast();
+  const {
+    activeSubTab,
+    timeFilter,
+    exerciseTypeFilter,
+    showFiltersPanel,
+    showAllRanked,
+    expandedLogId
+  } = tabUiState;
+  const setActiveSubTab = (next: 'sedute' | 'statistiche') =>
+    setTabUiState({ activeSubTab: next });
+  const setTimeFilter = (next: TimeFilterOption) =>
+    setTabUiState({ timeFilter: next });
+  const setExerciseTypeFilter = (next: ExerciseTypeFilterOption) =>
+    setTabUiState({ exerciseTypeFilter: next });
+  const setShowFiltersPanel = (updater: boolean | ((prev: boolean) => boolean)) =>
+    setTabUiState(prev => ({
+      showFiltersPanel: typeof updater === 'function' ? updater(prev.showFiltersPanel) : updater
+    }));
+  const setShowAllRanked = (updater: boolean | ((prev: boolean) => boolean)) =>
+    setTabUiState(prev => ({
+      showAllRanked: typeof updater === 'function' ? updater(prev.showAllRanked) : updater
+    }));
+  const setExpandedLogId = (next: string | null) =>
+    setTabUiState({ expandedLogId: next });
 
   // Modals state
   const [showExportModal, setShowExportModal] = useState(false);
@@ -162,10 +189,6 @@ export const WorkoutHistoryView: React.FC = () => {
   const [showResetPRsConfirm, setShowResetPRsConfirm] = useState(false);
   const [resetPRsSuccessMsg, setResetPRsSuccessMsg] = useState<string | null>(null);
   const [sessionToDelete, setSessionToDelete] = useState<WorkoutSessionLog | null>(null);
-
-  // Filters state
-  const [timeFilter, setTimeFilter] = useState<TimeFilterOption>('all');
-  const [exerciseTypeFilter, setExerciseTypeFilter] = useState<ExerciseTypeFilterOption>('all');
 
   const closeBackupModal = () => {
     setShowExportModal(false);
@@ -824,8 +847,7 @@ export const WorkoutHistoryView: React.FC = () => {
   const activeTypeLabel = TYPE_OPTIONS.find(t => t.id === exerciseTypeFilter)?.label || 'Tutti';
 
   const resetFilters = () => {
-    setTimeFilter('all');
-    setExerciseTypeFilter('all');
+    setTabUiState({ timeFilter: 'all', exerciseTypeFilter: 'all' });
   };
 
   const handleExportPdf = async () => {
@@ -927,7 +949,7 @@ export const WorkoutHistoryView: React.FC = () => {
             type="button"
             onClick={handleExportPdf}
             disabled={isExportingPdf || displayedSessions.length === 0}
-            className="h-9 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-xs font-medium text-zinc-200 flex items-center gap-1.5 border border-zinc-800 transition-colors"
+            className="min-h-[44px] h-11 px-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-xs font-medium text-zinc-200 flex items-center gap-1.5 border border-zinc-800 transition-colors"
             title="Esporta report PDF"
           >
             {isExportingPdf ? (
@@ -941,7 +963,7 @@ export const WorkoutHistoryView: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowExportModal(true)}
-            className="h-9 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-xs font-medium text-zinc-300 flex items-center gap-1.5 border border-zinc-800 transition-colors"
+            className="min-h-[44px] h-11 px-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-xs font-medium text-zinc-300 flex items-center gap-1.5 border border-zinc-800 transition-colors"
             title="Backup e ripristino dati"
           >
             <Download className="w-3.5 h-3.5 text-zinc-400" />
@@ -955,8 +977,9 @@ export const WorkoutHistoryView: React.FC = () => {
         <div className="grid grid-cols-2 bg-zinc-900/90 p-1 rounded-2xl border border-zinc-800/80">
           <button
             type="button"
+            aria-pressed={activeSubTab === 'sedute'}
             onClick={() => setActiveSubTab('sedute')}
-            className={`py-2 text-xs font-semibold rounded-xl transition-all tabular-nums ${
+            className={`min-h-[44px] py-2 text-xs font-semibold rounded-xl transition-all tabular-nums ${
               activeSubTab === 'sedute'
                 ? 'bg-emerald-500 text-zinc-950 shadow-sm'
                 : 'text-zinc-400 hover:text-zinc-200'
@@ -966,8 +989,9 @@ export const WorkoutHistoryView: React.FC = () => {
           </button>
           <button
             type="button"
+            aria-pressed={activeSubTab === 'statistiche'}
             onClick={() => setActiveSubTab('statistiche')}
-            className={`py-2 text-xs font-semibold rounded-xl transition-all ${
+            className={`min-h-[44px] py-2 text-xs font-semibold rounded-xl transition-all ${
               activeSubTab === 'statistiche'
                 ? 'bg-emerald-500 text-zinc-950 shadow-sm'
                 : 'text-zinc-400 hover:text-zinc-200'
@@ -979,30 +1003,26 @@ export const WorkoutHistoryView: React.FC = () => {
 
         {/* Single-line Time Bar + Collapsible Activity Filter Trigger */}
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5">
-            {TIME_OPTIONS.map(opt => {
-              const active = timeFilter === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setTimeFilter(opt.id)}
-                  className={`px-2.5 h-8 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-zinc-800 text-white'
-                      : 'text-zinc-500 hover:text-zinc-300'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
+          <div className="min-w-0 flex-1">
+            <FilterChipsBar
+              ariaLabel="Filtra per intervallo temporale"
+              mode="single"
+              layout="scroll"
+              items={TIME_OPTIONS.map(opt => ({
+                id: opt.id,
+                label: opt.label,
+                title: opt.longLabel
+              }))}
+              value={timeFilter}
+              onChange={setTimeFilter}
+            />
           </div>
 
           <button
             type="button"
+            aria-expanded={showFiltersPanel}
             onClick={() => setShowFiltersPanel(prev => !prev)}
-            className={`h-8 px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 border transition-colors shrink-0 ${
+            className={`min-h-[44px] h-11 px-3 rounded-xl text-xs font-medium flex items-center gap-1.5 border transition-colors shrink-0 ${
               showFiltersPanel || exerciseTypeFilter !== 'all'
                 ? 'bg-zinc-800 border-zinc-700 text-white'
                 : 'bg-transparent border-zinc-800/80 text-zinc-400 hover:text-zinc-200'
@@ -1025,32 +1045,21 @@ export const WorkoutHistoryView: React.FC = () => {
                 <button
                   type="button"
                   onClick={resetFilters}
-                  className="text-xs text-emerald-400 hover:text-emerald-300 font-medium flex items-center gap-1"
+                  className="min-h-[44px] px-2 -mr-2 text-xs text-emerald-400 hover:text-emerald-300 font-medium flex items-center gap-1"
                 >
                   <RotateCcw className="w-3 h-3" />
                   Azzera
                 </button>
               )}
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {TYPE_OPTIONS.map(opt => {
-                const active = exerciseTypeFilter === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setExerciseTypeFilter(opt.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors ${
-                      active
-                        ? 'bg-emerald-500 text-zinc-950 font-semibold'
-                        : 'bg-zinc-950/70 text-zinc-400 hover:text-zinc-200 border border-zinc-800/80'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
+            <FilterChipsBar
+              ariaLabel="Filtra per categoria di esercizio"
+              mode="single"
+              layout="wrap"
+              items={TYPE_OPTIONS.map(opt => ({ id: opt.id, label: opt.label }))}
+              value={exerciseTypeFilter}
+              onChange={setExerciseTypeFilter}
+            />
           </div>
         )}
 
@@ -1064,7 +1073,7 @@ export const WorkoutHistoryView: React.FC = () => {
             <button
               type="button"
               onClick={resetFilters}
-              className="text-zinc-400 hover:text-white font-medium shrink-0 ml-2"
+              className="min-h-[44px] px-2 -mr-2 text-zinc-400 hover:text-white font-medium shrink-0 ml-2"
             >
               Azzera
             </button>
@@ -1246,12 +1255,12 @@ export const WorkoutHistoryView: React.FC = () => {
                             </div>
                           </button>
 
-                          <div className="flex items-center gap-0.5 shrink-0">
+                          <div className="flex items-center gap-0.5 shrink-0 -mr-2">
                             {hasExpandableDetails && (
                               <button
                                 type="button"
                                 onClick={() => setExpandedLogId(isExpanded ? null : log.id)}
-                                className="w-9 h-9 rounded-xl flex items-center justify-center text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/70 transition-colors"
+                                className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl flex items-center justify-center text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/70 transition-colors"
                                 aria-label={isExpanded ? 'Chiudi dettagli' : 'Mostra dettagli'}
                               >
                                 <ChevronDown
@@ -1264,7 +1273,7 @@ export const WorkoutHistoryView: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => setSessionToDelete(log)}
-                              className="w-9 h-9 rounded-xl flex items-center justify-center text-zinc-600 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                              className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl flex items-center justify-center text-zinc-600 hover:text-red-400 hover:bg-red-500/10 transition-colors"
                               title="Elimina seduta"
                               aria-label="Elimina seduta"
                             >
@@ -2309,7 +2318,7 @@ export const WorkoutHistoryView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setShowAllRanked(prev => !prev)}
-                    className="w-full py-3 bg-zinc-900/90 border border-zinc-800/80 rounded-2xl text-xs font-medium text-zinc-400 hover:text-white transition-colors"
+                    className="w-full min-h-[44px] py-3 bg-zinc-900/90 border border-zinc-800/80 rounded-2xl text-xs font-medium text-zinc-400 hover:text-white transition-colors"
                   >
                     {showAllRanked
                       ? 'Mostra meno'
@@ -2325,301 +2334,250 @@ export const WorkoutHistoryView: React.FC = () => {
       {/* ==================================================================== */}
       {/* MODAL: CONFERMA ELIMINAZIONE SEDUTA                                  */}
       {/* ==================================================================== */}
-      {sessionToDelete && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
-          onClick={() => setSessionToDelete(null)}
-        >
-          <div
-            className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 w-full max-w-sm shadow-2xl space-y-4"
-            onClick={e => e.stopPropagation()}
-          >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-red-500/10 text-red-400 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <h3 className="text-base font-semibold text-white">Eliminare seduta?</h3>
-                <p className="text-xs text-zinc-400 mt-0.5">
-                  L'operazione è definitiva e aggiornerà le statistiche.
-                </p>
-              </div>
+      <ConfirmDialog
+        isOpen={Boolean(sessionToDelete)}
+        variant="danger"
+        icon={<AlertTriangle className="w-5 h-5" />}
+        title="Eliminare seduta?"
+        description="L'operazione è definitiva e aggiornerà le statistiche."
+        confirmLabel="Elimina"
+        cancelLabel="Annulla"
+        onCancel={() => setSessionToDelete(null)}
+        onConfirm={() => {
+          if (!sessionToDelete) return;
+          const deletedTitle = sessionToDelete.routineTitle;
+          deleteSessionLog(sessionToDelete.id);
+          setSessionToDelete(null);
+          showToast({
+            tone: 'info',
+            title: 'Seduta eliminata',
+            message: `${deletedTitle} rimossa dallo storico.`
+          });
+        }}
+      >
+        {sessionToDelete && (
+          <div className="px-3.5 py-3 bg-zinc-950/80 rounded-xl border border-zinc-800/80 space-y-0.5">
+            <div className="text-sm font-medium text-zinc-100 truncate">
+              {sessionToDelete.routineTitle}
             </div>
-
-            <div className="px-3.5 py-3 bg-zinc-950/80 rounded-xl border border-zinc-800/80 space-y-0.5">
-              <div className="text-sm font-medium text-zinc-100 truncate">
-                {sessionToDelete.routineTitle}
-              </div>
-              <div className="text-xs text-zinc-500 tabular-nums">
-                {formatLocalSessionLongDate(getSessionTimestampMs(sessionToDelete))}{' '}
-                · {formatSecsToDuration(sessionToDelete.durationSec)}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setSessionToDelete(null)}
-                className="h-11 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-medium text-xs transition-colors"
-              >
-                Annulla
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  deleteSessionLog(sessionToDelete.id);
-                  setSessionToDelete(null);
-                }}
-                className="h-11 rounded-xl bg-red-600 hover:bg-red-500 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Elimina
-              </button>
+            <div className="text-xs text-zinc-500 tabular-nums">
+              {formatLocalSessionLongDate(getSessionTimestampMs(sessionToDelete))}{' '}
+              · {formatSecsToDuration(sessionToDelete.durationSec)}
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ConfirmDialog>
 
       {/* ==================================================================== */}
       {/* MODAL: BACKUP & RIPRISTINO                                           */}
       {/* ==================================================================== */}
-      {showExportModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
-          onClick={closeBackupModal}
-        >
-          <div
-            className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 w-full max-w-sm shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
-            onClick={e => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h3 className="text-base font-semibold text-white">Backup e ripristino</h3>
-                <p className="text-xs text-zinc-400 mt-0.5">
-                  Backup completo versionato (schede, storico, PR, profilo, preferenze e sessione attiva).
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={closeBackupModal}
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-500 hover:text-white hover:bg-zinc-800 transition-colors"
-                aria-label="Chiudi"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={handleExport}
-                className="w-full h-11 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 rounded-xl text-xs font-medium flex items-center justify-center gap-2 border border-zinc-700/60 transition-colors"
-              >
-                <Download className="w-4 h-4 text-emerald-400" />
-                Scarica backup completo (.json)
-              </button>
-
-              {exportStatus && (
-                <div
-                  role="status"
-                  className={`text-xs font-medium rounded-xl px-3 py-2 border ${
-                    exportStatus.ok
-                      ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
-                      : 'text-red-300 bg-red-500/10 border-red-500/25'
-                  }`}
-                >
-                  {exportStatus.text}
-                </div>
-              )}
-            </div>
-
-            <div className="pt-3 border-t border-zinc-800 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="block text-xs font-medium text-zinc-300">
-                  Ripristina da file o JSON
-                </label>
-                <button
-                  type="button"
-                  onClick={() => backupFileInputRef.current?.click()}
-                  className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium flex items-center gap-1.5 border border-zinc-700/60 transition-colors"
-                >
-                  <FileUp className="w-3.5 h-3.5 text-emerald-400" />
-                  Scegli file .json
-                </button>
-                <input
-                  ref={backupFileInputRef}
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={handleBackupFileSelected}
-                  className="hidden"
-                />
-              </div>
-
-              {selectedBackupFileName && (
-                <div className="text-[11px] text-zinc-400 truncate">
-                  File selezionato: <span className="text-zinc-200">{selectedBackupFileName}</span>
-                </div>
-              )}
-
-              <textarea
-                rows={3}
-                placeholder="Seleziona un file .json oppure incolla qui il backup..."
-                value={importJsonText}
-                onChange={e => {
-                  setImportJsonText(e.target.value);
-                  setPendingImport(null);
-                  setImportStatus(null);
-                }}
-                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-2.5 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 resize-none focus:outline-none focus:border-emerald-500"
-              />
-
-              {importStatus && (
-                <div
-                  role="alert"
-                  className={`text-xs font-medium rounded-xl px-3 py-2 border leading-relaxed ${
-                    importStatus.tone === 'success'
-                      ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
-                      : importStatus.tone === 'warning'
-                      ? 'text-amber-300 bg-amber-500/10 border-amber-500/25'
-                      : importStatus.tone === 'critical'
-                      ? 'text-red-200 bg-red-950/60 border-red-500/50'
-                      : 'text-red-300 bg-red-500/10 border-red-500/25'
-                  }`}
-                >
-                  {importStatus.text}
-                </div>
-              )}
-
-              {pendingImport ? (
-                <div className="bg-zinc-950/90 border border-amber-500/35 rounded-xl p-3 space-y-2.5">
-                  <div className="flex items-start gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white">
-                        Backup verificato ({pendingImport.summary.sourceKind === 'legacy_unversioned' ? 'Legacy v0' : `v${pendingImport.summary.schemaVersion}`})
-                      </div>
-                      <p className="text-[11px] text-zinc-400 mt-0.5 tabular-nums">
-                        Esportato: {new Date(pendingImport.summary.exportedAt).toLocaleString('it-IT')}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-1.5 text-[11px] text-zinc-300 tabular-nums bg-zinc-900/70 rounded-lg p-2 border border-zinc-800/80">
-                    <span>Schede: <strong>{pendingImport.summary.routinesCount}</strong></span>
-                    <span>Esercizi: <strong>{pendingImport.summary.variantsCount}</strong></span>
-                    <span>Sedute: <strong>{pendingImport.summary.sessionsCount}</strong></span>
-                    <span>Record PR: <strong>{pendingImport.summary.prEntriesCount}</strong></span>
-                    <span>Attiva: <strong>{pendingImport.summary.hasActiveSession ? 'Sì' : 'No'}</strong></span>
-                    <span>Progr.: <strong>{pendingImport.summary.hasActiveProgression ? 'Sì' : 'No'}</strong></span>
-                  </div>
-
-                  <p className="text-[11px] text-amber-300/95 leading-snug">
-                    Confermando, tutti i dati locali correnti verranno sostituiti con quelli del backup.
-                  </p>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPendingImport(null);
-                        setImportStatus(null);
-                      }}
-                      className="h-10 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-xl text-xs font-medium transition-colors"
-                    >
-                      Annulla
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleConfirmImport}
-                      className="h-10 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      Sostituisci dati
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleVerifyBackup}
-                  disabled={!importJsonText.trim()}
-                  className="w-full h-11 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-zinc-950 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-                >
-                  <Upload className="w-4 h-4" />
-                  Verifica backup prima del ripristino
-                </button>
-              )}
-            </div>
-
-            <div className="pt-3 border-t border-zinc-800 space-y-2">
-              <button
-                type="button"
-                onClick={() => setShowResetPRsConfirm(true)}
-                className="w-full h-10 bg-red-500/10 hover:bg-red-500/15 border border-red-500/20 text-red-400 rounded-xl text-xs font-medium flex items-center justify-center gap-2 transition-colors"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Azzera tutti i record (PR)
-              </button>
-
-              {resetPRsSuccessMsg && (
-                <div className="text-xs text-emerald-400 font-medium text-center">
-                  {resetPRsSuccessMsg}
-                </div>
-              )}
-            </div>
+      <ModalShell
+        isOpen={showExportModal}
+        onClose={closeBackupModal}
+        size="sm"
+        placement="center"
+        ariaLabel="Backup e ripristino"
+        panelClassName="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto modal-panel-enter"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h3 className="text-base font-semibold text-white">Backup e ripristino</h3>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Backup completo versionato (schede, storico, PR, profilo, preferenze e sessione attiva).
+            </p>
           </div>
+          <ModalCloseButton onClick={closeBackupModal} />
         </div>
-      )}
+
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={handleExport}
+            className="w-full min-h-[44px] h-11 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 rounded-xl text-xs font-medium flex items-center justify-center gap-2 border border-zinc-700/60 transition-colors"
+          >
+            <Download className="w-4 h-4 text-emerald-400" />
+            Scarica backup completo (.json)
+          </button>
+
+          {exportStatus && (
+            <div
+              role="status"
+              className={`text-xs font-medium rounded-xl px-3 py-2 border ${
+                exportStatus.ok
+                  ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+                  : 'text-red-300 bg-red-500/10 border-red-500/25'
+              }`}
+            >
+              {exportStatus.text}
+            </div>
+          )}
+        </div>
+
+        <div className="pt-3 border-t border-zinc-800 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="block text-xs font-medium text-zinc-300">
+              Ripristina da file o JSON
+            </label>
+            <button
+              type="button"
+              onClick={() => backupFileInputRef.current?.click()}
+              className="min-h-[44px] px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium flex items-center gap-1.5 border border-zinc-700/60 transition-colors"
+            >
+              <FileUp className="w-3.5 h-3.5 text-emerald-400" />
+              Scegli file .json
+            </button>
+            <input
+              ref={backupFileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleBackupFileSelected}
+              className="hidden"
+            />
+          </div>
+
+          {selectedBackupFileName && (
+            <div className="text-[11px] text-zinc-400 truncate">
+              File selezionato: <span className="text-zinc-200">{selectedBackupFileName}</span>
+            </div>
+          )}
+
+          <textarea
+            rows={3}
+            placeholder="Seleziona un file .json oppure incolla qui il backup..."
+            value={importJsonText}
+            onChange={e => {
+              setImportJsonText(e.target.value);
+              setPendingImport(null);
+              setImportStatus(null);
+            }}
+            className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-2.5 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 resize-none focus:outline-none focus:border-emerald-500"
+          />
+
+          {importStatus && (
+            <div
+              role="alert"
+              className={`text-xs font-medium rounded-xl px-3 py-2 border leading-relaxed ${
+                importStatus.tone === 'success'
+                  ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+                  : importStatus.tone === 'warning'
+                  ? 'text-amber-300 bg-amber-500/10 border-amber-500/25'
+                  : importStatus.tone === 'critical'
+                  ? 'text-red-200 bg-red-950/60 border-red-500/50'
+                  : 'text-red-300 bg-red-500/10 border-red-500/25'
+              }`}
+            >
+              {importStatus.text}
+            </div>
+          )}
+
+          {pendingImport ? (
+            <div className="bg-zinc-950/90 border border-amber-500/35 rounded-xl p-3 space-y-2.5">
+              <div className="flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-white">
+                    Backup verificato ({pendingImport.summary.sourceKind === 'legacy_unversioned' ? 'Legacy v0' : `v${pendingImport.summary.schemaVersion}`})
+                  </div>
+                  <p className="text-[11px] text-zinc-400 mt-0.5 tabular-nums">
+                    Esportato: {new Date(pendingImport.summary.exportedAt).toLocaleString('it-IT')}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 text-[11px] text-zinc-300 tabular-nums bg-zinc-900/70 rounded-lg p-2 border border-zinc-800/80">
+                <span>Schede: <strong>{pendingImport.summary.routinesCount}</strong></span>
+                <span>Esercizi: <strong>{pendingImport.summary.variantsCount}</strong></span>
+                <span>Sedute: <strong>{pendingImport.summary.sessionsCount}</strong></span>
+                <span>Record PR: <strong>{pendingImport.summary.prEntriesCount}</strong></span>
+                <span>Attiva: <strong>{pendingImport.summary.hasActiveSession ? 'Sì' : 'No'}</strong></span>
+                <span>Progr.: <strong>{pendingImport.summary.hasActiveProgression ? 'Sì' : 'No'}</strong></span>
+              </div>
+
+              <p className="text-[11px] text-amber-300/95 leading-snug">
+                Confermando, tutti i dati locali correnti verranno sostituiti con quelli del backup.
+              </p>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingImport(null);
+                    setImportStatus(null);
+                  }}
+                  className="min-h-[44px] h-11 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-xl text-xs font-medium transition-colors"
+                >
+                  Annulla
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmImport}
+                  className="min-h-[44px] h-11 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Sostituisci dati
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleVerifyBackup}
+              disabled={!importJsonText.trim()}
+              className="w-full min-h-[44px] h-11 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-zinc-950 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+            >
+              <Upload className="w-4 h-4" />
+              Verifica backup prima del ripristino
+            </button>
+          )}
+        </div>
+
+        <div className="pt-3 border-t border-zinc-800 space-y-2">
+          <button
+            type="button"
+            onClick={() => setShowResetPRsConfirm(true)}
+            className="w-full min-h-[44px] h-11 bg-red-500/10 hover:bg-red-500/15 border border-red-500/20 text-red-400 rounded-xl text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Azzera tutti i record (PR)
+          </button>
+
+          {resetPRsSuccessMsg && (
+            <div className="text-xs text-emerald-400 font-medium text-center">
+              {resetPRsSuccessMsg}
+            </div>
+          )}
+        </div>
+      </ModalShell>
 
       {/* ==================================================================== */}
       {/* MODAL: CONFERMA AZZERAMENTO PR                                       */}
       {/* ==================================================================== */}
-      {showResetPRsConfirm && (
-        <div
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
-          onClick={() => setShowResetPRsConfirm(false)}
-        >
-          <div
-            className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 w-full max-w-sm shadow-2xl space-y-4"
-            onClick={e => e.stopPropagation()}
-          >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-red-500/10 text-red-400 flex items-center justify-center shrink-0">
-                <RotateCcw className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base font-semibold text-white">Azzerare tutti i PR?</h3>
-                <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
-                  Tutti i record personali e i carichi massimi verranno reimpostati a{' '}
-                  <span className="text-red-400 font-medium">0 kg</span>.
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setShowResetPRsConfirm(false)}
-                className="h-11 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-xl text-xs font-medium transition-colors"
-              >
-                Annulla
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  resetAllPRs();
-                  setShowResetPRsConfirm(false);
-                  setResetPRsSuccessMsg('Tutti i record sono stati azzerati a 0 kg.');
-                  setTimeout(() => setResetPRsSuccessMsg(null), 3500);
-                }}
-                className="h-11 bg-red-600 hover:bg-red-500 text-white font-semibold rounded-xl text-xs transition-colors"
-              >
-                Azzera PR
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        isOpen={showResetPRsConfirm}
+        variant="danger"
+        icon={<RotateCcw className="w-5 h-5" />}
+        title="Azzerare tutti i PR?"
+        description={
+          <>
+            Tutti i record personali e i carichi massimi verranno reimpostati a{' '}
+            <span className="text-red-400 font-medium">0 kg</span>.
+          </>
+        }
+        confirmLabel="Azzera PR"
+        cancelLabel="Annulla"
+        onCancel={() => setShowResetPRsConfirm(false)}
+        onConfirm={() => {
+          resetAllPRs();
+          setShowResetPRsConfirm(false);
+          setResetPRsSuccessMsg('Tutti i record sono stati azzerati a 0 kg.');
+          showToast({
+            tone: 'success',
+            title: 'PR azzerati',
+            message: 'Tutti i record sono stati azzerati a 0 kg.'
+          });
+          setTimeout(() => setResetPRsSuccessMsg(null), 3500);
+        }}
+      />
     </div>
   );
 };

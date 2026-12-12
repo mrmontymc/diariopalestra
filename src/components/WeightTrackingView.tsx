@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
+import { useTabSectionState } from '../context/TabUiStateContext';
+import { useToast } from '../context/ToastContext';
 import { getBodyweightBiomechanics } from '../utils/bodyweight';
 import { getBestEstimated1RMFromStats } from '../utils/weightStats';
 import {
@@ -10,6 +12,9 @@ import {
   resolveExpandedHistoryPrimaryMetric
 } from '../utils/weightTrackingPresentation';
 import { EditableNumberInput } from './EditableNumberInput';
+import { FilterChipsBar } from './ui/FilterChipsBar';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import {
   clampNumericValue,
   getExerciseSetInputConstraints,
@@ -30,9 +35,12 @@ import {
 
 export const WeightTrackingView: React.FC = () => {
   const { variants, variantWeights, sessionLogs, recordExerciseSetWeight, resetAllPRs, prsResetAt, userProfile } = useWorkout();
-  const [selectedMuscle, setSelectedMuscle] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [expandedVariantId, setExpandedVariantId] = useState<string | null>(null);
+  const [tabUiState, setTabUiState] = useTabSectionState('pesi');
+  const { showToast } = useToast();
+  const { selectedMuscle, searchQuery, expandedVariantId } = tabUiState;
+  const setSelectedMuscle = (next: string) => setTabUiState({ selectedMuscle: next });
+  const setSearchQuery = (next: string) => setTabUiState({ searchQuery: next });
+  const setExpandedVariantId = (next: string | null) => setTabUiState({ expandedVariantId: next });
 
   const [showResetPRsModal, setShowResetPRsModal] = useState(false);
   const [resetSuccessBanner, setResetSuccessBanner] = useState(false);
@@ -123,6 +131,11 @@ export const WeightTrackingView: React.FC = () => {
     resetAllPRs();
     setShowResetPRsModal(false);
     setResetSuccessBanner(true);
+    showToast({
+      tone: 'success',
+      title: 'PR azzerati',
+      message: 'Record e carichi correnti azzerati. Storico precedente archiviato.'
+    });
     setTimeout(() => {
       setResetSuccessBanner(false);
     }, 3500);
@@ -131,7 +144,7 @@ export const WeightTrackingView: React.FC = () => {
   return (
     <div className="space-y-4 pb-28 pt-4 px-4 max-w-lg mx-auto">
       {/* Unboxed Editorial Header */}
-      <div className="flex items-baseline justify-between gap-2">
+      <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight text-white">
             Pesi & PR
@@ -144,7 +157,7 @@ export const WeightTrackingView: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowResetPRsModal(true)}
-          className="h-8 px-2.5 rounded-lg bg-zinc-900 hover:bg-red-500/10 border border-zinc-800 hover:border-red-500/30 text-zinc-400 hover:text-red-400 text-xs font-medium flex items-center gap-1.5 transition-colors shrink-0"
+          className="min-h-[44px] h-11 px-3 rounded-xl bg-zinc-900 hover:bg-red-500/10 border border-zinc-800 hover:border-red-500/30 text-zinc-400 hover:text-red-400 text-xs font-medium flex items-center gap-1.5 transition-colors shrink-0"
           title="Azzera tutti i PR correnti"
         >
           <RotateCcw className="w-3.5 h-3.5" />
@@ -169,36 +182,28 @@ export const WeightTrackingView: React.FC = () => {
             value={searchQuery}
             onFocus={e => e.currentTarget.select()}
             onChange={e => setSearchQuery(e.target.value)}
-            className="w-full h-10 bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-9 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/70 transition-colors"
+            className="w-full h-11 bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-11 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/70 transition-colors"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-500 hover:text-white"
+              className="min-w-[44px] min-h-[44px] w-11 h-11 absolute right-0 top-1/2 -translate-y-1/2 flex items-center justify-center text-zinc-500 hover:text-white rounded-xl"
               aria-label="Cancella ricerca"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </button>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none py-0.5">
-          {muscleFilters.map(filter => (
-            <button
-              key={filter.value}
-              type="button"
-              onClick={() => setSelectedMuscle(filter.value)}
-              className={`h-8 px-3 rounded-lg text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
-                selectedMuscle === filter.value
-                  ? 'bg-emerald-500 text-zinc-950 font-semibold'
-                  : 'bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              {filter.label}
-            </button>
-          ))}
-        </div>
+        <FilterChipsBar
+          ariaLabel="Filtra per gruppo muscolare o categoria"
+          mode="single"
+          layout="scroll"
+          items={muscleFilters.map(f => ({ id: f.value, label: f.label }))}
+          value={selectedMuscle}
+          onChange={setSelectedMuscle}
+        />
       </div>
 
       {/* Streamlined Single-Elevation Exercise Cards */}
@@ -217,7 +222,7 @@ export const WeightTrackingView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
-                  className="h-8 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition-colors"
+                  className="min-h-[44px] h-11 px-3.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition-colors"
                 >
                   Cancella ricerca
                 </button>
@@ -226,7 +231,7 @@ export const WeightTrackingView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setSelectedMuscle('all')}
-                  className="h-8 px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-medium text-emerald-300 transition-colors"
+                  className="min-h-[44px] h-11 px-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-medium text-emerald-300 transition-colors"
                 >
                   Mostra tutti i filtri
                 </button>
@@ -282,10 +287,10 @@ export const WeightTrackingView: React.FC = () => {
                         reps: model.manualModalConfig.initialReps
                       })
                     }
-                    className="h-8 px-2.5 text-zinc-300 hover:text-emerald-400 bg-zinc-800/80 hover:bg-zinc-800 rounded-lg text-xs font-medium flex items-center gap-1 shrink-0 transition-colors"
+                    className="min-h-[44px] h-11 px-3 text-zinc-300 hover:text-emerald-400 bg-zinc-800/80 hover:bg-zinc-800 rounded-xl text-xs font-medium flex items-center gap-1.5 shrink-0 transition-colors"
                     title="Aggiorna carico"
                   >
-                    <Edit2 className="w-3 h-3" />
+                    <Edit2 className="w-3.5 h-3.5" />
                     <span>Modifica</span>
                   </button>
                 </div>
@@ -353,7 +358,7 @@ export const WeightTrackingView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setExpandedVariantId(isExpanded ? null : variant.id)}
-                  className="w-full mt-2.5 pt-2 border-t border-zinc-800/70 flex items-center justify-between text-[11px] text-zinc-500 hover:text-zinc-300 transition-colors"
+                  className="w-full min-h-[44px] mt-2.5 pt-2 border-t border-zinc-800/70 flex items-center justify-between text-[11px] text-zinc-500 hover:text-zinc-300 transition-colors"
                 >
                   <span className="truncate">
                     {model.preservedHistoryCount > 0 && model.activeHistoryCount > 0
@@ -525,149 +530,136 @@ export const WeightTrackingView: React.FC = () => {
         };
 
         return (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-            <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm shadow-2xl">
-              <h3 className="text-base font-bold text-white mb-1">
-                Aggiorna Carico & PR
-              </h3>
-              <p className="text-xs text-zinc-400 mb-4">
-                {manualLogModal.variantName}
-              </p>
+          <ModalShell
+            isOpen={true}
+            onClose={() => setManualLogModal(null)}
+            size="sm"
+            placement="center"
+            ariaLabel="Aggiorna Carico & PR"
+            panelClassName="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 shadow-2xl modal-panel-enter"
+          >
+            <div className="flex items-start justify-between gap-2 mb-4">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-white mb-0.5">
+                  Aggiorna Carico & PR
+                </h3>
+                <p className="text-xs text-zinc-400 truncate">
+                  {manualLogModal.variantName}
+                </p>
+              </div>
+              <ModalCloseButton onClick={() => setManualLogModal(null)} />
+            </div>
 
-              <form onSubmit={handleSaveManualLog} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-400 mb-1">
-                    {modalModel.manualModalConfig.weightLabel}
-                  </label>
-                  {modalModel.isBwStrength && modalBio && (
-                    <p className="text-[11px] text-emerald-400/90 mb-2 font-mono tabular-nums">
-                      {modalModel.hasValidProfileWeight
-                        ? `Stima su profilo ${userProfile.weightKg} kg (~${modalBio.bodyMassMovedKg} kg)`
-                        : `Stima su peso di riferimento 75 kg (~${modalBio.bodyMassMovedKg} kg)`}{' '}
-                      → Tot. effettivo {modalBio.effectiveLoadKg} kg
-                    </p>
-                  )}
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setManualLogModal(prev =>
-                          prev ? { ...prev, weight: stepNumericValue(prev.weight, -step, primaryConstraint) } : null
-                        )
-                      }
-                      aria-label="Diminuisci valore"
-                      className="w-10 h-10 rounded-xl bg-zinc-800 hover:bg-zinc-700 font-bold text-white"
-                    >
-                      -
-                    </button>
-                    <EditableNumberInput
-                      min={primaryConstraint.min}
-                      max={primaryConstraint.max}
-                      allowDecimal={primaryConstraint.allowDecimal}
-                      fallbackValue={0}
-                      value={manualLogModal.weight}
-                      onChange={val =>
-                        setManualLogModal(prev => (prev ? { ...prev, weight: val } : null))
-                      }
-                      ariaLabel={modalModel.manualModalConfig.weightLabel}
-                      className="flex-1 bg-zinc-800 border border-zinc-700 rounded-xl py-2 px-3 text-center text-lg font-bold font-mono text-white focus:outline-none focus:border-emerald-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setManualLogModal(prev =>
-                          prev ? { ...prev, weight: stepNumericValue(prev.weight, +step, primaryConstraint) } : null
-                        )
-                      }
-                      aria-label="Aumenta valore"
-                      className="w-10 h-10 rounded-xl bg-zinc-800 hover:bg-zinc-700 font-bold text-white"
-                    >
-                      +
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-400 mb-1">
-                    {modalModel.manualModalConfig.repsLabel}
-                  </label>
-                  <EditableNumberInput
-                    min={modalConstraints.secondary.min}
-                    max={modalConstraints.secondary.max}
-                    allowDecimal={modalConstraints.secondary.allowDecimal}
-                    fallbackValue={modalModel.manualModalConfig.initialReps}
-                    value={manualLogModal.reps}
-                    onChange={val =>
-                      setManualLogModal(prev => (prev ? { ...prev, reps: val } : null))
-                    }
-                    ariaLabel={modalModel.manualModalConfig.repsLabel}
-                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl py-2 px-3 text-center text-sm font-bold font-mono text-white focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-
-                <div className="flex gap-2 pt-2">
+            <form onSubmit={handleSaveManualLog} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-zinc-400 mb-1">
+                  {modalModel.manualModalConfig.weightLabel}
+                </label>
+                {modalModel.isBwStrength && modalBio && (
+                  <p className="text-[11px] text-emerald-400/90 mb-2 font-mono tabular-nums">
+                    {modalModel.hasValidProfileWeight
+                      ? `Stima su profilo ${userProfile.weightKg} kg (~${modalBio.bodyMassMovedKg} kg)`
+                      : `Stima su peso di riferimento 75 kg (~${modalBio.bodyMassMovedKg} kg)`}{' '}
+                    → Tot. effettivo {modalBio.effectiveLoadKg} kg
+                  </p>
+                )}
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setManualLogModal(null)}
-                    className="flex-1 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-xs font-bold"
+                    onClick={() =>
+                      setManualLogModal(prev =>
+                        prev ? { ...prev, weight: stepNumericValue(prev.weight, -step, primaryConstraint) } : null
+                      )
+                    }
+                    aria-label="Diminuisci valore"
+                    className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl bg-zinc-800 hover:bg-zinc-700 font-bold text-white"
                   >
-                    Annulla
+                    -
                   </button>
+                  <EditableNumberInput
+                    min={primaryConstraint.min}
+                    max={primaryConstraint.max}
+                    allowDecimal={primaryConstraint.allowDecimal}
+                    fallbackValue={0}
+                    value={manualLogModal.weight}
+                    onChange={val =>
+                      setManualLogModal(prev => (prev ? { ...prev, weight: val } : null))
+                    }
+                    ariaLabel={modalModel.manualModalConfig.weightLabel}
+                    className="flex-1 min-h-[44px] bg-zinc-800 border border-zinc-700 rounded-xl py-2 px-3 text-center text-lg font-bold font-mono text-white focus:outline-none focus:border-emerald-500"
+                  />
                   <button
-                    type="submit"
-                    className="flex-1 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 rounded-xl text-xs font-bold"
+                    type="button"
+                    onClick={() =>
+                      setManualLogModal(prev =>
+                        prev ? { ...prev, weight: stepNumericValue(prev.weight, +step, primaryConstraint) } : null
+                      )
+                    }
+                    aria-label="Aumenta valore"
+                    className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl bg-zinc-800 hover:bg-zinc-700 font-bold text-white"
                   >
-                    Salva nel Tracker
+                    +
                   </button>
                 </div>
-              </form>
-            </div>
-          </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-zinc-400 mb-1">
+                  {modalModel.manualModalConfig.repsLabel}
+                </label>
+                <EditableNumberInput
+                  min={modalConstraints.secondary.min}
+                  max={modalConstraints.secondary.max}
+                  allowDecimal={modalConstraints.secondary.allowDecimal}
+                  fallbackValue={modalModel.manualModalConfig.initialReps}
+                  value={manualLogModal.reps}
+                  onChange={val =>
+                    setManualLogModal(prev => (prev ? { ...prev, reps: val } : null))
+                  }
+                  ariaLabel={modalModel.manualModalConfig.repsLabel}
+                  className="w-full min-h-[44px] bg-zinc-800 border border-zinc-700 rounded-xl py-2 px-3 text-center text-sm font-bold font-mono text-white focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setManualLogModal(null)}
+                  className="flex-1 min-h-[44px] py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-xs font-bold"
+                >
+                  Annulla
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 min-h-[44px] py-2.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 rounded-xl text-xs font-bold"
+                >
+                  Salva nel Tracker
+                </button>
+              </div>
+            </form>
+          </ModalShell>
         );
       })()}
 
-      {/* Reset All PRs In-App Confirmation Modal */}
-      {showResetPRsModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm shadow-2xl space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-red-500/20 text-red-400 flex items-center justify-center mx-auto">
-              <RotateCcw className="w-6 h-6" />
-            </div>
-
-            <div className="text-center">
-              <h3 className="text-base font-bold text-white">
-                Azzera Tutti i Record (PR)?
-              </h3>
-              <p className="text-xs text-zinc-400 mt-1.5 leading-relaxed">
-                Questa operazione azzererà tutti i massimali (PR) e i carichi correnti visualizzati, mantenendo archiviato lo storico delle sedute.
-              </p>
-              <div className="mt-3 p-2.5 bg-zinc-950/80 rounded-2xl border border-zinc-800 text-[11px] text-zinc-400 text-left">
-                <span className="text-zinc-200 font-semibold block mb-0.5">• I nuovi allenamenti</span>
-                ripartiranno senza PR correnti precompilati.
-                <span className="text-zinc-200 font-semibold block mt-1">• Lo storico sedute</span>
-                precedenti resta archiviato per consultazione.
-              </div>
-            </div>
-
-            <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowResetPRsModal(false)}
-                className="flex-1 py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-2xl text-xs font-bold"
-              >
-                Annulla
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmResetAllPRs}
-                className="flex-1 py-3 bg-red-500 hover:bg-red-400 text-white font-bold rounded-2xl text-xs shadow-lg shadow-red-500/20"
-              >
-                Sì, Azzera PR
-              </button>
-            </div>
-          </div>
+      {/* Reset All PRs In-App Confirmation Dialog */}
+      <ConfirmDialog
+        isOpen={showResetPRsModal}
+        variant="danger"
+        icon={<RotateCcw className="w-5 h-5" />}
+        title="Azzera Tutti i Record (PR)?"
+        description="Questa operazione azzererà tutti i massimali (PR) e i carichi correnti visualizzati, mantenendo archiviato lo storico delle sedute."
+        confirmLabel="Sì, Azzera PR"
+        cancelLabel="Annulla"
+        onCancel={() => setShowResetPRsModal(false)}
+        onConfirm={handleConfirmResetAllPRs}
+      >
+        <div className="p-2.5 bg-zinc-950/80 rounded-2xl border border-zinc-800 text-[11px] text-zinc-400 text-left">
+          <span className="text-zinc-200 font-semibold block mb-0.5">• I nuovi allenamenti</span>
+          ripartiranno senza PR correnti precompilati.
+          <span className="text-zinc-200 font-semibold block mt-1">• Lo storico sedute</span>
+          precedenti resta archiviato per consultazione.
         </div>
-      )}
+      </ConfirmDialog>
     </div>
   );
 };

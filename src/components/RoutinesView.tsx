@@ -7,6 +7,8 @@ import { WarmupModal } from './WarmupModal';
 import { MetconGeneratorModal } from './MetconGeneratorModal';
 import { MetconCustomizerModal } from './MetconCustomizerModal';
 import { NavySealWodsModal } from './NavySealWodsModal';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { useToast } from '../context/ToastContext';
 import { NAVY_SEAL_WORKOUTS, ALL_CROSSFIT_WODS } from '../data/navySealWorkouts';
 import { DEFAULT_WEEKLY_ROUTINES } from '../data/defaultProgram';
 import {
@@ -50,6 +52,8 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
   const [showNavySealModal, setShowNavySealModal] = useState(false);
   const [customizingMetcon, setCustomizingMetcon] = useState<MetconResultLog | null>(null);
 
+  const { showToast } = useToast();
+
   const handleStartWorkout = (routineId: string) => {
     startWorkout(routineId);
     onStartSession();
@@ -72,7 +76,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
           <button
             type="button"
             onClick={() => setShowResetRoutinesConfirm(true)}
-            className="w-9 h-9 text-zinc-500 hover:text-zinc-200 rounded-xl hover:bg-zinc-900 border border-zinc-800/80 flex items-center justify-center transition-colors"
+            className="min-w-[44px] min-h-[44px] w-11 h-11 text-zinc-400 hover:text-zinc-200 rounded-xl hover:bg-zinc-900 border border-zinc-800/80 flex items-center justify-center transition-colors"
             title="Ripristina schede originali PDF"
             aria-label="Ripristina schede originali"
           >
@@ -81,7 +85,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
           <button
             type="button"
             onClick={() => setShowRoutineCreator(true)}
-            className="h-9 px-3 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-zinc-950 font-bold text-xs rounded-xl flex items-center gap-1.5 transition-all"
+            className="min-h-[44px] h-11 px-3.5 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-zinc-950 font-bold text-xs rounded-xl flex items-center gap-1.5 transition-all"
           >
             <Plus className="w-4 h-4 stroke-[2.5]" />
             <span>Nuova</span>
@@ -194,24 +198,24 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
                   )}
                 </div>
 
-                <div className="flex items-center gap-0.5 shrink-0">
+                <div className="flex items-center gap-0.5 shrink-0 -mr-1.5 -mt-1">
                   <button
                     type="button"
                     onClick={() => duplicateRoutine(routine.id)}
-                    className="w-8 h-8 text-zinc-400 hover:text-emerald-400 rounded-lg hover:bg-zinc-800 flex items-center justify-center transition-colors"
+                    className="min-w-[44px] min-h-[44px] w-11 h-11 text-zinc-400 hover:text-emerald-400 rounded-xl hover:bg-zinc-800 flex items-center justify-center transition-colors"
                     title="Duplica scheda"
                     aria-label={`Duplica ${routine.title}`}
                   >
-                    <Copy className="w-3.5 h-3.5" />
+                    <Copy className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setEditingRoutine(routine)}
-                    className="w-8 h-8 text-zinc-400 hover:text-white rounded-lg hover:bg-zinc-800 flex items-center justify-center transition-colors"
+                    className="min-w-[44px] min-h-[44px] w-11 h-11 text-zinc-400 hover:text-white rounded-xl hover:bg-zinc-800 flex items-center justify-center transition-colors"
                     title="Modifica struttura scheda"
                     aria-label={`Modifica ${routine.title}`}
                   >
-                    <Edit3 className="w-3.5 h-3.5" />
+                    <Edit3 className="w-4 h-4" />
                   </button>
                   {routines.length > 1 && (
                     <button
@@ -219,7 +223,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
                       onClick={() =>
                         setConfirmDeleteRoutineId(isConfirmingDelete ? null : routine.id)
                       }
-                      className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
+                      className={`min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl flex items-center justify-center transition-colors ${
                         isConfirmingDelete
                           ? 'bg-red-500/20 text-red-400'
                           : isCustomAdded
@@ -229,7 +233,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
                       title="Elimina scheda"
                       aria-label={`Elimina ${routine.title}`}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   )}
                 </div>
@@ -246,7 +250,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteRoutineId(null)}
-                      className="flex-1 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg text-xs font-medium"
+                      className="flex-1 min-h-[44px] py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-xs font-medium"
                     >
                       Annulla
                     </button>
@@ -256,7 +260,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
                         deleteRoutine(routine.id);
                         setConfirmDeleteRoutineId(null);
                       }}
-                      className="flex-1 py-1.5 bg-red-500 hover:bg-red-400 text-white rounded-lg text-xs font-semibold"
+                      className="flex-1 min-h-[44px] py-2 bg-red-500 hover:bg-red-400 text-white rounded-xl text-xs font-semibold"
                     >
                       Elimina
                     </button>
@@ -335,7 +339,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
                     <button
                       type="button"
                       onClick={() => setSelectedWarmupDayKey(routine.dayKey)}
-                      className="h-10 px-3 bg-zinc-800/80 hover:bg-zinc-800 text-orange-300 rounded-xl text-xs font-medium flex items-center gap-1.5 shrink-0 transition-colors"
+                      className="min-h-[44px] h-11 px-3.5 bg-zinc-800/80 hover:bg-zinc-800 text-orange-300 rounded-xl text-xs font-medium flex items-center gap-1.5 shrink-0 transition-colors"
                       title="Vedi riscaldamento specifico"
                     >
                       <Flame className="w-3.5 h-3.5 text-orange-400" />
@@ -345,7 +349,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
                     <button
                       type="button"
                       onClick={() => handleStartWorkout(routine.id)}
-                      className="flex-1 h-10 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-all"
+                      className="flex-1 min-h-[44px] h-11 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-all"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
                       <span>Inizia seduta</span>
@@ -427,45 +431,26 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
         />
       )}
 
-      {/* In-app Reset Routines Confirmation Modal */}
-      {showResetRoutinesConfirm && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm shadow-2xl space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center mx-auto">
-              <RotateCcw className="w-6 h-6" />
-            </div>
-
-            <div className="text-center">
-              <h3 className="text-base font-bold text-white">
-                Ripristina Schede Originali?
-              </h3>
-              <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
-                Vuoi ripristinare tutte le schede settimanali ai valori originali descritti nel documento PDF? Le schede personalizzate aggiunte verranno rimosse.
-              </p>
-            </div>
-
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowResetRoutinesConfirm(false)}
-                className="flex-1 py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-2xl text-xs font-bold"
-              >
-                Annulla
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  resetRoutinesToDefault();
-                  setShowResetRoutinesConfirm(false);
-                }}
-                className="flex-1 py-3 bg-amber-500 hover:bg-amber-400 text-zinc-950 rounded-2xl text-xs font-bold"
-              >
-                Sì, Ripristina
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* In-app Reset Routines Confirmation Dialog */}
+      <ConfirmDialog
+        isOpen={showResetRoutinesConfirm}
+        variant="warning"
+        icon={<RotateCcw className="w-5 h-5" />}
+        title="Ripristina Schede Originali?"
+        description="Vuoi ripristinare tutte le schede settimanali ai valori originali descritti nel documento PDF? Le schede personalizzate aggiunte verranno rimosse."
+        confirmLabel="Sì, Ripristina"
+        cancelLabel="Annulla"
+        onCancel={() => setShowResetRoutinesConfirm(false)}
+        onConfirm={() => {
+          resetRoutinesToDefault();
+          setShowResetRoutinesConfirm(false);
+          showToast({
+            tone: 'success',
+            title: 'Schede ripristinate',
+            message: 'Le schede settimanali originali sono state ripristinate.'
+          });
+        }}
+      />
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   ExternalLink,
   AlertTriangle,
@@ -7,9 +7,13 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { GENERAL_GUIDELINES } from '../data/defaultProgram';
+import { useTabSectionState } from '../context/TabUiStateContext';
 
 export const PdfGuideView: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'regole' | 'progressione' | 'coppie'>('regole');
+  const [tabUiState, setTabUiState] = useTabSectionState('guida');
+  const activeTab = tabUiState.activeTab;
+  const setActiveTab = (next: 'regole' | 'progressione' | 'coppie') =>
+    setTabUiState({ activeTab: next });
 
   return (
     <div className="space-y-4 pb-28 pt-4 px-4 max-w-lg mx-auto">
@@ -28,7 +32,7 @@ export const PdfGuideView: React.FC = () => {
           href="/assets/aistudio/scheda_allenamento_settimanale_c3a69b27.pdf"
           target="_blank"
           rel="noopener noreferrer"
-          className="h-8 px-2.5 bg-zinc-900 hover:bg-zinc-800 text-emerald-400 rounded-lg text-xs font-medium flex items-center gap-1.5 border border-zinc-800 shrink-0 transition-colors"
+          className="min-h-[44px] h-11 px-3.5 bg-zinc-900 hover:bg-zinc-800 text-emerald-400 rounded-xl text-xs font-medium flex items-center gap-1.5 border border-zinc-800 shrink-0 transition-colors"
           title="Apri PDF originale"
         >
           <ExternalLink className="w-3.5 h-3.5" />
@@ -46,8 +50,9 @@ export const PdfGuideView: React.FC = () => {
           <button
             key={tab.id}
             type="button"
+            aria-pressed={activeTab === tab.id}
             onClick={() => setActiveTab(tab.id)}
-            className={`py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+            className={`min-h-[44px] py-2 text-xs font-semibold rounded-lg transition-colors ${
               activeTab === tab.id
                 ? 'bg-emerald-500 text-zinc-950'
                 : 'text-zinc-400 hover:text-white'
