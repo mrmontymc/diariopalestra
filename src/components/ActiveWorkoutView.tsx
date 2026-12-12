@@ -1359,7 +1359,7 @@ export const ActiveWorkoutView: React.FC = () => {
         {activeSession.fatigueAdjustmentsApplied && (
           <div className="mt-1.5 px-2 py-1 bg-amber-500/10 border border-amber-500/25 rounded-lg text-[10px] text-amber-300 flex items-center gap-1.5">
             <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
-            <span className="truncate">Carichi adattati post-pallavolo (-20%)</span>
+            <span className="truncate">Carichi adattati post-pallavolo (-25%)</span>
           </div>
         )}
 

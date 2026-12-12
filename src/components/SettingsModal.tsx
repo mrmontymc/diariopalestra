@@ -238,7 +238,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <p className="text-[11px] text-zinc-400 leading-snug mt-0.5">
                   Stato attuale:{' '}
                   <strong className={playedVolleyballFriday ? 'text-amber-400' : 'text-zinc-300'}>
-                    {playedVolleyballFriday ? 'Attiva (-20% Squat/Hip Thrust sabato)' : 'Disattiva'}
+                    {playedVolleyballFriday ? 'Attiva (-25% Squat/Hip Thrust sabato)' : 'Disattiva'}
                   </strong>
                   . Puoi attivarla o disattivarla in Schede.
                 </p>

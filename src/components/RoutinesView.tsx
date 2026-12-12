@@ -140,7 +140,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
             <span className="truncate">Regola Pallavolo (Ven/Sab)</span>
           </div>
           <p className="text-[11px] text-zinc-500 truncate mt-0.5">
-            Alleggerisce Squat e Hip Thrust al sabato (-20%)
+            Alleggerisce Squat e Hip Thrust al sabato (-25%)
           </p>
         </div>
         <label className="relative inline-flex items-center cursor-pointer shrink-0">

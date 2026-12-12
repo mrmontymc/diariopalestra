@@ -1,10 +1,13 @@
-import React, { useEffect, useId, useRef } from 'react';
+import React, { useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import {
-  getModalStackIndex,
+  getModalStackSnapshot,
   isTopModal,
   lockBodyScroll,
   registerModal,
+  setModalBackdropElement,
+  subscribeModalStack,
   unlockBodyScroll,
   unregisterModal
 } from './modalStack';
@@ -45,24 +48,67 @@ const PLACEMENT_CLASSES: Record<ModalPlacement, string> = {
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
+  'area[href]',
   'button:not([disabled])',
   'textarea:not([disabled])',
   'input:not([disabled]):not([type="hidden"])',
   'select:not([disabled])',
+  'audio[controls]',
+  'video[controls]',
+  '[contenteditable]:not([contenteditable="false"])',
+  'details > summary:first-of-type',
   '[tabindex]:not([tabindex="-1"])'
 ].join(', ');
+
+function isElementFocusable(el: HTMLElement, container: HTMLElement): boolean {
+  if (
+    (el as HTMLButtonElement | HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)
+      .disabled
+  ) {
+    return false;
+  }
+
+  const disabledFieldset = el.closest('fieldset[disabled]');
+  if (disabledFieldset) {
+    const firstLegend = disabledFieldset.querySelector('legend');
+    if (!firstLegend || !firstLegend.contains(el)) {
+      return false;
+    }
+  }
+
+  const tabindexAttr = el.getAttribute('tabindex');
+  if (tabindexAttr !== null) {
+    const parsed = Number.parseInt(tabindexAttr, 10);
+    if (!Number.isNaN(parsed) && parsed < 0) {
+      return false;
+    }
+  }
+
+  let current: HTMLElement | null = el;
+  while (current) {
+    if (current.hidden) return false;
+    if (
+      current.hasAttribute('inert') ||
+      (current as HTMLElement & { inert?: boolean }).inert === true
+    ) {
+      return false;
+    }
+    if (current.getAttribute('aria-hidden') === 'true') return false;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const style = window.getComputedStyle(current);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+    }
+    if (current === container) break;
+    current = current.parentElement;
+  }
+
+  return true;
+}
 
 function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
   if (!container) return [];
   const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-  return nodes.filter(el => {
-    if (el.getAttribute('aria-hidden') === 'true') return false;
-    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-      const style = window.getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden') return false;
-    }
-    return true;
-  });
+  return nodes.filter(el => isElementFocusable(el, container));
 }
 
 export const ModalCloseButton: React.FC<{
@@ -98,27 +144,39 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   children
 }) => {
   const modalId = useId();
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  useEffect(() => {
+  const stack = useSyncExternalStore(
+    subscribeModalStack,
+    getModalStackSnapshot,
+    getModalStackSnapshot
+  );
+
+  useLayoutEffect(() => {
     if (!isOpen) return;
 
     previousFocusRef.current =
       typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
 
-    registerModal(modalId);
+    registerModal(modalId, backdropRef.current);
+    setModalBackdropElement(modalId, backdropRef.current);
+
     if (lockScroll) {
       lockBodyScroll();
     }
 
     const panel = panelRef.current;
     if (panel) {
+      const requestedTarget = initialFocusRef?.current;
       const target =
-        initialFocusRef?.current && panel.contains(initialFocusRef.current)
-          ? initialFocusRef.current
+        requestedTarget &&
+        panel.contains(requestedTarget) &&
+        isElementFocusable(requestedTarget, panel)
+          ? requestedTarget
           : getFocusableElements(panel)[0] || panel;
       if (typeof target.focus === 'function') {
         target.focus({ preventScroll: true });
@@ -146,25 +204,50 @@ export const ModalShell: React.FC<ModalShellProps> = ({
         }
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
-        const active = document.activeElement as HTMLElement | null;
+        if (focusables.length === 1) {
+          event.preventDefault();
+          first.focus({ preventScroll: true });
+          return;
+        }
 
-        if (event.shiftKey) {
-          if (!active || active === first || !container.contains(active)) {
-            event.preventDefault();
-            last.focus({ preventScroll: true });
-          }
-        } else {
-          if (!active || active === last || !container.contains(active)) {
-            event.preventDefault();
-            first.focus({ preventScroll: true });
-          }
+        const active = document.activeElement as HTMLElement | null;
+        const activeIndex = active ? focusables.indexOf(active) : -1;
+
+        if (activeIndex === -1) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus({ preventScroll: true });
+          return;
+        }
+
+        if (event.shiftKey && activeIndex === 0) {
+          event.preventDefault();
+          last.focus({ preventScroll: true });
+        } else if (!event.shiftKey && activeIndex === focusables.length - 1) {
+          event.preventDefault();
+          first.focus({ preventScroll: true });
+        }
+      }
+    };
+
+    const handleFocusIn = (event: FocusEvent) => {
+      if (!isTopModal(modalId)) return;
+      const container = panelRef.current;
+      if (!container) return;
+      const target = event.target as HTMLElement | null;
+      if (!target || !container.contains(target)) {
+        const focusables = getFocusableElements(container);
+        const fallback = focusables[0] || container;
+        if (typeof fallback.focus === 'function') {
+          fallback.focus({ preventScroll: true });
         }
       }
     };
 
     window.addEventListener('keydown', handleKeyDown, true);
+    document.addEventListener('focusin', handleFocusIn, true);
 
     return () => {
+      document.removeEventListener('focusin', handleFocusIn, true);
       window.removeEventListener('keydown', handleKeyDown, true);
       unregisterModal(modalId);
       if (lockScroll) {
@@ -172,7 +255,12 @@ export const ModalShell: React.FC<ModalShellProps> = ({
       }
       const prev = previousFocusRef.current;
       previousFocusRef.current = null;
-      if (prev && typeof prev.focus === 'function' && document.contains(prev)) {
+      if (
+        prev &&
+        typeof prev.focus === 'function' &&
+        document.contains(prev) &&
+        !prev.closest('[inert]')
+      ) {
         prev.focus({ preventScroll: true });
       }
     };
@@ -180,15 +268,21 @@ export const ModalShell: React.FC<ModalShellProps> = ({
 
   if (!isOpen) return null;
 
-  const stackIndex = getModalStackIndex(modalId);
+  const registeredIndex = stack.indexOf(modalId);
+  const stackIndex = registeredIndex !== -1 ? registeredIndex : stack.length;
   const zIndex = 50 + stackIndex * 10;
+  const isTop = stack.length === 0 ? true : stack[stack.length - 1] === modalId;
 
-  return (
+  const modalContent = (
     <div
+      ref={backdropRef}
+      data-modal-shell-id={modalId}
+      data-modal-shell-backdrop="true"
+      aria-hidden={!isTop ? 'true' : undefined}
       style={{ zIndex }}
       className={`fixed inset-0 bg-black/80 backdrop-blur-md flex ${PLACEMENT_CLASSES[placement]} modal-backdrop-enter ${backdropClassName}`}
       onClick={e => {
-        if (closeOnBackdrop && e.target === e.currentTarget) {
+        if (closeOnBackdrop && isTop && e.target === e.currentTarget) {
           onClose();
         }
       }}
@@ -196,7 +290,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
       <div
         ref={panelRef}
         role={role}
-        aria-modal="true"
+        aria-modal={isTop ? 'true' : undefined}
         aria-labelledby={ariaLabelledBy}
         aria-describedby={ariaDescribedBy}
         aria-label={!ariaLabelledBy ? ariaLabel : undefined}
@@ -208,4 +302,10 @@ export const ModalShell: React.FC<ModalShellProps> = ({
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalContent, document.body);
+  }
+
+  return modalContent;
 };

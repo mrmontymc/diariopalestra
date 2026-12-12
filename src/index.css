@@ -13,6 +13,16 @@
   :root[data-ui-theme="apple3d"] {
     --canvas-bg: #e7ecf4;
     --canvas-ink: #1d1d1f;
+    --apple3d-ink-warning: #92400e;
+    --apple3d-ink-warning-hover: #78350f;
+    --apple3d-ink-orange: #9a3412;
+    --apple3d-ink-orange-hover: #7c2d12;
+    --apple3d-ink-success: #065f46;
+    --apple3d-ink-cyan: #155e75;
+    --apple3d-ink-info: #075985;
+    --apple3d-ink-danger: #b91c1c;
+    --apple3d-ink-rose: #be123c;
+    --apple3d-ink-violet: #6d28d9;
   }
 
   html {
@@ -329,9 +339,9 @@
     border-color: rgba(16, 185, 129, 0.24);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 4px 12px -4px rgba(16, 185, 129, 0.12);
   }
-  [data-ui-theme="apple3d"] :where(.from-amber-950\/40, .bg-amber-950\/25) {
+  [data-ui-theme="apple3d"] :where(.from-amber-950\/40, .bg-amber-950\/25, .bg-amber-950\/30, .bg-amber-950\/90) {
     background: linear-gradient(160deg, #fffdf6 0%, #fef4db 100%);
-    border-color: rgba(245, 158, 11, 0.26);
+    border-color: rgba(245, 158, 11, 0.28);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 4px 12px -4px rgba(245, 158, 11, 0.12);
   }
   [data-ui-theme="apple3d"] :where(.from-red-950\/40, .bg-red-950\/35, .bg-red-950\/30, .bg-red-950\/20) {
@@ -501,14 +511,14 @@
 
   /* 10. Sculpted 3D Primary Action Buttons & Active Emerald / Accent Controls */
   [data-ui-theme="apple3d"] :where(.bg-emerald-500):not(.h-1):not(.h-1\.5):not(.h-2):not(.h-2\.5):not(.h-3):not(.h-full):not(.w-1\.5):not(.w-2) {
-    background: linear-gradient(180deg, #27d483 0%, #10b981 52%, #059669 100%);
+    background: linear-gradient(180deg, #059669 0%, #047857 56%, #065f46 100%);
     color: #ffffff;
-    border-color: rgba(4, 120, 87, 0.45);
+    border-color: rgba(6, 95, 70, 0.5);
     box-shadow:
-      0 2px 0 #047857,
-      0 8px 18px -6px rgba(16, 185, 129, 0.40),
-      inset 0 1.5px 0 rgba(255, 255, 255, 0.45);
-    text-shadow: 0 1px 1px rgba(4, 120, 87, 0.30);
+      0 2px 0 #065f46,
+      0 8px 18px -6px rgba(5, 150, 105, 0.40),
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.35);
+    text-shadow: 0 1px 1px rgba(6, 78, 59, 0.35);
     transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease, filter 140ms ease;
   }
   [data-ui-theme="apple3d"] :where(button.bg-emerald-500, a.bg-emerald-500):hover {
@@ -527,12 +537,12 @@
 
   /* Emerald Gradient CTAs (HeartRateModal, etc.) */
   [data-ui-theme="apple3d"] :where(button[class*="from-emerald-500"], a[class*="from-emerald-500"]) {
-    background: linear-gradient(180deg, #27d483 0%, #10b981 52%, #059669 100%);
+    background: linear-gradient(180deg, #059669 0%, #047857 56%, #065f46 100%);
     color: #ffffff;
     box-shadow:
-      0 3px 0 #047857,
-      0 10px 22px -6px rgba(16, 185, 129, 0.42),
-      inset 0 1.5px 0 rgba(255, 255, 255, 0.45);
+      0 3px 0 #065f46,
+      0 10px 22px -6px rgba(5, 150, 105, 0.42),
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.35);
   }
 
   /* Violet & Cyan Active Controls */
@@ -547,19 +557,19 @@
 
   /* Gradient Hero CTAs (Cardio Rose->Orange, Rose BLE & CrossFit Amber->Orange) */
   [data-ui-theme="apple3d"] :where(button[class*="from-rose-500"][class*="to-orange-500"], button[class*="from-rose-500"][class*="to-rose-600"]) {
-    background: linear-gradient(180deg, #fb7185 0%, #f43f5e 45%, #be123c 100%);
+    background: linear-gradient(180deg, #e11d48 0%, #be123c 55%, #9f1239 100%);
     color: #ffffff;
     box-shadow:
-      0 3px 0 #9f1239,
-      0 10px 22px -6px rgba(244, 63, 94, 0.42),
-      inset 0 1.5px 0 rgba(255, 255, 255, 0.45);
-    text-shadow: 0 1px 1px rgba(159, 18, 57, 0.35);
+      0 3px 0 #881337,
+      0 10px 22px -6px rgba(225, 29, 72, 0.42),
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.35);
+    text-shadow: 0 1px 1px rgba(136, 19, 55, 0.35);
   }
   [data-ui-theme="apple3d"] :where(button[class*="from-amber-500"][class*="to-orange-500"], button[class*="from-orange-500"][class*="to-amber-500"]) {
     background: linear-gradient(180deg, #fbbf24 0%, #f59e0b 52%, #d97706 100%);
     color: #1c1917;
     box-shadow:
-      0 3px 0 #b45309,
+      0 3px 0 #92400e,
       0 10px 22px -6px rgba(245, 158, 11, 0.40),
       inset 0 1.5px 0 rgba(255, 255, 255, 0.65);
   }
@@ -571,12 +581,16 @@
       0 8px 16px -6px rgba(220, 38, 38, 0.38),
       inset 0 1px 0 rgba(255, 255, 255, 0.40);
   }
+  [data-ui-theme="apple3d"] :where(.bg-orange-600):not(.h-1):not(.h-1\.5):not(.h-2):not(.h-2\.5):not(.h-3):not(.h-full):not(.w-1\.5):not(.w-2) {
+    background: linear-gradient(180deg, #c2410c 0%, #9a3412 100%);
+    color: #ffffff;
+  }
   [data-ui-theme="apple3d"] :where(.bg-sky-500, .bg-sky-600):not(.h-1):not(.h-1\.5):not(.h-2):not(.h-2\.5):not(.h-3):not(.h-full):not(.w-1\.5):not(.w-2) {
     background: linear-gradient(180deg, #0284c7 0%, #0369a1 100%);
     color: #ffffff;
   }
   [data-ui-theme="apple3d"] :where(.bg-cyan-500, .bg-cyan-600):not(.h-1):not(.h-1\.5):not(.h-2):not(.h-2\.5):not(.h-3):not(.h-full):not(.w-1\.5):not(.w-2) {
-    background: linear-gradient(180deg, #0891b2 0%, #0e7490 100%);
+    background: linear-gradient(180deg, #0e7490 0%, #155e75 100%);
     color: #ffffff;
   }
 
@@ -708,30 +722,54 @@
     color: #ffffff;
   }
 
-  /* Saturated Accessible Accents for Light Porcelain Surfaces (WCAG AA+) */
+  /* Saturated Accessible Accents for Light Porcelain Surfaces (WCAG AA >= 4.5:1 across all surfaces) */
   [data-ui-theme="apple3d"] :where(.text-emerald-400, .text-emerald-400\/95, .text-emerald-400\/90, .text-emerald-300, .text-emerald-300\/80, .text-emerald-500) {
-    color: #047857;
+    color: var(--apple3d-ink-success);
   }
   [data-ui-theme="apple3d"] :where(.text-cyan-400, .text-cyan-300, .text-cyan-300\/80, .text-cyan-200, .text-cyan-500) {
-    color: #0e7490;
+    color: var(--apple3d-ink-cyan);
   }
   [data-ui-theme="apple3d"] :where(.text-sky-400, .text-blue-400, .text-blue-300\/80) {
-    color: #0369a1;
+    color: var(--apple3d-ink-info);
   }
-  [data-ui-theme="apple3d"] :where(.text-amber-400, .text-amber-400\/95, .text-amber-400\/90, .text-amber-300, .text-amber-300\/90, .text-amber-300\/80, .text-amber-200, .text-amber-500) {
-    color: #b45309;
+  [data-ui-theme="apple3d"] :where(
+    .text-amber-400,
+    .text-amber-400\/95,
+    .text-amber-400\/90,
+    .text-amber-400\/85,
+    .text-amber-300,
+    .text-amber-300\/95,
+    .text-amber-300\/90,
+    .text-amber-300\/80,
+    .text-amber-200,
+    .text-amber-200\/80,
+    .text-amber-500
+  ) {
+    color: var(--apple3d-ink-warning);
   }
-  [data-ui-theme="apple3d"] :where(.text-orange-400, .text-orange-300, .text-orange-200, .text-orange-500) {
-    color: #c2410c;
+  [data-ui-theme="apple3d"] :where(
+    .text-orange-400,
+    .text-orange-400\/90,
+    .text-orange-300,
+    .text-orange-300\/90,
+    .text-orange-200,
+    .text-orange-500
+  ) {
+    color: var(--apple3d-ink-orange);
   }
   [data-ui-theme="apple3d"] :where(.text-rose-400, .text-rose-300, .text-rose-300\/90) {
-    color: #be123c;
+    color: var(--apple3d-ink-rose);
   }
   [data-ui-theme="apple3d"] :where(.text-red-400, .text-red-400\/80, .text-red-300, .text-red-300\/80, .text-red-200) {
-    color: #b91c1c;
+    color: var(--apple3d-ink-danger);
   }
   [data-ui-theme="apple3d"] :where(.text-violet-400, .text-violet-300, .text-violet-200) {
-    color: #6d28d9;
+    color: var(--apple3d-ink-violet);
+  }
+
+  /* Preserve accessible contrast on dark-ink warning/orange filled buttons */
+  [data-ui-theme="apple3d"] :where(.bg-amber-500, .bg-orange-500) {
+    color: #1c1917;
   }
 
   /* Ensure active colored indicators inside primary emerald buttons keep crisp white contrast */
@@ -755,12 +793,24 @@
     --tw-ring-color: #ffffff;
   }
 
-  /* 14. Hover & Focus-Visible states for light porcelain surfaces */
+  /* 14. Hover, Active, Disabled & Focus-Visible states for light porcelain surfaces */
   [data-ui-theme="apple3d"] :where(.hover\:text-white:hover, .hover\:text-zinc-200:hover, .hover\:text-zinc-300:hover) {
     color: #09090b;
   }
+  [data-ui-theme="apple3d"] :where(.hover\:text-amber-300:hover, .hover\:text-amber-400:hover) {
+    color: var(--apple3d-ink-warning-hover);
+  }
+  [data-ui-theme="apple3d"] :where(.hover\:text-orange-300:hover, .hover\:text-orange-400:hover) {
+    color: var(--apple3d-ink-orange-hover);
+  }
   [data-ui-theme="apple3d"] :where(.hover\:bg-zinc-800:hover, .hover\:bg-zinc-800\/90:hover, .hover\:bg-zinc-700:hover, .hover\:bg-zinc-750:hover, .hover\:bg-zinc-900:hover) {
     background: linear-gradient(180deg, #ffffff 0%, #eaf0f7 100%);
+  }
+  [data-ui-theme="apple3d"] :where(.hover\:bg-amber-900\/60:hover) {
+    background: rgba(245, 158, 11, 0.16);
+  }
+  [data-ui-theme="apple3d"] :where(button, a, input, select, textarea):disabled {
+    opacity: 0.72;
   }
   [data-ui-theme="apple3d"] :where(button, a, input, select, textarea):focus-visible {
     outline: 2px solid rgba(16, 185, 129, 0.65);

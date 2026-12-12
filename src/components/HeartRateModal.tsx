@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { useHeartRate } from '../context/HeartRateContext';
 import { getHeartRateZoneInfo } from '../utils/heartRateZones';
 import {
@@ -6,7 +6,6 @@ import {
   Bluetooth,
   BluetoothOff,
   Battery,
-  X,
   AlertCircle,
   Zap,
   Info,
@@ -17,6 +16,7 @@ import {
 } from 'lucide-react';
 
 import { getBleStatusLabel } from '../utils/bleLifecycle';
+import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 
 interface HeartRateModalProps {
   isOpen: boolean;
@@ -49,6 +49,9 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
     toggleSimulation
   } = useHeartRate();
 
+  const titleId = useId();
+  const subtitleId = useId();
+
   if (!isOpen) return null;
 
   const isDisconnecting = connectionStatus === 'disconnecting';
@@ -65,50 +68,48 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
   const recentSamples = samples.slice(-20);
 
   return (
-    <div
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
       role="dialog"
-      aria-modal="true"
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200"
-      onClick={onClose}
+      ariaLabelledBy={titleId}
+      ariaDescribedBy={subtitleId}
+      size="sm"
+      placement="center"
+      backdropClassName="p-3 sm:p-4"
+      panelClassName="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 sm:p-5 shadow-2xl relative text-left max-h-[92dvh] overflow-y-auto scrollbar-none modal-panel-enter"
     >
-      <div
-        className="w-full max-w-sm bg-zinc-900 border border-zinc-800 rounded-3xl p-4 sm:p-5 shadow-2xl relative text-left max-h-[92vh] overflow-y-auto scrollbar-none"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Close button */}
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Chiudi"
-          className="absolute top-3 right-3 min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center transition-colors"
-        >
-          <X className="w-4 h-4" />
-        </button>
+      {/* Close button */}
+      <ModalCloseButton
+        onClick={onClose}
+        ariaLabel="Chiudi"
+        className="absolute top-3 right-3 rounded-full"
+      />
 
-        {/* Modal Header */}
-        <div className="flex items-center gap-2.5 mb-3 pr-11">
-          <div
-            className={`w-10 h-10 rounded-2xl flex items-center justify-center shadow-lg shrink-0 ${
-              isConnected
-                ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30 shadow-rose-500/20'
-                : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
+      {/* Modal Header */}
+      <div className="flex items-center gap-2.5 mb-3 pr-11">
+        <div
+          className={`w-10 h-10 rounded-2xl flex items-center justify-center shadow-lg shrink-0 ${
+            isConnected
+              ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30 shadow-rose-500/20'
+              : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
+          }`}
+        >
+          <Heart
+            className={`w-5 h-5 ${
+              isConnected && currentBpm ? 'fill-current animate-pulse' : ''
             }`}
-          >
-            <Heart
-              className={`w-5 h-5 ${
-                isConnected && currentBpm ? 'fill-current animate-pulse' : ''
-              }`}
-            />
-          </div>
-          <div className="min-w-0">
-            <h3 className="text-base font-bold text-white tracking-tight truncate">
-              Fascia Cardio Bluetooth
-            </h3>
-            <p className="text-[11px] text-zinc-400 truncate">
-              Frequenza cardiaca live (BLE GATT)
-            </p>
-          </div>
+          />
         </div>
+        <div className="min-w-0">
+          <h3 id={titleId} className="text-base font-bold text-white tracking-tight truncate">
+            Fascia Cardio Bluetooth
+          </h3>
+          <p id={subtitleId} className="text-[11px] text-zinc-400 truncate">
+            Frequenza cardiaca live (BLE GATT)
+          </p>
+        </div>
+      </div>
 
         {/* Connection status card */}
         <div className="p-3 rounded-2xl bg-zinc-950/70 border border-zinc-800/80 mb-3 space-y-2">
@@ -402,7 +403,6 @@ export const HeartRateModal: React.FC<HeartRateModalProps> = ({ isOpen, onClose 
         >
           Chiudi
         </button>
-      </div>
-    </div>
+    </ModalShell>
   );
 };
