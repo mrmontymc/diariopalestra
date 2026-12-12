@@ -71,14 +71,21 @@ function makeS1Log(params: {
 }
 
 function makeSession(overrides: Partial<WorkoutSessionLog> = {}): WorkoutSessionLog {
+  const defaultDate = overrides.date ?? '2026-11-24T10:00:00.000Z';
+  const parsedDefault = Date.parse(defaultDate);
+  const baseStart =
+    overrides.startTime ??
+    (Number.isFinite(parsedDefault) ? parsedDefault : Date.parse('2026-11-24T10:00:00.000Z'));
+  const baseEnd = 'endTime' in overrides ? overrides.endTime : baseStart + 45 * 60 * 1000;
+
   return {
     id: 'sess_c81b1',
     routineId: 'r_c81b1',
     routineTitle: 'Seduta C81-B.1',
     dayKey: 'lun',
-    date: '2026-11-24T10:00:00.000Z',
-    startTime: Date.parse('2026-11-24T10:00:00.000Z'),
-    endTime: Date.parse('2026-11-24T10:45:00.000Z'),
+    date: defaultDate,
+    startTime: baseStart,
+    endTime: baseEnd,
     durationSec: 2700,
     completed: true,
     exerciseLogs: [],

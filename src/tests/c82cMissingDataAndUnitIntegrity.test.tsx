@@ -1390,6 +1390,8 @@ describe('IRONTRACK C.8.2-C — Integrità dati mancanti vs zero (C82A-03) & coe
     const sessCompleteSquat = makeSession({
       id: 'pdf_comp_squat',
       date: '2026-11-26T10:00:00.000Z',
+      startTime: Date.parse('2026-11-26T10:00:00.000Z'),
+      endTime: Date.parse('2026-11-26T10:45:00.000Z'),
       exerciseLogs: [
         {
           ...squatComplete,
@@ -1414,8 +1416,8 @@ describe('IRONTRACK C.8.2-C — Integrità dati mancanti vs zero (C82A-03) & coe
     const mixedSquat = reportMixed.exercises.find(e => e.variantId === 'back_squat')!;
     expect(mixedSquat.hasIncompleteVolumeData).toBe(true);
     expect(mixedSquat.volumeOrMetricLabel).toBe('—');
-    expect(mixedSquat.history[0].secondaryLabel).toBe('—');
-    expect(mixedSquat.history[1].secondaryLabel).toBe('500 kg');
+    expect(mixedSquat.history[0].secondaryLabel).toBe('500 kg');
+    expect(mixedSquat.history[1].secondaryLabel).toBe('—');
 
     // Zero esplicito valido -> '0 kg'
     const sessZero = makeSession({

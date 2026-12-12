@@ -21,7 +21,23 @@ import {
   resolveSessionBlocksVolumePresentation,
   summarizeHistoryVolumeSemantics
 } from './volumePresentation';
-import { getHistoryEntryTimestampMs, isValidExerciseSemanticSnapshot } from './weightStats';
+import { isValidExerciseSemanticSnapshot } from './weightStats';
+import {
+  compareTemporalRecordsAsc,
+  formatLocalDateShort,
+  formatLocalIsoDateStamp,
+  getHistoryEntryTimestampMs,
+  isTemporalPointInTimeWindow,
+  resolveHistoryEntryTemporalPoint,
+  resolveLatestTemporalCandidate,
+  resolveSessionTemporalPoint,
+  resolveTimeWindowStartMs,
+  sortSessionsChronoDesc,
+  TemporalPrecision,
+  TemporalSortableDescriptor,
+  TemporalSourceKind,
+  TimeFilterOption
+} from './temporal';
 
 export type ExerciseTypeFilterOption =
   | 'all'
@@ -43,6 +59,9 @@ export interface PdfExportOptions {
   athleteName?: string;
   userProfile?: CardioUserProfile;
   exerciseTypeFilter?: ExerciseTypeFilterOption;
+  timeFilter?: TimeFilterOption;
+  timeWindowStartMs?: number | null;
+  referenceNowMs?: number;
   prsResetAt?: number | null;
   allSessionIds?: Iterable<string>;
 }
@@ -53,9 +72,21 @@ export type PdfExerciseSemanticStatus =
   | 's2'
   | 's3';
 
+export type LatestMetricRecencyState =
+  | 'verified'
+  | 'tie_broken'
+  | 'shared_value'
+  | 'untimed'
+  | 'ambiguous';
+
 export interface ExerciseHistoryPoint {
   date: string;
+  timestampMs: number | null;
+  temporalPrecision?: TemporalPrecision;
   dateLabel: string;
+  sourceKind?: TemporalSourceKind;
+  sessionId?: string;
+  blockIndex?: number;
   semanticStatus: PdfExerciseSemanticStatus;
   /** Primary numeric value plotted on chart when S1 verified unit is known; 0 otherwise. */
   primaryChartValue: number;
@@ -104,6 +135,7 @@ export interface ExercisePdfData {
   rawLastWeight: number | null;
   maxDurationOrReps: number | null;
   lastDurationOrReps: number | null;
+  latestMetricRecency?: LatestMetricRecencyState;
   maxValueLabel: string;
   lastValueLabel: string;
   volumeOrMetricLabel: string;
@@ -163,20 +195,100 @@ function formatRawUnitlessNumber(value: number): string {
   return String(rounded);
 }
 
-function formatDateLabelSafe(rawDate?: string): string {
-  if (!rawDate) return 'N/D';
-  const parsed = Date.parse(rawDate);
-  if (Number.isFinite(parsed) && parsed > 0) {
-    const iso = new Date(parsed).toISOString().slice(0, 10);
-    const parts = iso.split('-');
-    if (parts.length === 3) return `${parts[2]}/${parts[1]}`;
-  }
-  const isoPrefix = rawDate.slice(0, 10);
-  const parts = isoPrefix.split('-');
-  if (parts.length === 3 && /^\d{4}$/.test(parts[0])) {
-    return `${parts[2]}/${parts[1]}`;
-  }
-  return 'N/D';
+function formatDateLabelSafe(rawDate?: string, timestampMs?: number | null): string {
+  const canonicalTs =
+    typeof timestampMs === 'number' && Number.isFinite(timestampMs) && timestampMs > 0
+      ? timestampMs
+      : getHistoryEntryTimestampMs({
+          timestampMs: undefined,
+          date: typeof rawDate === 'string' ? rawDate : ''
+        });
+  return formatLocalDateShort(canonicalTs);
+}
+
+function buildPointTemporalDescriptor(
+  point: Pick<
+    ExerciseHistoryPoint,
+    | 'date'
+    | 'timestampMs'
+    | 'temporalPrecision'
+    | 'sourceKind'
+    | 'sessionId'
+    | 'blockIndex'
+    | 'rawMaxWeight'
+    | 'setsCount'
+    | 'totalReps'
+    | 'verifiedVolumeKg'
+    | 'verifiedVolumeKgPerSide'
+    | 'unverifiedHistoricalVolumeUnknownUnit'
+  >,
+  secondaryIdentityKey?: string
+): TemporalSortableDescriptor {
+  const fromDate = resolveHistoryEntryTemporalPoint({
+    timestampMs: undefined,
+    date: point.date || ''
+  });
+  const hasNumericTs =
+    typeof point.timestampMs === 'number' &&
+    Number.isFinite(point.timestampMs) &&
+    point.timestampMs > 0;
+  const ts = hasNumericTs ? point.timestampMs : fromDate.timestampMs;
+  const precision: TemporalPrecision =
+    ts === null
+      ? 'untimed'
+      : point.temporalPrecision ??
+        (fromDate.precision === 'date-only' && !hasNumericTs
+          ? 'date-only'
+          : fromDate.precision === 'date-only' && fromDate.timestampMs === ts
+          ? 'date-only'
+          : 'instant');
+  return {
+    timestampMs: ts,
+    precision,
+    sourceKind: point.sourceKind ?? (point.sessionId ? 'session' : 'legacy'),
+    sessionId: point.sessionId,
+    blockIndex: point.blockIndex,
+    rawDate: point.date || '',
+    secondaryIdentityKey: secondaryIdentityKey ?? '',
+    contentTieKey: `${point.rawMaxWeight ?? 'null'}|${point.setsCount}|${point.totalReps ?? 'null'}|${point.verifiedVolumeKg ?? 'null'}|${point.verifiedVolumeKgPerSide ?? 'null'}|${point.unverifiedHistoricalVolumeUnknownUnit ?? 'null'}`
+  };
+}
+
+/**
+ * Selects up to `limit` most recent dated points in descending chronological order (newest first).
+ * Untimed records (timestampMs === null) are never treated as recent dated sessions.
+ */
+export function selectRecentPdfHistory(
+  history: readonly ExerciseHistoryPoint[],
+  limit = 4
+): ExerciseHistoryPoint[] {
+  const dated = (history || [])
+    .map(point => ({
+      point,
+      desc: buildPointTemporalDescriptor(point)
+    }))
+    .filter(item => item.desc.timestampMs !== null);
+
+  dated.sort((a, b) => -compareTemporalRecordsAsc(a.desc, b.desc));
+  return dated.slice(0, limit).map(item => item.point);
+}
+
+/**
+ * Returns dated history points sorted chronologically ascending (oldest -> newest) for the evolution chart.
+ * Untimed records (timestampMs === null) are excluded from the time curve so they never land on 1970.
+ */
+export function getSortedChartHistoryPoints(
+  history: readonly ExerciseHistoryPoint[]
+): ExerciseHistoryPoint[] {
+  const dated = (history || [])
+    .map(point => ({
+      point,
+      desc: buildPointTemporalDescriptor(point)
+    }))
+    .filter(item => item.desc.timestampMs !== null);
+
+  dated.sort((a, b) => compareTemporalRecordsAsc(a.desc, b.desc));
+  return dated.map(item => item.point);
 }
 
 function classifyExerciseBlockSemantics(ex: ExerciseLogItem): BlockSemanticClassification {
@@ -567,6 +679,15 @@ function buildBucketKeyFromPresentation(params: {
   };
 }
 
+interface PointCandidateRecord {
+  point: ExerciseHistoryPoint;
+  rawLastWeight: number | null;
+  lastDurationOrReps: number | null;
+  hasSetRecords: boolean;
+  secondaryIdentityKey: string;
+  descriptor: TemporalSortableDescriptor;
+}
+
 interface InternalExerciseAccumulator {
   data: ExercisePdfData;
   resolvedSnapshot?: ResolvedExerciseSemanticSnapshot;
@@ -574,7 +695,8 @@ interface InternalExerciseAccumulator {
   hasIncompleteMetricAmount: boolean;
   hasIncompleteReps: boolean;
   hasIncompleteWeights: boolean;
-  lastBlockTimestampMs: number | null;
+  hasVerifiedSetRecords: boolean;
+  candidates: PointCandidateRecord[];
 }
 
 /**
@@ -582,7 +704,8 @@ interface InternalExerciseAccumulator {
  * Never consults the current exercise catalog (`variants`) or current `userProfile` to reinterpret historical records.
  */
 export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdfReportData {
-  const { sessionLogs, variants, variantWeights, userProfile } = options;
+  const { variants, variantWeights, userProfile } = options;
+  const rawInputSessions = options.sessionLogs || [];
   const exerciseTypeFilter: ExerciseTypeFilterOption = options.exerciseTypeFilter ?? 'all';
   const prsResetAt =
     typeof options.prsResetAt === 'number' &&
@@ -590,9 +713,28 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
     options.prsResetAt > 0
       ? options.prsResetAt
       : null;
-  const allKnownSessionIds = options.allSessionIds
-    ? new Set(Array.from(options.allSessionIds).filter(Boolean))
-    : null;
+
+  const effectiveWindowStartMs: number | null =
+    typeof options.timeWindowStartMs === 'number' &&
+    Number.isFinite(options.timeWindowStartMs) &&
+    options.timeWindowStartMs > 0
+      ? options.timeWindowStartMs
+      : options.timeFilter && options.timeFilter !== 'all'
+      ? resolveTimeWindowStartMs(options.timeFilter, options.referenceNowMs)
+      : null;
+
+  const allKnownSessionIds = new Set<string>([
+    ...(options.allSessionIds ? Array.from(options.allSessionIds).filter(Boolean) : []),
+    ...rawInputSessions.map(s => s.id).filter(Boolean)
+  ]);
+
+  const timeFilteredInputSessions =
+    effectiveWindowStartMs === null
+      ? rawInputSessions
+      : rawInputSessions.filter(s =>
+          isTemporalPointInTimeWindow(resolveSessionTemporalPoint(s), effectiveWindowStartMs)
+        );
+  const sessionLogs = sortSessionsChronoDesc(timeFilteredInputSessions);
 
   const includeCardioContrib =
     exerciseTypeFilter === 'all' || exerciseTypeFilter === 'cardio';
@@ -641,6 +783,12 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
     variantId: string;
     variantName: string;
     rawDate: string;
+    timestampMs: number | null;
+    temporalPrecision?: TemporalPrecision;
+    sourceKind: TemporalSourceKind;
+    sessionId?: string;
+    blockIndex?: number;
+    secondaryIdentityKey?: string;
     rawMaxWeight: number | null;
     rawLastWeight: number | null;
     maxDurationOrReps: number | null;
@@ -655,6 +803,12 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
       variantId,
       variantName,
       rawDate,
+      timestampMs,
+      temporalPrecision,
+      sourceKind,
+      sessionId,
+      blockIndex,
+      secondaryIdentityKey = '',
       rawMaxWeight,
       rawLastWeight,
       maxDurationOrReps,
@@ -694,7 +848,8 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
         hasIncompleteMetricAmount: false,
         hasIncompleteReps: false,
         hasIncompleteWeights: false,
-        lastBlockTimestampMs: null,
+        hasVerifiedSetRecords: false,
+        candidates: [],
         data: {
           aggregateKey,
           variantId,
@@ -795,28 +950,20 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
         item.totalReps = null;
         item.maxDurationOrReps = null;
       }
+      const prevVerifiedMaxWeight = acc.hasVerifiedSetRecords ? item.rawMaxWeight : null;
+      acc.hasVerifiedSetRecords = true;
       if (rawMaxWeight !== null && !acc.hasIncompleteWeights) {
         item.rawMaxWeight =
-          item.rawMaxWeight === null ? rawMaxWeight : Math.max(item.rawMaxWeight, rawMaxWeight);
+          prevVerifiedMaxWeight === null
+            ? rawMaxWeight
+            : Math.max(prevVerifiedMaxWeight, rawMaxWeight);
       } else {
         acc.hasIncompleteWeights = true;
         item.rawMaxWeight = null;
       }
-    } else if (rawMaxWeight !== null && !acc.hasIncompleteWeights) {
+    } else if (!acc.hasVerifiedSetRecords && rawMaxWeight !== null && !acc.hasIncompleteWeights) {
       item.rawMaxWeight =
         item.rawMaxWeight === null ? rawMaxWeight : Math.max(item.rawMaxWeight, rawMaxWeight);
-    }
-
-    const parsedTs = Date.parse(rawDate);
-    const blockTs = Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : 0;
-    if (hasSetRecords) {
-      if (acc.lastBlockTimestampMs === null || blockTs >= acc.lastBlockTimestampMs) {
-        acc.lastBlockTimestampMs = blockTs;
-        item.rawLastWeight = rawLastWeight;
-        item.lastDurationOrReps = lastDurationOrReps;
-      }
-    } else if (acc.lastBlockTimestampMs === null && item.rawLastWeight === null && rawLastWeight !== null) {
-      item.rawLastWeight = rawLastWeight;
     }
 
     if (
@@ -875,9 +1022,21 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
       }
     }
 
-    item.history.push({
-      date: rawDate.slice(0, 10),
-      dateLabel: formatDateLabelSafe(rawDate),
+    const normalizedDate =
+      typeof rawDate === 'string' && rawDate.trim().length > 0
+        ? rawDate
+        : timestampMs !== null
+        ? new Date(timestampMs).toISOString()
+        : '';
+
+    const point: ExerciseHistoryPoint = {
+      date: normalizedDate,
+      timestampMs,
+      ...(temporalPrecision ? { temporalPrecision } : {}),
+      dateLabel: formatDateLabelSafe(normalizedDate, timestampMs),
+      sourceKind,
+      ...(sessionId ? { sessionId } : {}),
+      ...(typeof blockIndex === 'number' ? { blockIndex } : {}),
       semanticStatus,
       primaryChartValue,
       secondaryChartValue,
@@ -893,13 +1052,30 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
       secondaryLabel,
       statusLabel: pres.statusLabel,
       biometricsNote: pointBioNote
+    };
+
+    const descriptor: TemporalSortableDescriptor = {
+      ...buildPointTemporalDescriptor(point, secondaryIdentityKey),
+      contentTieKey: `${rawMaxWeight ?? 'null'}|${rawLastWeight ?? 'null'}|${maxDurationOrReps ?? 'null'}|${lastDurationOrReps ?? 'null'}|${setsCount}|${totalReps ?? 'null'}|${pres.verifiedVolumeKg ?? 'null'}|${pres.verifiedVolumeKgPerSide ?? 'null'}|${pres.unverifiedHistoricalVolumeUnknownUnit ?? 'null'}`
+    };
+
+    acc.candidates.push({
+      point,
+      rawLastWeight,
+      lastDurationOrReps,
+      hasSetRecords,
+      secondaryIdentityKey,
+      descriptor
     });
   };
 
   sessionLogs.forEach(session => {
     const attributedS2VariantIds = new Set<string>();
+    const sessionTemporal = resolveSessionTemporalPoint(session);
+    const sessionTs = sessionTemporal.timestampMs;
+    const sessionSecondaryIdentity = `${session.routineId || ''}|${session.routineTitle || ''}`;
 
-    (session.exerciseLogs || []).forEach(ex => {
+    (session.exerciseLogs || []).forEach((ex, blockIndex) => {
       const completedSets = (ex.sets || []).filter(s => s.completed === true);
       if (completedSets.length === 0) return;
       if (!matchesExerciseTypeFilterSnapshotOnly(ex, exerciseTypeFilter)) return;
@@ -956,6 +1132,12 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
         variantId: ex.variantId,
         variantName: ex.variantName,
         rawDate: session.date,
+        timestampMs: sessionTs,
+        temporalPrecision: sessionTemporal.precision,
+        sourceKind: 'session',
+        sessionId: session.id,
+        blockIndex,
+        secondaryIdentityKey: sessionSecondaryIdentity,
         rawMaxWeight,
         rawLastWeight,
         maxDurationOrReps,
@@ -968,30 +1150,37 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
     });
   });
 
-  // Include manual / orphan variantWeights entries not already covered by sessionLogs (strictly Snapshot-First)
+  // Include manual / orphan variantWeights entries not already covered by sessionLogs (strictly Snapshot-First + F1 time window)
   Object.values(variantWeights || {}).forEach(vw => {
     (vw.history || []).forEach(h => {
       if (
         h.source === 'session' &&
         h.sessionId &&
-        (sessionIdsInLogs.has(h.sessionId) ||
-          (allKnownSessionIds !== null && allKnownSessionIds.has(h.sessionId)))
+        (sessionIdsInLogs.has(h.sessionId) || allKnownSessionIds.has(h.sessionId))
       ) {
         return;
       }
 
+      const entryTemporal = resolveHistoryEntryTemporalPoint(h);
+      const entryTs = entryTemporal.timestampMs;
+
       if (prsResetAt !== null) {
-        const entryTs = getHistoryEntryTimestampMs(h);
         if (entryTs === null || entryTs < prsResetAt) {
           return;
         }
       }
 
-      const validSets = (h.sets || []).filter(s => s.completed === true);
+      if (!isTemporalPointInTimeWindow(entryTemporal, effectiveWindowStartMs)) {
+        return;
+      }
+
+      const rawSets = Array.isArray(h.sets) ? h.sets : [];
+      const hasRawSetEntries = rawSets.length > 0;
+      const validSets = rawSets.filter(s => s.completed === true);
       const hasSets = validSets.length > 0;
       const hasPositiveVolume =
         typeof h.volumeKg === 'number' && Number.isFinite(h.volumeKg) && h.volumeKg > 0;
-      if (!hasSets && !hasPositiveVolume) {
+      if (!hasSets && (hasRawSetEntries || !hasPositiveVolume)) {
         return;
       }
 
@@ -1057,11 +1246,19 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
         metricAmount = hasIncompletePair ? null : sum;
       }
 
+      const sourceKind: TemporalSourceKind =
+        h.source === 'manual' ? 'manual' : h.source === 'session' ? 'session' : 'legacy';
+
       appendBlockToBucket({
         pres,
         variantId: vw.variantId,
         variantName: vw.variantName,
         rawDate: h.date,
+        timestampMs: entryTs,
+        temporalPrecision: entryTemporal.precision,
+        sourceKind,
+        sessionId: h.sessionId,
+        secondaryIdentityKey: `${vw.variantId || ''}|${vw.variantName || ''}`,
         rawMaxWeight,
         rawLastWeight,
         maxDurationOrReps,
@@ -1083,7 +1280,44 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
   );
 
   const exercises = Object.values(bucketMap)
-    .map(({ data: item, resolvedSnapshot, hasIncompleteVolume }) => {
+    .map(({ data: item, resolvedSnapshot, hasIncompleteVolume, candidates }) => {
+      // Sort history canonically ascending (oldest -> newest) using full timestampMs + deterministic tie-breaker
+      const sortedAscCandidates = [...candidates].sort((a, b) =>
+        compareTemporalRecordsAsc(a.descriptor, b.descriptor)
+      );
+      item.history = sortedAscCandidates.map(c => c.point);
+
+      // Determine rawLastWeight & lastDurationOrReps using the canonical partial-order recency resolver:
+      // - technical tie-breakers (sourceKind, sessionId, rawDate, ASCII keys) NEVER prove recency;
+      // - discordant non-orderable ties (same timestamp, date-only same day, or untimed discordant) yield 'ambiguous';
+      // - concordant non-orderable timed ties yield 'shared_value' (common metric shown without claiming individual recency).
+      const setBackedCandidates = candidates.filter(c => c.hasSetRecords);
+      const metricPool =
+        setBackedCandidates.length > 0
+          ? setBackedCandidates
+          : candidates.filter(c => c.rawLastWeight !== null);
+
+      const recencyResolution = resolveLatestTemporalCandidate(metricPool, {
+        getDescriptor: c => c.descriptor,
+        areValuesConcordant: (a, b) =>
+          a.rawLastWeight === b.rawLastWeight && a.lastDurationOrReps === b.lastDurationOrReps
+      });
+
+      if (recencyResolution.status === 'ambiguous') {
+        item.rawLastWeight = null;
+        item.lastDurationOrReps = null;
+        item.latestMetricRecency = 'ambiguous';
+      } else if (
+        recencyResolution.status !== 'empty' &&
+        recencyResolution.winner !== null
+      ) {
+        item.rawLastWeight = recencyResolution.winner.rawLastWeight;
+        item.lastDurationOrReps = recencyResolution.winner.lastDurationOrReps;
+        item.latestMetricRecency = recencyResolution.status;
+      }
+      const isUntimedAmbiguous =
+        recencyResolution.status === 'ambiguous' && recencyResolution.isUntimed;
+
       const dummyPres: HistoryVolumePresentation = {
         snapshotStatus:
           item.semanticStatus === 's2'
@@ -1150,11 +1384,16 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
         durationOrReps: item.maxDurationOrReps
       });
 
-      item.lastValueLabel = formatPrimaryValueFromPresentation({
-        pres: dummyPres,
-        rawWeight: item.rawLastWeight,
-        durationOrReps: item.lastDurationOrReps
-      });
+      item.lastValueLabel =
+        item.latestMetricRecency === 'ambiguous'
+          ? isUntimedAmbiguous
+            ? 'Non determinabile'
+            : 'Pari data'
+          : formatPrimaryValueFromPresentation({
+              pres: dummyPres,
+              rawWeight: item.rawLastWeight,
+              durationOrReps: item.lastDurationOrReps
+            });
 
       item.volumeOrMetricLabel = formatVolumeOrMetricLabel({
         semanticStatus: item.semanticStatus,
@@ -1267,15 +1506,19 @@ function renderEvolutionChartToDataUrl(
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  const points = [...exercise.history].sort(
-    (a, b) => (Date.parse(a.date) || 0) - (Date.parse(b.date) || 0)
-  );
+  const points = getSortedChartHistoryPoints(exercise.history);
 
   if (points.length === 0) {
     ctx.fillStyle = '#94a3b8';
     ctx.font = '16px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('Nessuna cronologia registrata per questo esercizio', width / 2, height / 2);
+    ctx.fillText(
+      exercise.history.length > 0
+        ? 'Nessuna seduta datata disponibile per la curva temporale'
+        : 'Nessuna cronologia registrata per questo esercizio',
+      width / 2,
+      height / 2
+    );
     return canvas.toDataURL('image/png');
   }
 
@@ -1486,27 +1729,48 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
   const cardW = (contentWidth - 8) / 3;
   const cardH = 22;
 
-  const onlyIncompletePonderable =
-    Boolean(report.hasIncompletePonderableData) &&
-    report.verifiedVolumeKg === 0 &&
-    report.verifiedVolumeKgPerSide === 0;
+  const hasWeightedKgBlocks = report.exercises.some(e => e.isWeightedKg);
+  const hasWeightedPerSideBlocks = report.exercises.some(e => e.isWeightedPerSide);
+  const hasIncompleteWeightedKg = report.exercises.some(
+    e => e.isWeightedKg && e.hasIncompleteVolumeData
+  );
+  const hasIncompleteWeightedPerSide = report.exercises.some(
+    e => e.isWeightedPerSide && e.hasIncompleteVolumeData
+  );
 
-  const volumeKpiSub = onlyIncompletePonderable
-    ? 'Dati set incompleti'
+  const isMainKgIncompleteOnly =
+    report.verifiedVolumeKg === 0 && hasIncompleteWeightedKg;
+  const isPerSideIncompleteOnly =
+    report.verifiedVolumeKgPerSide === 0 && hasIncompleteWeightedPerSide;
+  const isPerSideOnlyIncomplete =
+    !hasWeightedKgBlocks && report.verifiedVolumeKg === 0 && isPerSideIncompleteOnly;
+  const hideMainVolumeAsIncomplete =
+    isMainKgIncompleteOnly || isPerSideOnlyIncomplete;
+
+  const volumeKpiSub = hideMainVolumeAsIncomplete
+    ? report.verifiedVolumeKgPerSide > 0
+      ? `Kg incompleti · ${report.verifiedVolumeKgPerSide.toLocaleString()} kg/lato`
+      : 'Dati set incompleti'
+    : isPerSideIncompleteOnly
+    ? 'Per lato: dati set incompleti'
     : report.verifiedVolumeKgPerSide > 0
     ? `Per lato: ${report.verifiedVolumeKgPerSide.toLocaleString()} kg/lato`
+    : hasWeightedPerSideBlocks
+    ? 'Per lato: 0 kg/lato'
     : report.unverifiedHistoricalVolumeUnknownUnit > 0
     ? `Non verif.: ~${report.unverifiedHistoricalVolumeUnknownUnit.toLocaleString()}`
-    : report.hasIncompletePonderableData
+    : hasIncompleteWeightedKg ||
+      hasIncompleteWeightedPerSide ||
+      report.hasIncompletePonderableData
     ? 'Alcuni set incompleti esclusi'
     : 'Solo snapshot S1 verificati';
 
   const kpis = [
     {
       title: 'VOLUME VERIFICATO (S1)',
-      val: onlyIncompletePonderable ? '—' : `${report.verifiedVolumeKg.toLocaleString()} kg`,
+      val: hideMainVolumeAsIncomplete ? '—' : `${report.verifiedVolumeKg.toLocaleString()} kg`,
       sub: volumeKpiSub,
-      color: onlyIncompletePonderable ? [245, 158, 11] : [16, 185, 129]
+      color: hideMainVolumeAsIncomplete ? [245, 158, 11] : [16, 185, 129]
     },
     {
       title: 'SEDUTE & FREQUENZA',
@@ -1584,22 +1848,24 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
   curY += cardH * 2 + 8;
 
   const hasSecondarySemanticSummary =
+    hasWeightedPerSideBlocks ||
     report.verifiedVolumeKgPerSide > 0 ||
+    hasIncompleteWeightedKg ||
+    hasIncompleteWeightedPerSide ||
     report.unverifiedHistoricalVolumeUnknownUnit > 0 ||
     report.volumeSummary.s3InvalidCount > 0 ||
     report.volumeSummary.s1UnresolvedCount > 0;
 
   if (hasSecondarySemanticSummary) {
-    const hasIncompleteKgVolume =
-      onlyIncompletePonderable ||
-      (report.verifiedVolumeKg === 0 &&
-        report.exercises.some(e => e.isWeightedKg && e.hasIncompleteVolumeData));
-    const breakdownParts: string[] = [
-      hasIncompleteKgVolume
-        ? 'Volume verificato: — (dati set incompleti)'
-        : `Volume verificato: ${report.verifiedVolumeKg.toLocaleString()} kg`
-    ];
-    if (report.verifiedVolumeKgPerSide > 0) {
+    const breakdownParts: string[] = [];
+    if (isMainKgIncompleteOnly) {
+      breakdownParts.push('Volume verificato: — (dati set incompleti)');
+    } else if (!isPerSideOnlyIncomplete) {
+      breakdownParts.push(`Volume verificato: ${report.verifiedVolumeKg.toLocaleString()} kg`);
+    }
+    if (isPerSideIncompleteOnly) {
+      breakdownParts.push('Volume verificato per lato: — (dati set incompleti)');
+    } else if (hasWeightedPerSideBlocks || report.verifiedVolumeKgPerSide > 0) {
       breakdownParts.push(
         `Volume verificato per lato: ${report.verifiedVolumeKgPerSide.toLocaleString()} kg/lato`
       );
@@ -1783,33 +2049,44 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
       doc.setTextColor(100, 116, 139);
       doc.text('CRONOLOGIA ULTIME SEDUTE:', margin + 5, stripY);
 
-      const recentHistory = [...ex.history].reverse().slice(0, 4);
+      const recentHistory = selectRecentPdfHistory(ex.history, 4);
       const colW = (contentWidth - 10) / 4;
 
-      recentHistory.forEach((h, hIdx) => {
-        const hX = margin + 5 + hIdx * colW;
-        doc.setFillColor(241, 245, 249);
-        doc.roundedRect(hX, stripY + 2, colW - 3, 20, 2, 2, 'F');
-
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(7);
-        doc.setTextColor(30, 41, 59);
-        doc.text(h.dateLabel, hX + 2.5, stripY + 7);
-
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8);
-        doc.setTextColor(
-          h.semanticStatus === 's1_resolved' ? 16 : 180,
-          h.semanticStatus === 's1_resolved' ? 185 : 83,
-          h.semanticStatus === 's1_resolved' ? 129 : 9
-        );
-        doc.text(h.primaryLabel, hX + 2.5, stripY + 13);
-
+      if (recentHistory.length === 0) {
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(6.5);
-        doc.setTextColor(100, 116, 139);
-        doc.text(`${h.setsCount}s • ${h.secondaryLabel}`, hX + 2.5, stripY + 18.5);
-      });
+        doc.setFontSize(7.5);
+        doc.setTextColor(148, 163, 184);
+        doc.text(
+          'Nessuna seduta con data verificabile nella cronologia recente.',
+          margin + 5,
+          stripY + 8
+        );
+      } else {
+        recentHistory.forEach((h, hIdx) => {
+          const hX = margin + 5 + hIdx * colW;
+          doc.setFillColor(241, 245, 249);
+          doc.roundedRect(hX, stripY + 2, colW - 3, 20, 2, 2, 'F');
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(7);
+          doc.setTextColor(30, 41, 59);
+          doc.text(h.dateLabel, hX + 2.5, stripY + 7);
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8);
+          doc.setTextColor(
+            h.semanticStatus === 's1_resolved' ? 16 : 180,
+            h.semanticStatus === 's1_resolved' ? 185 : 83,
+            h.semanticStatus === 's1_resolved' ? 129 : 9
+          );
+          doc.text(h.primaryLabel, hX + 2.5, stripY + 13);
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.5);
+          doc.setTextColor(100, 116, 139);
+          doc.text(`${h.setsCount}s • ${h.secondaryLabel}`, hX + 2.5, stripY + 18.5);
+        });
+      }
 
       pageY += 124;
     }
@@ -1818,6 +2095,6 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
     pageNumber++;
   }
 
-  const dateStr = new Date().toISOString().slice(0, 10);
+  const dateStr = formatLocalIsoDateStamp(new Date());
   doc.save(`irontrack_report_statistiche_${dateStr}.pdf`);
 }

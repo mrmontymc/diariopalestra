@@ -58,6 +58,13 @@ import {
   toNonNegativeFiniteOrNull
 } from '../utils/weightStats';
 import {
+  parseTemporalString,
+  resolveHistoryEntryTemporalPoint,
+  resolveLatestTemporalCandidate,
+  TemporalSourceKind,
+  toValidEpochMs
+} from '../utils/temporal';
+import {
   STORAGE_KEYS,
   safeGetStorageItem,
   safeRemoveStorageItem,
@@ -850,20 +857,24 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     const rawReps = toNonNegativeFiniteOrNull(reps);
     const cleanReps = rawReps !== null ? Math.round(rawReps) : null;
 
-    let resolvedTs: number;
+    let resolvedTs: number | undefined;
     let resolvedDateIso: string;
 
-    if (typeof dateIso === 'string' && dateIso.trim().length > 0 && Number.isFinite(Date.parse(dateIso))) {
-      resolvedTs = Date.parse(dateIso);
-      resolvedDateIso = dateIso;
+    const parsedInputDate = parseTemporalString(dateIso);
+    if (parsedInputDate.timestampMs !== null && typeof dateIso === 'string') {
+      resolvedDateIso = dateIso.trim();
+      // Calendar-only YYYY-MM-DD preserves daily precision without fabricating an instant timestampMs
+      resolvedTs =
+        parsedInputDate.precision === 'instant' ? parsedInputDate.timestampMs : undefined;
     } else {
-      const clockNow = Date.now();
+      const clockNow = toValidEpochMs(Date.now()) ?? 1;
       const maxManualTs = (prevEntry?.history || []).reduce((max, h) => {
         if (h.source !== 'manual') return max;
         const ts = getHistoryEntryTimestampMs(h);
         return ts !== null && ts > max ? ts : max;
       }, 0);
-      resolvedTs = maxManualTs >= clockNow && maxManualTs - clockNow < 1000 ? maxManualTs + 1 : clockNow;
+      resolvedTs =
+        maxManualTs >= clockNow && maxManualTs - clockNow < 1000 ? maxManualTs + 1 : clockNow;
       resolvedDateIso = new Date(resolvedTs).toISOString();
     }
 
@@ -899,7 +910,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         : {}),
       volumeSemantics,
       source: 'manual',
-      timestampMs: resolvedTs,
+      ...(resolvedTs !== undefined ? { timestampMs: resolvedTs } : {}),
       manualSnapshot
     };
 
@@ -971,11 +982,23 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   const getActiveLastWeightFromStats = (stats: ExerciseVariantStats): number => {
     const history = stats.history || [];
     if (history.length > 0) {
-      let bestTs = -1;
-      let latestValidWeight: number | null = null;
+      const weightedCandidates: Array<{
+        weight: number;
+        descriptor: {
+          timestampMs: number | null;
+          precision: 'instant' | 'date-only' | 'untimed';
+          localDayOrdinal: number | null;
+          sourceKind: TemporalSourceKind;
+          sessionId?: string;
+          rawDate: string;
+          secondaryIdentityKey: string;
+          contentTieKey: string;
+        };
+      }> = [];
+
       for (const entry of history) {
-        const ts = getHistoryEntryTimestampMs(entry);
-        if (prsResetAt !== null && (ts === null || ts < prsResetAt)) {
+        const tp = resolveHistoryEntryTemporalPoint(entry);
+        if (prsResetAt !== null && (tp.timestampMs === null || tp.timestampMs < prsResetAt)) {
           continue;
         }
         const validWeights = (entry.sets || [])
@@ -983,15 +1006,43 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
           .map(s => toNonNegativeFiniteOrNull(s.weight))
           .filter((w): w is number => w !== null);
         if (validWeights.length === 0) continue;
-        const candidateTs = ts ?? 0;
-        if (latestValidWeight === null || candidateTs > bestTs) {
-          bestTs = candidateTs;
-          latestValidWeight = validWeights[validWeights.length - 1];
+
+        const lastWeight = validWeights[validWeights.length - 1];
+        const sourceKind: TemporalSourceKind =
+          entry.source === 'manual' ? 'manual' : entry.source === 'session' ? 'session' : 'legacy';
+
+        weightedCandidates.push({
+          weight: lastWeight,
+          descriptor: {
+            timestampMs: tp.timestampMs,
+            precision: tp.precision,
+            localDayOrdinal: tp.localDayOrdinal,
+            sourceKind,
+            sessionId: entry.sessionId,
+            rawDate: entry.date || '',
+            secondaryIdentityKey: stats.variantId || '',
+            contentTieKey: `${lastWeight}|${entry.maxWeight ?? 'null'}|${entry.volumeKg ?? 'null'}|${(entry.sets || []).map(s => `${s.completed ? 1 : 0}:${s.weight ?? 'null'}:${s.reps ?? 'null'}`).join(',')}`
+          }
+        });
+      }
+
+      if (weightedCandidates.length > 0) {
+        const recency = resolveLatestTemporalCandidate(weightedCandidates, {
+          getDescriptor: c => c.descriptor,
+          areValuesConcordant: (a, b) => a.weight === b.weight
+        });
+        if (recency.status === 'ambiguous') {
+          return 0;
+        }
+        if (recency.winner !== null) {
+          return Math.max(0, recency.winner.weight);
         }
       }
-      if (latestValidWeight !== null) {
-        return Math.max(0, latestValidWeight);
-      }
+      return 0;
+    }
+
+    if (prsResetAt !== null) {
+      return 0;
     }
     return Math.max(0, toNonNegativeFiniteOrNull(stats.lastUsedWeightKg) ?? 0);
   };

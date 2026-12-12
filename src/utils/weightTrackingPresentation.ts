@@ -16,7 +16,18 @@ import {
   PrimaryMetricSemanticContext,
   resolveHistoryEntryVolumePresentation
 } from './volumePresentation';
-import { getHistoryEntryTimestampMs, toNonNegativeFiniteOrNull } from './weightStats';
+import {
+  compareTemporalRecordsDesc,
+  formatLocalDateNumeric,
+  getHistoryEntryTimestampMs,
+  parseValidTimestampMs,
+  resolveHistoryEntryTemporalPoint,
+  resolveLatestTemporalCandidate,
+  TemporalRecencyStatus,
+  TemporalSortableDescriptor,
+  TemporalSourceKind
+} from './temporal';
+import { toNonNegativeFiniteOrNull } from './weightStats';
 
 export type VariantPerformanceState =
   | 'no_performance'
@@ -69,6 +80,7 @@ export interface VariantPresentationModel {
   lastWeightKg: number | null;
   lastReps: number | null;
   lastTrainedDateLabel: string | null;
+  lastRecencyStatus?: TemporalRecencyStatus;
   activeHistoryCount: number;
   preservedHistoryCount: number;
   isLegacyAggregateOnly: boolean;
@@ -98,22 +110,11 @@ export function getVariantUnitLabel(defaultUnit: ExerciseVariant['defaultUnit'])
 }
 
 export function formatHistoryDateLabel(rawDate?: string | null, timestampMs?: number): string {
-  if (typeof timestampMs === 'number' && Number.isFinite(timestampMs) && timestampMs > 0) {
-    const d = new Date(timestampMs);
-    if (!Number.isNaN(d.getTime())) {
-      return d.toLocaleDateString('it-IT');
-    }
-  }
-  if (typeof rawDate === 'string' && rawDate.trim().length > 0) {
-    const parsed = Date.parse(rawDate);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      const d = new Date(parsed);
-      if (!Number.isNaN(d.getTime())) {
-        return d.toLocaleDateString('it-IT');
-      }
-    }
-  }
-  return 'Data non disponibile';
+  const canonicalTs = getHistoryEntryTimestampMs({
+    timestampMs,
+    date: typeof rawDate === 'string' ? rawDate : ''
+  });
+  return formatLocalDateNumeric(canonicalTs);
 }
 
 function getCompletedSetValidWeights(entry: VariantWeightHistoryEntry): number[] {
@@ -175,11 +176,12 @@ export interface VariantSummaryMetrics {
   lastReps: number | null;
   lastTrainedTimestampMs: number | null;
   lastTrainedDateLabel: string | null;
+  lastRecencyStatus?: TemporalRecencyStatus;
+  lastBadgeText: string | null;
   bodyMassMovedKg: number | null;
   bodyMassRatioPct: number | null;
   prValueText: string | null;
   prBadgeText: string | null;
-  lastBadgeText: string | null;
 }
 
 interface ResolvedVariantCoreMetrics {
@@ -206,6 +208,8 @@ interface ResolvedVariantCoreMetrics {
   lastReps: number | null;
   lastTrainedTimestampMs: number | null;
   lastTrainedDateLabel: string | null;
+  lastRecencyStatus: TemporalRecencyStatus;
+  isLastUntimed: boolean;
   bioPr: BodyweightBiomechanics | null;
   bioLast: BodyweightBiomechanics | null;
 }
@@ -244,8 +248,28 @@ function resolveVariantCoreMetrics(params: {
 
   const resolvedVariantId = variant.id || stats?.variantId;
   const rawHistory = stats?.history || [];
-  const unsortedClassifiedHistory = rawHistory.map((entry, index) => {
-    const ts = getHistoryEntryTimestampMs(entry);
+  const buildEntryDescriptor = (entry: VariantWeightHistoryEntry): TemporalSortableDescriptor => {
+    const tp = resolveHistoryEntryTemporalPoint(entry);
+    const sourceKind: TemporalSourceKind =
+      entry.source === 'manual' ? 'manual' : entry.source === 'session' ? 'session' : 'legacy';
+    return {
+      timestampMs: tp.timestampMs,
+      precision: tp.precision,
+      localDayOrdinal: tp.localDayOrdinal,
+      sourceKind,
+      sessionId: entry.sessionId,
+      rawDate: entry.date || '',
+      secondaryIdentityKey: resolvedVariantId || '',
+      contentTieKey: `${entry.maxWeight ?? 'null'}|${entry.volumeKg ?? 'null'}|${(entry.sets || [])
+        .map(s => `${s.completed ? 1 : 0}:${s.weight ?? 'null'}:${s.reps ?? 'null'}`)
+        .join(',')}`
+    };
+  };
+
+  const unsortedClassifiedHistory = rawHistory.map(entry => {
+    const tp = resolveHistoryEntryTemporalPoint(entry);
+    const ts = tp.timestampMs;
+    const descriptor = buildEntryDescriptor(entry);
     const validSets = hasValidCompletedSets(entry);
     const dateLabel = formatHistoryDateLabel(entry.date, entry.timestampMs);
     const volumePresentation = resolveHistoryEntryVolumePresentation({
@@ -257,8 +281,7 @@ function resolveVariantCoreMetrics(params: {
     if (prsResetAt !== null) {
       if (ts === null) {
         return {
-          index,
-          ts,
+          descriptor,
           item: {
             entry,
             classification: 'legacy_untimed_excluded' as const,
@@ -271,8 +294,7 @@ function resolveVariantCoreMetrics(params: {
       }
       if (ts < prsResetAt) {
         return {
-          index,
-          ts,
+          descriptor,
           item: {
             entry,
             classification: 'pre_reset_excluded' as const,
@@ -287,8 +309,7 @@ function resolveVariantCoreMetrics(params: {
 
     if (!validSets) {
       return {
-        index,
-        ts,
+        descriptor,
         item: {
           entry,
           classification: 'incomplete_excluded' as const,
@@ -302,8 +323,7 @@ function resolveVariantCoreMetrics(params: {
 
     if (ts === null) {
       return {
-        index,
-        ts,
+        descriptor,
         item: {
           entry,
           classification: 'legacy_untimed_active' as const,
@@ -316,8 +336,7 @@ function resolveVariantCoreMetrics(params: {
     }
 
     return {
-      index,
-      ts,
+      descriptor,
       item: {
         entry,
         classification: 'active' as const,
@@ -329,20 +348,14 @@ function resolveVariantCoreMetrics(params: {
     };
   });
 
-  // Sort chronologically by canonical timestamp (newest first), keeping untimed records after timed ones
-  const classifiedHistory: ClassifiedHistoryEntry[] = [...unsortedClassifiedHistory]
-    .sort((a, b) => {
-      if (a.ts !== null && b.ts !== null) {
-        if (b.ts !== a.ts) return b.ts - a.ts;
-        return a.index - b.index;
-      }
-      if (a.ts !== null && b.ts === null) return -1;
-      if (a.ts === null && b.ts !== null) return 1;
-      return a.index - b.index;
-    })
-    .map(wrapped => wrapped.item);
+  // Sort chronologically descending using deterministic permutation-invariant comparator
+  const sortedWrapped = [...unsortedClassifiedHistory].sort((a, b) =>
+    compareTemporalRecordsDesc(a.descriptor, b.descriptor)
+  );
+  const classifiedHistory: ClassifiedHistoryEntry[] = sortedWrapped.map(w => w.item);
 
-  const activeEntries = classifiedHistory.filter(c => c.countsTowardCurrentKpis);
+  const activeWrapped = sortedWrapped.filter(w => w.item.countsTowardCurrentKpis);
+  const activeEntries = activeWrapped.map(w => w.item);
   const activeHistoryCount = activeEntries.length;
   const preservedHistoryCount = classifiedHistory.filter(
     c =>
@@ -367,8 +380,10 @@ function resolveVariantCoreMetrics(params: {
   let lastReps: number | null = null;
   let lastTrainedTimestampMs: number | null = null;
   let lastTrainedDateLabel: string | null = null;
+  let lastRecencyStatus: TemporalRecencyStatus = 'empty';
+  let isLastUntimed = false;
 
-  if (activeEntries.length > 0) {
+  if (activeWrapped.length > 0) {
     let computedMaxWeight = 0;
     let hasComputedMaxWeight = false;
     let computedMaxReps = 0;
@@ -390,26 +405,74 @@ function resolveVariantCoreMetrics(params: {
     prWeightKg = hasComputedMaxWeight ? computedMaxWeight : null;
     prReps = hasComputedMaxReps ? computedMaxReps : null;
 
-    const latestActiveEntry = activeEntries[0];
-    const latestValidWeights = getCompletedSetValidWeights(latestActiveEntry.entry);
-    const latestValidReps = getCompletedSetValidReps(latestActiveEntry.entry);
-    lastWeightKg =
-      latestValidWeights.length > 0 ? latestValidWeights[latestValidWeights.length - 1] : null;
-    lastReps = latestValidReps.length > 0 ? latestValidReps[latestValidReps.length - 1] : null;
-    lastTrainedTimestampMs = getHistoryEntryTimestampMs(latestActiveEntry.entry);
-    lastTrainedDateLabel = formatHistoryDateLabel(
-      latestActiveEntry.entry.date,
-      lastTrainedTimestampMs ?? undefined
-    );
+    const activeMetricCandidates = activeWrapped.map(w => {
+      const validW = getCompletedSetValidWeights(w.item.entry);
+      const validR = getCompletedSetValidReps(w.item.entry);
+      return {
+        item: w.item,
+        descriptor: w.descriptor,
+        lastWeight: validW.length > 0 ? validW[validW.length - 1] : null,
+        lastReps: validR.length > 0 ? validR[validR.length - 1] : null
+      };
+    });
+
+    const recency = resolveLatestTemporalCandidate(activeMetricCandidates, {
+      getDescriptor: c => c.descriptor,
+      areValuesConcordant: (a, b) => a.lastWeight === b.lastWeight && a.lastReps === b.lastReps
+    });
+    lastRecencyStatus = recency.status;
+    isLastUntimed = recency.isUntimed;
+
+    const maximal = recency.maximalCandidates;
+    const allMaxSameTs =
+      maximal.length > 0 &&
+      maximal[0].descriptor.timestampMs !== null &&
+      maximal.every(m => m.descriptor.timestampMs === maximal[0].descriptor.timestampMs);
+    const allMaxSameDay =
+      maximal.length > 0 &&
+      maximal[0].descriptor.localDayOrdinal !== null &&
+      maximal.every(m => m.descriptor.localDayOrdinal === maximal[0].descriptor.localDayOrdinal);
+
+    if (recency.status === 'ambiguous') {
+      lastWeightKg = null;
+      lastReps = null;
+      if (recency.isUntimed) {
+        lastTrainedTimestampMs = null;
+        lastTrainedDateLabel = 'Data non disponibile';
+      } else {
+        lastTrainedTimestampMs = allMaxSameTs ? maximal[0].descriptor.timestampMs : null;
+        lastTrainedDateLabel = allMaxSameDay
+          ? formatLocalDateNumeric(maximal[0].descriptor.timestampMs)
+          : 'Data non disponibile';
+      }
+    } else if (recency.winner !== null) {
+      lastWeightKg = recency.winner.lastWeight;
+      lastReps = recency.winner.lastReps;
+      if (recency.status === 'untimed') {
+        lastTrainedTimestampMs = null;
+        lastTrainedDateLabel = 'Data non disponibile';
+      } else if (recency.status === 'shared_value') {
+        lastTrainedTimestampMs = allMaxSameTs ? recency.winner.descriptor.timestampMs : null;
+        lastTrainedDateLabel = allMaxSameDay
+          ? formatLocalDateNumeric(recency.winner.descriptor.timestampMs)
+          : 'Data non disponibile';
+      } else {
+        lastTrainedTimestampMs = recency.winner.descriptor.timestampMs;
+        lastTrainedDateLabel = formatHistoryDateLabel(
+          recency.winner.item.entry.date,
+          lastTrainedTimestampMs ?? undefined
+        );
+      }
+    }
   } else if (isLegacyAggregateOnly && stats) {
     prWeightKg = toNonNegativeFiniteOrNull(stats.maxWeightKg);
     lastWeightKg = toNonNegativeFiniteOrNull(stats.lastUsedWeightKg);
     lastReps = toNonNegativeFiniteOrNull(stats.lastUsedReps);
     prReps = lastReps;
-    const parsedLegacyTs = stats.lastTrainedDate ? Date.parse(stats.lastTrainedDate) : NaN;
-    lastTrainedTimestampMs =
-      Number.isFinite(parsedLegacyTs) && parsedLegacyTs > 0 ? parsedLegacyTs : null;
+    lastTrainedTimestampMs = parseValidTimestampMs(stats.lastTrainedDate);
     lastTrainedDateLabel = formatHistoryDateLabel(stats.lastTrainedDate);
+    lastRecencyStatus = lastTrainedTimestampMs !== null ? 'verified' : 'untimed';
+    isLastUntimed = lastTrainedTimestampMs === null;
   }
 
   const bioPr: BodyweightBiomechanics | null =
@@ -445,6 +508,8 @@ function resolveVariantCoreMetrics(params: {
     lastReps,
     lastTrainedTimestampMs,
     lastTrainedDateLabel,
+    lastRecencyStatus,
+    isLastUntimed,
     bioPr,
     bioLast
   };
@@ -491,9 +556,12 @@ export function getVariantSummaryMetrics(params: {
           lastBadgeText =
             core.lastWeightKg > 0 ? `Zavorra +${core.lastWeightKg} kg` : 'Zavorra 0 kg';
         } else {
-          lastBadgeText = `Ultimo ${core.lastWeightKg} ${core.displayExternalUnit}`;
+        lastBadgeText = `Ultimo ${core.lastWeightKg} ${core.displayExternalUnit}`;
         }
       }
+    }
+    if (core.lastRecencyStatus === 'ambiguous') {
+      lastBadgeText = core.isLastUntimed ? 'Non determinabile' : 'Pari data';
     }
   }
 
@@ -515,6 +583,7 @@ export function getVariantSummaryMetrics(params: {
     lastReps: core.lastReps,
     lastTrainedTimestampMs: core.lastTrainedTimestampMs,
     lastTrainedDateLabel: core.lastTrainedDateLabel,
+    lastRecencyStatus: core.lastRecencyStatus,
     bodyMassMovedKg: core.isBwStrength && core.bioLast ? core.bioLast.bodyMassMovedKg : null,
     bodyMassRatioPct:
       core.isBwStrength && core.bioLast ? Math.round(core.bioLast.ratio * 100) : null,
@@ -609,6 +678,8 @@ export function buildVariantPresentation(params: {
   const hasUsableReps =
     lastReps !== null && (lastReps > 0 || hasExplicitZeroRepsFromHistory);
 
+  const isLastAmbiguous = core.lastRecencyStatus === 'ambiguous';
+
   if (hasUsablePerformance) {
     if (isBwStrength && bioPr && bioLast && prWeightKg !== null && lastWeightKg !== null) {
       kpi1Value = `${bioPr.effectiveLoadKg} kg`;
@@ -678,6 +749,11 @@ export function buildVariantPresentation(params: {
       }
     }
 
+    if (isLastAmbiguous) {
+      kpi2Value = core.isLastUntimed ? 'Non determ.' : 'Pari data';
+      kpi2SubLabel = null;
+    }
+
     if (isIsometric) {
       kpi3Value = hasUsableReps && lastReps !== null ? `${lastReps} s` : '--';
     } else if (is1RmEligible) {
@@ -709,57 +785,65 @@ export function buildVariantPresentation(params: {
 
   let lastPerformanceLine: string | null = null;
   if (hasUsablePerformance) {
-    const parts: string[] = [];
-    if (isBwStrength) {
-      if (lastWeightKg !== null) {
-        const zavorraStr = lastWeightKg > 0 ? `+${lastWeightKg} kg zavorra` : '0 kg zavorra';
-        if (hasUsableReps && lastReps !== null) {
-          parts.push(`${zavorraStr} × ${lastReps} ${isIsometric ? 's' : 'rip'}`);
-        } else {
-          parts.push(zavorraStr);
-        }
-      } else if (hasUsableReps && lastReps !== null) {
-        parts.push(`${lastReps} ${isIsometric ? 's' : 'rip'}`);
-      }
-    } else if (isCardio) {
-      if (lastWeightKg !== null) {
-        parts.push(`${lastWeightKg} ${unitLabel}`);
-      } else if (hasUsableReps && lastReps !== null) {
-        parts.push(`${lastReps} serie`);
-      }
-    } else if (isNonPonderableReps) {
-      if (hasUsableReps && lastReps !== null) {
-        parts.push(
-          isMedBallReps && lastWeightKg !== null && lastWeightKg > 0
-            ? `${lastReps} rip · attrezzo ${lastWeightKg} kg`
-            : `${lastReps} rip`
-        );
-      } else if (isMedBallReps && lastWeightKg !== null && lastWeightKg > 0) {
-        parts.push(`Attrezzo ${lastWeightKg} kg`);
-      }
+    if (isLastAmbiguous) {
+      lastPerformanceLine = core.isLastUntimed
+        ? 'Ultima: Non determinabile (storico senza data)'
+        : lastTrainedDateLabel && lastTrainedDateLabel !== 'Data non disponibile'
+        ? `Ultima: Pari data · ${lastTrainedDateLabel}`
+        : 'Ultima: Pari data (recenza non determinabile)';
     } else {
-      const extUnit = isIsometric ? 'kg' : unitLabel;
-      if (lastWeightKg !== null && hasUsableReps && lastReps !== null) {
-        parts.push(
-          `${lastWeightKg} ${extUnit} × ${lastReps} ${
-            isIsometric ? 's' : isNonCardioMetricInterval ? 'serie' : 'rip'
-          }`
-        );
-      } else if (lastWeightKg !== null) {
-        parts.push(`${lastWeightKg} ${extUnit}`);
-      } else if (hasUsableReps && lastReps !== null) {
-        parts.push(
-          `${lastReps} ${isIsometric ? 's' : isNonCardioMetricInterval ? 'serie' : 'rip'}`
-        );
+      const parts: string[] = [];
+      if (isBwStrength) {
+        if (lastWeightKg !== null) {
+          const zavorraStr = lastWeightKg > 0 ? `+${lastWeightKg} kg zavorra` : '0 kg zavorra';
+          if (hasUsableReps && lastReps !== null) {
+            parts.push(`${zavorraStr} × ${lastReps} ${isIsometric ? 's' : 'rip'}`);
+          } else {
+            parts.push(zavorraStr);
+          }
+        } else if (hasUsableReps && lastReps !== null) {
+          parts.push(`${lastReps} ${isIsometric ? 's' : 'rip'}`);
+        }
+      } else if (isCardio) {
+        if (lastWeightKg !== null) {
+          parts.push(`${lastWeightKg} ${unitLabel}`);
+        } else if (hasUsableReps && lastReps !== null) {
+          parts.push(`${lastReps} serie`);
+        }
+      } else if (isNonPonderableReps) {
+        if (hasUsableReps && lastReps !== null) {
+          parts.push(
+            isMedBallReps && lastWeightKg !== null && lastWeightKg > 0
+              ? `${lastReps} rip · attrezzo ${lastWeightKg} kg`
+              : `${lastReps} rip`
+          );
+        } else if (isMedBallReps && lastWeightKg !== null && lastWeightKg > 0) {
+          parts.push(`Attrezzo ${lastWeightKg} kg`);
+        }
+      } else {
+        const extUnit = isIsometric ? 'kg' : unitLabel;
+        if (lastWeightKg !== null && hasUsableReps && lastReps !== null) {
+          parts.push(
+            `${lastWeightKg} ${extUnit} × ${lastReps} ${
+              isIsometric ? 's' : isNonCardioMetricInterval ? 'serie' : 'rip'
+            }`
+          );
+        } else if (lastWeightKg !== null) {
+          parts.push(`${lastWeightKg} ${extUnit}`);
+        } else if (hasUsableReps && lastReps !== null) {
+          parts.push(
+            `${lastReps} ${isIsometric ? 's' : isNonCardioMetricInterval ? 'serie' : 'rip'}`
+          );
+        }
       }
-    }
 
-    if (lastTrainedDateLabel && parts.length > 0) {
-      parts.push(lastTrainedDateLabel);
-    }
+      if (lastTrainedDateLabel && parts.length > 0) {
+        parts.push(lastTrainedDateLabel);
+      }
 
-    if (parts.length > 0) {
-      lastPerformanceLine = `Ultima: ${parts.join(' · ')}`;
+      if (parts.length > 0) {
+        lastPerformanceLine = `Ultima: ${parts.join(' · ')}`;
+      }
     }
   }
 
@@ -854,6 +938,7 @@ export function buildVariantPresentation(params: {
     lastWeightKg,
     lastReps,
     lastTrainedDateLabel,
+    lastRecencyStatus: core.lastRecencyStatus,
     activeHistoryCount,
     preservedHistoryCount,
     isLegacyAggregateOnly,

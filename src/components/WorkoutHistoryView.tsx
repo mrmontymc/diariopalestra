@@ -34,6 +34,16 @@ import {
 } from '../utils/volumePresentation';
 import { isValidExerciseSemanticSnapshot } from '../utils/weightStats';
 import {
+  formatLocalMonthYearGroup,
+  formatLocalSessionCardDate,
+  formatLocalSessionLongDate,
+  getSessionTimestampMs,
+  isTimestampInTimeWindow,
+  resolveTimeWindowStartMs,
+  sortSessionsChronoDesc,
+  TimeFilterOption
+} from '../utils/temporal';
+import {
   HEART_RATE_ZONES,
   getRealHeartRateSessionMetrics
 } from '../utils/heartRateZones';
@@ -55,8 +65,6 @@ import {
   CheckCircle2,
   FileUp
 } from 'lucide-react';
-
-type TimeFilterOption = 'all' | '7d' | '30d' | '90d' | 'year';
 
 const TIME_OPTIONS: { id: TimeFilterOption; label: string; longLabel: string }[] = [
   { id: 'all', label: 'Tutto', longLabel: 'Tutto lo storico' },
@@ -351,18 +359,20 @@ export const WorkoutHistoryView: React.FC = () => {
     };
   };
 
-  // Sessions filtered by time
-  const timeFilteredSessions = useMemo(() => {
-    const now = Date.now();
-    return sessionLogs.filter(s => {
-      const sessionTime = new Date(s.date).getTime() || s.startTime;
-      if (timeFilter === '7d' && now - sessionTime > 7 * 24 * 3600 * 1000) return false;
-      if (timeFilter === '30d' && now - sessionTime > 30 * 24 * 3600 * 1000) return false;
-      if (timeFilter === '90d' && now - sessionTime > 90 * 24 * 3600 * 1000) return false;
-      if (timeFilter === 'year' && now - sessionTime > 365 * 24 * 3600 * 1000) return false;
-      return true;
-    });
+  // Single shared temporal window calculation for both Diario and PDF (F1 / D1 / D2)
+  const timeWindowInfo = useMemo(() => {
+    const referenceNowMs = Date.now();
+    const windowStartMs = resolveTimeWindowStartMs(timeFilter, referenceNowMs);
+    return { referenceNowMs, windowStartMs };
   }, [sessionLogs, timeFilter]);
+
+  // Sessions filtered by canonical timestamp window and sorted deterministically (newest first)
+  const timeFilteredSessions = useMemo(() => {
+    const filtered = sessionLogs.filter(s =>
+      isTimestampInTimeWindow(getSessionTimestampMs(s), timeWindowInfo.windowStartMs)
+    );
+    return sortSessionsChronoDesc(filtered);
+  }, [sessionLogs, timeWindowInfo]);
 
   // Sessions filtered by both time and activity type for the Diary view and Statistics
   const displayedSessions = useMemo(() => {
@@ -412,18 +422,13 @@ export const WorkoutHistoryView: React.FC = () => {
     });
   }, [timeFilteredSessions, exerciseTypeFilter, variants]);
 
-  // Group displayed sessions by Month & Year
+  // Group displayed sessions by LOCAL Month & Year derived from canonical timestamp (D1 / D3)
   const groupedSessions = useMemo(() => {
     const groups: { key: string; label: string; sessions: WorkoutSessionLog[] }[] = [];
     const groupMap = new Map<string, { key: string; label: string; sessions: WorkoutSessionLog[] }>();
 
     displayedSessions.forEach(log => {
-      const d = new Date(log.date);
-      const valid = !Number.isNaN(d.getTime());
-      const key = valid ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` : 'altre';
-      const label = valid
-        ? d.toLocaleDateString('it-IT', { month: 'long', year: 'numeric' })
-        : 'Altre sedute';
+      const { key, label } = formatLocalMonthYearGroup(getSessionTimestampMs(log));
 
       let group = groupMap.get(key);
       if (!group) {
@@ -834,6 +839,9 @@ export const WorkoutHistoryView: React.FC = () => {
         variantWeights,
         userProfile,
         exerciseTypeFilter,
+        timeFilter,
+        timeWindowStartMs: timeWindowInfo.windowStartMs,
+        referenceNowMs: timeWindowInfo.referenceNowMs,
         prsResetAt,
         timeFilterLabel: activeTimeLabel,
         exerciseTypeFilterLabel:
@@ -1157,11 +1165,7 @@ export const WorkoutHistoryView: React.FC = () => {
                       (Boolean(log.heartRateData) &&
                         (totalHrZoneSec > 0 || Boolean(log.heartRateData?.connectedDeviceName)));
 
-                    const dateText = new Date(log.date).toLocaleDateString('it-IT', {
-                      weekday: 'short',
-                      day: 'numeric',
-                      month: 'short'
-                    });
+                    const dateText = formatLocalSessionCardDate(getSessionTimestampMs(log));
 
                     const cardioEquipmentName =
                       hasExecutedCardio && log.cardioLog
@@ -2347,11 +2351,7 @@ export const WorkoutHistoryView: React.FC = () => {
                 {sessionToDelete.routineTitle}
               </div>
               <div className="text-xs text-zinc-500 tabular-nums">
-                {new Date(sessionToDelete.date).toLocaleDateString('it-IT', {
-                  day: 'numeric',
-                  month: 'long',
-                  year: 'numeric'
-                })}{' '}
+                {formatLocalSessionLongDate(getSessionTimestampMs(sessionToDelete))}{' '}
                 · {formatSecsToDuration(sessionToDelete.durationSec)}
               </div>
             </div>

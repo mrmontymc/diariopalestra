@@ -2,7 +2,18 @@ import React, { useState, useMemo } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { MuscleGroup, ExerciseCategory, ExerciseVariant } from '../types/workout';
 import { groupVariantsByMuscleGroup, MUSCLE_GROUPS, ORDERED_MUSCLE_GROUPS } from '../utils/muscleGroups';
-import { getVariantSummaryMetrics, isBodyweightStrengthVariant } from '../utils/weightTrackingPresentation';
+import {
+  buildVariantPresentation,
+  getVariantSummaryMetrics,
+  isBodyweightStrengthVariant
+} from '../utils/weightTrackingPresentation';
+import {
+  compareTemporalRecordsDesc,
+  parseTemporalString,
+  resolveHistoryEntryTemporalPoint,
+  TemporalPrecision,
+  TemporalSortableDescriptor
+} from '../utils/temporal';
 import {
   buildProgressionRuleForUnit,
   getSuggestedProgressionStepForForm,
@@ -87,6 +98,96 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
 
   // Recent & Staple quick picks (up to 6)
   const quickPickVariants = useMemo(() => {
+    const buildQuickPickTemporalDescriptor = (v: ExerciseVariant): TemporalSortableDescriptor => {
+      const stats = variantWeights[v.id];
+      const presentation = buildVariantPresentation({
+        variant: v,
+        stats,
+        userProfile,
+        prsResetAt,
+        estimated1RM: 0
+      });
+
+      const activeTimed = presentation.classifiedHistory
+        .filter(item => item.countsTowardCurrentKpis)
+        .map(item => ({
+          entry: item.entry,
+          tp: resolveHistoryEntryTemporalPoint(item.entry)
+        }))
+        .filter(
+          (
+            item
+          ): item is {
+            entry: typeof item.entry;
+            tp: {
+              timestampMs: number;
+              precision: 'instant' | 'date-only';
+              localDayOrdinal: number;
+              source: typeof item.tp.source;
+            };
+          } =>
+            item.tp.precision !== 'untimed' &&
+            item.tp.timestampMs !== null &&
+            item.tp.localDayOrdinal !== null
+        );
+
+      if (activeTimed.length > 0) {
+        const maxDay = Math.max(...activeTimed.map(item => item.tp.localDayOrdinal));
+        const sameDayItems = activeTimed.filter(item => item.tp.localDayOrdinal === maxDay);
+        const dateOnlyPoint = sameDayItems.find(item => item.tp.precision === 'date-only');
+
+        // Date-only and instant on the same day have no provable intra-day order: keep day-level precision without fabricating an instant.
+        if (dateOnlyPoint) {
+          return {
+            timestampMs: dateOnlyPoint.tp.timestampMs,
+            precision: 'date-only',
+            localDayOrdinal: maxDay,
+            sourceKind: 'legacy',
+            secondaryIdentityKey: v.id,
+            rawDate: dateOnlyPoint.entry.date || ''
+          };
+        }
+
+        let latestInstant = sameDayItems[0];
+        for (const candidate of sameDayItems) {
+          if (candidate.tp.timestampMs > latestInstant.tp.timestampMs) {
+            latestInstant = candidate;
+          }
+        }
+        return {
+          timestampMs: latestInstant.tp.timestampMs,
+          precision: 'instant',
+          localDayOrdinal: maxDay,
+          sourceKind: 'legacy',
+          secondaryIdentityKey: v.id,
+          rawDate: latestInstant.entry.date || ''
+        };
+      }
+
+      if (presentation.isLegacyAggregateOnly && stats?.lastTrainedDate) {
+        const legacyTp = parseTemporalString(stats.lastTrainedDate);
+        if (legacyTp.precision !== 'untimed' && legacyTp.timestampMs !== null) {
+          return {
+            timestampMs: legacyTp.timestampMs,
+            precision: legacyTp.precision,
+            localDayOrdinal: legacyTp.localDayOrdinal,
+            sourceKind: 'legacy',
+            secondaryIdentityKey: v.id,
+            rawDate: stats.lastTrainedDate
+          };
+        }
+      }
+
+      return {
+        timestampMs: null,
+        precision: 'untimed' as TemporalPrecision,
+        localDayOrdinal: null,
+        sourceKind: 'legacy',
+        secondaryIdentityKey: v.id,
+        rawDate: ''
+      };
+    };
+
     const recentIds = variants
       .map(v => ({
         variant: v,
@@ -98,10 +199,11 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
         })
       }))
       .filter(item => item.summary.hasUsablePerformance)
-      .sort(
-        (a, b) =>
-          (b.summary.lastTrainedTimestampMs ?? 0) - (a.summary.lastTrainedTimestampMs ?? 0)
-      )
+      .map(item => ({
+        ...item,
+        descriptor: buildQuickPickTemporalDescriptor(item.variant)
+      }))
+      .sort((a, b) => compareTemporalRecordsDesc(a.descriptor, b.descriptor))
       .map(item => item.variant.id);
 
     const combinedIds = Array.from(new Set([...recentIds, ...STAPLE_IDS]));
@@ -424,7 +526,12 @@ export const VariantSelectorModal: React.FC<VariantSelectorModalProps> = ({
                         prsResetAt
                       });
                       const quickLoadText = summary.hasUsablePerformance
-                        ? summary.isNonPonderableReps
+                        ? summary.lastRecencyStatus === 'ambiguous'
+                          ? summary.lastBadgeText ||
+                            (summary.lastTrainedDateLabel === 'Data non disponibile'
+                              ? 'Non determinabile'
+                              : 'Pari data')
+                          : summary.isNonPonderableReps
                           ? summary.lastReps !== null
                             ? summary.isMedBallReps &&
                               summary.lastWeightKg !== null &&

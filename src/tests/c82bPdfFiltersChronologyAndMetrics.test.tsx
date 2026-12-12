@@ -94,14 +94,21 @@ function makeCompletedSets(count: number, weight: number | null, reps: number | 
 }
 
 function makeSession(overrides: Partial<WorkoutSessionLog> = {}): WorkoutSessionLog {
+  const defaultDate = overrides.date ?? '2026-11-27T10:00:00.000Z';
+  const parsedDefault = Date.parse(defaultDate);
+  const baseStart =
+    overrides.startTime ??
+    (Number.isFinite(parsedDefault) ? parsedDefault : Date.parse('2026-11-27T10:00:00.000Z'));
+  const baseEnd = 'endTime' in overrides ? overrides.endTime : baseStart + 45 * 60 * 1000;
+
   return {
     id: 'sess_b1',
     routineId: 'r_b1',
     routineTitle: 'Seduta B1',
     dayKey: 'lun',
-    date: '2026-11-27T10:00:00.000Z',
-    startTime: Date.parse('2026-11-27T10:00:00.000Z'),
-    endTime: Date.parse('2026-11-27T10:45:00.000Z'),
+    date: defaultDate,
+    startTime: baseStart,
+    endTime: baseEnd,
     durationSec: 2700,
     completed: true,
     exerciseLogs: [],
@@ -874,6 +881,8 @@ describe('FASE C.8.2-B1 — Coerenza filtri, reset PR e integrità metriche nel 
     expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato: — (dati set incompleti)'))).toBe(true);
     expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato per lato: 200 kg/lato'))).toBe(true);
     expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato: 0 kg'))).toBe(false);
+    expect(pdfMocks.textCalls.some(t => t.trim() === '0 kg')).toBe(false);
+    expect(pdfMocks.textCalls.some(t => t.trim() === '—')).toBe(true);
 
     // Caso 3: 0 kg esplicito completo + S2 -> deve mantenere "Volume verificato: 0 kg"
     pdfMocks.textCalls = [];
@@ -900,4 +909,381 @@ describe('FASE C.8.2-B1 — Coerenza filtri, reset PR e integrità metriche nel 
     expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato: 0 kg'))).toBe(true);
     expect(pdfMocks.textCalls.some(t => t.includes('dati set incompleti'))).toBe(false);
   });
+
+  it('T-B1.1-F2 — KPI e banner mantengono stati indipendenti per kg e kg/lato in tutti gli scenari (inclusi S2/S3)', async () => {
+    const incompleteKg = withS1Snapshot({
+      variantId: 'back_squat',
+      variantName: 'Back Squat',
+      isFondamentale: true,
+      sets: makeCompletedSets(1, 100, null)
+    });
+    const positiveKg = withS1Snapshot({
+      variantId: 'back_squat',
+      variantName: 'Back Squat',
+      isFondamentale: true,
+      sets: makeCompletedSets(1, 100, 5) // 500 kg
+    });
+    const zeroKg = withS1Snapshot({
+      variantId: 'back_squat',
+      variantName: 'Back Squat',
+      isFondamentale: true,
+      sets: makeCompletedSets(1, 0, 5) // 0 kg completo
+    });
+
+    const incompletePerSide = withS1Snapshot({
+      variantId: 'panca_manubri',
+      variantName: 'Panca Manubri',
+      isFondamentale: true,
+      sets: makeCompletedSets(1, 20, null)
+    });
+    const positivePerSide = withS1Snapshot({
+      variantId: 'panca_manubri',
+      variantName: 'Panca Manubri',
+      isFondamentale: true,
+      sets: makeCompletedSets(1, 20, 10) // 200 kg/lato
+    });
+    const zeroPerSide = withS1Snapshot({
+      variantId: 'panca_manubri',
+      variantName: 'Panca Manubri',
+      isFondamentale: true,
+      sets: makeCompletedSets(1, 0, 10) // 0 kg/lato completo
+    });
+
+    const s2Unknown: ExerciseLogItem = {
+      variantId: 'rematore_bilanciere',
+      variantName: 'Rematore S2',
+      isFondamentale: false,
+      sets: makeCompletedSets(1, 60, 5)
+    };
+    const s3Corrupted: ExerciseLogItem = {
+      variantId: 'curl_bilanciere',
+      variantName: 'Curl S3',
+      isFondamentale: false,
+      sets: makeCompletedSets(1, 20, 10),
+      semanticSnapshot: { corrupted: true } as unknown as ExerciseLogItem['semanticSnapshot']
+    };
+    const s2Stats: Record<string, ExerciseVariantStats> = {
+      rematore_bilanciere: {
+        variantId: 'rematore_bilanciere',
+        variantName: 'Rematore S2',
+        maxWeightKg: 60,
+        lastUsedWeightKg: 60,
+        lastUsedReps: 5,
+        lastTrainedDate: '2026-11-27T10:00:00.000Z',
+        progressionStreak: 0,
+        history: [
+          {
+            date: '2026-11-27T10:00:00.000Z',
+            timestampMs: Date.parse('2026-11-27T10:00:00.000Z'),
+            sessionId: 'sess_f2_s2s3',
+            source: 'session',
+            sets: [{ weight: 60, reps: 5, completed: true }],
+            maxWeight: 60,
+            volumeKg: 300
+          }
+        ]
+      }
+    };
+
+    // 1. kg incompleto + kg/lato positivo (+ S2/S3)
+    pdfMocks.textCalls = [];
+    await generateWorkoutStatisticsPdf({
+      sessionLogs: [
+        makeSession({
+          id: 'sess_f2_s2s3',
+          exerciseLogs: [incompleteKg, positivePerSide, s2Unknown, s3Corrupted]
+        })
+      ],
+      variants: INITIAL_EXERCISE_VARIANTS,
+      variantWeights: s2Stats,
+      timeFilterLabel: 'Tutto',
+      exerciseTypeFilterLabel: 'Tutti',
+      userProfile: PROFILE
+    });
+    expect(pdfMocks.textCalls.some(t => t.trim() === '—')).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.trim() === '0 kg')).toBe(false);
+    expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato: — (dati set incompleti)'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato per lato: 200 kg/lato'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato: 0 kg'))).toBe(false);
+    expect(pdfMocks.textCalls.some(t => t.includes('~300'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Snapshot non validi (S3): 1'))).toBe(true);
+
+    // 2. kg zero verificato + kg/lato incompleto (anche senza S2/S3)
+    pdfMocks.textCalls = [];
+    await generateWorkoutStatisticsPdf({
+      sessionLogs: [
+        makeSession({
+          id: 'sess_f2_2',
+          exerciseLogs: [zeroKg, incompletePerSide]
+        })
+      ],
+      variants: INITIAL_EXERCISE_VARIANTS,
+      variantWeights: {},
+      timeFilterLabel: 'Tutto',
+      exerciseTypeFilterLabel: 'Tutti',
+      userProfile: PROFILE
+    });
+    expect(pdfMocks.textCalls.some(t => t.trim() === '0 kg')).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Per lato: dati set incompleti'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato: 0 kg'))).toBe(true);
+    expect(
+      pdfMocks.textCalls.some(t => t.includes('Volume verificato per lato: — (dati set incompleti)'))
+    ).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato: — (dati set incompleti)'))).toBe(
+      false
+    );
+
+    // 3. entrambi incompleti (+ S2/S3)
+    pdfMocks.textCalls = [];
+    await generateWorkoutStatisticsPdf({
+      sessionLogs: [
+        makeSession({
+          id: 'sess_f2_s2s3',
+          exerciseLogs: [incompleteKg, incompletePerSide, s2Unknown, s3Corrupted]
+        })
+      ],
+      variants: INITIAL_EXERCISE_VARIANTS,
+      variantWeights: s2Stats,
+      timeFilterLabel: 'Tutto',
+      exerciseTypeFilterLabel: 'Tutti',
+      userProfile: PROFILE
+    });
+    expect(pdfMocks.textCalls.some(t => t.trim() === '—')).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.trim() === '0 kg')).toBe(false);
+    expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato: — (dati set incompleti)'))).toBe(
+      true
+    );
+    expect(
+      pdfMocks.textCalls.some(t => t.includes('Volume verificato per lato: — (dati set incompleti)'))
+    ).toBe(true);
+
+    // 4. entrambi completi e positivi
+    pdfMocks.textCalls = [];
+    await generateWorkoutStatisticsPdf({
+      sessionLogs: [
+        makeSession({
+          id: 'sess_f2_4',
+          exerciseLogs: [positiveKg, positivePerSide]
+        })
+      ],
+      variants: INITIAL_EXERCISE_VARIANTS,
+      variantWeights: {},
+      timeFilterLabel: 'Tutto',
+      exerciseTypeFilterLabel: 'Tutti',
+      userProfile: PROFILE
+    });
+    expect(pdfMocks.textCalls.some(t => t.trim() === '500 kg')).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Per lato: 200 kg/lato'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato: 500 kg'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato per lato: 200 kg/lato'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('dati set incompleti'))).toBe(false);
+
+    // 5. entrambi completi e pari a zero
+    pdfMocks.textCalls = [];
+    await generateWorkoutStatisticsPdf({
+      sessionLogs: [
+        makeSession({
+          id: 'sess_f2_5',
+          exerciseLogs: [zeroKg, zeroPerSide]
+        })
+      ],
+      variants: INITIAL_EXERCISE_VARIANTS,
+      variantWeights: {},
+      timeFilterLabel: 'Tutto',
+      exerciseTypeFilterLabel: 'Tutti',
+      userProfile: PROFILE
+    });
+    expect(pdfMocks.textCalls.some(t => t.trim() === '0 kg')).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Per lato: 0 kg/lato'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato: 0 kg'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('Volume verificato per lato: 0 kg/lato'))).toBe(true);
+    expect(pdfMocks.textCalls.some(t => t.includes('dati set incompleti'))).toBe(false);
+  });
+
+  it('T-B1.1-F3 — Record con set presenti tutti non completati e volume/maxWeight residui vengono esclusi, preservando i legacy setless', () => {
+    const manualSquatSnap = buildExerciseSemanticSnapshot({
+      item: { variantId: 'back_squat', variantName: 'Back Squat', sets: [] },
+      variants: INITIAL_EXERCISE_VARIANTS,
+      userProfile: PROFILE
+    });
+
+    const variantWeights: Record<string, ExerciseVariantStats> = {
+      // Caso A1: tutti completed: false con volumeKg residuo > 0 e maxWeight > 0 (S2)
+      stacco_uncompleted_with_vol: {
+        variantId: 'stacco_terra',
+        variantName: 'Stacco Non Eseguito',
+        maxWeightKg: 200,
+        lastUsedWeightKg: 200,
+        lastUsedReps: 5,
+        lastTrainedDate: '2026-11-27T10:00:00.000Z',
+        progressionStreak: 0,
+        history: [
+          {
+            date: '2026-11-27T10:00:00.000Z',
+            timestampMs: Date.parse('2026-11-27T10:00:00.000Z'),
+            source: 'manual',
+            sets: [{ weight: 200, reps: 5, completed: false }],
+            maxWeight: 200,
+            volumeKg: 1000
+          }
+        ]
+      },
+      // Caso A2: set privo di completed === true con maxWeight e volumeKg residui su S1 manuale
+      squat_missing_completed_flag: {
+        variantId: 'back_squat',
+        variantName: 'Back Squat Non Confermato',
+        maxWeightKg: 180,
+        lastUsedWeightKg: 180,
+        lastUsedReps: 3,
+        lastTrainedDate: '2026-11-27T10:00:00.000Z',
+        progressionStreak: 0,
+        history: [
+          {
+            date: '2026-11-27T10:00:00.000Z',
+            timestampMs: Date.parse('2026-11-27T10:00:00.000Z'),
+            source: 'manual',
+            manualSnapshot: manualSquatSnap,
+            sets: [
+              { weight: 180, reps: 3 } as unknown as VariantWeightHistoryEntry['sets'][number]
+            ],
+            maxWeight: 180,
+            volumeKg: 540
+          }
+        ]
+      },
+      // Caso B: record autenticamente setless (sets: [] e undefined) con volume storico legacy > 0
+      rematore_setless_legacy: {
+        variantId: 'rematore_bilanciere',
+        variantName: 'Rematore Legacy Setless',
+        maxWeightKg: 75,
+        lastUsedWeightKg: 75,
+        lastUsedReps: 0,
+        lastTrainedDate: '2026-11-25T10:00:00.000Z',
+        progressionStreak: 0,
+        history: [
+          {
+            date: '2026-11-25T10:00:00.000Z',
+            timestampMs: Date.parse('2026-11-25T10:00:00.000Z'),
+            sessionId: 'legacy_deleted_1',
+            source: 'session',
+            sets: [],
+            maxWeight: 75,
+            volumeKg: 600
+          },
+          {
+            date: '2026-11-24T10:00:00.000Z',
+            timestampMs: Date.parse('2026-11-24T10:00:00.000Z'),
+            sessionId: 'legacy_deleted_2',
+            source: 'session',
+            maxWeight: 65,
+            volumeKg: 325
+          } as unknown as VariantWeightHistoryEntry
+        ]
+      }
+    };
+
+    const report = buildWorkoutPdfReportData({
+      sessionLogs: [],
+      variants: INITIAL_EXERCISE_VARIANTS,
+      variantWeights,
+      timeFilterLabel: 'Tutto',
+      exerciseTypeFilterLabel: 'Tutti',
+      userProfile: PROFILE
+    });
+
+    expect(report.totalSetsCompleted).toBe(0);
+    expect(report.verifiedVolumeKg).toBe(0);
+    expect(report.exercises.some(e => e.variantId === 'stacco_terra')).toBe(false);
+    expect(report.exercises.some(e => e.variantId === 'back_squat')).toBe(false);
+    expect(report.unverifiedHistoricalVolumeUnknownUnit).toBe(925);
+
+    const legacyRematore = report.exercises.find(e => e.variantId === 'rematore_bilanciere')!;
+    expect(legacyRematore).toBeDefined();
+    expect(legacyRematore.totalSets).toBe(0);
+    expect(legacyRematore.totalReps).toBeNull();
+    expect(legacyRematore.rawMaxWeight).toBe(75);
+    expect(legacyRematore.unverifiedHistoricalVolumeUnknownUnit).toBe(925);
+    expect(legacyRematore.volumeOrMetricLabel).toBe('~925 non verif.');
+  });
+
+  it('T-B1.1-F4a — Record setless con maxWeight superiore non contamina rawMaxWeight nei bucket con set verificati', () => {
+    const manualBenchSnap = buildExerciseSemanticSnapshot({
+      item: { variantId: 'panca_piana', variantName: 'Panca Piana', sets: [] },
+      variants: INITIAL_EXERCISE_VARIANTS,
+      userProfile: PROFILE
+    });
+
+    // Ordine 1: record verificato prima, setless con maxWeight superiore (150 > 80) dopo
+    const orderVerifiedFirst: Record<string, ExerciseVariantStats> = {
+      panca_piana: {
+        variantId: 'panca_piana',
+        variantName: 'Panca Piana',
+        maxWeightKg: 150,
+        lastUsedWeightKg: 80,
+        lastUsedReps: 10,
+        lastTrainedDate: '2026-11-27T10:00:00.000Z',
+        progressionStreak: 0,
+        history: [
+          {
+            date: '2026-11-26T10:00:00.000Z',
+            timestampMs: Date.parse('2026-11-26T10:00:00.000Z'),
+            source: 'manual',
+            manualSnapshot: manualBenchSnap,
+            sets: [{ weight: 80, reps: 10, completed: true }],
+            maxWeight: 80,
+            volumeKg: 800
+          },
+          {
+            date: '2026-11-27T10:00:00.000Z',
+            timestampMs: Date.parse('2026-11-27T10:00:00.000Z'),
+            source: 'manual',
+            manualSnapshot: manualBenchSnap,
+            sets: [],
+            maxWeight: 150,
+            volumeKg: 450
+          }
+        ]
+      }
+    };
+
+    const reportOrder1 = buildWorkoutPdfReportData({
+      sessionLogs: [],
+      variants: INITIAL_EXERCISE_VARIANTS,
+      variantWeights: orderVerifiedFirst,
+      timeFilterLabel: 'Tutto',
+      exerciseTypeFilterLabel: 'Tutti',
+      userProfile: PROFILE
+    });
+    const benchOrder1 = reportOrder1.exercises.find(e => e.variantId === 'panca_piana')!;
+    expect(benchOrder1.rawMaxWeight).toBe(80);
+    expect(benchOrder1.maxValueLabel).toBe('80 kg');
+    expect(benchOrder1.totalSets).toBe(1);
+    expect(benchOrder1.totalReps).toBe(10);
+
+    // Ordine 2: setless con maxWeight superiore (150) prima, record verificato (80) dopo
+    const orderSetlessFirst: Record<string, ExerciseVariantStats> = {
+      panca_piana: {
+        ...orderVerifiedFirst.panca_piana,
+        history: [
+          orderVerifiedFirst.panca_piana.history[1],
+          orderVerifiedFirst.panca_piana.history[0]
+        ]
+      }
+    };
+
+    const reportOrder2 = buildWorkoutPdfReportData({
+      sessionLogs: [],
+      variants: INITIAL_EXERCISE_VARIANTS,
+      variantWeights: orderSetlessFirst,
+      timeFilterLabel: 'Tutto',
+      exerciseTypeFilterLabel: 'Tutti',
+      userProfile: PROFILE
+    });
+    const benchOrder2 = reportOrder2.exercises.find(e => e.variantId === 'panca_piana')!;
+    expect(benchOrder2.rawMaxWeight).toBe(80);
+    expect(benchOrder2.maxValueLabel).toBe('80 kg');
+    expect(benchOrder2.totalSets).toBe(1);
+    expect(benchOrder2.totalReps).toBe(10);
+  });
 });
+

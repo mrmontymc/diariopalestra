@@ -17,49 +17,22 @@ import {
   resolveVariantForSemantics
 } from './exerciseSemantics';
 
-/**
- * Returns the canonical timestamp in ms for a session log:
- * 1. endTime (finite > 0)
- * 2. startTime (finite > 0)
- * 3. Date.parse(date) (finite > 0)
- * 4. null when no reliable timestamp is available (never falls back to Date.now()).
- */
-export function getSessionTimestampMs(
-  session: Pick<WorkoutSessionLog, 'endTime' | 'startTime' | 'date'>
-): number | null {
-  if (typeof session.endTime === 'number' && Number.isFinite(session.endTime) && session.endTime > 0) {
-    return session.endTime;
-  }
-  if (typeof session.startTime === 'number' && Number.isFinite(session.startTime) && session.startTime > 0) {
-    return session.startTime;
-  }
-  if (typeof session.date === 'string' && session.date.trim().length > 0) {
-    const parsed = Date.parse(session.date);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return parsed;
-    }
-  }
-  return null;
-}
+import {
+  compareAscii,
+  compareTemporalRecordsAsc,
+  compareTemporalRecordsDesc,
+  getHistoryEntryTimestampMs,
+  getSessionTimestampMs,
+  parseValidTimestampMs,
+  resolveHistoryEntryTemporalPoint,
+  resolveLatestTemporalCandidate,
+  resolveSessionTemporalPoint,
+  TemporalPrecision,
+  TemporalSortableDescriptor,
+  TemporalSourceKind
+} from './temporal';
 
-/**
- * Returns a reliable timestamp in ms for a variant history entry, if available.
- * Never fabricates a timestamp for untimed legacy entries.
- */
-export function getHistoryEntryTimestampMs(
-  entry: Pick<VariantWeightHistoryEntry, 'timestampMs' | 'date'>
-): number | null {
-  if (typeof entry.timestampMs === 'number' && Number.isFinite(entry.timestampMs) && entry.timestampMs > 0) {
-    return entry.timestampMs;
-  }
-  if (typeof entry.date === 'string' && entry.date.trim().length > 0) {
-    const parsed = Date.parse(entry.date);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return parsed;
-    }
-  }
-  return null;
-}
+export { getHistoryEntryTimestampMs, getSessionTimestampMs };
 
 /**
  * Historical Epley 1RM estimate rounded to 0.1 kg, with no arbitrary rep cap.
@@ -561,9 +534,12 @@ export function getBestEstimated1RMFromStats(
 }
 
 interface TimedRebuildEvent {
-  kind: 'session' | 'manual' | 'legacy';
+  kind: TemporalSourceKind;
   originalSource?: 'session' | 'manual' | 'legacy';
   timestampMs: number;
+  precision: Exclude<TemporalPrecision, 'untimed'>;
+  localDayOrdinal: number | null;
+  hasExplicitTimestampMs?: boolean;
   date: string;
   sets: { weight?: number | null; reps?: number | null; completed: boolean }[];
   maxWeight: number | null;
@@ -574,32 +550,60 @@ interface TimedRebuildEvent {
   targetHit?: boolean;
   variantName?: string;
   manualSnapshot?: ExerciseSemanticSnapshot;
-  tieKey: string;
+  contentTieKey: string;
 }
 
-function getSourceOrderRank(kind: TimedRebuildEvent['kind']): number {
-  if (kind === 'legacy') return 0;
-  if (kind === 'session') return 1;
-  return 2; // 'manual'
+function buildRebuildSetContentKey(
+  sets: { weight?: number | null; reps?: number | null; completed: boolean }[] | undefined,
+  maxWeight: number | null,
+  volumeKg: number | null
+): string {
+  const setsKey = (sets || [])
+    .map(s => `${s.completed ? 1 : 0}:${s.weight ?? 'null'}:${s.reps ?? 'null'}`)
+    .join(',');
+  return `${maxWeight ?? 'null'}|${volumeKg ?? 'null'}|${setsKey}`;
 }
 
-function compareTimedEventsAsc(a: TimedRebuildEvent, b: TimedRebuildEvent): number {
-  if (a.timestampMs !== b.timestampMs) {
-    return a.timestampMs - b.timestampMs;
-  }
-  const rankDiff = getSourceOrderRank(a.kind) - getSourceOrderRank(b.kind);
-  if (rankDiff !== 0) {
-    return rankDiff;
-  }
-  if (a.tieKey !== b.tieKey) {
-    return a.tieKey < b.tieKey ? -1 : 1;
-  }
-  const aMax = a.maxWeight ?? -1;
-  const bMax = b.maxWeight ?? -1;
-  if (aMax !== bMax) {
-    return aMax - bMax;
-  }
-  return (a.volumeKg ?? -1) - (b.volumeKg ?? -1);
+function buildTimedEventDescriptor(
+  ev: TimedRebuildEvent,
+  variantId: string
+): TemporalSortableDescriptor {
+  return {
+    timestampMs: ev.timestampMs,
+    precision: ev.precision,
+    localDayOrdinal: ev.localDayOrdinal,
+    sourceKind: ev.kind,
+    sessionId: ev.sessionId,
+    rawDate: ev.date || '',
+    secondaryIdentityKey: variantId,
+    contentTieKey: ev.contentTieKey
+  };
+}
+
+function buildHistoryEntryDescriptor(
+  entry: VariantWeightHistoryEntry,
+  variantId: string
+): TemporalSortableDescriptor {
+  const tp = resolveHistoryEntryTemporalPoint(entry);
+  const sourceKind: TemporalSourceKind =
+    entry.source === 'manual' ? 'manual' : entry.source === 'session' ? 'session' : 'legacy';
+  return {
+    timestampMs: tp.timestampMs,
+    precision: tp.precision,
+    localDayOrdinal: tp.localDayOrdinal,
+    sourceKind,
+    sessionId: entry.sessionId,
+    rawDate: entry.date || '',
+    secondaryIdentityKey: variantId,
+    contentTieKey: buildRebuildSetContentKey(entry.sets, entry.maxWeight, entry.volumeKg)
+  };
+}
+
+function formatDayOrdinalIsoDate(dayOrdinal: number): string {
+  const year = Math.floor(dayOrdinal / 10000);
+  const month = Math.floor((dayOrdinal % 10000) / 100);
+  const day = dayOrdinal % 100;
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
 function getCompletedSetValidWeights(
@@ -728,13 +732,23 @@ export function rebuildVariantWeightsFromHistory(
   } = input;
 
   // 1. Collect all eligible sessions indexed by sessionId -> variantId evaluations
-  const eligibleSessions: Array<{ session: WorkoutSessionLog; timestampMs: number }> = [];
+  const eligibleSessions: Array<{
+    session: WorkoutSessionLog;
+    timestampMs: number;
+    precision: Exclude<TemporalPrecision, 'untimed'>;
+    localDayOrdinal: number | null;
+  }> = [];
   for (const session of sessionLogs || []) {
     if (deletedSessionIds?.has(session.id)) continue;
-    const ts = getSessionTimestampMs(session);
-    if (ts === null) continue;
-    if (prsResetAt !== null && ts < prsResetAt) continue;
-    eligibleSessions.push({ session, timestampMs: ts });
+    const tp = resolveSessionTemporalPoint(session);
+    if (tp.timestampMs === null || tp.precision === 'untimed') continue;
+    if (prsResetAt !== null && tp.timestampMs < prsResetAt) continue;
+    eligibleSessions.push({
+      session,
+      timestampMs: tp.timestampMs,
+      precision: tp.precision,
+      localDayOrdinal: tp.localDayOrdinal
+    });
   }
 
   // Gather all candidate variantIds
@@ -763,7 +777,7 @@ export function rebuildVariantWeightsFromHistory(
     const preResetPreservedEntries: VariantWeightHistoryEntry[] = [];
 
     // 2. Build session-derived events deterministically from eligibleSessions (Snapshot-First)
-    for (const { session, timestampMs } of eligibleSessions) {
+    for (const { session, timestampMs, precision, localDayOrdinal } of eligibleSessions) {
       const evaluation = evaluateVariantInSession(
         session,
         variantId,
@@ -776,6 +790,9 @@ export function rebuildVariantWeightsFromHistory(
         kind: 'session',
         originalSource: 'session',
         timestampMs,
+        precision,
+        localDayOrdinal,
+        hasExplicitTimestampMs: precision === 'instant',
         date: session.date,
         sets: evaluation.completedHistorySets,
         maxWeight: evaluation.maxWeight,
@@ -785,7 +802,11 @@ export function rebuildVariantWeightsFromHistory(
         sessionId: session.id,
         targetHit: evaluation.targetHit,
         variantName: evaluation.variantName,
-        tieKey: session.id
+        contentTieKey: buildRebuildSetContentKey(
+          evaluation.completedHistorySets,
+          evaluation.maxWeight,
+          evaluation.volumeKg
+        )
       });
     }
 
@@ -796,7 +817,8 @@ export function rebuildVariantWeightsFromHistory(
         continue;
       }
 
-      const ts = getHistoryEntryTimestampMs(entry);
+      const tp = resolveHistoryEntryTemporalPoint(entry);
+      const ts = tp.timestampMs;
       if (entry.source === 'manual') {
         const validWeights = getCompletedSetValidWeights(entry.sets);
         const computedMax =
@@ -809,7 +831,7 @@ export function rebuildVariantWeightsFromHistory(
           volumeSemantics: manualVolumeSemantics
         } = resolveManualEntrySemanticsAndVolume(entry);
 
-        if (ts === null) {
+        if (ts === null || tp.precision === 'untimed') {
           // Malformed manual entry without timestamp cannot be treated as reliable post-reset data.
           const normalizedUntimedManual: VariantWeightHistoryEntry = {
             ...entry,
@@ -842,6 +864,12 @@ export function rebuildVariantWeightsFromHistory(
           kind: 'manual',
           originalSource: 'manual',
           timestampMs: ts,
+          precision: tp.precision,
+          localDayOrdinal: tp.localDayOrdinal,
+          hasExplicitTimestampMs:
+            typeof entry.timestampMs === 'number' &&
+            Number.isFinite(entry.timestampMs) &&
+            entry.timestampMs > 0,
           date: entry.date,
           sets: entry.sets,
           maxWeight: computedMax,
@@ -849,7 +877,7 @@ export function rebuildVariantWeightsFromHistory(
           ...(manualIncomplete ? { hasIncompleteVolumeData: true } : {}),
           volumeSemantics: manualVolumeSemantics,
           ...(entry.manualSnapshot !== undefined ? { manualSnapshot: entry.manualSnapshot } : {}),
-          tieKey: `manual|${entry.date}|${computedMax ?? 'null'}|${manualVolumeKg ?? 'null'}`
+          contentTieKey: buildRebuildSetContentKey(entry.sets, computedMax, manualVolumeKg)
         });
       } else {
         // Legacy entry ('legacy' or undefined source): preserve original volume & metadata;
@@ -860,7 +888,7 @@ export function rebuildVariantWeightsFromHistory(
           volumeSemantics: legacyVolumeSemantics
         } = resolveLegacyEntrySemantics(entry);
 
-        if (ts === null) {
+        if (ts === null || tp.precision === 'untimed') {
           const untimedOut: VariantWeightHistoryEntry = {
             ...entry,
             volumeKg: legacyVolumeKg,
@@ -888,6 +916,12 @@ export function rebuildVariantWeightsFromHistory(
             kind: 'legacy',
             originalSource: entry.source,
             timestampMs: ts,
+            precision: tp.precision,
+            localDayOrdinal: tp.localDayOrdinal,
+            hasExplicitTimestampMs:
+              typeof entry.timestampMs === 'number' &&
+              Number.isFinite(entry.timestampMs) &&
+              entry.timestampMs > 0,
             date: entry.date,
             sets: entry.sets,
             maxWeight: computedMax,
@@ -895,18 +929,41 @@ export function rebuildVariantWeightsFromHistory(
             ...(legacyIncomplete ? { hasIncompleteVolumeData: true } : {}),
             volumeSemantics: legacyVolumeSemantics,
             targetHit: entry.targetHit,
-            tieKey: `legacy|${entry.date}|${computedMax ?? 'null'}|${legacyVolumeKg ?? 'null'}`
+            contentTieKey: buildRebuildSetContentKey(entry.sets, computedMax, legacyVolumeKg)
           });
         }
       }
     }
 
-    // 4. Sort timed events deterministically oldest -> newest
-    const sortedTimed = [...timedEvents].sort(compareTimedEventsAsc);
+    // 4. Sort timed events deterministically using total presentation comparators
+    const sortedTimedAsc = [...timedEvents].sort((a, b) =>
+      compareTemporalRecordsAsc(
+        buildTimedEventDescriptor(a, variantId),
+        buildTimedEventDescriptor(b, variantId)
+      )
+    );
+    const sortedTimedDesc = [...timedEvents].sort((a, b) =>
+      compareTemporalRecordsDesc(
+        buildTimedEventDescriptor(a, variantId),
+        buildTimedEventDescriptor(b, variantId)
+      )
+    );
+    const sortedPreResetPreserved = [...preResetPreservedEntries].sort((a, b) =>
+      compareTemporalRecordsDesc(
+        buildHistoryEntryDescriptor(a, variantId),
+        buildHistoryEntryDescriptor(b, variantId)
+      )
+    );
+    const sortedUntimedLegacy = [...untimedLegacyEntries].sort((a, b) =>
+      compareTemporalRecordsDesc(
+        buildHistoryEntryDescriptor(a, variantId),
+        buildHistoryEntryDescriptor(b, variantId)
+      )
+    );
 
     // 5. Compute progressionStreak (D1)
     let progressionStreak = 0;
-    for (const ev of sortedTimed) {
+    for (const ev of sortedTimedAsc) {
       if (ev.kind === 'manual') {
         // Manual entries never increment or reset progressionStreak.
         continue;
@@ -918,15 +975,22 @@ export function rebuildVariantWeightsFromHistory(
       }
     }
 
-    // 6. Compute maxWeightKg, lastUsedWeightKg, lastUsedReps, lastTrainedDate (D2)
-    // Distinguishes explicit 0 from missing/null without coercing missing fields to 0.
+    // 6. Compute maxWeightKg, lastUsedWeightKg, lastUsedReps, lastTrainedDate (D2 + R-B2-01/02/03)
+    // Distinguishes explicit 0 from missing/null and resolves semantic recency via resolveLatestTemporalCandidate.
     let maxWeightKg: number | null = null;
     let lastUsedWeightKg: number | null = null;
     let lastUsedReps: number | null = null;
     let lastTrainedDate = '';
-    let hasTimedLast = false;
 
-    for (const ev of sortedTimed) {
+    interface RecencyAggregateCandidate {
+      lastWeight: number | null;
+      lastReps: number | null;
+      date: string;
+      descriptor: TemporalSortableDescriptor;
+    }
+    const recencyCandidates: RecencyAggregateCandidate[] = [];
+
+    for (const ev of sortedTimedAsc) {
       const validWeights = getCompletedSetValidWeights(ev.sets);
       const validReps = getCompletedSetValidReps(ev.sets);
       if (validWeights.length === 0 && validReps.length === 0) continue;
@@ -937,16 +1001,18 @@ export function rebuildVariantWeightsFromHistory(
         }
       }
 
-      lastUsedWeightKg = validWeights.length > 0 ? validWeights[validWeights.length - 1] : null;
-      lastUsedReps = validReps.length > 0 ? validReps[validReps.length - 1] : null;
-      lastTrainedDate = ev.date;
-      hasTimedLast = true;
+      recencyCandidates.push({
+        lastWeight: validWeights.length > 0 ? validWeights[validWeights.length - 1] : null,
+        lastReps: validReps.length > 0 ? validReps[validReps.length - 1] : null,
+        date: ev.date,
+        descriptor: buildTimedEventDescriptor(ev, variantId)
+      });
     }
 
     // Cautious legacy handling ONLY when no reset invalidates historical reliability
     let usedLegacyAggregateFallback = false;
     if (prsResetAt === null) {
-      for (const leg of untimedLegacyEntries) {
+      for (const leg of sortedUntimedLegacy) {
         const validWeights = getCompletedSetValidWeights(leg.sets);
         const validReps = getCompletedSetValidReps(leg.sets);
         for (const w of validWeights) {
@@ -954,19 +1020,57 @@ export function rebuildVariantWeightsFromHistory(
             maxWeightKg = w;
           }
         }
-        if (
-          !hasTimedLast &&
-          (validWeights.length > 0 || validReps.length > 0) &&
-          !lastTrainedDate &&
-          (lastUsedReps === null || lastUsedReps === 0)
-        ) {
-          lastUsedWeightKg =
-            validWeights.length > 0 ? validWeights[validWeights.length - 1] : null;
-          lastUsedReps = validReps.length > 0 ? validReps[validReps.length - 1] : null;
-          lastTrainedDate = leg.date;
+        if (validWeights.length > 0 || validReps.length > 0) {
+          recencyCandidates.push({
+            lastWeight: validWeights.length > 0 ? validWeights[validWeights.length - 1] : null,
+            lastReps: validReps.length > 0 ? validReps[validReps.length - 1] : null,
+            date: leg.date,
+            descriptor: buildHistoryEntryDescriptor(leg, variantId)
+          });
         }
       }
+    }
 
+    const recencyResolution = resolveLatestTemporalCandidate(recencyCandidates, {
+      getDescriptor: c => c.descriptor,
+      areValuesConcordant: (a, b) =>
+        a.lastWeight === b.lastWeight && a.lastReps === b.lastReps
+    });
+
+    if (recencyResolution.status === 'ambiguous' || recencyResolution.status === 'empty') {
+      lastUsedWeightKg = null;
+      lastUsedReps = null;
+      lastTrainedDate = '';
+    } else if (recencyResolution.status === 'shared_value' && recencyResolution.winner !== null) {
+      lastUsedWeightKg = recencyResolution.winner.lastWeight;
+      lastUsedReps = recencyResolution.winner.lastReps;
+      const maximal = recencyResolution.maximalCandidates;
+      const allSameExactDate =
+        maximal.length > 0 && maximal.every(m => m.date === maximal[0].date);
+      const allSameTimestampAndPrecision =
+        maximal.length > 0 &&
+        maximal[0].descriptor.timestampMs !== null &&
+        maximal.every(
+          m =>
+            m.descriptor.timestampMs === maximal[0].descriptor.timestampMs &&
+            m.descriptor.precision === maximal[0].descriptor.precision
+        );
+      if (allSameExactDate || allSameTimestampAndPrecision) {
+        lastTrainedDate = recencyResolution.winner.date;
+      } else {
+        const sharedDay = maximal[0]?.descriptor.localDayOrdinal;
+        lastTrainedDate =
+          typeof sharedDay === 'number' && Number.isFinite(sharedDay)
+            ? formatDayOrdinalIsoDate(sharedDay)
+            : '';
+      }
+    } else if (recencyResolution.winner !== null) {
+      lastUsedWeightKg = recencyResolution.winner.lastWeight;
+      lastUsedReps = recencyResolution.winner.lastReps;
+      lastTrainedDate = recencyResolution.winner.date;
+    }
+
+    if (prsResetAt === null) {
       const existingMax = toNonNegativeFiniteOrNull(existing?.maxWeightKg);
       const existingLastW = toNonNegativeFiniteOrNull(existing?.lastUsedWeightKg);
       const existingLastR = toNonNegativeFiniteOrNull(existing?.lastUsedReps);
@@ -981,7 +1085,7 @@ export function rebuildVariantWeightsFromHistory(
         if (existingMax !== null && (maxWeightKg === null || existingMax > maxWeightKg)) {
           maxWeightKg = existingMax;
         }
-        if (!hasTimedLast) {
+        if (recencyResolution.status === 'empty') {
           lastUsedWeightKg = existingLastW;
           lastUsedReps = existingLastR;
           lastTrainedDate = existing.lastTrainedDate;
@@ -991,57 +1095,55 @@ export function rebuildVariantWeightsFromHistory(
     }
 
     // 7. Build full untruncated history (newest timed events first, then preserved untimed/pre-reset entries)
-    const timedHistoryEntries: VariantWeightHistoryEntry[] = [...sortedTimed]
-      .reverse()
-      .map(ev => {
-        if (ev.kind === 'session') {
-          return {
-            date: ev.date,
-            sets: ev.sets,
-            maxWeight: ev.maxWeight,
-            volumeKg: ev.volumeKg,
-            ...(ev.hasIncompleteVolumeData ? { hasIncompleteVolumeData: true } : {}),
-            volumeSemantics: ev.volumeSemantics,
-            source: 'session',
-            sessionId: ev.sessionId,
-            timestampMs: ev.timestampMs,
-            targetHit: ev.targetHit
-          };
-        }
-        if (ev.kind === 'manual') {
-          return {
-            date: ev.date,
-            sets: ev.sets,
-            maxWeight: ev.maxWeight,
-            volumeKg: ev.volumeKg,
-            ...(ev.hasIncompleteVolumeData ? { hasIncompleteVolumeData: true } : {}),
-            volumeSemantics: ev.volumeSemantics,
-            source: 'manual',
-            timestampMs: ev.timestampMs,
-            ...(ev.manualSnapshot !== undefined ? { manualSnapshot: ev.manualSnapshot } : {})
-          };
-        }
-        // Timed legacy: preserve optionality of source/timestampMs/targetHit without inventing metadata
-        const legacyOut: VariantWeightHistoryEntry = {
+    const timedHistoryEntries: VariantWeightHistoryEntry[] = sortedTimedDesc.map(ev => {
+      if (ev.kind === 'session') {
+        return {
           date: ev.date,
           sets: ev.sets,
           maxWeight: ev.maxWeight,
           volumeKg: ev.volumeKg,
           ...(ev.hasIncompleteVolumeData ? { hasIncompleteVolumeData: true } : {}),
-          volumeSemantics: ev.volumeSemantics
+          volumeSemantics: ev.volumeSemantics,
+          source: 'session',
+          sessionId: ev.sessionId,
+          ...(ev.hasExplicitTimestampMs ? { timestampMs: ev.timestampMs } : {}),
+          targetHit: ev.targetHit
         };
-        if (ev.originalSource !== undefined) legacyOut.source = ev.originalSource;
-        if (ev.timestampMs > 0 && existing?.history?.some(h => h.timestampMs === ev.timestampMs)) {
-          legacyOut.timestampMs = ev.timestampMs;
-        }
-        if (ev.targetHit !== undefined) legacyOut.targetHit = ev.targetHit;
-        return legacyOut;
-      });
+      }
+      if (ev.kind === 'manual') {
+        return {
+          date: ev.date,
+          sets: ev.sets,
+          maxWeight: ev.maxWeight,
+          volumeKg: ev.volumeKg,
+          ...(ev.hasIncompleteVolumeData ? { hasIncompleteVolumeData: true } : {}),
+          volumeSemantics: ev.volumeSemantics,
+          source: 'manual',
+          ...(ev.hasExplicitTimestampMs ? { timestampMs: ev.timestampMs } : {}),
+          ...(ev.manualSnapshot !== undefined ? { manualSnapshot: ev.manualSnapshot } : {})
+        };
+      }
+      // Timed legacy: preserve optionality of source/timestampMs/targetHit without inventing metadata
+      const legacyOut: VariantWeightHistoryEntry = {
+        date: ev.date,
+        sets: ev.sets,
+        maxWeight: ev.maxWeight,
+        volumeKg: ev.volumeKg,
+        ...(ev.hasIncompleteVolumeData ? { hasIncompleteVolumeData: true } : {}),
+        volumeSemantics: ev.volumeSemantics
+      };
+      if (ev.originalSource !== undefined) legacyOut.source = ev.originalSource;
+      if (ev.hasExplicitTimestampMs) {
+        legacyOut.timestampMs = ev.timestampMs;
+      }
+      if (ev.targetHit !== undefined) legacyOut.targetHit = ev.targetHit;
+      return legacyOut;
+    });
 
     const outputHistory: VariantWeightHistoryEntry[] = [
       ...timedHistoryEntries,
-      ...preResetPreservedEntries,
-      ...untimedLegacyEntries
+      ...sortedPreResetPreserved,
+      ...sortedUntimedLegacy
     ];
 
     if (outputHistory.length === 0 && !usedLegacyAggregateFallback) {
@@ -1050,8 +1152,7 @@ export function rebuildVariantWeightsFromHistory(
     }
 
     let latestSessionVariantName: string | undefined;
-    for (let i = sortedTimed.length - 1; i >= 0; i--) {
-      const ev = sortedTimed[i];
+    for (const ev of sortedTimedDesc) {
       if (ev.kind === 'session' && ev.variantName && ev.variantName.trim().length > 0) {
         const trimmedName = ev.variantName.trim();
         if (trimmedName !== variantId) {
@@ -1100,64 +1201,81 @@ export function getLatestCompletedWeightFromSessions(
   const targetVar = variants.length > 0 ? variants.find(v => v.id === variantId) : undefined;
   const targetSem = targetVar ? classifyExerciseSemantics(targetVar) : null;
 
-  const eligible = (sessionLogs || [])
-    .map(session => ({
-      session,
-      ts: getSessionTimestampMs(session)
-    }))
-    .filter(
-      (item): item is { session: WorkoutSessionLog; ts: number } =>
-        item.ts !== null && (prsResetAt === null || item.ts >= prsResetAt)
-    )
-    .sort((a, b) => {
-      if (b.ts !== a.ts) return b.ts - a.ts;
-      return b.session.id.localeCompare(a.session.id);
-    });
+  const candidates: Array<{
+    weight: number;
+    descriptor: TemporalSortableDescriptor;
+  }> = [];
 
-  for (const { session } of eligible) {
-    const matchingBlocks = (session.exerciseLogs || []).filter(ex => {
-      if (ex.variantId === variantId) return true;
-      if (!normName || ex.variantName.toLowerCase().trim() !== normName) return false;
-      if (variants.length > 0) {
-        if (!targetVar || !targetSem) return false;
-        const exVar = variants.find(v => v.id === ex.variantId);
-        if (!exVar) return false;
-        const exSem = classifyExerciseSemantics(exVar);
-        if (
-          exSem.defaultUnit !== targetSem.defaultUnit ||
-          exSem.metricKind !== targetSem.metricKind
-        ) {
-          return false;
+  for (const session of sessionLogs || []) {
+    const tp = resolveSessionTemporalPoint(session);
+    if (tp.timestampMs === null || (prsResetAt !== null && tp.timestampMs < prsResetAt)) {
+      continue;
+    }
+
+    (session.exerciseLogs || []).forEach((ex, blockIndex) => {
+      const isMatch = (() => {
+        if (ex.variantId === variantId) return true;
+        if (!normName || ex.variantName.toLowerCase().trim() !== normName) return false;
+        if (variants.length > 0) {
+          if (!targetVar || !targetSem) return false;
+          const exVar = variants.find(v => v.id === ex.variantId);
+          if (!exVar) return false;
+          const exSem = classifyExerciseSemantics(exVar);
+          if (
+            exSem.defaultUnit !== targetSem.defaultUnit ||
+            exSem.metricKind !== targetSem.metricKind
+          ) {
+            return false;
+          }
         }
-      }
-      return true;
-    });
-    if (matchingBlocks.length === 0) continue;
+        return true;
+      })();
+      if (!isMatch) return;
 
-    const completedSets = matchingBlocks
-      .flatMap(b => b.sets || [])
-      .filter(
+      const completedSets = (ex.sets || []).filter(
         s =>
           s.completed === true &&
           typeof s.actualWeight === 'number' &&
           Number.isFinite(s.actualWeight) &&
           s.actualWeight >= 0
       );
+      if (completedSets.length === 0) return;
 
-    if (completedSets.length > 0) {
       const lastWeight = toNonNegativeFiniteOrNull(
         completedSets[completedSets.length - 1].actualWeight
       );
-      if (lastWeight !== null) {
-        return {
-          found: true,
-          weight: lastWeight
-        };
-      }
-    }
+      if (lastWeight === null) return;
+
+      candidates.push({
+        weight: lastWeight,
+        descriptor: {
+          timestampMs: tp.timestampMs,
+          precision: tp.precision,
+          localDayOrdinal: tp.localDayOrdinal,
+          sourceKind: 'session',
+          sessionId: session.id,
+          blockIndex,
+          rawDate: session.date || '',
+          secondaryIdentityKey: `${session.routineId || ''}|${session.routineTitle || ''}`,
+          contentTieKey: `${lastWeight}|${completedSets.length}`
+        }
+      });
+    });
   }
 
-  return { found: false, weight: 0 };
+  const recency = resolveLatestTemporalCandidate(candidates, {
+    getDescriptor: c => c.descriptor,
+    areValuesConcordant: (a, b) => a.weight === b.weight
+  });
+
+  if (recency.status === 'ambiguous' || recency.status === 'empty' || recency.winner === null) {
+    return { found: false, weight: 0 };
+  }
+
+  return {
+    found: true,
+    weight: recency.winner.weight
+  };
 }
 
 /**
@@ -1228,10 +1346,12 @@ export function reconcileActiveProgressionAfterSessionDelete(
   const sortedBySlotDesc = [...remaining].sort((a, b) => {
     if (b.weekNumber !== a.weekNumber) return b.weekNumber - a.weekNumber;
     if (b.dayInWeek !== a.dayInWeek) return b.dayInWeek - a.dayInWeek;
-    const bTs = Date.parse(b.date) || 0;
-    const aTs = Date.parse(a.date) || 0;
-    if (bTs !== aTs) return bTs - aTs;
-    return b.sessionId.localeCompare(a.sessionId);
+    const bTs = parseValidTimestampMs(b.date);
+    const aTs = parseValidTimestampMs(a.date);
+    if (aTs !== null && bTs === null) return -1;
+    if (aTs === null && bTs !== null) return 1;
+    if (aTs !== null && bTs !== null && bTs !== aTs) return bTs - aTs;
+    return compareAscii(b.sessionId || '', a.sessionId || '');
   });
 
   const highestSlot = sortedBySlotDesc[0];
@@ -1256,12 +1376,14 @@ export function reconcileActiveProgressionAfterSessionDelete(
 
   // Derive lastFeedback from the chronologically latest surviving progression session
   const sortedChronoDesc = [...remaining].sort((a, b) => {
-    const bTs = Date.parse(b.date) || 0;
-    const aTs = Date.parse(a.date) || 0;
-    if (bTs !== aTs) return bTs - aTs;
+    const bTs = parseValidTimestampMs(b.date);
+    const aTs = parseValidTimestampMs(a.date);
+    if (aTs !== null && bTs === null) return -1;
+    if (aTs === null && bTs !== null) return 1;
+    if (aTs !== null && bTs !== null && bTs !== aTs) return bTs - aTs;
     if (b.weekNumber !== a.weekNumber) return b.weekNumber - a.weekNumber;
     if (b.dayInWeek !== a.dayInWeek) return b.dayInWeek - a.dayInWeek;
-    return b.sessionId.localeCompare(a.sessionId);
+    return compareAscii(b.sessionId || '', a.sessionId || '');
   });
 
   const latestFeedbackSession = sortedChronoDesc[0];
