@@ -814,20 +814,17 @@ describe('C.2.2 — Storico pesi, PR, progressionStreak, Estimated 1RM e cancell
     // addVariant with initialWeightKg must NOT synthesize PR/history/streak
     let createdId = '';
     act(() => {
-      const created = workoutRef.addVariant(
-        {
-          name: 'Custom Bench',
-          parentPattern: 'bench',
-          category: 'fondamentale',
-          muscleGroup: 'petto',
-          equipment: 'bilanciere',
-          defaultUnit: 'kg',
-          progressionRule: 'Aumenta 2.5',
-          suggestedStepKg: 2.5,
-          isDefaultInPdf: false
-        },
-        77.5
-      );
+      const created = workoutRef.addVariant({
+        name: 'Custom Bench',
+        parentPattern: 'bench',
+        category: 'fondamentale',
+        muscleGroup: 'petto',
+        equipment: 'bilanciere',
+        defaultUnit: 'kg',
+        progressionRule: 'Aumenta 2.5',
+        suggestedStepKg: 2.5,
+        isDefaultInPdf: false
+      });
       createdId = created.id;
     });
     expect(workoutRef.variantWeights[createdId]).toBeUndefined();

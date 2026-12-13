@@ -12,6 +12,7 @@ import {
 import { ProgressionApproachId, ProgressionLiftGoal } from '../types/workout';
 import {
   classifyExerciseSemantics,
+  isVariantArchived,
   isVariantProgressionEligible,
   resolveVariantForSemantics
 } from '../utils/exerciseSemantics';
@@ -82,7 +83,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
   // Compute smart starting 1RM estimate for any progression-eligible variant
   const buildLiftGoalFromVariant = (variantId: string): ProgressionLiftGoal | null => {
     const v = variants.find(item => item.id === variantId);
-    if (!v) return null;
+    if (!v || isVariantArchived(v)) return null;
     const semantics = classifyExerciseSemantics(v);
     if (!semantics.isProgressionEligible) return null;
 
@@ -224,18 +225,25 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
   );
 
   const popularVariants = useMemo(() => {
-    const byId = POPULAR_LIFT_IDS.map(id => variants.find(v => v.id === id))
-      .filter((v): v is NonNullable<typeof v> => Boolean(v && isVariantProgressionEligible(v)));
+    const byId = POPULAR_LIFT_IDS.map(id => variants.find(v => v.id === id)).filter(
+      (v): v is NonNullable<typeof v> =>
+        Boolean(v && !isVariantArchived(v) && isVariantProgressionEligible(v))
+    );
     if (byId.length >= 4) return byId;
     return variants
-      .filter(v => isVariantProgressionEligible(v) && v.category === 'fondamentale')
+      .filter(
+        v =>
+          !isVariantArchived(v) &&
+          isVariantProgressionEligible(v) &&
+          v.category === 'fondamentale'
+      )
       .slice(0, 8);
   }, [variants]);
 
   const filteredSearchVariants = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = variants.filter(v => {
-      if (!isVariantProgressionEligible(v)) return false;
+      if (isVariantArchived(v) || !isVariantProgressionEligible(v)) return false;
       if (pickerFilter === 'fondamentale') return v.category === 'fondamentale';
       return true;
     });
@@ -560,6 +568,9 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                           'auto'
                         );
 
+                        const liftVariant = variants.find(v => v.id === lift.variantId);
+                        const isArchivedLift = Boolean(liftVariant && isVariantArchived(liftVariant));
+
                         if (!liftSem.isProgressionEligible) {
                           return (
                             <div
@@ -567,9 +578,16 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                               className="bg-zinc-900/90 border border-amber-500/30 rounded-2xl p-3.5 space-y-1.5"
                             >
                               <div className="flex items-baseline justify-between gap-2">
-                                <span className="text-sm font-semibold text-white truncate">
-                                  {lift.variantName}
-                                </span>
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-sm font-semibold text-white truncate">
+                                    {lift.variantName}
+                                  </span>
+                                  {isArchivedLift && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300 shrink-0">
+                                      Archiviato
+                                    </span>
+                                  )}
+                                </div>
                                 <span className="text-[11px] font-semibold text-amber-400 shrink-0">
                                   Non compatibile % 1RM
                                 </span>
@@ -588,9 +606,16 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                           >
                             <div className="min-w-0">
                               <div className="flex items-baseline justify-between gap-2">
-                                <span className="text-sm font-semibold text-white truncate">
-                                  {lift.variantName}
-                                </span>
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-sm font-semibold text-white truncate">
+                                    {lift.variantName}
+                                  </span>
+                                  {isArchivedLift && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300 shrink-0">
+                                      Archiviato
+                                    </span>
+                                  )}
+                                </div>
                                 <span className="text-xs font-medium text-emerald-400 tabular-nums shrink-0">
                                   {deltaGoal >= 0 ? `+${deltaGoal} ${unitLabel}` : `${deltaGoal} ${unitLabel}`}
                                 </span>

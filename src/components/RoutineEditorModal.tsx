@@ -1,21 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useId } from 'react';
 import {
   WorkoutRoutine,
   SuperSetPair,
   RoutineStandaloneBlock,
   MetconMovementItem,
-  MuscleGroup,
-  ExerciseCategory,
-  EquipmentType,
   ExerciseVariant
 } from '../types/workout';
-import {
-  buildProgressionRuleForUnit,
-  getSemanticUnitLabel,
-  getSuggestedProgressionStepForForm,
-  inferDefaultUnitForVariantForm
-} from '../utils/exerciseSemantics';
+import { isVariantArchived } from '../utils/exerciseSemantics';
 import { useWorkout } from '../context/WorkoutContext';
+import { useToast } from '../context/ToastContext';
 import { generateRandomMetcon, toMetconConfig } from '../utils/metconGenerator';
 import {
   ALL_CROSSFIT_WODS,
@@ -25,23 +18,17 @@ import {
 } from '../data/navySealWorkouts';
 import { STANDARD_PROGRAM_TEMPLATES, DAY_OPTIONS } from '../data/programTemplates';
 import { EditableNumberInput } from './EditableNumberInput';
-import { VariantSelectorModal, StandaloneSetsPreset } from './VariantSelectorModal';
+import { ExercisePickerModal, StandaloneSetsPreset } from './ExercisePickerModal';
+import { ExerciseFormModal, ExerciseFormPayload } from './ExerciseFormModal';
+import { ModalCloseButton, ModalShell } from './ui/ModalShell';
+import { METRIC_LIMITS } from '../utils/numericInputRules';
 import {
-  clampNumericValue,
-  getInitialTargetInputConstraints,
-  getVariantStepInputConstraints,
-  METRIC_LIMITS
-} from '../utils/numericInputRules';
-import {
-  X,
   Save,
   Trash2,
   Plus,
   ArrowUp,
   ArrowDown,
-  Sparkles,
   Dumbbell,
-  Check,
   Layers,
   Activity,
   CheckCircle2,
@@ -50,9 +37,10 @@ import {
   Shield,
   Copy,
   Coffee,
-  Sliders,
   Trophy,
-  AlertTriangle
+  AlertTriangle,
+  Archive,
+  RotateCcw
 } from 'lucide-react';
 
 interface RoutineEditorModalProps {
@@ -61,67 +49,31 @@ interface RoutineEditorModalProps {
   onClose: () => void;
 }
 
-interface NewExerciseFormState {
-  name: string;
-  category: ExerciseCategory;
-  progressionRule: string;
-  suggestedStepKg: number;
-  muscleGroup: MuscleGroup;
-  equipment: EquipmentType;
-  defaultUnit: ExerciseVariant['defaultUnit'];
-  unitManuallyEdited: boolean;
-  initialWeightKg: number;
-  targetSets: number;
-  targetReps: string;
-  targetRepsNum: number;
-  placement:
-    | 'standalone_block'
-    | 'new_pair'
-    | 'existing_pair_primary'
-    | 'existing_pair_secondary';
-  targetPairId?: string;
-  companionVariantId?: string;
-}
-
-const PROGRESSION_PRESETS = [
-  {
-    id: 'barbell_linear',
-    label: 'Bilanciere (+2.5 kg)',
-    stepKg: 2.5,
-    rule: 'Se chiudi tutte le serie con forma pulita e 1-2 rip di margine, aumenta di 2,5 kg nella seduta successiva.'
-  },
-  {
-    id: 'dumbbell_step',
-    label: 'Manubri / KB (+2 kg)',
-    stepKg: 2.0,
-    rule: 'Quando completi tutte le ripetizioni target (es. 4×10-12), passa alla coppia di manubri successiva (+2 kg).'
-  },
-  {
-    id: 'micro_load',
-    label: 'Microcarichi (+1 kg)',
-    stepKg: 1.0,
-    rule: 'Aumenta di 1 kg appena le serie target sono chiuse con velocità uniforme.'
-  },
-  {
-    id: 'heavy_step',
-    label: 'Heavy / Stacchi (+5 kg)',
-    stepKg: 5.0,
-    rule: 'Aggiungi 5 kg al completamento delle serie target con buona tecnica.'
-  },
-  {
-    id: 'reps_density',
-    label: 'Densità / Ripetizioni',
-    stepKg: 0,
-    rule: 'Aumenta prima di 1-2 ripetizioni a parità di carico o accorcia il riposo di 15 secondi.'
-  }
-];
+type PendingCreateTarget =
+  | { placement: 'standalone_block' }
+  | { placement: 'replace_standalone'; blockId: string }
+  | { placement: 'new_pair' }
+  | { placement: 'existing_pair_primary'; targetPairId: string }
+  | { placement: 'existing_pair_secondary'; targetPairId: string };
 
 export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   routine,
   isOpen,
   onClose
 }) => {
-  const { updateRoutine, deleteRoutine, variants, addVariant, routines } = useWorkout();
+  const titleId = useId();
+  const {
+    updateRoutine,
+    deleteRoutine,
+    variants,
+    variantWeights,
+    userProfile,
+    prsResetAt,
+    addVariant,
+    restoreVariant,
+    routines
+  } = useWorkout();
+  const { showToast } = useToast();
   const [editedRoutine, setEditedRoutine] = useState<WorkoutRoutine>(() => ({ ...routine }));
   const [editorTab, setEditorTab] = useState<'structure' | 'metcon' | 'cardio'>('structure');
   const [showTemplateReplacePicker, setShowTemplateReplacePicker] = useState(false);
@@ -139,7 +91,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     currentVariantId: ''
   });
 
-  // Sync if opening for a different routine
+  // Sync if opening for a different routine or reopening
   useEffect(() => {
     setEditedRoutine({
       ...routine,
@@ -148,30 +100,19 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     setEditorTab('structure');
     setShowDeleteConfirm(false);
     setShowTemplateReplacePicker(false);
-  }, [routine]);
+  }, [routine, isOpen]);
 
-  // Custom Exercise Creator sub-modal state
-  const [showCreateExerciseModal, setShowCreateExerciseModal] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [successBanner, setSuccessBanner] = useState<string | null>(null);
-
-  const [newExForm, setNewExForm] = useState<NewExerciseFormState>({
-    name: '',
-    category: 'fondamentale',
-    progressionRule: PROGRESSION_PRESETS[0].rule,
-    suggestedStepKg: PROGRESSION_PRESETS[0].stepKg,
-    muscleGroup: 'gambe',
-    equipment: 'bilanciere',
-    defaultUnit: 'kg',
-    unitManuallyEdited: false,
-    initialWeightKg: 40,
-    targetSets: 4,
-    targetReps: '5',
-    targetRepsNum: 5,
-    placement: 'standalone_block'
+  // Shared ExerciseFormModal creation state
+  const [createFormState, setCreateFormState] = useState<{
+    isOpen: boolean;
+    prefillName: string;
+    target: PendingCreateTarget | null;
+  }>({
+    isOpen: false,
+    prefillName: '',
+    target: null
   });
-
-  if (!isOpen) return null;
+  const [successBanner, setSuccessBanner] = useState<string | null>(null);
 
   const notifyBanner = (msg: string) => {
     setSuccessBanner(msg);
@@ -266,8 +207,10 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     const pairLetters = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
     const nextIdx = editedRoutine.superSets.length;
     const nextCode = pairLetters[nextIdx] || `${nextIdx + 1}`;
-    const pVar = variants.find(v => v.category === 'fondamentale') || variants[0];
-    const sVar = variants.find(v => v.category === 'metabolico' || v.category === 'braccia') || variants[1] || variants[0];
+    const activeVariants = variants.filter(v => !isVariantArchived(v));
+    const pool = activeVariants.length > 0 ? activeVariants : variants;
+    const pVar = pool.find(v => v.category === 'fondamentale') || pool[0];
+    const sVar = pool.find(v => v.category === 'metabolico' || v.category === 'braccia') || pool[1] || pool[0];
 
     const newPair: SuperSetPair = {
       id: `pair_${Date.now()}`,
@@ -323,7 +266,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     initialSetsPreset?: StandaloneSetsPreset
   ) => {
     const v = variants.find(item => item.id === variantId);
-    if (!v) return;
+    if (!v || isVariantArchived(v)) return;
 
     if (exercisePickerTarget.targetType === 'add_standalone') {
       const targetSets = initialSetsPreset?.sets && initialSetsPreset.sets > 1 ? initialSetsPreset.sets : 4;
@@ -403,177 +346,78 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     }));
   };
 
-  // --- Custom Exercise Creation ---
+  // --- Custom Exercise Creation via shared ExerciseFormModal ---
   const openCreateModal = (
-    placement: NewExerciseFormState['placement'],
-    targetPairId?: string
+    placement: PendingCreateTarget['placement'],
+    targetId?: string,
+    prefillName = ''
   ) => {
-    const isSec = placement === 'existing_pair_secondary';
-    const initialCat: ExerciseCategory = isSec ? 'metabolico' : 'fondamentale';
-    const initialEq: EquipmentType = 'bilanciere';
-    const inferredUnit = inferDefaultUnitForVariantForm({
-      equipment: initialEq,
-      category: initialCat,
-      name: ''
+    let target: PendingCreateTarget;
+    if (placement === 'new_pair') {
+      target = { placement: 'new_pair' };
+    } else if (placement === 'existing_pair_primary' && targetId) {
+      target = { placement: 'existing_pair_primary', targetPairId: targetId };
+    } else if (placement === 'existing_pair_secondary' && targetId) {
+      target = { placement: 'existing_pair_secondary', targetPairId: targetId };
+    } else if (placement === 'replace_standalone' && targetId) {
+      target = { placement: 'replace_standalone', blockId: targetId };
+    } else {
+      target = { placement: 'standalone_block' };
+    }
+
+    setCreateFormState({
+      isOpen: true,
+      prefillName,
+      target
     });
-    const inferredStep = getSuggestedProgressionStepForForm({
-      equipment: initialEq,
-      category: initialCat,
-      defaultUnit: inferredUnit,
-      name: ''
-    });
-    setNewExForm(prev => ({
-      ...prev,
-      name: '',
-      category: initialCat,
-      equipment: initialEq,
-      defaultUnit: inferredUnit,
-      unitManuallyEdited: false,
-      progressionRule: isSec ? PROGRESSION_PRESETS[1].rule : PROGRESSION_PRESETS[0].rule,
-      suggestedStepKg: inferredStep,
-      initialWeightKg: isSec ? 16 : 40,
-      targetSets: 4,
-      targetReps: isSec ? '10-12' : '5',
-      targetRepsNum: isSec ? 10 : 5,
-      placement,
-      targetPairId
-    }));
-    setFormError(null);
-    setShowCreateExerciseModal(true);
   };
 
-  const handleSelectPreset = (presetId: string) => {
-    const preset = PROGRESSION_PRESETS.find(p => p.id === presetId);
-    if (!preset) return;
-    setNewExForm(prev => ({
-      ...prev,
-      progressionRule: preset.rule,
-      suggestedStepKg: preset.stepKg
-    }));
+  const getDefaultSlotMetricsForVariant = (variant: ExerciseVariant) => {
+    if (variant.defaultUnit === 'secondi') {
+      return { targetReps: '45', targetRepsNum: 45 };
+    }
+    if (
+      variant.category === 'cardio' ||
+      variant.defaultUnit === 'metri' ||
+      variant.defaultUnit === 'calorie'
+    ) {
+      return { targetReps: '1', targetRepsNum: 1 };
+    }
+    if (variant.category === 'fondamentale') {
+      return { targetReps: '5', targetRepsNum: 5 };
+    }
+    if (variant.category === 'metabolico' || variant.category === 'braccia') {
+      return { targetReps: '10-12', targetRepsNum: 10 };
+    }
+    return { targetReps: '8-10', targetRepsNum: 8 };
   };
 
-  const handleCategoryChange = (cat: ExerciseCategory) => {
-    const isFond = cat === 'fondamentale';
-    const isMetab = cat === 'metabolico';
-    const isBraccia = cat === 'braccia';
-    const isCardio = cat === 'cardio';
-
-    setNewExForm(prev => {
-      const nextUnit = prev.unitManuallyEdited
-        ? prev.defaultUnit
-        : inferDefaultUnitForVariantForm({
-            equipment: prev.equipment,
-            category: cat,
-            name: prev.name
-          });
-      const nextStep = getSuggestedProgressionStepForForm({
-        equipment: prev.equipment,
-        category: cat,
-        defaultUnit: nextUnit,
-        name: prev.name
+  const handleRestoreArchivedSlotVariant = (variantId: string, variantName: string) => {
+    const restored = restoreVariant(variantId);
+    if (restored) {
+      showToast({
+        tone: 'success',
+        message: 'Esercizio ripristinato tra quelli disponibili'
       });
-      const shouldUsePreset =
-        nextUnit === 'kg' && (isFond || isMetab || isBraccia);
-      const defaultPreset = isFond
-        ? PROGRESSION_PRESETS[0]
-        : isMetab || isBraccia
-        ? PROGRESSION_PRESETS[1]
-        : PROGRESSION_PRESETS[0];
-      const nextRule = shouldUsePreset
-        ? defaultPreset.rule
-        : buildProgressionRuleForUnit({
-            defaultUnit: nextUnit,
-            stepValue: nextStep,
-            equipment: prev.equipment
-          });
-
-      return {
-        ...prev,
-        category: cat,
-        defaultUnit: nextUnit,
-        progressionRule: nextRule,
-        suggestedStepKg: shouldUsePreset ? defaultPreset.stepKg : nextStep,
-        initialWeightKg:
-          nextUnit === 'ripetizioni' || nextUnit === 'secondi' || isCardio
-            ? 0
-            : isFond
-            ? 50
-            : isMetab
-            ? 16
-            : isBraccia
-            ? 12
-            : 20,
-        targetReps:
-          nextUnit === 'secondi'
-            ? '45'
-            : isCardio || nextUnit === 'metri' || nextUnit === 'calorie'
-            ? '1'
-            : isFond
-            ? '5'
-            : isMetab || isBraccia
-            ? '10-12'
-            : '8-10',
-        targetRepsNum:
-          nextUnit === 'secondi'
-            ? 45
-            : isCardio || nextUnit === 'metri' || nextUnit === 'calorie'
-            ? 1
-            : isFond
-            ? 5
-            : 10
-      };
-    });
+      notifyBanner(`"${variantName}" ripristinato nel catalogo.`);
+    }
   };
 
-  const handleCreateCustomExercise = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newExForm.name.trim()) {
-      setFormError("Inserisci il nome dell'esercizio");
-      return;
-    }
-    if (!newExForm.progressionRule.trim()) {
-      setFormError("Indica la logica di carico / progressione dell'esercizio");
-      return;
-    }
+  const handleCreateCustomExerciseSubmit = (payload: ExerciseFormPayload) => {
+    const createdVariant = addVariant(payload);
+    showToast({ tone: 'success', message: 'Esercizio personalizzato salvato' });
+    const defaults = getDefaultSlotMetricsForVariant(createdVariant);
+    const target = createFormState.target ?? { placement: 'standalone_block' as const };
 
-    const fallbackStep = getSuggestedProgressionStepForForm({
-      equipment: newExForm.equipment,
-      category: newExForm.category,
-      defaultUnit: newExForm.defaultUnit,
-      name: newExForm.name.trim()
-    });
-    const stepConstraints = getVariantStepInputConstraints(newExForm.defaultUnit, true);
-    const initialTargetConstraints = getInitialTargetInputConstraints(newExForm.defaultUnit);
-    const sanitizedStep = clampNumericValue(Number(newExForm.suggestedStepKg), stepConstraints);
-    const sanitizedInitialTarget = clampNumericValue(
-      Number(newExForm.initialWeightKg),
-      initialTargetConstraints
-    );
-    const createdVariant = addVariant(
-      {
-        name: newExForm.name.trim(),
-        parentPattern: 'custom',
-        category: newExForm.category,
-        muscleGroup: newExForm.muscleGroup,
-        equipment: newExForm.equipment,
-        defaultUnit: newExForm.defaultUnit,
-        progressionRule: newExForm.progressionRule.trim(),
-        suggestedStepKg: sanitizedStep || fallbackStep,
-        isDefaultInPdf: false,
-        notes: `Esercizio personalizzato (${newExForm.category}).`
-      },
-      sanitizedInitialTarget > 0 ? sanitizedInitialTarget : undefined
-    );
-
-    if (newExForm.placement === 'standalone_block') {
+    if (target.placement === 'standalone_block') {
       const block: RoutineStandaloneBlock = {
         id: `standalone_${Date.now()}`,
         variantId: createdVariant.id,
         label: createdVariant.name,
-        targetSets: newExForm.targetSets || 4,
-        targetReps: newExForm.targetReps || '8-10',
-        targetRepsNum: newExForm.targetRepsNum || 8,
-        restBetweenSetsSec: newExForm.category === 'fondamentale' ? 120 : 90,
+        targetSets: 4,
+        targetReps: defaults.targetReps,
+        targetRepsNum: defaults.targetRepsNum,
+        restBetweenSetsSec: createdVariant.category === 'fondamentale' ? 120 : 90,
         category: createdVariant.category
       };
       setEditedRoutine(prev => ({
@@ -582,12 +426,25 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
         standaloneExercises: [...(prev.standaloneExercises || []), block]
       }));
       notifyBanner(`"${createdVariant.name}" aggiunto come blocco singolo!`);
-    } else if (newExForm.placement === 'new_pair') {
+    } else if (target.placement === 'replace_standalone') {
+      handleUpdateStandaloneBlock(target.blockId, b => ({
+        ...b,
+        variantId: createdVariant.id,
+        label: createdVariant.name,
+        category: createdVariant.category
+      }));
+      notifyBanner(`"${createdVariant.name}" applicato al blocco!`);
+    } else if (target.placement === 'new_pair') {
       const pairLetters = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
-      const nextCode = pairLetters[editedRoutine.superSets.length] || `${editedRoutine.superSets.length + 1}`;
-      const isPrimary = newExForm.category === 'fondamentale';
+      const nextCode =
+        pairLetters[editedRoutine.superSets.length] || `${editedRoutine.superSets.length + 1}`;
+      const isPrimary = createdVariant.category === 'fondamentale';
+      const activePool = variants.filter(v => !isVariantArchived(v));
+      const pool = activePool.length > 0 ? activePool : variants;
       const companionVar =
-        variants.find(v => v.category === (isPrimary ? 'metabolico' : 'fondamentale')) || variants[0];
+        pool.find(v => v.category === (isPrimary ? 'metabolico' : 'fondamentale')) ||
+        pool[0] ||
+        createdVariant;
 
       const newPair: SuperSetPair = {
         id: `pair_${Date.now()}`,
@@ -595,21 +452,21 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
         title: isPrimary
           ? `${createdVariant.name} + ${companionVar.name}`
           : `${companionVar.name} + ${createdVariant.name}`,
-        targetRounds: newExForm.targetSets || 4,
+        targetRounds: 4,
         restBetweenRoundsSec: 90,
         primary: isPrimary
           ? {
               variantId: createdVariant.id,
               label: createdVariant.name,
-              targetSets: newExForm.targetSets || 4,
-              targetReps: newExForm.targetReps || '5',
-              targetRepsNum: newExForm.targetRepsNum || 5,
+              targetSets: 4,
+              targetReps: defaults.targetReps,
+              targetRepsNum: defaults.targetRepsNum,
               type: 'fondamentale'
             }
           : {
               variantId: companionVar.id,
               label: companionVar.name,
-              targetSets: newExForm.targetSets || 4,
+              targetSets: 4,
               targetReps: '5',
               targetRepsNum: 5,
               type: 'fondamentale'
@@ -618,7 +475,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
           ? {
               variantId: companionVar.id,
               label: companionVar.name,
-              targetSets: newExForm.targetSets || 4,
+              targetSets: 4,
               targetReps: '10-12',
               targetRepsNum: 10,
               type: 'metabolico'
@@ -626,10 +483,10 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
           : {
               variantId: createdVariant.id,
               label: createdVariant.name,
-              targetSets: newExForm.targetSets || 4,
-              targetReps: newExForm.targetReps || '10-12',
-              targetRepsNum: newExForm.targetRepsNum || 10,
-              type: newExForm.category === 'braccia' ? 'braccia' : 'metabolico'
+              targetSets: 4,
+              targetReps: defaults.targetReps,
+              targetRepsNum: defaults.targetRepsNum,
+              type: createdVariant.category === 'braccia' ? 'braccia' : 'metabolico'
             }
       };
       setEditedRoutine(prev => ({
@@ -638,35 +495,40 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
         superSets: [...prev.superSets, newPair]
       }));
       notifyBanner(`"${createdVariant.name}" inserito nella nuova Coppia ${nextCode}!`);
-    } else if (newExForm.placement === 'existing_pair_primary' && newExForm.targetPairId) {
-      handlePairUpdate(newExForm.targetPairId, p => ({
+    } else if (target.placement === 'existing_pair_primary') {
+      handlePairUpdate(target.targetPairId, p => ({
         ...p,
         primary: {
           ...p.primary,
           variantId: createdVariant.id,
           label: createdVariant.name,
-          targetReps: newExForm.targetReps || p.primary.targetReps,
-          targetRepsNum: newExForm.targetRepsNum || p.primary.targetRepsNum,
-          type: newExForm.category === 'braccia' ? 'braccia' : 'fondamentale'
+          targetReps: defaults.targetReps || p.primary.targetReps,
+          targetRepsNum: defaults.targetRepsNum || p.primary.targetRepsNum,
+          type: createdVariant.category === 'braccia' ? 'braccia' : 'fondamentale'
         }
       }));
       notifyBanner(`"${createdVariant.name}" inserito come 1° esercizio!`);
-    } else if (newExForm.placement === 'existing_pair_secondary' && newExForm.targetPairId) {
-      handlePairUpdate(newExForm.targetPairId, p => ({
+    } else if (target.placement === 'existing_pair_secondary') {
+      handlePairUpdate(target.targetPairId, p => ({
         ...p,
         secondary: {
           ...p.secondary,
           variantId: createdVariant.id,
           label: createdVariant.name,
-          targetReps: newExForm.targetReps || p.secondary.targetReps,
-          targetRepsNum: newExForm.targetRepsNum || p.secondary.targetRepsNum,
-          type: newExForm.category === 'braccia' ? 'braccia' : 'metabolico'
+          targetReps: defaults.targetReps || p.secondary.targetReps,
+          targetRepsNum: defaults.targetRepsNum || p.secondary.targetRepsNum,
+          type: createdVariant.category === 'braccia' ? 'braccia' : 'metabolico'
         }
       }));
       notifyBanner(`"${createdVariant.name}" inserito come 2° esercizio!`);
     }
 
-    setShowCreateExerciseModal(false);
+    setCreateFormState({ isOpen: false, prefillName: '', target: null });
+    setExercisePickerTarget({
+      isOpen: false,
+      targetType: 'add_standalone',
+      currentVariantId: ''
+    });
   };
 
   // --- Metcon Editing Helpers ---
@@ -756,15 +618,28 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-zinc-900 border-t sm:border border-zinc-800 rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[93vh] flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-200">
+    <>
+      <ModalShell
+        isOpen={isOpen}
+        onClose={onClose}
+        role="dialog"
+        ariaLabelledBy={titleId}
+        size="lg"
+        placement="bottom-sm-center"
+        panelClassName="bg-zinc-900 border-t sm:border border-zinc-800 rounded-t-3xl sm:rounded-3xl w-full max-h-[93dvh] flex flex-col overflow-hidden shadow-2xl sheet-panel-enter"
+      >
+        <div
+          aria-hidden="true"
+          className="sm:hidden w-10 h-1 bg-zinc-700 rounded-full mx-auto mt-2.5 shrink-0"
+        />
+
         {/* Header */}
         <div className="p-4 border-b border-zinc-800 flex items-center justify-between shrink-0">
           <div className="min-w-0 pr-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
               Editor Struttura Completa
             </span>
-            <h2 className="text-base font-bold text-white truncate">
+            <h2 id={titleId} className="text-base font-bold text-white truncate">
               {editedRoutine.dayLabel} • {editedRoutine.title}
             </h2>
           </div>
@@ -776,20 +651,14 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                   setEditorTab('cardio');
                   setShowDeleteConfirm(true);
                 }}
-                className="p-2 text-zinc-400 hover:text-red-400 rounded-full bg-zinc-800 hover:bg-red-500/15 transition-colors"
+                className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl bg-zinc-800 hover:bg-red-500/15 text-zinc-400 hover:text-red-400 flex items-center justify-center transition-colors"
                 title="Elimina questa scheda"
                 aria-label="Elimina scheda"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-2 text-zinc-400 hover:text-white rounded-full bg-zinc-800 transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <ModalCloseButton onClick={onClose} ariaLabel="Chiudi editor scheda" />
           </div>
         </div>
 
@@ -1032,20 +901,51 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleOpenExercisePicker('replace_standalone', block.variantId, block.id)
-                          }
-                          className="w-full bg-zinc-900 hover:bg-zinc-850 border border-zinc-700 hover:border-violet-500/50 rounded-xl px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors"
-                        >
-                          <span className="text-xs font-bold text-white truncate">
-                            {block.label}
-                          </span>
-                          <span className="text-[10px] font-bold text-violet-300 shrink-0">
-                            Cambia →
-                          </span>
-                        </button>
+                        {(() => {
+                          const blockVariant = variants.find(v => v.id === block.variantId);
+                          const blockArchived = isVariantArchived(blockVariant);
+                          return (
+                            <div className="space-y-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenExercisePicker('replace_standalone', block.variantId, block.id)
+                                }
+                                className="w-full bg-zinc-900 hover:bg-zinc-850 border border-zinc-700 hover:border-violet-500/50 rounded-xl px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors"
+                              >
+                                <span className="text-xs font-bold text-white truncate flex items-center gap-1.5">
+                                  <span className="truncate">{block.label}</span>
+                                  {blockArchived && (
+                                    <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/35 text-amber-300 text-[10px] font-bold shrink-0 inline-flex items-center gap-1">
+                                      <Archive className="w-2.5 h-2.5" />
+                                      Archiviato
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="text-[10px] font-bold text-violet-300 shrink-0">
+                                  {blockArchived ? 'Sostituisci' : 'Cambia →'}
+                                </span>
+                              </button>
+                              {blockArchived && blockVariant && (
+                                <div className="flex items-center justify-end">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleRestoreArchivedSlotVariant(
+                                        blockVariant.id,
+                                        blockVariant.name
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-[10px] font-bold inline-flex items-center gap-1"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    Ripristina
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                         <div className="grid grid-cols-3 gap-2">
                           <div>
@@ -1203,37 +1103,71 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                               <span>Nuovo</span>
                             </button>
                           </div>
-                          <div className="flex gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleOpenExercisePicker('pair_primary', pair.primary.variantId, pair.id)
-                              }
-                              className="flex-1 min-w-0 bg-zinc-900 hover:bg-zinc-850 border border-zinc-700 hover:border-emerald-500/50 rounded-xl px-2.5 py-1.5 text-xs text-white text-left flex items-center justify-between gap-1.5 transition-colors"
-                            >
-                              <span className="font-semibold truncate">{pair.primary.label}</span>
-                              <span className="text-[10px] text-emerald-400 font-bold shrink-0">Cambia</span>
-                            </button>
-                            <input
-                              type="text"
-                              value={pair.primary.targetReps}
-                              onFocus={e => e.currentTarget.select()}
-                              onChange={e => {
-                                const txt = e.target.value;
-                                const parsed = parseInt(txt, 10);
-                                handlePairUpdate(pair.id, p => ({
-                                  ...p,
-                                  primary: {
-                                    ...p.primary,
-                                    targetReps: txt,
-                                    targetRepsNum: !isNaN(parsed) && parsed > 0 ? parsed : p.primary.targetRepsNum
-                                  }
-                                }));
-                              }}
-                              title="Ripetizioni target 1° esercizio"
-                              className="w-16 bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center shrink-0"
-                            />
-                          </div>
+                          {(() => {
+                            const primaryVariant = variants.find(v => v.id === pair.primary.variantId);
+                            const primaryArchived = isVariantArchived(primaryVariant);
+                            return (
+                              <>
+                                <div className="flex gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleOpenExercisePicker('pair_primary', pair.primary.variantId, pair.id)
+                                    }
+                                    className="flex-1 min-w-0 bg-zinc-900 hover:bg-zinc-850 border border-zinc-700 hover:border-emerald-500/50 rounded-xl px-2.5 py-1.5 text-xs text-white text-left flex items-center justify-between gap-1.5 transition-colors"
+                                  >
+                                    <span className="font-semibold truncate flex items-center gap-1.5">
+                                      <span className="truncate">{pair.primary.label}</span>
+                                      {primaryArchived && (
+                                        <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/35 text-amber-300 text-[9px] font-bold shrink-0">
+                                          Archiviato
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="text-[10px] text-emerald-400 font-bold shrink-0">
+                                      {primaryArchived ? 'Sostituisci' : 'Cambia'}
+                                    </span>
+                                  </button>
+                                  <input
+                                    type="text"
+                                    value={pair.primary.targetReps}
+                                    onFocus={e => e.currentTarget.select()}
+                                    onChange={e => {
+                                      const txt = e.target.value;
+                                      const parsed = parseInt(txt, 10);
+                                      handlePairUpdate(pair.id, p => ({
+                                        ...p,
+                                        primary: {
+                                          ...p.primary,
+                                          targetReps: txt,
+                                          targetRepsNum: !isNaN(parsed) && parsed > 0 ? parsed : p.primary.targetRepsNum
+                                        }
+                                      }));
+                                    }}
+                                    title="Ripetizioni target 1° esercizio"
+                                    className="w-16 bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center shrink-0"
+                                  />
+                                </div>
+                                {primaryArchived && primaryVariant && (
+                                  <div className="flex items-center justify-end">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleRestoreArchivedSlotVariant(
+                                          primaryVariant.id,
+                                          primaryVariant.name
+                                        )
+                                      }
+                                      className="px-2 py-0.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-[10px] font-bold inline-flex items-center gap-1"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      Ripristina
+                                    </button>
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
 
                         {/* 2° Exercise */}
@@ -1251,37 +1185,71 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                               <span>Nuovo</span>
                             </button>
                           </div>
-                          <div className="flex gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleOpenExercisePicker('pair_secondary', pair.secondary.variantId, pair.id)
-                              }
-                              className="flex-1 min-w-0 bg-zinc-900 hover:bg-zinc-850 border border-zinc-700 hover:border-amber-500/50 rounded-xl px-2.5 py-1.5 text-xs text-white text-left flex items-center justify-between gap-1.5 transition-colors"
-                            >
-                              <span className="font-semibold truncate">{pair.secondary.label}</span>
-                              <span className="text-[10px] text-amber-400 font-bold shrink-0">Cambia</span>
-                            </button>
-                            <input
-                              type="text"
-                              value={pair.secondary.targetReps}
-                              onFocus={e => e.currentTarget.select()}
-                              onChange={e => {
-                                const txt = e.target.value;
-                                const parsed = parseInt(txt, 10);
-                                handlePairUpdate(pair.id, p => ({
-                                  ...p,
-                                  secondary: {
-                                    ...p.secondary,
-                                    targetReps: txt,
-                                    targetRepsNum: !isNaN(parsed) && parsed > 0 ? parsed : p.secondary.targetRepsNum
-                                  }
-                                }));
-                              }}
-                              title="Ripetizioni target 2° esercizio"
-                              className="w-16 bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center shrink-0"
-                            />
-                          </div>
+                          {(() => {
+                            const secondaryVariant = variants.find(v => v.id === pair.secondary.variantId);
+                            const secondaryArchived = isVariantArchived(secondaryVariant);
+                            return (
+                              <>
+                                <div className="flex gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleOpenExercisePicker('pair_secondary', pair.secondary.variantId, pair.id)
+                                    }
+                                    className="flex-1 min-w-0 bg-zinc-900 hover:bg-zinc-850 border border-zinc-700 hover:border-amber-500/50 rounded-xl px-2.5 py-1.5 text-xs text-white text-left flex items-center justify-between gap-1.5 transition-colors"
+                                  >
+                                    <span className="font-semibold truncate flex items-center gap-1.5">
+                                      <span className="truncate">{pair.secondary.label}</span>
+                                      {secondaryArchived && (
+                                        <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/35 text-amber-300 text-[9px] font-bold shrink-0">
+                                          Archiviato
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="text-[10px] text-amber-400 font-bold shrink-0">
+                                      {secondaryArchived ? 'Sostituisci' : 'Cambia'}
+                                    </span>
+                                  </button>
+                                  <input
+                                    type="text"
+                                    value={pair.secondary.targetReps}
+                                    onFocus={e => e.currentTarget.select()}
+                                    onChange={e => {
+                                      const txt = e.target.value;
+                                      const parsed = parseInt(txt, 10);
+                                      handlePairUpdate(pair.id, p => ({
+                                        ...p,
+                                        secondary: {
+                                          ...p.secondary,
+                                          targetReps: txt,
+                                          targetRepsNum: !isNaN(parsed) && parsed > 0 ? parsed : p.secondary.targetRepsNum
+                                        }
+                                      }));
+                                    }}
+                                    title="Ripetizioni target 2° esercizio"
+                                    className="w-16 bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center shrink-0"
+                                  />
+                                </div>
+                                {secondaryArchived && secondaryVariant && (
+                                  <div className="flex items-center justify-end">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleRestoreArchivedSlotVariant(
+                                          secondaryVariant.id,
+                                          secondaryVariant.name
+                                        )
+                                      }
+                                      className="px-2 py-0.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-[10px] font-bold inline-flex items-center gap-1"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      Ripristina
+                                    </button>
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
 
                         {/* Rounds & Rest */}
@@ -1823,431 +1791,11 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
             Salva Modifiche
           </button>
         </div>
-      </div>
+      </ModalShell>
 
-      {/* SUB-MODAL: CREA NUOVO ESERCIZIO MANUALE */}
-      {showCreateExerciseModal && (
-        <div className="fixed inset-0 z-60 bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150">
-          <div className="bg-zinc-900 border-t sm:border border-zinc-800 rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[92vh] flex flex-col shadow-2xl">
-            <div className="p-4 border-b border-zinc-800 flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2">
-                <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-400">
-                  <Dumbbell className="w-5 h-5" />
-                </div>
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-                    Nuovo Esercizio nel Database
-                  </span>
-                  <h3 className="text-base font-bold text-white">
-                    Crea Esercizio Personalizzato
-                  </h3>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowCreateExerciseModal(false)}
-                className="p-1.5 text-zinc-400 hover:text-white rounded-full bg-zinc-800"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateCustomExercise} className="flex-1 overflow-y-auto p-4 space-y-3.5">
-              {formError && (
-                <div className="p-2.5 bg-red-500/15 border border-red-500/40 rounded-xl text-xs font-bold text-red-300">
-                  {formError}
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-bold text-zinc-200 mb-1">
-                  Nome Esercizio <span className="text-emerald-400">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Es. Leg Press 45°, Curl su panca inclinata..."
-                  value={newExForm.name}
-                  onFocus={e => e.currentTarget.select()}
-                  onChange={e => {
-                    const nextName = e.target.value;
-                    setNewExForm(prev => {
-                      if (prev.unitManuallyEdited) {
-                        return { ...prev, name: nextName };
-                      }
-                      const nextUnit = inferDefaultUnitForVariantForm({
-                        equipment: prev.equipment,
-                        category: prev.category,
-                        name: nextName
-                      });
-                      if (nextUnit === prev.defaultUnit) {
-                        return { ...prev, name: nextName };
-                      }
-                      const nextStep = getSuggestedProgressionStepForForm({
-                        equipment: prev.equipment,
-                        category: prev.category,
-                        defaultUnit: nextUnit,
-                        name: nextName
-                      });
-                      return {
-                        ...prev,
-                        name: nextName,
-                        defaultUnit: nextUnit,
-                        suggestedStepKg: nextStep,
-                        initialWeightKg: clampNumericValue(
-                          prev.initialWeightKg,
-                          getInitialTargetInputConstraints(nextUnit)
-                        ),
-                        progressionRule: buildProgressionRuleForUnit({
-                          defaultUnit: nextUnit,
-                          stepValue: nextStep,
-                          equipment: prev.equipment
-                        })
-                      };
-                    });
-                  }}
-                  className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs font-medium text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-zinc-200 mb-1">
-                  Categoria Esercizio
-                </label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                  {[
-                    { id: 'fondamentale', label: 'Fondamentale', desc: 'Forza 4-5 rip' },
-                    { id: 'metabolico', label: 'Metabolico', desc: 'Ipertrofia 10-12' },
-                    { id: 'braccia', label: 'Braccia', desc: 'Isolamento' },
-                    { id: 'accessorio', label: 'Accessorio', desc: 'Complementare' },
-                    { id: 'core', label: 'Core', desc: 'Addome' },
-                    { id: 'funzionale', label: 'Funzionale', desc: 'Metcon' },
-                    { id: 'cardio', label: 'Cardio', desc: 'Condizionamento' }
-                  ].map(cat => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => handleCategoryChange(cat.id as ExerciseCategory)}
-                      className={`p-2 rounded-xl text-left border transition-all ${
-                        newExForm.category === cat.id
-                          ? 'bg-emerald-500/20 border-emerald-400 text-white'
-                          : 'bg-zinc-800/80 border-zinc-700/80 text-zinc-400'
-                      }`}
-                    >
-                      <div className="text-[11px] font-bold text-white">{cat.label}</div>
-                      <div className="text-[9px] text-zinc-400 truncate">{cat.desc}</div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="bg-zinc-950/70 p-3 rounded-2xl border border-zinc-800 space-y-2">
-                <label className="text-xs font-bold text-emerald-400 flex items-center gap-1">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Logica di Progressione</span>
-                </label>
-
-                <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-                  {PROGRESSION_PRESETS.map(preset => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => handleSelectPreset(preset.id)}
-                      className={`px-2.5 py-1 rounded-xl text-[10px] font-bold shrink-0 border ${
-                        newExForm.progressionRule === preset.rule && newExForm.suggestedStepKg === preset.stepKg
-                          ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
-                          : 'bg-zinc-800 text-zinc-300 border-zinc-700'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-
-                <textarea
-                  rows={2}
-                  required
-                  value={newExForm.progressionRule}
-                  onChange={e => setNewExForm(prev => ({ ...prev, progressionRule: e.target.value }))}
-                  className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white resize-none"
-                />
-
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800">
-                  <span className="text-[11px] text-zinc-400">
-                    Incremento ({getSemanticUnitLabel(newExForm.defaultUnit)}):
-                  </span>
-                  {(() => {
-                    const stepConstraints = getVariantStepInputConstraints(
-                      newExForm.defaultUnit,
-                      true
-                    );
-                    return (
-                      <EditableNumberInput
-                        allowDecimal={stepConstraints.allowDecimal}
-                        allowEmptyZero
-                        min={stepConstraints.min}
-                        max={stepConstraints.max}
-                        value={newExForm.suggestedStepKg}
-                        onChange={val => setNewExForm(prev => ({ ...prev, suggestedStepKg: val }))}
-                        ariaLabel="Incremento personalizzato"
-                        className="w-16 bg-zinc-900 border border-zinc-700 rounded-lg py-0.5 text-center font-mono text-xs text-white"
-                      />
-                    );
-                  })()}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                    Gruppo Muscolare
-                  </label>
-                  <select
-                    aria-label="Gruppo Muscolare"
-                    value={newExForm.muscleGroup}
-                    onChange={e => setNewExForm(prev => ({ ...prev, muscleGroup: e.target.value as MuscleGroup }))}
-                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
-                  >
-                    <option value="gambe">Gambe</option>
-                    <option value="petto">Petto</option>
-                    <option value="dorso">Dorso</option>
-                    <option value="spalle">Spalle</option>
-                    <option value="glutei">Glutei</option>
-                    <option value="braccia">Braccia</option>
-                    <option value="core">Core</option>
-                    <option value="catena_posteriore">Catena Posteriore</option>
-                    <option value="full">Full Body</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                    Attrezzatura
-                  </label>
-                  <select
-                    aria-label="Attrezzatura"
-                    value={newExForm.equipment}
-                    onChange={e => {
-                      const nextEq = e.target.value as EquipmentType;
-                      setNewExForm(prev => {
-                        if (prev.unitManuallyEdited) {
-                          return { ...prev, equipment: nextEq };
-                        }
-                        const nextUnit = inferDefaultUnitForVariantForm({
-                          equipment: nextEq,
-                          category: prev.category,
-                          name: prev.name
-                        });
-                        const nextStep = getSuggestedProgressionStepForForm({
-                          equipment: nextEq,
-                          category: prev.category,
-                          defaultUnit: nextUnit,
-                          name: prev.name
-                        });
-                        return {
-                          ...prev,
-                          equipment: nextEq,
-                          defaultUnit: nextUnit,
-                          suggestedStepKg: nextStep,
-                          initialWeightKg: clampNumericValue(
-                            prev.initialWeightKg,
-                            getInitialTargetInputConstraints(nextUnit)
-                          ),
-                          progressionRule: buildProgressionRuleForUnit({
-                            defaultUnit: nextUnit,
-                            stepValue: nextStep,
-                            equipment: nextEq
-                          })
-                        };
-                      });
-                    }}
-                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
-                  >
-                    <option value="bilanciere">Bilanciere</option>
-                    <option value="manubri">Manubri</option>
-                    <option value="kettlebell">Kettlebell</option>
-                    <option value="cavi">Cavi / Macchina</option>
-                    <option value="panca">Panca</option>
-                    <option value="sbarra">Sbarra</option>
-                    <option value="corpo libero">Corpo libero</option>
-                    <option value="vogatore">Vogatore</option>
-                    <option value="air_bike">Air Bike</option>
-                    <option value="skierg">SkiErg</option>
-                    <option value="tapis_roulant">Tapis roulant</option>
-                    <option value="med_ball">Med Ball</option>
-                    <option value="box_plyo">Box plyo</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                    Unità di misura
-                  </label>
-                  <select
-                    aria-label="Unità di misura"
-                    value={newExForm.defaultUnit}
-                    onChange={e => {
-                      const nextUnit = e.target.value as ExerciseVariant['defaultUnit'];
-                      setNewExForm(prev => {
-                        const nextStep = getSuggestedProgressionStepForForm({
-                          equipment: prev.equipment,
-                          category: prev.category,
-                          defaultUnit: nextUnit,
-                          name: prev.name
-                        });
-                        return {
-                          ...prev,
-                          defaultUnit: nextUnit,
-                          unitManuallyEdited: true,
-                          suggestedStepKg: nextStep,
-                          initialWeightKg: clampNumericValue(
-                            prev.initialWeightKg,
-                            getInitialTargetInputConstraints(nextUnit)
-                          ),
-                          progressionRule: buildProgressionRuleForUnit({
-                            defaultUnit: nextUnit,
-                            stepValue: nextStep,
-                            equipment: prev.equipment
-                          })
-                        };
-                      });
-                    }}
-                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
-                  >
-                    <option value="kg">Chilogrammi totali (kg)</option>
-                    <option value="kg_lato">Carico per lato (kg/lato)</option>
-                    <option value="ripetizioni">Ripetizioni / Corpo libero</option>
-                    <option value="secondi">Durata isometrica (sec)</option>
-                    <option value="metri">Distanza (metri)</option>
-                    <option value="calorie">Calorie (cal)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 bg-zinc-950/40 p-2.5 rounded-2xl border border-zinc-800">
-                <div>
-                  <label className="block text-[10px] font-semibold text-zinc-300 mb-1">
-                    {newExForm.defaultUnit === 'kg_lato'
-                      ? 'Carico (kg/lato)'
-                      : newExForm.defaultUnit === 'calorie'
-                      ? 'Target (cal)'
-                      : newExForm.defaultUnit === 'metri'
-                      ? 'Target (m)'
-                      : newExForm.defaultUnit === 'ripetizioni' || newExForm.defaultUnit === 'secondi'
-                      ? 'Zavorra (kg)'
-                      : 'Carico (kg)'}
-                  </label>
-                  {(() => {
-                    const targetConstraints = getInitialTargetInputConstraints(newExForm.defaultUnit);
-                    const targetAriaLabel =
-                      newExForm.defaultUnit === 'kg_lato'
-                        ? 'Carico iniziale (kg/lato)'
-                        : newExForm.defaultUnit === 'calorie'
-                        ? 'Target iniziale (cal)'
-                        : newExForm.defaultUnit === 'metri'
-                        ? 'Target iniziale (m)'
-                        : newExForm.defaultUnit === 'ripetizioni' || newExForm.defaultUnit === 'secondi'
-                        ? 'Zavorra iniziale (kg)'
-                        : 'Carico iniziale (kg)';
-                    return (
-                      <EditableNumberInput
-                        allowDecimal={targetConstraints.allowDecimal}
-                        allowEmptyZero
-                        min={targetConstraints.min}
-                        max={targetConstraints.max}
-                        value={newExForm.initialWeightKg}
-                        onChange={val => setNewExForm(prev => ({ ...prev, initialWeightKg: val }))}
-                        ariaLabel={targetAriaLabel}
-                        className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
-                      />
-                    );
-                  })()}
-                </div>
-                <div>
-                  <label className="block text-[10px] font-semibold text-zinc-300 mb-1">Serie</label>
-                  <EditableNumberInput
-                    min={1}
-                    max={12}
-                    value={newExForm.targetSets}
-                    onChange={val => setNewExForm(prev => ({ ...prev, targetSets: val }))}
-                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-semibold text-zinc-300 mb-1">
-                    {newExForm.defaultUnit === 'secondi' ? 'Durata (sec)' : 'Reps Target'}
-                  </label>
-                  <input
-                    type="text"
-                    value={newExForm.targetReps}
-                    onFocus={e => e.currentTarget.select()}
-                    onChange={e => {
-                      const val = e.target.value;
-                      const num = parseInt(val, 10);
-                      setNewExForm(prev => ({
-                        ...prev,
-                        targetReps: val,
-                        targetRepsNum: !isNaN(num) && num > 0 ? num : prev.targetRepsNum
-                      }));
-                    }}
-                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-zinc-200 mb-1">
-                  Dove inserirlo?
-                </label>
-                <div className="space-y-1.5 text-xs">
-                  <label className="flex items-center gap-2 p-2 rounded-xl bg-zinc-800/60 border border-zinc-700/80 cursor-pointer">
-                    <input
-                      type="radio"
-                      name="placement"
-                      checked={newExForm.placement === 'standalone_block'}
-                      onChange={() => setNewExForm(prev => ({ ...prev, placement: 'standalone_block' }))}
-                    />
-                    <span>Come Blocco Serie Classiche indipendente</span>
-                  </label>
-                  <label className="flex items-center gap-2 p-2 rounded-xl bg-zinc-800/60 border border-zinc-700/80 cursor-pointer">
-                    <input
-                      type="radio"
-                      name="placement"
-                      checked={newExForm.placement === 'new_pair'}
-                      onChange={() => setNewExForm(prev => ({ ...prev, placement: 'new_pair' }))}
-                    />
-                    <span>Crea una nuova Super Serie</span>
-                  </label>
-                </div>
-              </div>
-
-              <div className="pt-2 flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateExerciseModal(false)}
-                  className="flex-1 py-2.5 bg-zinc-800 text-zinc-300 rounded-xl text-xs font-bold"
-                >
-                  Annulla
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5"
-                >
-                  <Check className="w-4 h-4 stroke-[3]" />
-                  <span>Crea & Inserisci</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-      {/* SUB-MODAL: FAST SEARCH & MUSCLE GROUP EXERCISE PICKER */}
-      <VariantSelectorModal
-        isOpen={exercisePickerTarget.isOpen}
-        currentVariantId={exercisePickerTarget.currentVariantId}
-        pattern=""
-        mode={exercisePickerTarget.targetType === 'add_standalone' ? 'add_standalone' : 'swap'}
-        hideMasterToggle={true}
+      {/* Shared Exercise Picker (Pick / Replace / Add Standalone inside Routine) */}
+      <ExercisePickerModal
+        isOpen={isOpen && exercisePickerTarget.isOpen}
         onClose={() =>
           setExercisePickerTarget({
             isOpen: false,
@@ -2255,8 +1803,57 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
             currentVariantId: ''
           })
         }
-        onSelect={handlePickedExercise}
+        mode={exercisePickerTarget.targetType === 'add_standalone' ? 'add_standalone' : 'pick'}
+        variants={variants}
+        variantWeights={variantWeights}
+        userProfile={userProfile}
+        prsResetAt={prsResetAt}
+        currentVariantId={exercisePickerTarget.currentVariantId}
+        showMasterToggle={false}
+        createButtonLabel="Nuovo"
+        onRequestCreateCustom={query => {
+          const placement: PendingCreateTarget['placement'] =
+            exercisePickerTarget.targetType === 'pair_primary'
+              ? 'existing_pair_primary'
+              : exercisePickerTarget.targetType === 'pair_secondary'
+              ? 'existing_pair_secondary'
+              : exercisePickerTarget.targetType === 'replace_standalone'
+              ? 'replace_standalone'
+              : 'standalone_block';
+          openCreateModal(placement, exercisePickerTarget.targetId, query);
+        }}
+        onSelect={(variantId, options) =>
+          handlePickedExercise(
+            variantId,
+            options?.applyToMaster,
+            options?.initialSetsPreset
+          )
+        }
       />
-    </div>
+
+      {/* Shared Custom Exercise Creator */}
+      <ExerciseFormModal
+        isOpen={isOpen && createFormState.isOpen}
+        mode="create"
+        prefillName={createFormState.prefillName}
+        defaultPattern="custom"
+        defaultCategory={
+          createFormState.target?.placement === 'existing_pair_secondary'
+            ? 'metabolico'
+            : 'fondamentale'
+        }
+        defaultEquipment={
+          createFormState.target?.placement === 'existing_pair_secondary'
+            ? 'manubri'
+            : 'bilanciere'
+        }
+        existingNames={variants.map(v => v.name)}
+        submitLabel="Crea e Inserisci"
+        onClose={() =>
+          setCreateFormState({ isOpen: false, prefillName: '', target: null })
+        }
+        onSubmit={handleCreateCustomExerciseSubmit}
+      />
+    </>
   );
 };

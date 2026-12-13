@@ -728,27 +728,31 @@ describe('FASE C.8.1-C — Limiti numerici e integrità degli input (C81-06 & C8
       allowDecimal: false
     });
 
-    // 15b. RoutineEditorModal: switching unit clampa initialWeightKg e allinea limiti Metcon
+    // 15b. RoutineEditorModal: usa ExerciseFormModal senza initialWeightKg e applica limiti positivi coerenti allo step
     cleanup();
     renderWithProviders(
       <RoutineEditorModal routine={makeRoutine()} isOpen={true} onClose={vi.fn()} />
     );
-    // Verifica limiti Metcon in RoutineEditorModal (Cap 120, Giri 50, Kg 400, Cal 3000)
     fireEvent.click(screen.getByRole('button', { name: /Crea Esercizio/i }));
+    expect(screen.queryByLabelText(/Carico iniziale|Target iniziale|Zavorra iniziale/i)).not.toBeInTheDocument();
+
     const unitEditSelect = screen.getByLabelText('Unità di misura');
     fireEvent.change(unitEditSelect, { target: { value: 'metri' } });
-    const targetMetersInput = screen.getByLabelText('Target iniziale (m)') as HTMLInputElement;
-    expect(targetMetersInput.getAttribute('inputmode')).toBe('numeric');
-    fireEvent.focus(targetMetersInput);
-    fireEvent.change(targetMetersInput, { target: { value: '2500' } });
-    fireEvent.blur(targetMetersInput);
-    expect(targetMetersInput.value).toBe('2500');
+    const editStepMetersInput = screen.getByLabelText('Step incremento') as HTMLInputElement;
+    expect(editStepMetersInput.getAttribute('inputmode')).toBe('numeric');
+    fireEvent.focus(editStepMetersInput);
+    fireEvent.change(editStepMetersInput, { target: { value: '2500' } });
+    fireEvent.blur(editStepMetersInput);
+    expect(editStepMetersInput.value).toBe('2500');
 
-    // Passando a kg, 2500 m viene clampato a 500 kg
+    // Passando a kg, lo step viene riportato ai vincoli kg (decimal, step positivo <= 500)
     fireEvent.change(unitEditSelect, { target: { value: 'kg' } });
-    const targetKgInput = screen.getByLabelText('Carico iniziale (kg)') as HTMLInputElement;
-    expect(targetKgInput.getAttribute('inputmode')).toBe('decimal');
-    expect(targetKgInput.value).toBe('500');
+    const editStepKgInput = screen.getByLabelText('Step incremento') as HTMLInputElement;
+    expect(editStepKgInput.getAttribute('inputmode')).toBe('decimal');
+    fireEvent.focus(editStepKgInput);
+    fireEvent.change(editStepKgInput, { target: { value: '0' } });
+    fireEvent.blur(editStepKgInput);
+    expect(Number(editStepKgInput.value)).toBeGreaterThanOrEqual(METRIC_LIMITS.STEP_WEIGHT_MIN);
 
     // 15c. MetconCustomizerModal: azzerare distanceMeters e ridigitare mantiene distanceMeters (non calorie)
     cleanup();

@@ -32,6 +32,10 @@ import {
   resolveDefaultStorage,
   safeGetStorageItem,
 } from './storagePersistence';
+import {
+  isBuiltInVariantId,
+  stripArchivedMetadataForBuiltIn,
+} from './exerciseSemantics';
 
 export const BACKUP_FORMAT = 'irontrack-backup' as const;
 export const BACKUP_SCHEMA_VERSION = 1 as const;
@@ -732,7 +736,31 @@ function validateVariant(value: unknown, path: string): string | null {
   if (value.suggestedStepKg !== undefined && !isNonNegativeFinite(value.suggestedStepKg)) {
     return failValidation(`${path}.suggestedStepKg`, 'step non valido');
   }
+  if (value.isArchived !== undefined && typeof value.isArchived !== 'boolean') {
+    return failValidation(`${path}.isArchived`, 'atteso booleano');
+  }
+  if (value.archivedAt !== undefined && !isNonNegativeFinite(value.archivedAt)) {
+    return failValidation(`${path}.archivedAt`, 'timestamp non valido');
+  }
   return null;
+}
+
+function sanitizeBackupVariantsBuiltIns(variants: ExerciseVariant[]): {
+  variants: ExerciseVariant[];
+  strippedBuiltInCount: number;
+} {
+  let strippedBuiltInCount = 0;
+  const sanitized = variants.map(variant => {
+    if (
+      isBuiltInVariantId(variant.id) &&
+      (variant.isArchived !== undefined || variant.archivedAt !== undefined)
+    ) {
+      strippedBuiltInCount += 1;
+      return stripArchivedMetadataForBuiltIn(variant);
+    }
+    return variant;
+  });
+  return { variants: sanitized, strippedBuiltInCount };
 }
 
 function validateVariantWeightsMap(value: unknown, path: string): string | null {
@@ -1250,7 +1278,7 @@ export function createBackupExport(
 
     const clonedData: IronTrackBackupData = {
       routines: cloneData(state.routines),
-      variants: cloneData(state.variants),
+      variants: sanitizeBackupVariantsBuiltIns(cloneData(state.variants)).variants,
       variantWeights: cloneData(state.variantWeights),
       sessionLogs: cloneData(state.sessionLogs),
       activeSession: state.activeSession ? cloneData(state.activeSession) : null,
@@ -1526,6 +1554,18 @@ export function validateAndParseBackup(
       };
     }
 
+    const sanitizedBuiltIns = sanitizeBackupVariantsBuiltIns(normalizedData.variants);
+    normalizedData.variants = sanitizedBuiltIns.variants;
+
+    const legacyWarnings = [
+      'Backup legacy non versionato rilevato: sessione attiva, profilo biometrico, tema UI e preferenze assenti nel file verranno preservati dai dati locali correnti.',
+    ];
+    if (sanitizedBuiltIns.strippedBuiltInCount > 0) {
+      legacyWarnings.push(
+        'Le varianti predefinite di sistema marcate come archiviate nel backup sono state ripristinate come attive.'
+      );
+    }
+
     const legacyExportedAt =
       typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date(0).toISOString();
     const convertedBackup: IronTrackBackupFileV1 = {
@@ -1542,9 +1582,7 @@ export function validateAndParseBackup(
         backup: convertedBackup,
         summary: buildBackupSummary(convertedBackup, 'legacy_unversioned'),
         legacyPreservedFields: preservedFields,
-        warnings: [
-          'Backup legacy non versionato rilevato: sessione attiva, profilo biometrico, tema UI e preferenze assenti nel file verranno preservati dai dati locali correnti.',
-        ],
+        warnings: legacyWarnings,
       },
     };
   }
@@ -1616,20 +1654,31 @@ export function validateAndParseBackup(
     };
   }
 
+  const clonedData = cloneData(parsed.data as IronTrackBackupData);
+  const sanitizedBuiltIns = sanitizeBackupVariantsBuiltIns(clonedData.variants);
+  clonedData.variants = sanitizedBuiltIns.variants;
+
   const validatedBackup: IronTrackBackupFileV1 = {
     format: BACKUP_FORMAT,
     schemaVersion: BACKUP_SCHEMA_VERSION,
     appVersion: typeof parsed.appVersion === 'string' ? parsed.appVersion : IRONTRACK_APP_VERSION,
     exportedAt: parsed.exportedAt,
-    data: cloneData(parsed.data as IronTrackBackupData),
+    data: clonedData,
   };
+
+  const warnings: string[] = [];
+  if (sanitizedBuiltIns.strippedBuiltInCount > 0) {
+    warnings.push(
+      'Le varianti predefinite di sistema marcate come archiviate nel backup sono state ripristinate come attive.'
+    );
+  }
 
   return {
     ok: true,
     payload: {
       backup: validatedBackup,
       summary: buildBackupSummary(validatedBackup, 'v1'),
-      warnings: [],
+      warnings,
     },
   };
 }
@@ -1645,6 +1694,7 @@ export function resolveBackupDataForRestore(
   const { data } = payload.backup;
   const preserved = new Set<LegacyPreservedField>(payload.legacyPreservedFields ?? []);
   const resolvedData = cloneData(data);
+  resolvedData.variants = sanitizeBackupVariantsBuiltIns(resolvedData.variants).variants;
 
   if (preserved.size > 0) {
     const currentFromTarget = readLocalStateForLegacyPreservation(

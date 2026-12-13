@@ -2,7 +2,9 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { useHeartRate } from '../context/HeartRateContext';
 import { useTheme } from '../context/ThemeContext';
-import { VariantSelectorModal, StandaloneSetsPreset } from './VariantSelectorModal';
+import { useToast } from '../context/ToastContext';
+import { ExercisePickerModal, StandaloneSetsPreset } from './ExercisePickerModal';
+import { ExerciseFormModal, ExerciseFormPayload } from './ExerciseFormModal';
 import { MetconCustomizerModal } from './MetconCustomizerModal';
 import { MetconSection } from './MetconSection';
 import { WarmupModal } from './WarmupModal';
@@ -34,7 +36,7 @@ import {
   classifyExerciseSemantics,
   getDefaultStepForUnit
 } from '../utils/exerciseSemantics';
-import { ActivityExecutionStatus, MetconResultLog } from '../types/workout';
+import { ActivityExecutionStatus, ExerciseVariant, MetconResultLog } from '../types/workout';
 import { MUSCLE_GROUPS } from '../utils/muscleGroups';
 import { getBodyweightBiomechanics } from '../utils/bodyweight';
 import { getVariantSummaryMetrics } from '../utils/weightTrackingPresentation';
@@ -128,10 +130,12 @@ export const ActiveWorkoutView: React.FC = () => {
     prsResetAt,
     startRestTimer,
     swapExerciseInRoutine,
+    addVariant,
     restTimer,
     getLastRecordedWeightForVariant,
     userProfile
   } = useWorkout();
+  const { showToast } = useToast();
   const { isApple3D, toggleUiTheme } = useTheme();
 
   // All Hooks MUST be at the top of the component unconditionally
@@ -144,6 +148,7 @@ export const ActiveWorkoutView: React.FC = () => {
     pattern: string;
     mode: 'swap' | 'add_standalone' | 'add_pair_1' | 'add_pair_2';
     pendingPrimaryId?: string;
+    pendingPrimaryVariant?: ExerciseVariant;
   }>({
     isOpen: false,
     exerciseIndex: -1,
@@ -151,6 +156,8 @@ export const ActiveWorkoutView: React.FC = () => {
     pattern: '',
     mode: 'swap'
   });
+  const [showCreateCustomModal, setShowCreateCustomModal] = useState(false);
+  const [createCustomPrefill, setCreateCustomPrefill] = useState('');
 
   const [confirmRemoveStandaloneIdx, setConfirmRemoveStandaloneIdx] = useState<number | null>(null);
   const [showMetconModal, setShowMetconModal] = useState(false);
@@ -968,10 +975,11 @@ export const ActiveWorkoutView: React.FC = () => {
   const handleSelectVariantFromModal = (
     newVariantId: string,
     applyToMaster = true,
-    initialSetsPreset?: StandaloneSetsPreset
+    initialSetsPreset?: StandaloneSetsPreset,
+    resolvedVariantOverride?: ExerciseVariant
   ) => {
-    const newVariant = variants.find(v => v.id === newVariantId);
-    if (!newVariant) return;
+    const newVariant = resolvedVariantOverride ?? variants.find(v => v.id === newVariantId);
+    if (!newVariant || newVariant.isArchived) return;
 
     const hasRecordedHistoryForVariant = (v: typeof newVariant) => {
       const summary = getVariantSummaryMetrics({
@@ -1027,14 +1035,17 @@ export const ActiveWorkoutView: React.FC = () => {
         currentVariantId: '',
         pattern: '',
         mode: 'add_pair_2',
-        pendingPrimaryId: newVariant.id
+        pendingPrimaryId: newVariant.id,
+        pendingPrimaryVariant: newVariant
       });
       return;
     }
 
     // Mode 2: Step 2 of creating a live Super Set pair -> add paired primary + secondary exercises (3 rounds default)
     if (selectedVariantModal.mode === 'add_pair_2' && selectedVariantModal.pendingPrimaryId) {
-      const primaryVar = variants.find(v => v.id === selectedVariantModal.pendingPrimaryId);
+      const primaryVar =
+        selectedVariantModal.pendingPrimaryVariant ??
+        variants.find(v => v.id === selectedVariantModal.pendingPrimaryId);
       if (!primaryVar) return;
 
       const pWeight = getInitialWeightForNewEntry(primaryVar);
@@ -3670,31 +3681,87 @@ export const ActiveWorkoutView: React.FC = () => {
         )}
       </div>
 
-      {/* Variant Selector Modal (Swap, Add Standalone, or Build Super Set) */}
-      <VariantSelectorModal
+      {/* Shared Exercise Picker & Form Modals (Swap, Add Standalone, or Build Super Set) */}
+      <ExercisePickerModal
         isOpen={selectedVariantModal.isOpen}
+        onClose={() => {
+          setShowCreateCustomModal(false);
+          setSelectedVariantModal({
+            isOpen: false,
+            exerciseIndex: -1,
+            currentVariantId: '',
+            pattern: '',
+            mode: 'swap'
+          });
+        }}
+        mode={
+          selectedVariantModal.mode === 'add_standalone'
+            ? 'add_standalone'
+            : selectedVariantModal.mode === 'swap'
+            ? 'swap'
+            : 'pick'
+        }
+        variants={variants}
+        variantWeights={variantWeights}
+        userProfile={userProfile}
+        prsResetAt={prsResetAt}
         currentVariantId={selectedVariantModal.currentVariantId}
         pattern={selectedVariantModal.pattern}
-        mode={selectedVariantModal.mode === 'add_standalone' ? 'add_standalone' : 'swap'}
-        hideMasterToggle={isCustomEmptySession || selectedVariantModal.mode !== 'swap'}
-        customSubtitle={
+        showMasterToggle={!isCustomEmptySession && selectedVariantModal.mode === 'swap'}
+        subtitle={
           selectedVariantModal.mode === 'add_pair_1'
             ? 'Nuova Super Serie · Passo 1 di 2'
             : selectedVariantModal.mode === 'add_pair_2'
             ? 'Nuova Super Serie · Passo 2 di 2'
             : undefined
         }
-        customTitle={
+        title={
           selectedVariantModal.mode === 'add_pair_1'
             ? '1° Esercizio della Coppia'
             : selectedVariantModal.mode === 'add_pair_2'
-            ? `2° Abbinato a ${variants.find(v => v.id === selectedVariantModal.pendingPrimaryId)?.name || '1° Esercizio'}`
+            ? `2° Abbinato a ${
+                selectedVariantModal.pendingPrimaryVariant?.name ||
+                variants.find(v => v.id === selectedVariantModal.pendingPrimaryId)?.name ||
+                '1° Esercizio'
+              }`
             : undefined
         }
-        onClose={() =>
-          setSelectedVariantModal({ isOpen: false, exerciseIndex: -1, currentVariantId: '', pattern: '', mode: 'swap' })
+        createButtonLabel="Nuovo"
+        onRequestCreateCustom={query => {
+          setCreateCustomPrefill(query);
+          setShowCreateCustomModal(true);
+        }}
+        onSelect={(variantId, options) =>
+          handleSelectVariantFromModal(
+            variantId,
+            options?.applyToMaster,
+            options?.initialSetsPreset
+          )
         }
-        onSelect={handleSelectVariantFromModal}
+      />
+
+      <ExerciseFormModal
+        isOpen={selectedVariantModal.isOpen && showCreateCustomModal}
+        mode="create"
+        prefillName={createCustomPrefill}
+        defaultPattern={selectedVariantModal.pattern || 'custom'}
+        existingNames={variants.map(v => v.name)}
+        submitLabel={
+          selectedVariantModal.mode === 'add_standalone' ? 'Crea e Aggiungi' : 'Salva e Applica'
+        }
+        onClose={() => setShowCreateCustomModal(false)}
+        onSubmit={(payload: ExerciseFormPayload) => {
+          const created = addVariant(payload);
+          showToast({ tone: 'success', message: 'Esercizio personalizzato salvato' });
+          setShowCreateCustomModal(false);
+          setCreateCustomPrefill('');
+          handleSelectVariantFromModal(
+            created.id,
+            selectedVariantModal.mode === 'swap',
+            undefined,
+            created
+          );
+        }}
       />
 
       {/* Custom Metcon Creator Modal */}

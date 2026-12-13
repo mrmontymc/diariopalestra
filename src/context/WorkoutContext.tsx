@@ -44,7 +44,9 @@ import {
 import {
   classifyExerciseSemantics,
   estimateSemanticHistorical1RM,
-  resolveVariantForSemantics
+  isBuiltInVariantId,
+  resolveVariantForSemantics,
+  stripArchivedMetadataForBuiltIn
 } from '../utils/exerciseSemantics';
 import {
   buildExerciseSemanticSnapshot,
@@ -129,8 +131,11 @@ interface WorkoutContextType {
   swapExerciseInRoutine: (routineId: string, pairId: string, role: 'primary' | 'secondary', newVariantId: string) => void;
   
   // Variant actions
-  addVariant: (newVariant: Omit<ExerciseVariant, 'id'>, initialWeightKg?: number) => ExerciseVariant;
-  updateVariant: (variant: ExerciseVariant) => void;
+  addVariant: (newVariant: Omit<ExerciseVariant, 'id'>) => ExerciseVariant;
+  updateVariant: (variant: ExerciseVariant) => boolean;
+  updateCustomVariant: (variant: ExerciseVariant) => boolean;
+  archiveVariant: (id: string) => boolean;
+  restoreVariant: (id: string) => boolean;
   getVariantById: (id: string) => ExerciseVariant | undefined;
   getVariantsForPattern: (pattern: string) => ExerciseVariant[];
   
@@ -244,11 +249,19 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         const parsed: ExerciseVariant[] = JSON.parse(readRes.value);
         let didMigrate = false;
         const normalized = parsed.map(v => {
+          let nextVariant = v;
           if ((v.id === 'leg_extension' || v.id === 'leg_curl') && v.equipment === 'corpo libero') {
             didMigrate = true;
-            return { ...v, equipment: 'cavi' as const };
+            nextVariant = { ...v, equipment: 'cavi' as const };
           }
-          return v;
+          if (
+            isBuiltInVariantId(nextVariant.id) &&
+            (nextVariant.isArchived !== undefined || nextVariant.archivedAt !== undefined)
+          ) {
+            didMigrate = true;
+            nextVariant = stripArchivedMetadataForBuiltIn(nextVariant);
+          }
+          return nextVariant;
         });
         const existingIds = new Set(normalized.map(v => v.id));
         const missingDefaults = INITIAL_EXERCISE_VARIANTS.filter(v => !existingIds.has(v.id));
@@ -428,6 +441,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   activeSessionRef.current = activeSession;
   const orphanRestTimerRef = useRef<PersistedRestTimerState | null>(orphanRestTimer);
   orphanRestTimerRef.current = orphanRestTimer;
+  const variantsRef = useRef<ExerciseVariant[]>(variants);
+  variantsRef.current = variants;
   const variantWeightsRef = useRef<Record<string, ExerciseVariantStats>>(variantWeights);
   variantWeightsRef.current = variantWeights;
   const sessionLogsRef = useRef<WorkoutSessionLog[]>(sessionLogs);
@@ -776,7 +791,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     newVariantId: string
   ) => {
     const newVariant = variants.find(v => v.id === newVariantId);
-    if (!newVariant) return;
+    if (!newVariant || newVariant.isArchived) return;
 
     setRoutines(prevRoutines =>
       prevRoutines.map(r => {
@@ -808,19 +823,173 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     );
   };
 
-  // Variant management (initialWeightKg is UI-only and never creates synthetic history/PRs)
-  const addVariant = (newVariantData: Omit<ExerciseVariant, 'id'>, _initialWeightKg?: number): ExerciseVariant => {
-    const id = `custom_${Date.now()}_${newVariantData.name.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
-    const fullVariant: ExerciseVariant = {
-      ...newVariantData,
-      id
+  const sanitizeVariantOptionalFields = (
+    incoming: Partial<ExerciseVariant>,
+    fallbackStep?: number
+  ): { suggestedStepKg?: number; notes?: string } => {
+    const rawStep = incoming.suggestedStepKg;
+    const validStep =
+      typeof rawStep === 'number' && Number.isFinite(rawStep) && rawStep > 0
+        ? rawStep
+        : typeof fallbackStep === 'number' && Number.isFinite(fallbackStep) && fallbackStep > 0
+        ? fallbackStep
+        : undefined;
+    const cleanNotes =
+      typeof incoming.notes === 'string' && incoming.notes.trim().length > 0
+        ? incoming.notes.trim()
+        : undefined;
+    return {
+      ...(validStep !== undefined ? { suggestedStepKg: validStep } : {}),
+      ...(cleanNotes !== undefined ? { notes: cleanNotes } : {})
     };
-    setVariants(prev => [...prev, fullVariant]);
+  };
+
+  // Variant management: custom-only create/edit/archive/restore; never creates synthetic history/PRs
+  const addVariant = (newVariantData: Omit<ExerciseVariant, 'id'>): ExerciseVariant => {
+    const {
+      isArchived: _ignoredArchived,
+      archivedAt: _ignoredArchivedAt,
+      notes: rawNotes,
+      suggestedStepKg: rawStep,
+      ...restInput
+    } = newVariantData as ExerciseVariant;
+
+    const cleanName = (restInput.name || '').trim().slice(0, 80) || 'Esercizio personalizzato';
+    const existingIds = new Set(variantsRef.current.map(v => v.id));
+    const slug =
+      cleanName
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 32) || 'exercise';
+
+    let id = '';
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const randomPart = Math.random().toString(36).slice(2, 7);
+      const candidate = `custom_${Date.now()}_${randomPart}_${slug}`;
+      if (!existingIds.has(candidate) && !isBuiltInVariantId(candidate)) {
+        id = candidate;
+        break;
+      }
+    }
+    if (!id) {
+      id = `custom_${Date.now()}_${Math.random().toString(36).slice(2, 10)}_${variantsRef.current.length}`;
+    }
+
+    const optFields = sanitizeVariantOptionalFields({
+      suggestedStepKg: rawStep,
+      notes: rawNotes
+    });
+
+    const fullVariant: ExerciseVariant = {
+      ...restInput,
+      id,
+      name: cleanName,
+      isDefaultInPdf: Boolean(restInput.isDefaultInPdf),
+      ...optFields
+    };
+
+    const next = [...variantsRef.current, fullVariant];
+    variantsRef.current = next;
+    setVariants(next);
     return fullVariant;
   };
 
-  const updateVariant = (updated: ExerciseVariant) => {
-    setVariants(prev => prev.map(v => (v.id === updated.id ? updated : v)));
+  const applyGuardedVariantUpdate = (
+    updated: ExerciseVariant,
+    rejectBuiltIn: boolean
+  ): boolean => {
+    if (!updated || typeof updated.id !== 'string' || !updated.id.trim()) return false;
+    if (rejectBuiltIn && isBuiltInVariantId(updated.id)) return false;
+
+    const existing = variantsRef.current.find(v => v.id === updated.id);
+    if (!existing) return false;
+
+    const {
+      isArchived: _incomingArchived,
+      archivedAt: _incomingArchivedAt,
+      notes: rawNotes,
+      suggestedStepKg: rawStep,
+      ...restUpdated
+    } = updated;
+
+    const cleanName = (restUpdated.name || '').trim().slice(0, 80) || existing.name;
+    const optFields = sanitizeVariantOptionalFields(
+      { suggestedStepKg: rawStep, notes: rawNotes },
+      existing.suggestedStepKg
+    );
+
+    const baseMerged: ExerciseVariant = {
+      ...existing,
+      ...restUpdated,
+      id: existing.id,
+      name: cleanName
+    };
+    delete baseMerged.suggestedStepKg;
+    delete baseMerged.notes;
+    delete baseMerged.isArchived;
+    delete baseMerged.archivedAt;
+
+    const archivedPatch =
+      !isBuiltInVariantId(existing.id) && existing.isArchived === true
+        ? {
+            isArchived: true as const,
+            ...(typeof existing.archivedAt === 'number' && Number.isFinite(existing.archivedAt)
+              ? { archivedAt: existing.archivedAt }
+              : {})
+          }
+        : {};
+
+    const finalVariant: ExerciseVariant = {
+      ...baseMerged,
+      ...optFields,
+      ...archivedPatch
+    };
+
+    const next = variantsRef.current.map(v => (v.id === existing.id ? finalVariant : v));
+    variantsRef.current = next;
+    setVariants(next);
+    return true;
+  };
+
+  const updateVariant = (updated: ExerciseVariant): boolean => {
+    return applyGuardedVariantUpdate(updated, false);
+  };
+
+  const updateCustomVariant = (updated: ExerciseVariant): boolean => {
+    return applyGuardedVariantUpdate(updated, true);
+  };
+
+  const archiveVariant = (id: string): boolean => {
+    if (!id || isBuiltInVariantId(id)) return false;
+    const existing = variantsRef.current.find(v => v.id === id);
+    if (!existing) return false;
+    if (existing.isArchived === true) return true;
+
+    const now = Date.now();
+    const next = variantsRef.current.map(v =>
+      v.id === id ? { ...v, isArchived: true, archivedAt: now } : v
+    );
+    variantsRef.current = next;
+    setVariants(next);
+    return true;
+  };
+
+  const restoreVariant = (id: string): boolean => {
+    if (!id || isBuiltInVariantId(id)) return false;
+    const existing = variantsRef.current.find(v => v.id === id);
+    if (!existing) return false;
+    if (existing.isArchived !== true && existing.archivedAt === undefined) return true;
+
+    const next = variantsRef.current.map(v => {
+      if (v.id !== id) return v;
+      const { isArchived: _removedArchived, archivedAt: _removedAt, ...activeVariant } = v;
+      return activeVariant;
+    });
+    variantsRef.current = next;
+    setVariants(next);
+    return true;
   };
 
   const getVariantById = (id: string) => {
@@ -2096,6 +2265,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
     skipSyncKeysRef.current = keysToSkip;
 
+    variantsRef.current = restoredData.variants;
     variantWeightsRef.current = restoredData.variantWeights;
     sessionLogsRef.current = restoredData.sessionLogs;
     setRoutines(restoredData.routines);
@@ -2193,6 +2363,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         swapExerciseInRoutine,
         addVariant,
         updateVariant,
+        updateCustomVariant,
+        archiveVariant,
+        restoreVariant,
         getVariantById,
         getVariantsForPattern,
         getWeightStatsForVariant,

@@ -304,21 +304,20 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
 
     const createVariantViaModal = (params: {
       name: string;
-      categoryLabel?: string;
+      categoryValue?: ExerciseVariant['category'];
       equipment?: string;
       manualUnit?: ExerciseVariant['defaultUnit'];
       expectStepUnitText: string;
     }) => {
       fireEvent.click(screen.getByRole('button', { name: /Crea Nuovo/i }));
 
-      const nameInput = screen.getByPlaceholderText(/Es\. Leg Press 45°/i);
+      const nameInput = screen.getByLabelText('Nome Esercizio');
       fireEvent.change(nameInput, { target: { value: params.name } });
 
-      if (params.categoryLabel) {
-        const catBtns = screen.getAllByRole('button', {
-          name: new RegExp(`^${params.categoryLabel}`, 'i')
+      if (params.categoryValue) {
+        fireEvent.change(screen.getByLabelText('Categoria'), {
+          target: { value: params.categoryValue }
         });
-        fireEvent.click(catBtns[catBtns.length - 1]);
       }
 
       if (params.equipment) {
@@ -333,9 +332,11 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
         });
       }
 
-      expect(screen.getByText(new RegExp(`Incremento \\(${params.expectStepUnitText}\\):`))).toBeInTheDocument();
+      expect(
+        screen.getByText(new RegExp(`Step incremento \\(\\+ ${params.expectStepUnitText}\\)`))
+      ).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: /Crea & Inserisci/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Crea e Inserisci/i }));
       const created = ctxRef!.variants.find(v => v.name === params.name);
       expect(created).toBeDefined();
       return created!;
@@ -344,7 +345,7 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
     // 1. Air bike -> calorie, nessun 'kg' nella rule
     const airBikeVar = createVariantViaModal({
       name: 'Assault Sprint Custom',
-      categoryLabel: 'Cardio',
+      categoryValue: 'cardio',
       equipment: 'air_bike',
       expectStepUnitText: 'cal'
     });
@@ -354,7 +355,7 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
     // 2. Vogatore -> metri, nessun 'kg' nella rule
     const rowerVar = createVariantViaModal({
       name: 'Vogatore 1000m Custom',
-      categoryLabel: 'Cardio',
+      categoryValue: 'cardio',
       equipment: 'vogatore',
       expectStepUnitText: 'm'
     });
@@ -364,9 +365,9 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
     // 3. Isometrico -> secondi, rule coerente
     const plankVar = createVariantViaModal({
       name: 'Side Plank Custom',
-      categoryLabel: 'Core',
+      categoryValue: 'core',
       equipment: 'corpo libero',
-      expectStepUnitText: 's'
+      expectStepUnitText: 'sec'
     });
     expect(plankVar.defaultUnit).toBe('secondi');
     expect(plankVar.progressionRule.toLowerCase()).not.toContain('kg');
@@ -374,16 +375,16 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
     // 4. Manubri -> kg_lato
     const dbVar = createVariantViaModal({
       name: 'Spinte Manubri Custom',
-      categoryLabel: 'Metabolico',
+      categoryValue: 'metabolico',
       equipment: 'manubri',
       expectStepUnitText: 'kg/lato'
     });
     expect(dbVar.defaultUnit).toBe('kg_lato');
     expect(dbVar.progressionRule.toLowerCase()).toContain('kg/lato');
 
-    // 5. Override manuale su corpo libero -> ripetizioni anche se cambio categoria dopo
+    // 5. Override manuale su corpo libero -> ripetizioni anche se cambio attrezzatura dopo
     fireEvent.click(screen.getByRole('button', { name: /Crea Nuovo/i }));
-    fireEvent.change(screen.getByPlaceholderText(/Es\. Leg Press 45°/i), {
+    fireEvent.change(screen.getByLabelText('Nome Esercizio'), {
       target: { value: 'Trazioni Override Custom' }
     });
     fireEvent.change(screen.getByLabelText('Unità di misura'), {
@@ -393,7 +394,7 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
       target: { value: 'bilanciere' }
     });
     expect((screen.getByLabelText('Unità di misura') as HTMLSelectElement).value).toBe('ripetizioni');
-    fireEvent.click(screen.getByRole('button', { name: /Crea & Inserisci/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Crea e Inserisci/i }));
     const overrideVar = ctxRef!.variants.find(v => v.name === 'Trazioni Override Custom')!;
     expect(overrideVar.defaultUnit).toBe('ripetizioni');
   });

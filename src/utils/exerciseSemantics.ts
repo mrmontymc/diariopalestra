@@ -1,12 +1,119 @@
 import {
   CardioUserProfile,
+  EquipmentType,
+  ExerciseCategory,
   ExerciseMetricKind,
   ExerciseVariant,
-  ExerciseVariantStats
+  ExerciseVariantStats,
+  MuscleGroup
 } from '../types/workout';
+import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { estimateBodyweightAware1RM } from './bodyweight';
 
 export type { ExerciseMetricKind };
+
+const BUILTIN_VARIANT_ID_SET = new Set<string>(
+  INITIAL_EXERCISE_VARIANTS.map(variant => variant.id)
+);
+
+/**
+ * Classificazione canonica built-in vs custom basata esclusivamente sull'appartenenza
+ * dell'ID a INITIAL_EXERCISE_VARIANTS (indipendente da parentPattern, isDefaultInPdf o prefissi).
+ */
+export function isBuiltInVariantId(variantId: string | null | undefined): boolean {
+  if (typeof variantId !== 'string') return false;
+  return BUILTIN_VARIANT_ID_SET.has(variantId.trim());
+}
+
+export function isCustomVariant(
+  variant: Pick<ExerciseVariant, 'id'> | null | undefined
+): boolean {
+  if (!variant || typeof variant.id !== 'string' || variant.id.trim().length === 0) {
+    return false;
+  }
+  return !BUILTIN_VARIANT_ID_SET.has(variant.id.trim());
+}
+
+export function isVariantArchived(
+  variant: Pick<ExerciseVariant, 'isArchived'> | null | undefined
+): boolean {
+  return variant?.isArchived === true;
+}
+
+export function stripArchivedMetadataForBuiltIn(variant: ExerciseVariant): ExerciseVariant {
+  if (!isBuiltInVariantId(variant.id)) return variant;
+  if (variant.isArchived === undefined && variant.archivedAt === undefined) {
+    return variant;
+  }
+  const { isArchived: _removedArchived, archivedAt: _removedAt, ...clean } = variant;
+  return clean;
+}
+
+export interface VariantProgressionPreset {
+  id: string;
+  label: string;
+  rule: string;
+  stepKg: number;
+}
+
+export const VARIANT_PROGRESSION_PRESETS: VariantProgressionPreset[] = [
+  {
+    id: 'forza_lineare',
+    label: 'Forza Lineare',
+    rule: 'Chiudi tutte le serie target con margine di 1-2 rip pulite, poi aggiungi il passo indicato.',
+    stepKg: 2.5
+  },
+  {
+    id: 'ipertrofia_doppia',
+    label: 'Doppia Progressione',
+    rule: 'Porta tutte le serie al limite alto del range di ripetizioni, poi aumenta il carico e riparti dal minimo.',
+    stepKg: 2.0
+  },
+  {
+    id: 'metabolico_rpe',
+    label: 'Metabolico RPE 7-8',
+    rule: 'Mantieni esecuzione fluida e recupero breve; aumenta il carico solo se tutte le serie restano sotto RPE 8.',
+    stepKg: 2.0
+  },
+  {
+    id: 'densita',
+    label: 'Densità / Ripetizioni',
+    rule: 'Aumenta le ripetizioni o riduci i tempi di recupero prima di incrementare il carico esterno.',
+    stepKg: 2.5
+  }
+];
+
+export const VARIANT_CATEGORY_DEFAULTS: Record<
+  ExerciseCategory,
+  { equipment: EquipmentType; unit: ExerciseVariant['defaultUnit']; step: number; muscle: MuscleGroup }
+> = {
+  fondamentale: { equipment: 'bilanciere', unit: 'kg', step: 2.5, muscle: 'gambe' },
+  accessorio: { equipment: 'manubri', unit: 'kg_lato', step: 2.0, muscle: 'petto' },
+  metabolico: { equipment: 'kettlebell', unit: 'kg', step: 2.0, muscle: 'full' },
+  braccia: { equipment: 'manubri', unit: 'kg_lato', step: 1.0, muscle: 'braccia' },
+  core: { equipment: 'corpo libero', unit: 'secondi', step: 5.0, muscle: 'core' },
+  funzionale: { equipment: 'kettlebell', unit: 'kg', step: 4.0, muscle: 'full' },
+  cardio: { equipment: 'vogatore', unit: 'calorie', step: 5.0, muscle: 'full' }
+};
+
+export function resolvePositiveStepForPreset(params: {
+  preset: VariantProgressionPreset;
+  defaultUnit: ExerciseVariant['defaultUnit'];
+  equipment: EquipmentType;
+  category: ExerciseCategory;
+  name?: string;
+}): number {
+  const { preset, defaultUnit, equipment, category, name } = params;
+  if (defaultUnit !== 'kg' && defaultUnit !== 'kg_lato') {
+    return getSuggestedProgressionStepForForm({ equipment, category, defaultUnit, name });
+  }
+  if (defaultUnit === 'kg_lato') {
+    return preset.stepKg === 2.5 ? 2.0 : Math.max(0.5, preset.stepKg);
+  }
+  return Number.isFinite(preset.stepKg) && preset.stepKg > 0
+    ? preset.stepKg
+    : getSuggestedProgressionStepForForm({ equipment, category, defaultUnit, name });
+}
 
 export type ExerciseUnitLabel = 'kg' | 'kg/lato' | 'rip' | 's' | 'm' | 'cal';
 export type ExerciseExternalUnitLabel = 'kg' | 'kg/lato' | 'm' | 'cal' | 'rip';

@@ -88,6 +88,8 @@ export interface ExerciseVariant {
   suggestedStepKg?: number; // e.g. 2.5 for fondamentali, 2.0 for dumbbells
   isDefaultInPdf: boolean;
   notes?: string;
+  isArchived?: boolean;
+  archivedAt?: number;
 }
 
 export interface SetEntry {

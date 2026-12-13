@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { useTabSectionState } from '../context/TabUiStateContext';
 import { useToast } from '../context/ToastContext';
+import { ExerciseVariant } from '../types/workout';
 import { getBodyweightBiomechanics } from '../utils/bodyweight';
 import { getBestEstimated1RMFromStats } from '../utils/weightStats';
+import { isCustomVariant, isVariantArchived } from '../utils/exerciseSemantics';
 import {
   buildVariantPresentation,
   formatHistoryDateLabel,
@@ -12,6 +14,7 @@ import {
   resolveExpandedHistoryPrimaryMetric
 } from '../utils/weightTrackingPresentation';
 import { EditableNumberInput } from './EditableNumberInput';
+import { ExerciseFormModal, ExerciseFormPayload } from './ExerciseFormModal';
 import { FilterChipsBar } from './ui/FilterChipsBar';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
@@ -30,11 +33,26 @@ import {
   RotateCcw,
   CheckCircle2,
   AlertTriangle,
-  X
+  X,
+  Plus,
+  Archive,
+  Sliders
 } from 'lucide-react';
 
 export const WeightTrackingView: React.FC = () => {
-  const { variants, variantWeights, sessionLogs, recordExerciseSetWeight, resetAllPRs, prsResetAt, userProfile } = useWorkout();
+  const {
+    variants,
+    variantWeights,
+    sessionLogs,
+    recordExerciseSetWeight,
+    resetAllPRs,
+    prsResetAt,
+    userProfile,
+    addVariant,
+    updateCustomVariant,
+    archiveVariant,
+    restoreVariant
+  } = useWorkout();
   const [tabUiState, setTabUiState] = useTabSectionState('pesi');
   const { showToast } = useToast();
   const { selectedMuscle, searchQuery, expandedVariantId } = tabUiState;
@@ -44,6 +62,16 @@ export const WeightTrackingView: React.FC = () => {
 
   const [showResetPRsModal, setShowResetPRsModal] = useState(false);
   const [resetSuccessBanner, setResetSuccessBanner] = useState(false);
+  const [showArchivedSection, setShowArchivedSection] = useState(false);
+  const [exerciseFormState, setExerciseFormState] = useState<{
+    isOpen: boolean;
+    mode: 'create' | 'edit';
+    variant?: ExerciseVariant;
+  }>({
+    isOpen: false,
+    mode: 'create'
+  });
+  const [archiveConfirmTarget, setArchiveConfirmTarget] = useState<ExerciseVariant | null>(null);
 
   const [manualLogModal, setManualLogModal] = useState<{
     variantId: string;
@@ -66,7 +94,7 @@ export const WeightTrackingView: React.FC = () => {
     { label: 'Cardio', value: 'cardio' }
   ];
 
-  const filteredVariants = variants.filter(v => {
+  const matchesCurrentFilter = (v: ExerciseVariant): boolean => {
     const q = searchQuery.trim().toLowerCase();
     const matchesSearch =
       !q ||
@@ -93,7 +121,82 @@ export const WeightTrackingView: React.FC = () => {
     if (selectedMuscle === 'core') return v.muscleGroup === 'core' || v.parentPattern === 'core';
     if (selectedMuscle === 'glutei') return v.muscleGroup === 'glutei' || v.muscleGroup === 'catena_posteriore';
     return v.muscleGroup === selectedMuscle;
-  });
+  };
+
+  const filteredVariants = useMemo(
+    () => variants.filter(v => !isVariantArchived(v) && matchesCurrentFilter(v)),
+    [variants, searchQuery, selectedMuscle]
+  );
+
+  const allArchivedCustomVariants = useMemo(
+    () => variants.filter(v => isCustomVariant(v) && isVariantArchived(v)),
+    [variants]
+  );
+
+  const filteredArchivedVariants = useMemo(
+    () => allArchivedCustomVariants.filter(matchesCurrentFilter),
+    [allArchivedCustomVariants, searchQuery, selectedMuscle]
+  );
+
+  const hasVariantRecordedHistory = (variant: ExerciseVariant): boolean => {
+    const stats = variantWeights[variant.id];
+    if (stats) {
+      if (Array.isArray(stats.history) && stats.history.length > 0) return true;
+      if (
+        typeof stats.maxWeightKg === 'number' &&
+        Number.isFinite(stats.maxWeightKg) &&
+        stats.maxWeightKg > 0
+      ) {
+        return true;
+      }
+      if (stats.lastUsedWeightKg !== null && stats.lastUsedWeightKg !== undefined) return true;
+      if (stats.lastUsedReps !== null && stats.lastUsedReps !== undefined) return true;
+      if (typeof stats.lastTrainedDate === 'string' && stats.lastTrainedDate.trim().length > 0) {
+        return true;
+      }
+    }
+    const cleanName = variant.name.trim().toLowerCase();
+    return sessionLogs.some(sess =>
+      sess.exerciseLogs.some(
+        log => log.variantId === variant.id || log.variantName.trim().toLowerCase() === cleanName
+      )
+    );
+  };
+
+  const handleExerciseFormSubmit = (payload: ExerciseFormPayload) => {
+    if (exerciseFormState.mode === 'edit' && exerciseFormState.variant) {
+      const updated = updateCustomVariant({
+        ...exerciseFormState.variant,
+        ...payload
+      });
+      if (updated) {
+        showToast({ tone: 'success', message: 'Esercizio personalizzato aggiornato' });
+      }
+    } else {
+      addVariant(payload);
+      showToast({ tone: 'success', message: 'Esercizio personalizzato salvato' });
+    }
+    setExerciseFormState({ isOpen: false, mode: 'create' });
+  };
+
+  const handleConfirmArchive = () => {
+    if (!archiveConfirmTarget) return;
+    const ok = archiveVariant(archiveConfirmTarget.id);
+    setArchiveConfirmTarget(null);
+    if (ok) {
+      showToast({ tone: 'info', message: 'Esercizio archiviato' });
+    }
+  };
+
+  const handleRestoreArchived = (variant: ExerciseVariant) => {
+    const ok = restoreVariant(variant.id);
+    if (ok) {
+      showToast({
+        tone: 'success',
+        message: 'Esercizio ripristinato tra quelli disponibili'
+      });
+    }
+  };
 
   const handleSaveManualLog = (e: React.FormEvent) => {
     e.preventDefault();
@@ -154,15 +257,26 @@ export const WeightTrackingView: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowResetPRsModal(true)}
-          className="min-h-[44px] h-11 px-3 rounded-xl bg-zinc-900 hover:bg-red-500/10 border border-zinc-800 hover:border-red-500/30 text-zinc-400 hover:text-red-400 text-xs font-medium flex items-center gap-1.5 transition-colors shrink-0"
-          title="Azzera tutti i PR correnti"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>Azzera PR</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setExerciseFormState({ isOpen: true, mode: 'create' })}
+            className="min-h-[44px] h-11 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+            <span>Nuovo esercizio</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowResetPRsModal(true)}
+            className="min-h-[44px] h-11 px-3 rounded-xl bg-zinc-900 hover:bg-red-500/10 border border-zinc-800 hover:border-red-500/30 text-zinc-400 hover:text-red-400 text-xs font-medium flex items-center gap-1.5 transition-colors"
+            title="Azzera tutti i PR correnti"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Azzera PR</span>
+          </button>
+        </div>
       </div>
 
       {resetSuccessBanner && (
@@ -253,6 +367,9 @@ export const WeightTrackingView: React.FC = () => {
             const isExpanded = expandedVariantId === variant.id;
             const totalStoredHistoryCount = stats?.history?.length || 0;
 
+            const isCustom = isCustomVariant(variant);
+            const isArchived = isVariantArchived(variant);
+
             return (
               <article
                 key={variant.id}
@@ -261,9 +378,21 @@ export const WeightTrackingView: React.FC = () => {
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <h2 className="text-sm font-semibold text-white truncate">
-                      {variant.name}
-                    </h2>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <h2 className="text-sm font-semibold text-white truncate">
+                        {variant.name}
+                      </h2>
+                      {isCustom && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold shrink-0">
+                          Personalizzato
+                        </span>
+                      )}
+                      {isArchived && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-bold shrink-0">
+                          Archiviato
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[11px] text-zinc-500 truncate mt-0.5">
                       <span
                         className={`capitalize ${
@@ -294,6 +423,44 @@ export const WeightTrackingView: React.FC = () => {
                     <span>Modifica</span>
                   </button>
                 </div>
+
+                {isCustom && (
+                  <div className="flex items-center justify-end gap-1.5 mt-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExerciseFormState({
+                          isOpen: true,
+                          mode: 'edit',
+                          variant
+                        })
+                      }
+                      className="min-h-[36px] px-2.5 py-1 rounded-xl bg-zinc-800/80 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-300 hover:text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
+                    >
+                      <Sliders className="w-3 h-3" />
+                      <span>Modifica esercizio</span>
+                    </button>
+                    {!isArchived ? (
+                      <button
+                        type="button"
+                        onClick={() => setArchiveConfirmTarget(variant)}
+                        className="min-h-[36px] px-2.5 py-1 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
+                      >
+                        <Archive className="w-3 h-3" />
+                        <span>Archivia</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleRestoreArchived(variant)}
+                        className="min-h-[36px] px-2.5 py-1 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Ripristina</span>
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* Clean Hairline 3-Column KPI Strip */}
                 <div className="grid grid-cols-3 divide-x divide-zinc-800 mt-3 pt-2.5 border-t border-zinc-800/80 text-center tabular-nums">
@@ -499,7 +666,206 @@ export const WeightTrackingView: React.FC = () => {
             );
           })
         )}
-      </div>
+      {/* Archived Custom Variants Collapsible Section */}
+      {allArchivedCustomVariants.length > 0 && (
+        <section className="pt-2 space-y-2.5">
+          <button
+            type="button"
+            aria-expanded={showArchivedSection}
+            onClick={() => setShowArchivedSection(prev => !prev)}
+            className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-xs font-bold text-zinc-300 flex items-center justify-between transition-colors"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Archive className="w-4 h-4 text-amber-400" />
+              <span>Archiviati ({allArchivedCustomVariants.length})</span>
+            </span>
+            {showArchivedSection ? (
+              <ChevronUp className="w-4 h-4 text-zinc-400" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-zinc-400" />
+            )}
+          </button>
+
+          {showArchivedSection && (
+            <div className="space-y-2.5">
+              {filteredArchivedVariants.length === 0 ? (
+                <div className="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 text-xs text-zinc-400 text-center">
+                  Nessun esercizio archiviato corrisponde ai filtri selezionati.
+                </div>
+              ) : (
+                filteredArchivedVariants.map(variant => {
+                  const stats = variantWeights[variant.id];
+                  const estimated1RM = getBestEstimated1RMFromStats(stats, variant, userProfile, prsResetAt);
+                  const model = buildVariantPresentation({
+                    variant,
+                    stats,
+                    userProfile,
+                    prsResetAt,
+                    estimated1RM,
+                    sessionLogs
+                  });
+                  const isExpanded = expandedVariantId === variant.id;
+                  const totalStoredHistoryCount = stats?.history?.length || 0;
+
+                  return (
+                    <article
+                      key={variant.id}
+                      aria-label={`${variant.name} (Archiviato)`}
+                      className="bg-zinc-900/75 border border-amber-500/25 rounded-2xl p-3.5 transition-colors"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h2 className="text-sm font-semibold text-zinc-200 truncate">
+                              {variant.name}
+                            </h2>
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-bold shrink-0">
+                              Archiviato
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-zinc-500 truncate mt-0.5">
+                            <span className="capitalize text-amber-400/80">{variant.category}</span>
+                            {' · '}
+                            {model.subtitleText.slice(variant.category.length + 3)}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExerciseFormState({
+                                isOpen: true,
+                                mode: 'edit',
+                                variant
+                              })
+                            }
+                            className="min-h-[40px] px-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium inline-flex items-center gap-1"
+                          >
+                            <Sliders className="w-3.5 h-3.5" />
+                            <span>Modifica esercizio</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRestoreArchived(variant)}
+                            className="min-h-[40px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-bold inline-flex items-center gap-1"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Ripristina</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 divide-x divide-zinc-800 mt-3 pt-2.5 border-t border-zinc-800/80 text-center tabular-nums">
+                        <div className="px-1">
+                          <div className="text-[10px] text-amber-400/90 font-medium flex items-center justify-center gap-1">
+                            <Trophy className="w-2.5 h-2.5" />
+                            <span>{model.kpi1Label}</span>
+                          </div>
+                          <div className="text-sm font-bold font-mono text-white mt-0.5">
+                            {model.kpi1Value}
+                          </div>
+                        </div>
+                        <div className="px-1">
+                          <div className="text-[10px] text-zinc-500 font-medium">{model.kpi2Label}</div>
+                          <div className="text-sm font-bold font-mono text-emerald-400 mt-0.5">
+                            {model.kpi2Value}
+                          </div>
+                        </div>
+                        <div className="px-1">
+                          <div className="text-[10px] text-zinc-500 font-medium">{model.kpi3Label}</div>
+                          <div className="text-sm font-bold font-mono text-zinc-300 mt-0.5">
+                            {model.kpi3Value}
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setExpandedVariantId(isExpanded ? null : variant.id)}
+                        className="w-full min-h-[44px] mt-2.5 pt-2 border-t border-zinc-800/70 flex items-center justify-between text-[11px] text-zinc-500 hover:text-zinc-300 transition-colors"
+                      >
+                        <span className="truncate">
+                          {model.isLegacyAggregateOnly
+                            ? 'Dettagli & storico (legacy)'
+                            : `Dettagli & storico (${totalStoredHistoryCount})`}
+                        </span>
+                        {isExpanded ? (
+                          <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                      </button>
+
+                      {isExpanded && (
+                        <div className="mt-2.5 pt-2.5 border-t border-zinc-800/60 space-y-2 text-xs text-zinc-400">
+                          <p>
+                            <span className="text-zinc-200 font-medium">Regola: </span>
+                            {variant.progressionRule}
+                          </p>
+                          {model.classifiedHistory.length > 0 ? (
+                            <div className="divide-y divide-zinc-800/60">
+                              {model.classifiedHistory.map((item, i) => {
+                                const vp = item.volumePresentation;
+                                const primaryMetric = resolveExpandedHistoryPrimaryMetric(
+                                  item.entry,
+                                  vp.primaryMetricContext
+                                );
+                                return (
+                                  <div key={i} className="py-1.5 flex items-center justify-between gap-2 tabular-nums">
+                                    <span className="text-zinc-400 flex items-center gap-1.5">
+                                      <Calendar className="w-3 h-3 text-zinc-600 shrink-0" />
+                                      <span>{item.dateLabel}</span>
+                                    </span>
+                                    <span className="font-mono font-semibold text-zinc-200">
+                                      {primaryMetric.text}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div className="text-xs text-zinc-500">Nessuna prestazione registrata.</div>
+                          )}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+
+      {/* Shared Custom Exercise Create / Edit Modal */}
+      <ExerciseFormModal
+        isOpen={exerciseFormState.isOpen}
+        mode={exerciseFormState.mode}
+        initialVariant={exerciseFormState.variant}
+        hasRecordedHistory={
+          exerciseFormState.mode === 'edit' && exerciseFormState.variant
+            ? hasVariantRecordedHistory(exerciseFormState.variant)
+            : undefined
+        }
+        existingNames={variants.map(v => v.name)}
+        onClose={() => setExerciseFormState({ isOpen: false, mode: 'create' })}
+        onSubmit={handleExerciseFormSubmit}
+      />
+
+      {/* Archive Custom Variant Confirmation */}
+      <ConfirmDialog
+        isOpen={Boolean(archiveConfirmTarget)}
+        variant="warning"
+        icon={<Archive className="w-5 h-5" />}
+        title={`Archivia "${archiveConfirmTarget?.name || ''}"?`}
+        description="L'esercizio non sarà più selezionabile per nuove schede o nuovi allenamenti, ma lo storico, i record (PR) e le schede già salvate resteranno intatti. Potrai ripristinarlo in qualsiasi momento."
+        confirmLabel="Archivia"
+        cancelLabel="Annulla"
+        onCancel={() => setArchiveConfirmTarget(null)}
+        onConfirm={handleConfirmArchive}
+      />
 
       {/* Manual Weight Update Modal */}
       {manualLogModal && (() => {

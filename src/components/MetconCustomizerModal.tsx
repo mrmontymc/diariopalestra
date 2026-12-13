@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { MetconResultLog, MetconMovementItem } from '../types/workout';
 import { generateRandomMetcon } from '../utils/metconGenerator';
-import { classifyExerciseSemantics } from '../utils/exerciseSemantics';
+import { classifyExerciseSemantics, isVariantArchived } from '../utils/exerciseSemantics';
 import {
   resolveMetconElapsedSec,
   resolveMetconExecutionStatus
@@ -89,7 +89,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   // Adding single movement state & filters
   const [wodFilter, setWodFilter] = useState<'all' | 'corpo_libero'>('all');
   const [variantFilter, setVariantFilter] = useState<'all' | 'corpo_libero' | 'funzionale' | 'cardio'>('all');
-  const [selectedVariantId, setSelectedVariantId] = useState<string>(variants[0]?.id || '');
+  const [selectedVariantId, setSelectedVariantId] = useState<string>(
+    () => variants.find(v => !isVariantArchived(v))?.id || ''
+  );
   const [repsOrDistInput, setRepsOrDistInput] = useState('10 ripetizioni');
   const [weightKgInput, setWeightKgInput] = useState<number>(0);
   const [caloriesInput, setCaloriesInput] = useState<number>(0);
@@ -104,18 +106,19 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   }, [wodFilter]);
 
   const filteredVariants = useMemo(() => {
+    const activeVariants = variants.filter(v => !isVariantArchived(v));
     if (variantFilter === 'corpo_libero') {
-      return variants.filter(v => classifyExerciseSemantics(v).isDynamicBodyweightStrength);
+      return activeVariants.filter(v => classifyExerciseSemantics(v).isDynamicBodyweightStrength);
     }
     if (variantFilter === 'funzionale') {
-      return variants.filter(
+      return activeVariants.filter(
         v => v.category === 'funzionale' || v.category === 'core' || v.category === 'metabolico'
       );
     }
     if (variantFilter === 'cardio') {
-      return variants.filter(v => v.category === 'cardio');
+      return activeVariants.filter(v => v.category === 'cardio');
     }
-    return variants;
+    return activeVariants;
   }, [variants, variantFilter]);
 
   const activeVariantId = filteredVariants.some(v => v.id === selectedVariantId)
@@ -129,8 +132,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   if (!isOpen) return null;
 
   const handleAddMovement = () => {
-    const selectedVariant = variants.find(v => v.id === activeVariantId);
-    const name = selectedVariant ? selectedVariant.name : 'Esercizio personalizzato';
+    const selectedVariant = variants.find(
+      v => v.id === activeVariantId && !isVariantArchived(v)
+    );
+    if (!selectedVariant) return;
+    const name = selectedVariant.name;
 
     let formattedRepsOrDist = repsOrDistInput.trim();
     if (!formattedRepsOrDist) {
@@ -141,7 +147,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     }
 
     const newMov: MetconMovementItem = {
-      variantId: activeVariantId,
+      variantId: selectedVariant.id,
       name,
       repsOrDist: formattedRepsOrDist,
       weightKg: weightKgInput > 0 ? weightKgInput : undefined,
@@ -554,7 +560,14 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
             </div>
 
             <div className="space-y-2">
-              {movements.map((mov, idx) => (
+              {movements.map((mov, idx) => {
+                const linkedVariant = mov.variantId
+                  ? variants.find(v => v.id === mov.variantId)
+                  : undefined;
+                const isArchivedMovement = Boolean(
+                  linkedVariant && isVariantArchived(linkedVariant)
+                );
+                return (
                 <div
                   key={idx}
                   className="p-2.5 bg-zinc-800/80 border border-zinc-700 rounded-2xl space-y-1.5"
@@ -570,6 +583,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                       onChange={e => handleUpdateMovement(idx, { name: e.target.value })}
                       className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-xs font-bold text-white focus:outline-none focus:border-orange-500"
                     />
+                    {isArchivedMovement && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300 shrink-0">
+                        Archiviato
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleRemoveMovement(idx)}
@@ -646,7 +664,8 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                     })()}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -688,11 +707,15 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 onChange={e => setSelectedVariantId(e.target.value)}
                 className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-2 text-xs text-white"
               >
-                {filteredVariants.map(v => (
-                  <option key={v.id} value={v.id}>
-                    {v.name} ({v.category} • {v.equipment})
-                  </option>
-                ))}
+                {filteredVariants.length === 0 ? (
+                  <option value="">Nessun esercizio disponibile</option>
+                ) : (
+                  filteredVariants.map(v => (
+                    <option key={v.id} value={v.id}>
+                      {v.name} ({v.category} • {v.equipment})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -763,8 +786,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
 
             <button
               type="button"
+              disabled={!activeVariantId}
               onClick={handleAddMovement}
-              className="w-full py-2 bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 rounded-xl flex items-center justify-center gap-1.5 border border-zinc-700"
+              className="w-full py-2 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-xs font-bold text-zinc-200 rounded-xl flex items-center justify-center gap-1.5 border border-zinc-700"
             >
               <Plus className="w-3.5 h-3.5 text-orange-400" />
               Aggiungi Movimento al Metcon

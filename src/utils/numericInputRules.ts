@@ -63,10 +63,21 @@ export function getExerciseSetInputConstraints(params: {
   secondaryMin?: number;
 }): ExerciseSetInputConstraints {
   const semantics = classifyExerciseSemantics(params.variant);
+  const candidateStep = params.variant?.suggestedStepKg;
+  const validVariantStep =
+    typeof candidateStep === 'number' && Number.isFinite(candidateStep) && candidateStep > 0
+      ? candidateStep
+      : undefined;
+  const validStepOverride =
+    typeof params.stepOverride === 'number' &&
+    Number.isFinite(params.stepOverride) &&
+    params.stepOverride > 0
+      ? params.stepOverride
+      : undefined;
   const rawStep =
-    params.stepOverride ??
-    (params.variant?.suggestedStepKg ||
-      getDefaultStepForUnit(semantics.defaultUnit, Boolean(params.isFondamentale)));
+    validStepOverride ??
+    validVariantStep ??
+    getDefaultStepForUnit(semantics.defaultUnit, Boolean(params.isFondamentale));
 
   let primary: NumericFieldConstraint;
   if (semantics.defaultUnit === 'metri') {
