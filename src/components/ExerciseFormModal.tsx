@@ -125,7 +125,9 @@ export const ExerciseFormModal: React.FC<ExerciseFormModalProps> = ({
 
   const [name, setName] = useState('');
   const [muscleGroup, setMuscleGroup] = useState<MuscleGroup>('gambe');
+  const [muscleManuallyEdited, setMuscleManuallyEdited] = useState(false);
   const [equipment, setEquipment] = useState<EquipmentType>('bilanciere');
+  const [equipmentManuallyEdited, setEquipmentManuallyEdited] = useState(false);
   const [category, setCategory] = useState<ExerciseCategory>('fondamentale');
   const [defaultUnit, setDefaultUnit] = useState<ExerciseVariant['defaultUnit']>('kg');
   const [unitManuallyEdited, setUnitManuallyEdited] = useState(false);
@@ -146,13 +148,23 @@ export const ExerciseFormModal: React.FC<ExerciseFormModalProps> = ({
     setFormError(null);
 
     if (mode === 'edit' && initialVariant) {
+      const editCat = initialVariant.category || 'accessorio';
+      const editCatDefaults = VARIANT_CATEGORY_DEFAULTS[editCat];
+      const editEquipment = initialVariant.equipment || 'bilanciere';
+      const editMuscle = initialVariant.muscleGroup || 'full';
+      const editName = initialVariant.name || '';
       const unitToUse = initialVariant.defaultUnit || 'kg';
+      const expectedInferredUnit = inferDefaultUnitForVariantForm({
+        equipment: editEquipment,
+        category: editCat,
+        name: editName
+      });
       const stepConstraints = getVariantStepInputConstraints(unitToUse, false);
       const fallbackStep = getSuggestedProgressionStepForForm({
-        equipment: initialVariant.equipment,
-        category: initialVariant.category,
+        equipment: editEquipment,
+        category: editCat,
         defaultUnit: unitToUse,
-        name: initialVariant.name
+        name: editName
       });
       const initialStep =
         typeof initialVariant.suggestedStepKg === 'number' &&
@@ -161,19 +173,21 @@ export const ExerciseFormModal: React.FC<ExerciseFormModalProps> = ({
           ? clampNumericValue(initialVariant.suggestedStepKg, stepConstraints)
           : fallbackStep;
 
-      setName(initialVariant.name || '');
-      setMuscleGroup(initialVariant.muscleGroup || 'full');
-      setEquipment(initialVariant.equipment || 'bilanciere');
-      setCategory(initialVariant.category || 'accessorio');
+      setName(editName);
+      setMuscleGroup(editMuscle);
+      setMuscleManuallyEdited(editMuscle !== editCatDefaults.muscle);
+      setEquipment(editEquipment);
+      setEquipmentManuallyEdited(editEquipment !== editCatDefaults.equipment);
+      setCategory(editCat);
       setDefaultUnit(unitToUse);
-      setUnitManuallyEdited(true);
+      setUnitManuallyEdited(unitToUse !== expectedInferredUnit);
       setSuggestedStep(initialStep);
       setProgressionRule(
         initialVariant.progressionRule?.trim() ||
           buildProgressionRuleForUnit({
             defaultUnit: unitToUse,
             stepValue: initialStep,
-            equipment: initialVariant.equipment || 'bilanciere'
+            equipment: editEquipment
           })
       );
       setRuleManuallyEdited(Boolean(initialVariant.progressionRule?.trim()));
@@ -201,7 +215,13 @@ export const ExerciseFormModal: React.FC<ExerciseFormModalProps> = ({
     setName(initialName);
     setCategory(cat);
     setEquipment(eq);
+    setEquipmentManuallyEdited(
+      Boolean(defaultEquipment && defaultEquipment !== catDefaults.equipment)
+    );
     setMuscleGroup(mg);
+    setMuscleManuallyEdited(
+      Boolean(defaultMuscleGroup && defaultMuscleGroup !== catDefaults.muscle)
+    );
     setDefaultUnit(inferredUnit);
     setUnitManuallyEdited(false);
     setSuggestedStep(inferredStep);
@@ -467,7 +487,10 @@ export const ExerciseFormModal: React.FC<ExerciseFormModalProps> = ({
                   id={muscleId}
                   disabled={isHistoryLocked}
                   value={muscleGroup}
-                  onChange={e => setMuscleGroup(e.target.value as MuscleGroup)}
+                  onChange={e => {
+                    setMuscleGroup(e.target.value as MuscleGroup);
+                    setMuscleManuallyEdited(true);
+                  }}
                   className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   {ORDERED_MUSCLE_GROUPS.map(mg => (
@@ -489,7 +512,8 @@ export const ExerciseFormModal: React.FC<ExerciseFormModalProps> = ({
                   onChange={e => {
                     const nextEq = e.target.value as EquipmentType;
                     setEquipment(nextEq);
-                    if (!unitManuallyEdited && !isHistoryLocked) {
+                    setEquipmentManuallyEdited(true);
+                    if (!isHistoryLocked) {
                       syncInferredUnitAndStep(name, nextEq, category);
                     }
                   }}
@@ -515,9 +539,18 @@ export const ExerciseFormModal: React.FC<ExerciseFormModalProps> = ({
                   value={category}
                   onChange={e => {
                     const nextCat = e.target.value as ExerciseCategory;
+                    const catDefaults = VARIANT_CATEGORY_DEFAULTS[nextCat];
+                    const nextEq = equipmentManuallyEdited ? equipment : catDefaults.equipment;
+                    const nextMuscle = muscleManuallyEdited ? muscleGroup : catDefaults.muscle;
                     setCategory(nextCat);
-                    if (!unitManuallyEdited && !isHistoryLocked) {
-                      syncInferredUnitAndStep(name, equipment, nextCat);
+                    if (!equipmentManuallyEdited) {
+                      setEquipment(nextEq);
+                    }
+                    if (!muscleManuallyEdited) {
+                      setMuscleGroup(nextMuscle);
+                    }
+                    if (!isHistoryLocked) {
+                      syncInferredUnitAndStep(name, nextEq, nextCat);
                     }
                   }}
                   className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed"

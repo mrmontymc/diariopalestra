@@ -896,6 +896,97 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     return fullVariant;
   };
 
+  const VALID_VARIANT_DEFAULT_UNITS = new Set<ExerciseVariant['defaultUnit']>([
+    'kg',
+    'kg_lato',
+    'ripetizioni',
+    'secondi',
+    'metri',
+    'calorie'
+  ]);
+
+  const statsEntryHasRecordedHistory = (
+    stats: ExerciseVariantStats | undefined
+  ): boolean => {
+    if (!stats || typeof stats !== 'object') return true;
+    if (!Array.isArray(stats.history)) return true;
+    if (stats.history.length > 0) return true;
+    if (typeof stats.maxWeightKg === 'number' && Number.isFinite(stats.maxWeightKg) && stats.maxWeightKg >= 0) {
+      return true;
+    }
+    if (stats.lastUsedWeightKg !== null && stats.lastUsedWeightKg !== undefined) return true;
+    if (stats.lastUsedReps !== null && stats.lastUsedReps !== undefined) return true;
+    if (typeof stats.lastTrainedDate === 'string' && stats.lastTrainedDate.trim().length > 0) {
+      return true;
+    }
+    return false;
+  };
+
+  const hasVariantRecordedHistoryInDomain = (variant: ExerciseVariant): boolean => {
+    if (!variant || typeof variant.id !== 'string' || !variant.id.trim()) return true;
+    if (
+      typeof variant.defaultUnit !== 'string' ||
+      !VALID_VARIANT_DEFAULT_UNITS.has(variant.defaultUnit)
+    ) {
+      return true;
+    }
+
+    const cleanName = typeof variant.name === 'string' ? variant.name.trim().toLowerCase() : '';
+
+    const weightsMap = variantWeightsRef.current;
+    if (!weightsMap || typeof weightsMap !== 'object' || Array.isArray(weightsMap)) {
+      return true;
+    }
+    const directStats = weightsMap[variant.id];
+    if (directStats !== undefined && statsEntryHasRecordedHistory(directStats)) {
+      return true;
+    }
+    for (const entry of Object.values(weightsMap)) {
+      if (!entry || typeof entry !== 'object') return true;
+      const entryIdMatch = entry.variantId === variant.id;
+      const entryNameMatch =
+        Boolean(cleanName) &&
+        typeof entry.variantName === 'string' &&
+        entry.variantName.trim().toLowerCase() === cleanName;
+      if ((entryIdMatch || entryNameMatch) && statsEntryHasRecordedHistory(entry)) {
+        return true;
+      }
+    }
+
+    const sessions = sessionLogsRef.current;
+    if (!Array.isArray(sessions)) return true;
+    for (const sess of sessions) {
+      if (!sess || !Array.isArray(sess.exerciseLogs)) return true;
+      const matchedInSession = sess.exerciseLogs.some(
+        log =>
+          log &&
+          (log.variantId === variant.id ||
+            (Boolean(cleanName) &&
+              typeof log.variantName === 'string' &&
+              log.variantName.trim().toLowerCase() === cleanName))
+      );
+      if (matchedInSession) return true;
+    }
+
+    const currentActive = activeSessionRef.current;
+    if (currentActive !== null) {
+      if (typeof currentActive !== 'object' || !Array.isArray(currentActive.exerciseLogs)) {
+        return true;
+      }
+      const matchedInActive = currentActive.exerciseLogs.some(
+        log =>
+          log &&
+          (log.variantId === variant.id ||
+            (Boolean(cleanName) &&
+              typeof log.variantName === 'string' &&
+              log.variantName.trim().toLowerCase() === cleanName))
+      );
+      if (matchedInActive) return true;
+    }
+
+    return false;
+  };
+
   const applyGuardedVariantUpdate = (
     updated: ExerciseVariant,
     rejectBuiltIn: boolean
@@ -914,6 +1005,18 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       ...restUpdated
     } = updated;
 
+    const incomingDefaultUnit =
+      'defaultUnit' in restUpdated ? restUpdated.defaultUnit : existing.defaultUnit;
+    if (
+      typeof incomingDefaultUnit !== 'string' ||
+      !VALID_VARIANT_DEFAULT_UNITS.has(incomingDefaultUnit)
+    ) {
+      return false;
+    }
+    if (incomingDefaultUnit !== existing.defaultUnit && hasVariantRecordedHistoryInDomain(existing)) {
+      return false;
+    }
+
     const cleanName = (restUpdated.name || '').trim().slice(0, 80) || existing.name;
     const optFields = sanitizeVariantOptionalFields(
       { suggestedStepKg: rawStep, notes: rawNotes },
@@ -924,7 +1027,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       ...existing,
       ...restUpdated,
       id: existing.id,
-      name: cleanName
+      name: cleanName,
+      defaultUnit: incomingDefaultUnit
     };
     delete baseMerged.suggestedStepKg;
     delete baseMerged.notes;

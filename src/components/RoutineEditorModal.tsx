@@ -269,13 +269,21 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     if (!v || isVariantArchived(v)) return;
 
     if (exercisePickerTarget.targetType === 'add_standalone') {
-      const targetSets = initialSetsPreset?.sets && initialSetsPreset.sets > 1 ? initialSetsPreset.sets : 4;
-      const defaultRepsNum = initialSetsPreset?.reps || (v.category === 'fondamentale' ? 5 : 10);
-      const targetRepsStr = initialSetsPreset?.sets === 5 && initialSetsPreset.reps === 5
-        ? '5'
-        : v.category === 'fondamentale'
-        ? String(defaultRepsNum)
-        : String(defaultRepsNum);
+      const targetSets =
+        typeof initialSetsPreset?.sets === 'number' &&
+        Number.isFinite(initialSetsPreset.sets) &&
+        initialSetsPreset.sets >= 1
+          ? Math.round(initialSetsPreset.sets)
+          : 4;
+      const defaultRepsNum =
+        typeof initialSetsPreset?.reps === 'number' &&
+        Number.isFinite(initialSetsPreset.reps) &&
+        initialSetsPreset.reps >= 1
+          ? Math.round(initialSetsPreset.reps)
+          : v.category === 'fondamentale'
+          ? 5
+          : 10;
+      const targetRepsStr = String(defaultRepsNum);
 
       const newBlock: RoutineStandaloneBlock = {
         id: `standalone_${Date.now()}`,

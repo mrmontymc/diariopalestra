@@ -1002,4 +1002,393 @@ describe('U.2-B — ExercisePickerModal, ExerciseFormModal e archiviazione varia
       expect(document.activeElement).toBe(openPickerBtn);
     });
   });
+
+  describe('11.9 — U.2-B.1 Correzioni post-audit (U2B-AUD-01, U2B-AUD-02, U2B-AUD-03)', () => {
+    it('U2B-AUD-01: aggiorna equipment, muscleGroup, defaultUnit, step e rule al cambio categoria rispettando override manuali in creazione e modifica', () => {
+      const onSubmit = vi.fn();
+      const { rerender } = render(
+        <ExerciseFormModal
+          isOpen={true}
+          mode="create"
+          onClose={vi.fn()}
+          onSubmit={onSubmit}
+        />
+      );
+
+      const nameInput = screen.getByLabelText(/Nome Esercizio/i) as HTMLInputElement;
+      const muscleSelect = screen.getByLabelText(/Gruppo Muscolare/i) as HTMLSelectElement;
+      const equipSelect = screen.getByLabelText(/Attrezzatura/i) as HTMLSelectElement;
+      const catSelect = screen.getByLabelText(/Categoria/i) as HTMLSelectElement;
+      const unitSelect = screen.getByLabelText(/Unità di misura/i) as HTMLSelectElement;
+      const ruleInput = screen.getByLabelText(/Regola di progressione/i) as HTMLTextAreaElement;
+
+      // Default iniziale: fondamentale -> bilanciere, gambe, kg
+      expect(catSelect.value).toBe('fondamentale');
+      expect(equipSelect.value).toBe('bilanciere');
+      expect(muscleSelect.value).toBe('gambe');
+      expect(unitSelect.value).toBe('kg');
+
+      // Cambio categoria ripetuto senza override manuali
+      fireEvent.change(catSelect, { target: { value: 'accessorio' } });
+      expect(equipSelect.value).toBe('manubri');
+      expect(muscleSelect.value).toBe('petto');
+      expect(unitSelect.value).toBe('kg_lato');
+      expect(ruleInput.value).toContain('kg/lato');
+
+      fireEvent.change(catSelect, { target: { value: 'braccia' } });
+      expect(equipSelect.value).toBe('manubri');
+      expect(muscleSelect.value).toBe('braccia');
+      expect(unitSelect.value).toBe('kg_lato');
+
+      fireEvent.change(catSelect, { target: { value: 'core' } });
+      expect(equipSelect.value).toBe('corpo libero');
+      expect(muscleSelect.value).toBe('core');
+      expect(unitSelect.value).toBe('ripetizioni');
+
+      fireEvent.change(catSelect, { target: { value: 'cardio' } });
+      expect(equipSelect.value).toBe('vogatore');
+      expect(muscleSelect.value).toBe('full');
+      expect(unitSelect.value).toBe('metri');
+
+      fireEvent.change(catSelect, { target: { value: 'fondamentale' } });
+      expect(equipSelect.value).toBe('bilanciere');
+      expect(muscleSelect.value).toBe('gambe');
+      expect(unitSelect.value).toBe('kg');
+
+      // Override manuali: muscleGroup + equipment + unit + rule non vengono sovrascritti
+      fireEvent.change(muscleSelect, { target: { value: 'dorso' } });
+      fireEvent.change(equipSelect, { target: { value: 'cavi' } });
+      fireEvent.change(unitSelect, { target: { value: 'ripetizioni' } });
+      fireEvent.change(ruleInput, { target: { value: 'Regola manuale custom' } });
+      fireEvent.change(catSelect, { target: { value: 'braccia' } });
+
+      expect(muscleSelect.value).toBe('dorso');
+      expect(equipSelect.value).toBe('cavi');
+      expect(unitSelect.value).toBe('ripetizioni');
+      expect(ruleInput.value).toBe('Regola manuale custom');
+
+      fireEvent.change(nameInput, { target: { value: 'Pulley Braccia Custom' } });
+      fireEvent.click(screen.getByRole('button', { name: /Salva esercizio/i }));
+      expect(onSubmit).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          name: 'Pulley Braccia Custom',
+          category: 'braccia',
+          muscleGroup: 'dorso',
+          equipment: 'cavi',
+          defaultUnit: 'ripetizioni',
+          progressionRule: 'Regola manuale custom'
+        })
+      );
+
+      // Modalità edit senza storico con valori derivati da categoria: cambio categoria aggiorna i default
+      const defaultDerivedVariant = makeCustomVariant({
+        id: 'custom_edit_defaults',
+        name: 'Squat Custom Default',
+        category: 'fondamentale',
+        equipment: 'bilanciere',
+        muscleGroup: 'gambe',
+        defaultUnit: 'kg',
+        progressionRule: ''
+      });
+      rerender(
+        <ExerciseFormModal
+          isOpen={true}
+          mode="edit"
+          initialVariant={defaultDerivedVariant}
+          hasRecordedHistory={false}
+          onClose={vi.fn()}
+          onSubmit={onSubmit}
+        />
+      );
+      fireEvent.change(screen.getByLabelText(/Categoria/i), { target: { value: 'braccia' } });
+      expect((screen.getByLabelText(/Attrezzatura/i) as HTMLSelectElement).value).toBe('manubri');
+      expect((screen.getByLabelText(/Gruppo Muscolare/i) as HTMLSelectElement).value).toBe('braccia');
+      expect((screen.getByLabelText(/Unità di misura/i) as HTMLSelectElement).value).toBe('kg_lato');
+
+      // Modalità edit senza storico con scelte esplicite non di default: cambio categoria preserva le scelte esplicite
+      const explicitChoiceVariant = makeCustomVariant({
+        id: 'custom_edit_explicit',
+        name: 'Lat Pulldown Esplicito',
+        category: 'accessorio',
+        equipment: 'cavi',
+        muscleGroup: 'dorso',
+        defaultUnit: 'kg',
+        progressionRule: 'Mantieni controllo scapolare'
+      });
+      rerender(
+        <ExerciseFormModal
+          isOpen={true}
+          mode="edit"
+          initialVariant={explicitChoiceVariant}
+          hasRecordedHistory={false}
+          onClose={vi.fn()}
+          onSubmit={onSubmit}
+        />
+      );
+      fireEvent.change(screen.getByLabelText(/Categoria/i), { target: { value: 'braccia' } });
+      expect((screen.getByLabelText(/Attrezzatura/i) as HTMLSelectElement).value).toBe('cavi');
+      expect((screen.getByLabelText(/Gruppo Muscolare/i) as HTMLSelectElement).value).toBe('dorso');
+      expect((screen.getByLabelText(/Unità di misura/i) as HTMLSelectElement).value).toBe('kg');
+      expect((screen.getByLabelText(/Regola di progressione/i) as HTMLTextAreaElement).value).toBe(
+        'Mantieni controllo scapolare'
+      );
+    });
+
+    it('U2B-AUD-02: RoutineEditorModal rispetta il preset "1 Serie (Live)" (targetSets = 1) e tutti i preset espliciti senza conversioni implicite', () => {
+      const routineBase: WorkoutRoutine = {
+        id: 'routine_u2b1_sets',
+        title: 'Scheda Preset Test',
+        dayLabel: 'Martedì',
+        dayKey: 'mar',
+        orderCode: 'A',
+        subtitle: 'Test Preset',
+        description: 'Verifica preset serie standalone',
+        superSets: [],
+        standaloneExercises: []
+      };
+      localStorage.setItem(STORAGE_KEYS.ROUTINES, JSON.stringify([routineBase]));
+
+      let ctxRef!: ReturnType<typeof useWorkout>;
+      const RoutinePresetHarness: React.FC = () => {
+        ctxRef = useWorkout();
+        return (
+          <RoutineEditorModal
+            isOpen={true}
+            routine={ctxRef.routines.find(r => r.id === routineBase.id)!}
+            onClose={vi.fn()}
+          />
+        );
+      };
+
+      renderWithProviders(<RoutinePresetHarness />);
+
+      const pickStandaloneWithPreset = (presetLabel: string | null, query: string, optionRegex: RegExp) => {
+        fireEvent.click(screen.getByRole('button', { name: /Scegli Esercizio/i }));
+        const pickerDialog = screen.getByRole('dialog');
+        if (presetLabel) {
+          fireEvent.click(within(pickerDialog).getByRole('button', { name: presetLabel }));
+        }
+        fireEvent.change(within(pickerDialog).getByPlaceholderText(/Cerca nome, muscolo/i), {
+          target: { value: query }
+        });
+        const matches = within(pickerDialog).getAllByRole('button', { name: optionRegex });
+        fireEvent.click(matches[matches.length - 1]);
+      };
+
+      // 1. Default preset "1 Serie (Live)" -> deve restare targetSets = 1 (NON 4!)
+      pickStandaloneWithPreset(null, 'Plank (a terra', /Plank \(a terra/i);
+      // 2. Esplicito "3 × 10" -> 3 serie, 10 rip
+      pickStandaloneWithPreset('3 × 10', 'Curl bilanciere', /Curl bilanciere/i);
+      // 3. Esplicito "4 × 10" -> 4 serie, 10 rip
+      pickStandaloneWithPreset('4 × 10', 'Alzate laterali', /Alzate laterali/i);
+      // 4. Esplicito "5 × 5" -> 5 serie, 5 rip
+      pickStandaloneWithPreset('5 × 5', 'Back squat', /Back squat/i);
+
+      // Salva scheda e verifica persistenza nel contesto + avvio allenamento
+      fireEvent.click(screen.getByRole('button', { name: /Salva Modifiche/i }));
+
+      const savedRoutine = ctxRef.routines.find(r => r.id === routineBase.id)!;
+      expect(savedRoutine.standaloneExercises).toHaveLength(4);
+      expect(savedRoutine.standaloneExercises![0]).toMatchObject({
+        variantId: 'plank_isometrico',
+        targetSets: 1,
+        targetReps: '45',
+        targetRepsNum: 45
+      });
+      expect(savedRoutine.standaloneExercises![1]).toMatchObject({
+        variantId: 'curl_bilanciere',
+        targetSets: 3,
+        targetReps: '10',
+        targetRepsNum: 10
+      });
+      expect(savedRoutine.standaloneExercises![2]).toMatchObject({
+        variantId: 'alzate_laterali',
+        targetSets: 4,
+        targetReps: '10',
+        targetRepsNum: 10
+      });
+      expect(savedRoutine.standaloneExercises![3]).toMatchObject({
+        variantId: 'back_squat',
+        targetSets: 5,
+        targetReps: '5',
+        targetRepsNum: 5
+      });
+
+      act(() => {
+        ctxRef.startWorkout(routineBase.id);
+      });
+      expect(ctxRef.activeSession?.exerciseLogs[0].sets).toHaveLength(1);
+    });
+
+    it('U2B-AUD-03: WorkoutContext blocca la modifica di defaultUnit in presenza di storico (variantWeights, sessionLogs o activeSession) lasciando consentiti gli aggiornamenti non semantici e zero storico', () => {
+      let ctxRef!: ReturnType<typeof useWorkout>;
+      const Harness: React.FC = () => {
+        ctxRef = useWorkout();
+        return null;
+      };
+      renderWithProviders(<Harness />);
+
+      // 1. Variante custom SENZA storico: cambio defaultUnit consentito
+      let noHistoryVar!: ExerciseVariant;
+      act(() => {
+        noHistoryVar = ctxRef.addVariant({
+          name: 'Rematore Senza Storico',
+          parentPattern: 'row',
+          category: 'accessorio',
+          muscleGroup: 'dorso',
+          equipment: 'manubri',
+          defaultUnit: 'kg_lato',
+          suggestedStepKg: 2,
+          isDefaultInPdf: false,
+          progressionRule: '+2 kg/lato'
+        });
+      });
+
+      let noHistoryRes = false;
+      act(() => {
+        noHistoryRes = ctxRef.updateCustomVariant({
+          ...noHistoryVar,
+          defaultUnit: 'kg',
+          notes: 'Aggiornata prima dello storico'
+        });
+      });
+      expect(noHistoryRes).toBe(true);
+      expect(ctxRef.getVariantById(noHistoryVar.id)?.defaultUnit).toBe('kg');
+      expect(ctxRef.getVariantById(noHistoryVar.id)?.notes).toBe('Aggiornata prima dello storico');
+
+      // 2. Variante custom CON storico in variantWeights: cambio defaultUnit rifiutato
+      let withHistoryVar!: ExerciseVariant;
+      act(() => {
+        withHistoryVar = ctxRef.addVariant({
+          name: 'Spinte Manubri Con Storico',
+          parentPattern: 'push',
+          category: 'accessorio',
+          muscleGroup: 'petto',
+          equipment: 'manubri',
+          defaultUnit: 'kg_lato',
+          suggestedStepKg: 2,
+          isDefaultInPdf: false,
+          progressionRule: '+2 kg/lato'
+        });
+      });
+      act(() => {
+        ctxRef.recordExerciseSetWeight(withHistoryVar.id, 24, 10, '2026-12-05T10:00:00.000Z');
+      });
+
+      const snapshotBefore = ctxRef.variantWeights[withHistoryVar.id]?.history[0]?.manualSnapshot;
+      let rejectedUnitRes = true;
+      act(() => {
+        rejectedUnitRes = ctxRef.updateCustomVariant({
+          ...ctxRef.getVariantById(withHistoryVar.id)!,
+          defaultUnit: 'kg'
+        });
+      });
+      expect(rejectedUnitRes).toBe(false);
+      expect(ctxRef.getVariantById(withHistoryVar.id)?.defaultUnit).toBe('kg_lato');
+      expect(ctxRef.variantWeights[withHistoryVar.id]?.history[0]?.manualSnapshot).toEqual(
+        snapshotBefore
+      );
+
+      // Chiamata diretta a updateVariant con cambio unità su variante con storico: ugualmente rifiutata
+      let rejectedDirectUpdateVariant = true;
+      act(() => {
+        rejectedDirectUpdateVariant = ctxRef.updateVariant({
+          ...ctxRef.getVariantById(withHistoryVar.id)!,
+          defaultUnit: 'metri'
+        });
+      });
+      expect(rejectedDirectUpdateVariant).toBe(false);
+      expect(ctxRef.getVariantById(withHistoryVar.id)?.defaultUnit).toBe('kg_lato');
+
+      // 3. Aggiornamento consentito (nome, note, step, rule) senza cambio defaultUnit riesce
+      let allowedEditRes = false;
+      act(() => {
+        allowedEditRes = ctxRef.updateCustomVariant({
+          ...ctxRef.getVariantById(withHistoryVar.id)!,
+          name: 'Spinte Manubri Rinominate',
+          notes: 'Fermo al petto 1s',
+          suggestedStepKg: 2.5,
+          progressionRule: 'Nuova regola progressione'
+        });
+      });
+      expect(allowedEditRes).toBe(true);
+      expect(ctxRef.getVariantById(withHistoryVar.id)).toMatchObject({
+        name: 'Spinte Manubri Rinominate',
+        defaultUnit: 'kg_lato',
+        notes: 'Fermo al petto 1s',
+        suggestedStepKg: 2.5,
+        progressionRule: 'Nuova regola progressione'
+      });
+      expect(ctxRef.variantWeights[withHistoryVar.id]?.history[0]?.manualSnapshot).toEqual(
+        snapshotBefore
+      );
+
+      // Archiviazione e ripristino restano funzionanti anche con storico
+      act(() => {
+        expect(ctxRef.archiveVariant(withHistoryVar.id)).toBe(true);
+        expect(ctxRef.restoreVariant(withHistoryVar.id)).toBe(true);
+      });
+
+      // 4. Variante con storico solo in sessionLogs (dopo resetAllPRs): cambio defaultUnit ancora rifiutato
+      let sessionOnlyVar!: ExerciseVariant;
+      act(() => {
+        sessionOnlyVar = ctxRef.addVariant({
+          name: 'Curl Storico Seduta',
+          parentPattern: 'arms',
+          category: 'braccia',
+          muscleGroup: 'braccia',
+          equipment: 'bilanciere',
+          defaultUnit: 'kg',
+          suggestedStepKg: 2.5,
+          isDefaultInPdf: false,
+          progressionRule: '+2.5 kg'
+        });
+      });
+      act(() => {
+        ctxRef.startEmptyWorkout('Seduta Guard');
+      });
+      act(() => {
+        ctxRef.updateActiveSession(prev => ({
+          ...prev,
+          exerciseLogs: [
+            {
+              variantId: sessionOnlyVar.id,
+              variantName: sessionOnlyVar.name,
+              isFondamentale: false,
+              sets: [
+                { setNumber: 1, targetWeight: 30, actualWeight: 30, targetReps: 10, actualReps: 10, completed: true }
+              ]
+            }
+          ]
+        }));
+      });
+      // Anche durante sessione attiva non può cambiare defaultUnit
+      act(() => {
+        expect(
+          ctxRef.updateCustomVariant({
+            ...ctxRef.getVariantById(sessionOnlyVar.id)!,
+            defaultUnit: 'ripetizioni'
+          })
+        ).toBe(false);
+      });
+      act(() => {
+        ctxRef.finishWorkout();
+      });
+      act(() => {
+        ctxRef.resetAllPRs();
+      });
+      expect(ctxRef.variantWeights[sessionOnlyVar.id]).toBeUndefined();
+      expect(ctxRef.sessionLogs.length).toBeGreaterThanOrEqual(1);
+
+      let blockedAfterPrReset = true;
+      act(() => {
+        blockedAfterPrReset = ctxRef.updateCustomVariant({
+          ...ctxRef.getVariantById(sessionOnlyVar.id)!,
+          defaultUnit: 'metri'
+        });
+      });
+      expect(blockedAfterPrReset).toBe(false);
+      expect(ctxRef.getVariantById(sessionOnlyVar.id)?.defaultUnit).toBe('kg');
+    });
+  });
 });
