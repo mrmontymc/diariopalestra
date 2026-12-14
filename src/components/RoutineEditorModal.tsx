@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useId } from 'react';
+import React, { useState, useEffect, useId, useRef } from 'react';
 import {
   WorkoutRoutine,
   SuperSetPair,
@@ -21,6 +21,7 @@ import { EditableNumberInput } from './EditableNumberInput';
 import { ExercisePickerModal, StandaloneSetsPreset } from './ExercisePickerModal';
 import { ExerciseFormModal, ExerciseFormPayload } from './ExerciseFormModal';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
+import { ConfirmDialog } from './ui/ConfirmDialog';
 import { METRIC_LIMITS } from '../utils/numericInputRules';
 import {
   Save,
@@ -113,10 +114,35 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     target: null
   });
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
+  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearBannerTimer = () => {
+    if (bannerTimerRef.current) {
+      clearTimeout(bannerTimerRef.current);
+      bannerTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      clearBannerTimer();
+      setSuccessBanner(null);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      clearBannerTimer();
+    };
+  }, []);
 
   const notifyBanner = (msg: string) => {
+    clearBannerTimer();
     setSuccessBanner(msg);
-    setTimeout(() => setSuccessBanner(null), 3500);
+    bannerTimerRef.current = setTimeout(() => {
+      bannerTimerRef.current = null;
+      setSuccessBanner(null);
+    }, 3500);
   };
 
   const handleSave = () => {
@@ -627,6 +653,20 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
 
   return (
     <>
+      <ConfirmDialog
+        isOpen={isOpen && showDeleteConfirm}
+        variant="danger"
+        title="Eliminare questa scheda?"
+        description={`Confermi di voler eliminare definitivamente "${editedRoutine.title}"?`}
+        confirmLabel="Sì, Elimina"
+        cancelLabel="Annulla"
+        onCancel={() => setShowDeleteConfirm(false)}
+        onConfirm={() => {
+          setShowDeleteConfirm(false);
+          handleDeleteRoutine();
+        }}
+      />
+
       <ModalShell
         isOpen={isOpen}
         onClose={onClose}
@@ -655,10 +695,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
             {routines.length > 1 && (
               <button
                 type="button"
-                onClick={() => {
-                  setEditorTab('cardio');
-                  setShowDeleteConfirm(true);
-                }}
+                onClick={() => setShowDeleteConfirm(true)}
                 className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl bg-zinc-800 hover:bg-red-500/15 text-zinc-400 hover:text-red-400 flex items-center justify-center transition-colors"
                 title="Elimina questa scheda"
                 aria-label="Elimina scheda"
@@ -1741,40 +1778,15 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
 
               {/* Delete Routine Danger Zone */}
               {routines.length > 1 && (
-                <div className="bg-red-950/20 border border-red-500/30 rounded-2xl p-3 space-y-2">
-                  {!showDeleteConfirm ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowDeleteConfirm(true)}
-                      className="w-full py-2.5 px-3 bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                      <span>Elimina Questa Scheda</span>
-                    </button>
-                  ) : (
-                    <div className="space-y-2">
-                      <div className="flex items-center gap-2 text-xs font-bold text-red-300">
-                        <AlertTriangle className="w-4 h-4 shrink-0" />
-                        <span>Confermi di voler eliminare definitivamente "{editedRoutine.title}"?</span>
-                      </div>
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setShowDeleteConfirm(false)}
-                          className="flex-1 py-2 bg-zinc-800 text-zinc-300 rounded-xl text-xs font-bold"
-                        >
-                          Annulla
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleDeleteRoutine}
-                          className="flex-1 py-2 bg-red-500 hover:bg-red-400 text-white rounded-xl text-xs font-black"
-                        >
-                          Sì, Elimina
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                <div className="bg-red-950/20 border border-red-500/30 rounded-2xl p-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowDeleteConfirm(true)}
+                    className="w-full min-h-[44px] py-2.5 px-3 bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Elimina Questa Scheda</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -1786,14 +1798,14 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-xs font-bold transition-colors"
+            className="flex-1 min-h-[44px] py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-xs font-bold transition-colors"
           >
             Annulla
           </button>
           <button
             type="button"
             onClick={handleSave}
-            className="flex-1 py-3 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 transition-all active:scale-98"
+            className="flex-1 min-h-[44px] py-3 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 transition-all active:scale-98"
           >
             <Save className="w-4 h-4" />
             Salva Modifiche

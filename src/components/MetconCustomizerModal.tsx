@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { MetconResultLog, MetconMovementItem } from '../types/workout';
 import { generateRandomMetcon } from '../utils/metconGenerator';
@@ -15,8 +15,8 @@ import {
 } from '../data/navySealWorkouts';
 import { EditableNumberInput } from './EditableNumberInput';
 import { METRIC_LIMITS } from '../utils/numericInputRules';
+import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import {
-  X,
   Plus,
   Trash2,
   Flame,
@@ -44,6 +44,8 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   onApply
 }) => {
   const { variants } = useWorkout();
+  const titleId = useId();
+  const wasOpenRef = useRef(false);
 
   const [title, setTitle] = useState(currentMetcon?.title || "AMRAP 10' Funzionale");
   const [type, setType] = useState<'amrap' | 'for_time' | 'rounds_cap' | 'emom' | 'tabata' | 'free'>(
@@ -71,20 +73,22 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   });
 
   useEffect(() => {
-    if (!isOpen || !currentMetcon) return;
-    setTitle(currentMetcon.title || "AMRAP 10' Funzionale");
-    setType(currentMetcon.type || 'amrap');
-    setTimeCapMin(currentMetcon.timeCapSec ? Math.round(currentMetcon.timeCapSec / 60) : 10);
-    setTargetRounds(currentMetcon.targetRounds || 3);
-    setEmomIntervalSec(currentMetcon.emomIntervalSec || 60);
-    setInstructions(
-      currentMetcon.sensations ??
-        'Lavoro metabolico costante a RPE 8. Gestisci il ritmo senza andare a cedimento nei primi giri.'
-    );
-    if (currentMetcon.movements && currentMetcon.movements.length > 0) {
-      setMovements(currentMetcon.movements);
+    if (isOpen && !wasOpenRef.current && currentMetcon) {
+      setTitle(currentMetcon.title || "AMRAP 10' Funzionale");
+      setType(currentMetcon.type || 'amrap');
+      setTimeCapMin(currentMetcon.timeCapSec ? Math.round(currentMetcon.timeCapSec / 60) : 10);
+      setTargetRounds(currentMetcon.targetRounds || 3);
+      setEmomIntervalSec(currentMetcon.emomIntervalSec || 60);
+      setInstructions(
+        currentMetcon.sensations ??
+          'Lavoro metabolico costante a RPE 8. Gestisci il ritmo senza andare a cedimento nei primi giri.'
+      );
+      if (currentMetcon.movements && currentMetcon.movements.length > 0) {
+        setMovements(currentMetcon.movements);
+      }
     }
-  }, [isOpen]);
+    wasOpenRef.current = isOpen;
+  }, [isOpen, currentMetcon]);
 
   // Adding single movement state & filters
   const [wodFilter, setWodFilter] = useState<'all' | 'corpo_libero'>('all');
@@ -128,8 +132,6 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   const activeSealId = filteredWods.some(w => w.id === selectedSealId)
     ? selectedSealId
     : filteredWods[0]?.id || '';
-
-  if (!isOpen) return null;
 
   const handleAddMovement = () => {
     const selectedVariant = variants.find(
@@ -302,31 +304,37 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200">
-      <div className="bg-zinc-900 border-t sm:border border-zinc-800 rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
-        {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-zinc-800 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="p-2 rounded-xl bg-orange-500/20 text-orange-400">
-              <Flame className="w-5 h-5" />
-            </div>
-            <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-orange-400">
-                Personalizza Circuito
-              </span>
-              <h2 className="text-base font-bold text-white">
-                Crea o Modifica Metcon
-              </h2>
-            </div>
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      role="dialog"
+      ariaLabelledBy={titleId}
+      size="lg"
+      placement="bottom-sm-center"
+      panelClassName="bg-zinc-900 border-t sm:border border-zinc-800 rounded-t-3xl sm:rounded-3xl w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl sheet-panel-enter"
+    >
+      <div
+        aria-hidden="true"
+        className="sm:hidden w-10 h-1 bg-zinc-700 rounded-full mx-auto mt-2.5 shrink-0"
+      />
+
+      {/* Header */}
+      <div className="p-4 sm:p-5 border-b border-zinc-800 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="p-2 rounded-xl bg-orange-500/20 text-orange-400 shrink-0">
+            <Flame className="w-5 h-5" />
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 text-zinc-400 hover:text-white rounded-full bg-zinc-800"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="min-w-0">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-orange-400">
+              Personalizza Circuito
+            </span>
+            <h2 id={titleId} className="text-base font-bold text-white truncate">
+              Crea o Modifica Metcon
+            </h2>
+          </div>
         </div>
+        <ModalCloseButton onClick={onClose} ariaLabel="Chiudi personalizzazione Metcon" />
+      </div>
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
@@ -797,24 +805,23 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-zinc-800 flex gap-2">
+        <div className="p-4 border-t border-zinc-800 flex gap-2 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-xs font-bold"
+            className="flex-1 min-h-[44px] py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-xs font-bold transition-colors"
           >
             Annulla
           </button>
           <button
             type="button"
             onClick={handleApply}
-            className="flex-1 py-3 bg-orange-500 hover:bg-orange-400 text-zinc-950 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-lg shadow-orange-500/20"
+            className="flex-1 min-h-[44px] py-3 bg-orange-500 hover:bg-orange-400 text-zinc-950 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-lg shadow-orange-500/20 transition-colors"
           >
             <Check className="w-4 h-4 stroke-[3]" />
             Applica alla Seduta
           </button>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 };

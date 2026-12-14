@@ -23,8 +23,7 @@ import {
   Shield,
   Copy,
   Dumbbell,
-  Trash2,
-  AlertTriangle
+  Trash2
 } from 'lucide-react';
 
 interface RoutinesViewProps {
@@ -220,9 +219,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
                   {routines.length > 1 && (
                     <button
                       type="button"
-                      onClick={() =>
-                        setConfirmDeleteRoutineId(isConfirmingDelete ? null : routine.id)
-                      }
+                      onClick={() => setConfirmDeleteRoutineId(routine.id)}
                       className={`min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl flex items-center justify-center transition-colors ${
                         isConfirmingDelete
                           ? 'bg-red-500/20 text-red-400'
@@ -238,35 +235,6 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
                   )}
                 </div>
               </div>
-
-              {/* Inline Delete Confirmation Banner */}
-              {isConfirmingDelete && (
-                <div className="mt-3 p-3 bg-red-950/35 border border-red-500/35 rounded-xl space-y-2">
-                  <div className="flex items-center gap-2 text-xs font-medium text-red-200">
-                    <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
-                    <span>Eliminare definitivamente "{routine.title}"?</span>
-                  </div>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteRoutineId(null)}
-                      className="flex-1 min-h-[44px] py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-xs font-medium"
-                    >
-                      Annulla
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        deleteRoutine(routine.id);
-                        setConfirmDeleteRoutineId(null);
-                      }}
-                      className="flex-1 min-h-[44px] py-2 bg-red-500 hover:bg-red-400 text-white rounded-xl text-xs font-semibold"
-                    >
-                      Elimina
-                    </button>
-                  </div>
-                </div>
-              )}
 
               {/* Hairline Exercise Preview List (Single Elevation — No Box-in-Box) */}
               {!isRest ? (
@@ -426,10 +394,39 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
           onApply={finalMetcon => {
             startMetconWorkout(finalMetcon);
             setCustomizingMetcon(null);
+            setShowNavySealModal(false);
             onStartSession();
           }}
         />
       )}
+
+      {/* In-app Delete Routine Confirmation Dialog */}
+      {(() => {
+        const routineToDelete = confirmDeleteRoutineId
+          ? routines.find(r => r.id === confirmDeleteRoutineId) || null
+          : null;
+        return (
+          <ConfirmDialog
+            isOpen={Boolean(routineToDelete)}
+            variant="danger"
+            title="Eliminare questa scheda?"
+            description={
+              routineToDelete
+                ? `Eliminare definitivamente "${routineToDelete.title}"?`
+                : ''
+            }
+            confirmLabel="Elimina"
+            cancelLabel="Annulla"
+            onCancel={() => setConfirmDeleteRoutineId(null)}
+            onConfirm={() => {
+              if (routineToDelete) {
+                deleteRoutine(routineToDelete.id);
+              }
+              setConfirmDeleteRoutineId(null);
+            }}
+          />
+        );
+      })()}
 
       {/* In-app Reset Routines Confirmation Dialog */}
       <ConfirmDialog

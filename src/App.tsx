@@ -18,6 +18,7 @@ import { MetconCustomizerModal } from './components/MetconCustomizerModal';
 import { ProgressionModal } from './components/ProgressionModal';
 import { UserBiometricsModal } from './components/UserBiometricsModal';
 import { SettingsModal } from './components/SettingsModal';
+import { ConfirmDialog } from './components/ui/ConfirmDialog';
 import { MetconResultLog, WorkoutRoutine } from './types/workout';
 import { ALL_CROSSFIT_WODS } from './data/navySealWorkouts';
 import { DEFAULT_WEEKLY_ROUTINES } from './data/defaultProgram';
@@ -438,53 +439,26 @@ const MainNavigation: React.FC = () => {
                       )}
 
                       {/* Secondary Controls: Plan/Goals & Stop */}
-                      {!confirmStopProgressionInline ? (
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setProgressionModalState({ isOpen: true, mode: 'overview' })
-                            }
-                            className="py-2 rounded-xl bg-zinc-800/90 hover:bg-zinc-800 text-zinc-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
-                          >
-                            <Target className="w-3.5 h-3.5 text-emerald-400" />
-                            <span>Piano & Obiettivi</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmStopProgressionInline(true)}
-                            className="py-2 rounded-xl bg-zinc-800/60 hover:bg-red-500/15 text-zinc-400 hover:text-red-400 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
-                          >
-                            <StopCircle className="w-3.5 h-3.5" />
-                            <span>Interrompi</span>
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="p-2.5 rounded-xl bg-red-950/30 border border-red-500/35 flex items-center justify-between gap-2">
-                          <span className="text-[11px] text-red-200">
-                            Interrompere la progressione?
-                          </span>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setConfirmStopProgressionInline(false)}
-                              className="px-2.5 py-1 rounded-lg bg-zinc-800 text-zinc-300 text-[11px] font-medium"
-                            >
-                              No
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                stopProgressionPlan();
-                                setConfirmStopProgressionInline(false);
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold"
-                            >
-                              Interrompi
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProgressionModalState({ isOpen: true, mode: 'overview' })
+                          }
+                          className="min-h-[44px] py-2 rounded-xl bg-zinc-800/90 hover:bg-zinc-800 text-zinc-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <Target className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Piano & Obiettivi</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmStopProgressionInline(true)}
+                          className="min-h-[44px] py-2 rounded-xl bg-zinc-800/60 hover:bg-red-500/15 text-zinc-400 hover:text-red-400 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <StopCircle className="w-3.5 h-3.5" />
+                          <span>Interrompi</span>
+                        </button>
+                      </div>
                     </div>
                   );
                 })() : (
@@ -813,10 +787,26 @@ const MainNavigation: React.FC = () => {
           onApply={finalMetcon => {
             startMetconWorkout(finalMetcon);
             setCustomizingMetcon(null);
+            setShowNavySealModal(false);
             openWorkoutTabAtTop();
           }}
         />
       )}
+
+      {/* Stop Progression Confirmation Dialog */}
+      <ConfirmDialog
+        isOpen={confirmStopProgressionInline}
+        variant="danger"
+        title="Interrompere la progressione?"
+        description="Le sedute già concluse resteranno salvate nello storico."
+        confirmLabel="Interrompi"
+        cancelLabel="Annulla"
+        onCancel={() => setConfirmStopProgressionInline(false)}
+        onConfirm={() => {
+          stopProgressionPlan();
+          setConfirmStopProgressionInline(false);
+        }}
+      />
 
       {/* Mobile-First Bottom Navigation Bar */}
       <nav

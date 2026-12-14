@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import {
   GeneratedMetcon,
@@ -7,8 +7,8 @@ import {
   toMetconResultLog
 } from '../utils/metconGenerator';
 import { MetconResultLog } from '../types/workout';
+import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import {
-  X,
   Flame,
   Dices,
   RefreshCw,
@@ -37,6 +37,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   onCustomize
 }) => {
   const { routines, applyMetconToRoutine, startMetconWorkout } = useWorkout();
+  const titleId = useId();
 
   // Generator filter settings
   const [durationFilter, setDurationFilter] = useState<number | 'random'>('random');
@@ -53,12 +54,47 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   );
   const [appliedSuccess, setAppliedSuccess] = useState<string | null>(null);
 
-  if (!isOpen) return null;
+  const rollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearTimers = () => {
+    if (rollTimerRef.current) {
+      clearTimeout(rollTimerRef.current);
+      rollTimerRef.current = null;
+    }
+    if (successTimerRef.current) {
+      clearTimeout(successTimerRef.current);
+      successTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      clearTimers();
+      setIsRolling(false);
+      setAppliedSuccess(null);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      clearTimers();
+    };
+  }, []);
+
+  const effectiveSelectedRoutineId = routines.some(r => r.id === selectedRoutineId)
+    ? selectedRoutineId
+    : routines.find(r => !r.isRestDay)?.id || routines[0]?.id || '';
 
   const handleRollNew = (overrideBodyweight?: boolean) => {
     const bw = overrideBodyweight !== undefined ? overrideBodyweight : bodyweightOnlyFilter;
+    if (rollTimerRef.current) {
+      clearTimeout(rollTimerRef.current);
+      rollTimerRef.current = null;
+    }
     setIsRolling(true);
-    setTimeout(() => {
+    rollTimerRef.current = setTimeout(() => {
+      rollTimerRef.current = null;
       const generated = generateRandomMetcon({
         durationMin: durationFilter === 'random' ? undefined : durationFilter,
         functionalCount: functionalCountFilter === 'random' ? undefined : functionalCountFilter,
@@ -72,15 +108,22 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   };
 
   const handleApplyToRoutine = () => {
-    if (!selectedRoutineId) return;
-    const targetRoutine = routines.find(r => r.id === selectedRoutineId);
+    if (!effectiveSelectedRoutineId) return;
+    const targetRoutine = routines.find(r => r.id === effectiveSelectedRoutineId);
     if (!targetRoutine) return;
 
     const metconConfig = toMetconConfig(currentMetcon);
-    applyMetconToRoutine(selectedRoutineId, metconConfig);
+    applyMetconToRoutine(effectiveSelectedRoutineId, metconConfig);
 
+    if (successTimerRef.current) {
+      clearTimeout(successTimerRef.current);
+      successTimerRef.current = null;
+    }
     setAppliedSuccess(`Assegnato a: ${targetRoutine.dayLabel} (${targetRoutine.title})`);
-    setTimeout(() => setAppliedSuccess(null), 3500);
+    successTimerRef.current = setTimeout(() => {
+      successTimerRef.current = null;
+      setAppliedSuccess(null);
+    }, 3500);
   };
 
   const handleStartImmediately = () => {
@@ -101,8 +144,15 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-150">
-      <div className="bg-zinc-950 border border-zinc-800 rounded-3xl w-full max-w-md mx-auto max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      role="dialog"
+      ariaLabelledBy={titleId}
+      size="md"
+      placement="center"
+      panelClassName="bg-zinc-950 border border-zinc-800 rounded-3xl w-full max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden modal-panel-enter"
+    >
         {/* Header */}
         <div className="p-3.5 sm:p-4 border-b border-zinc-800/80 bg-zinc-900/90 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -118,21 +168,13 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                   9-15 MIN
                 </span>
               </div>
-              <h2 className="text-sm sm:text-base font-bold text-white truncate">
+              <h2 id={titleId} className="text-sm sm:text-base font-bold text-white truncate">
                 Cardio & Funzionale
               </h2>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 text-zinc-400 hover:text-white rounded-full bg-zinc-800/80 hover:bg-zinc-750 transition-colors shrink-0"
-            title="Chiudi"
-            aria-label="Chiudi finestra"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <ModalCloseButton onClick={onClose} ariaLabel="Chiudi finestra" />
         </div>
 
         {/* Scrollable Body */}
@@ -433,9 +475,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
             </label>
             <div className="flex items-center gap-2">
               <select
-                value={selectedRoutineId}
+                value={effectiveSelectedRoutineId}
                 onChange={e => setSelectedRoutineId(e.target.value)}
-                className="flex-1 min-w-0 w-full bg-zinc-950 border border-zinc-700/80 rounded-xl px-2.5 py-2 text-xs text-white truncate focus:outline-none focus:border-emerald-500"
+                className="flex-1 min-w-0 w-full min-h-[44px] bg-zinc-950 border border-zinc-700/80 rounded-xl px-2.5 py-2 text-xs text-white truncate focus:outline-none focus:border-emerald-500"
               >
                 {routines.map(r => (
                   <option key={r.id} value={r.id}>
@@ -447,7 +489,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
               <button
                 type="button"
                 onClick={handleApplyToRoutine}
-                className="py-2 px-3.5 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-zinc-950 font-black text-xs rounded-xl flex items-center gap-1 transition-all shrink-0 shadow-md"
+                className="min-h-[44px] py-2 px-3.5 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-zinc-950 font-black text-xs rounded-xl flex items-center gap-1 transition-all shrink-0 shadow-md"
               >
                 <Check className="w-3.5 h-3.5 stroke-[3]" />
                 <span>Salva</span>
@@ -462,7 +504,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
             <button
               type="button"
               onClick={handleOpenCustomize}
-              className="py-2.5 px-3 bg-zinc-800 hover:bg-zinc-750 active:scale-98 text-zinc-200 border border-zinc-700/80 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shrink-0"
+              className="min-h-[44px] py-2.5 px-3 bg-zinc-800 hover:bg-zinc-750 active:scale-98 text-zinc-200 border border-zinc-700/80 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shrink-0"
               title="Personalizza parametri o movimenti"
             >
               <Edit3 className="w-3.5 h-3.5 text-orange-400" />
@@ -473,13 +515,12 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
           <button
             type="button"
             onClick={handleStartImmediately}
-            className="flex-1 min-w-0 py-2.5 px-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black text-xs uppercase tracking-wider rounded-xl shadow-lg shadow-orange-500/20 flex items-center justify-center gap-1.5 transition-all truncate"
+            className="flex-1 min-w-0 min-h-[44px] py-2.5 px-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black text-xs uppercase tracking-wider rounded-xl shadow-lg shadow-orange-500/20 flex items-center justify-center gap-1.5 transition-all truncate"
           >
             <Play className="w-4 h-4 fill-current shrink-0" />
             <span className="truncate">Avvia Metcon ({currentMetcon.durationMin}')</span>
           </button>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 };

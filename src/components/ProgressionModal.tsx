@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useId } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import {
   PROGRESSION_PROGRAMS,
@@ -21,6 +21,8 @@ import {
   getBestEstimated1RMFromStats
 } from '../utils/weightStats';
 import { EditableNumberInput } from './EditableNumberInput';
+import { ModalCloseButton, ModalShell } from './ui/ModalShell';
+import { ConfirmDialog } from './ui/ConfirmDialog';
 import {
   X,
   TrendingUp,
@@ -62,6 +64,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
   onClose,
   onStartSession
 }) => {
+  const titleId = useId();
   const {
     variants,
     variantWeights,
@@ -276,8 +279,6 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     return Array.from(new Set(candidates.filter(w => w >= 2 && w <= maxW)));
   }, [selectedProgram.totalWeeks]);
 
-  if (!isOpen) return null;
-
   const isOverview = internalMode === 'overview' && Boolean(activeProgression && activeProgram);
   const isRestartMode = internalMode === 'restart';
 
@@ -374,14 +375,36 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
-      onClick={onClose}
-    >
-      <div
-        className="bg-zinc-950 border-t sm:border border-zinc-800 rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[92vh] flex flex-col shadow-2xl overflow-hidden"
-        onClick={e => e.stopPropagation()}
+    <>
+      <ConfirmDialog
+        isOpen={isOpen && confirmStop}
+        variant="danger"
+        title="Interrompere la progressione?"
+        description="Le sedute già concluse resteranno salvate nello storico."
+        confirmLabel="Sì, Interrompi"
+        cancelLabel="Annulla"
+        onCancel={() => setConfirmStop(false)}
+        onConfirm={() => {
+          stopProgressionPlan();
+          setConfirmStop(false);
+          onClose();
+        }}
+      />
+
+      <ModalShell
+        isOpen={isOpen}
+        onClose={onClose}
+        role="dialog"
+        ariaLabelledBy={titleId}
+        size="lg"
+        placement="bottom-sm-center"
+        panelClassName="bg-zinc-950 border-t sm:border border-zinc-800 rounded-t-3xl sm:rounded-3xl w-full max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden sheet-panel-enter"
       >
+        <div
+          aria-hidden="true"
+          className="sm:hidden w-10 h-1 bg-zinc-700 rounded-full mx-auto mt-2.5 shrink-0"
+        />
+
         {/* Modal Header */}
         <div className="px-4 py-3.5 border-b border-zinc-800/90 bg-zinc-900/90 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -389,7 +412,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
               {isRestartMode ? <RotateCcw className="w-4 h-4" /> : <TrendingUp className="w-4 h-4" />}
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-semibold text-white truncate">
+              <h2 id={titleId} className="text-base font-semibold text-white truncate">
                 {isOverview
                   ? activeProgression!.approachName
                   : isRestartMode
@@ -408,14 +431,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-9 h-9 rounded-xl bg-zinc-800/80 hover:bg-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center shrink-0 transition-colors"
-            aria-label="Chiudi"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <ModalCloseButton onClick={onClose} ariaLabel="Chiudi" />
         </div>
 
         {/* ================================================================ */}
@@ -827,45 +843,14 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                       </button>
                     )}
 
-                    {!confirmStop ? (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmStop(true)}
-                        className="w-full py-2.5 rounded-xl bg-red-500/10 hover:bg-red-500/15 border border-red-500/20 text-red-400 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        Interrompi progressione attiva
-                      </button>
-                    ) : (
-                      <div className="p-3.5 rounded-2xl bg-red-950/30 border border-red-500/40 space-y-2.5">
-                        <div className="flex items-start gap-2 text-xs text-red-200">
-                          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                          <span>
-                            Interrompere la progressione? Le sedute già concluse resteranno salvate nello storico.
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmStop(false)}
-                            className="py-2 rounded-xl bg-zinc-800 text-zinc-200 text-xs font-medium"
-                          >
-                            Annulla
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              stopProgressionPlan();
-                              setConfirmStop(false);
-                              onClose();
-                            }}
-                            className="py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold"
-                          >
-                            Sì, Interrompi
-                          </button>
-                        </div>
-                      </div>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setConfirmStop(true)}
+                      className="w-full min-h-[44px] py-2.5 rounded-xl bg-red-500/10 hover:bg-red-500/15 border border-red-500/20 text-red-400 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Interrompi progressione attiva
+                    </button>
                   </div>
                 </>
               ) : (
@@ -1655,7 +1640,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
             </div>
           </>
         )}
-      </div>
-    </div>
+      </ModalShell>
+    </>
   );
 };

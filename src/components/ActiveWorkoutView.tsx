@@ -11,6 +11,7 @@ import { WarmupModal } from './WarmupModal';
 import { HeartRateModal } from './HeartRateModal';
 import { UserBiometricsModal } from './UserBiometricsModal';
 import { WorkoutCardioSection } from './WorkoutCardioSection';
+import { ConfirmDialog } from './ui/ConfirmDialog';
 import {
   calculateCardioCalories,
   calculateSessionCalories,
@@ -3773,254 +3774,219 @@ export const ActiveWorkoutView: React.FC = () => {
       />
 
       {/* Finish Confirmation Modal */}
-      {showFinishConfirm && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm text-center shadow-2xl space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto">
-              <CheckCircle2 className="w-7 h-7" />
-            </div>
-            <div>
-              <h3 className="text-base font-bold text-white mb-1">
-                Ottimo lavoro!
-              </h3>
-              <p className="text-xs text-zinc-400 leading-relaxed">
-                Completate {completedSets} serie su {totalSets} in {formatSecs(workoutDurationSec)}.
-                <br />
-                <span className="text-emerald-400 font-semibold">
-                  Riposo effettivo: {formatSecs(totalActualRestSec)}
-                </span>
-                {' · '}
-                <span className="text-amber-400 font-semibold">
-                  ~{calorieEstimate.totalKcal} kcal stimate
-                </span>
-              </p>
-              <button
-                type="button"
-                onClick={() => setShowBiometricsModal(true)}
-                className="mt-1.5 text-[11px] text-zinc-400 hover:text-white underline underline-offset-2 transition-colors"
-              >
-                {calorieEstimate.source === 'heart_rate' || calorieEstimate.source === 'hybrid'
-                  ? `Dettaglio kcal (FC ${calorieEstimate.avgBpmUsed || '--'} BPM · ${userProfile.weightKg}kg)`
-                  : `Dettaglio kcal (${userProfile.weightKg}kg · ${userProfile.heightCm}cm)`}
-              </button>
-            </div>
+      <ConfirmDialog
+        isOpen={showFinishConfirm}
+        variant="primary"
+        icon={<CheckCircle2 className="w-6 h-6" />}
+        title="Ottimo lavoro!"
+        description={
+          <>
+            Completate {completedSets} serie su {totalSets} in {formatSecs(workoutDurationSec)}.{' '}
+            <span className="text-emerald-400 font-semibold">
+              Riposo effettivo: {formatSecs(totalActualRestSec)}
+            </span>
+            {' · '}
+            <span className="text-amber-400 font-semibold">
+              ~{calorieEstimate.totalKcal} kcal stimate
+            </span>
+          </>
+        }
+        cancelLabel="Continua"
+        confirmLabel="Conferma e Salva"
+        onCancel={() => setShowFinishConfirm(false)}
+        onConfirm={() => {
+          const nowMs = Date.now();
+          const finalTitle = (saveRoutineTitle || activeSession.routineTitle || 'Scheda Personalizzata').trim();
+          const live = activeSession.cardioLiveState;
+          const finalLive = live && live.elapsedSec > 0
+            ? finalizeLiveCardioIntervals(live, nowMs)
+            : undefined;
+          const liveCardioEstimate = finalLive
+            ? calculateSessionCalories(
+                {
+                  ...activeSession,
+                  routineId: 'cardio_standalone',
+                  durationSec: finalLive.elapsedSec,
+                  exerciseLogs: [],
+                  metconLog: undefined,
+                  cardioLog: undefined,
+                  cardioLiveState: finalLive
+                },
+                variants,
+                userProfile,
+                {
+                  isConnected: isHrConnected,
+                  isSimulated: isHrSimulated,
+                  currentBpm: isHrSimulated ? null : currentBpm,
+                  avgBpm: isHrSimulated ? 0 : avgBpm,
+                  samples: hrSamples
+                }
+              )
+            : undefined;
 
-            {isCustomEmptySession && !isSessionEmpty && (
-              <div className="text-left bg-zinc-950/75 border border-zinc-800 rounded-2xl p-3 space-y-2.5">
-                <label className="flex items-center gap-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={saveAlsoAsRoutine}
-                    onChange={e => setSaveAlsoAsRoutine(e.target.checked)}
-                    className="w-4 h-4 rounded text-emerald-500 focus:ring-emerald-400 bg-zinc-800 border-zinc-700"
-                  />
-                  <span className="text-xs font-semibold text-zinc-200">
-                    Salva anche tra le Schede per i prossimi allenamenti
-                  </span>
-                </label>
+          const finalizedCardioLog =
+            finalLive && liveCardioEstimate
+              ? {
+                  equipment: finalLive.equipment,
+                  durationMin: Math.max(1, Math.round(finalLive.elapsedSec / 60)),
+                  caloriesKcal: liveCardioEstimate.totalKcal,
+                  distanceMeters:
+                    finalLive.distanceMeters && finalLive.distanceMeters > 0
+                      ? finalLive.distanceMeters
+                      : undefined,
+                  sensations: isLiveCardioTargetCompleted(finalLive)
+                    ? `Rilevazione cardio live completata (${formatSecs(finalLive.elapsedSec)})`
+                    : `Rilevazione cardio live parziale (${formatSecs(finalLive.elapsedSec)})`,
+                  mode: finalLive.mode,
+                  intervalsCompleted:
+                    finalLive.mode === 'intervals' ? finalLive.currentRound : undefined,
+                  totalIntervals:
+                    finalLive.mode === 'intervals' ? finalLive.intervals?.rounds : undefined,
+                  executionStatus: isLiveCardioTargetCompleted(finalLive)
+                    ? ('completed' as const)
+                    : ('started' as const)
+                }
+              : activeSession.cardioLog;
 
-                {saveAlsoAsRoutine && (
-                  <div className="space-y-2 pt-1">
-                    <input
-                      type="text"
-                      value={saveRoutineTitle}
-                      placeholder="Titolo nuova scheda..."
-                      onFocus={e => e.currentTarget.select()}
-                      onChange={e => setSaveRoutineTitle(e.target.value)}
-                      className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
-                    />
-                    <div className="grid grid-cols-7 gap-1">
-                      {FINISH_WEEKDAYS.map(d => (
-                        <button
-                          key={d.key}
-                          type="button"
-                          onClick={() => setSaveRoutineDayKey(d.key)}
-                          className={`py-1 rounded-lg text-[10px] font-bold border transition-colors ${
-                            saveRoutineDayKey === d.key
-                              ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
-                              : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-                          }`}
-                        >
-                          {d.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+          const sessionForSave = finalizedCardioLog
+            ? { ...activeSession, cardioLog: finalizedCardioLog, cardioLiveState: undefined }
+            : activeSession;
 
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setShowFinishConfirm(false)}
-                className="flex-1 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-xs font-bold"
-              >
-                Continua
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const nowMs = Date.now();
-                  const finalTitle = (saveRoutineTitle || activeSession.routineTitle || 'Scheda Personalizzata').trim();
-                  const live = activeSession.cardioLiveState;
-                  const finalLive = live && live.elapsedSec > 0
-                    ? finalizeLiveCardioIntervals(live, nowMs)
-                    : undefined;
-                  const liveCardioEstimate = finalLive
-                    ? calculateSessionCalories(
-                        {
-                          ...activeSession,
-                          routineId: 'cardio_standalone',
-                          durationSec: finalLive.elapsedSec,
-                          exerciseLogs: [],
-                          metconLog: undefined,
-                          cardioLog: undefined,
-                          cardioLiveState: finalLive
-                        },
-                        variants,
-                        userProfile,
-                        {
-                          isConnected: isHrConnected,
-                          isSimulated: isHrSimulated,
-                          currentBpm: isHrSimulated ? null : currentBpm,
-                          avgBpm: isHrSimulated ? 0 : avgBpm,
-                          samples: hrSamples
-                        }
-                      )
-                    : undefined;
+          if (isCustomEmptySession && saveAlsoAsRoutine && !isSessionEmpty) {
+            saveSessionAsRoutine(sessionForSave, {
+              title: finalTitle,
+              dayKey: saveRoutineDayKey
+            });
+          }
 
-                  const finalizedCardioLog =
-                    finalLive && liveCardioEstimate
-                      ? {
-                          equipment: finalLive.equipment,
-                          durationMin: Math.max(1, Math.round(finalLive.elapsedSec / 60)),
-                          caloriesKcal: liveCardioEstimate.totalKcal,
-                          distanceMeters:
-                            finalLive.distanceMeters && finalLive.distanceMeters > 0
-                              ? finalLive.distanceMeters
-                              : undefined,
-                          sensations: isLiveCardioTargetCompleted(finalLive)
-                            ? `Rilevazione cardio live completata (${formatSecs(finalLive.elapsedSec)})`
-                            : `Rilevazione cardio live parziale (${formatSecs(finalLive.elapsedSec)})`,
-                          mode: finalLive.mode,
-                          intervalsCompleted:
-                            finalLive.mode === 'intervals' ? finalLive.currentRound : undefined,
-                          totalIntervals:
-                            finalLive.mode === 'intervals' ? finalLive.intervals?.rounds : undefined,
-                          executionStatus: isLiveCardioTargetCompleted(finalLive)
-                            ? ('completed' as const)
-                            : ('started' as const)
-                        }
-                      : activeSession.cardioLog;
+          const hasExecutedMetcon = Boolean(
+            activeSession.metconLog &&
+              activeSession.metconLog.executionStatus !== 'skipped' &&
+              hasMetconExecutionProgress(activeSession.metconLog, nowMs)
+          );
+          const isCardioOnlyExecuted =
+            completedSets === 0 &&
+            !hasExecutedMetcon &&
+            Boolean(
+              finalizedCardioLog &&
+                finalizedCardioLog.executionStatus !== 'planned' &&
+                finalizedCardioLog.executionStatus !== 'skipped'
+            );
 
-                  const sessionForSave = finalizedCardioLog
-                    ? { ...activeSession, cardioLog: finalizedCardioLog, cardioLiveState: undefined }
-                    : activeSession;
+          const precomputedCardioOnlyEstimate =
+            !activeSession.cardioLiveState &&
+            activeSession.cardioLog &&
+            activeSession.cardioLog.executionStatus !== 'planned' &&
+            activeSession.cardioLog.executionStatus !== 'skipped' &&
+            (activeSession.cardioLog.caloriesKcal ?? 0) > 0 &&
+            activeSession.estimatedCaloriesKcal === activeSession.cardioLog.caloriesKcal &&
+            activeSession.calorieSource
+              ? {
+                  totalKcal: activeSession.estimatedCaloriesKcal,
+                  source: activeSession.calorieSource
+                }
+              : null;
 
-                  if (isCustomEmptySession && saveAlsoAsRoutine && !isSessionEmpty) {
-                    saveSessionAsRoutine(sessionForSave, {
-                      title: finalTitle,
-                      dayKey: saveRoutineDayKey
-                    });
-                  }
-
-                  const hasExecutedMetcon = Boolean(
-                    activeSession.metconLog &&
-                      activeSession.metconLog.executionStatus !== 'skipped' &&
-                      hasMetconExecutionProgress(activeSession.metconLog, nowMs)
-                  );
-                  const isCardioOnlyExecuted =
-                    completedSets === 0 &&
-                    !hasExecutedMetcon &&
-                    Boolean(
-                      finalizedCardioLog &&
-                        finalizedCardioLog.executionStatus !== 'planned' &&
-                        finalizedCardioLog.executionStatus !== 'skipped'
-                    );
-
-                  const precomputedCardioOnlyEstimate =
-                    !activeSession.cardioLiveState &&
-                    activeSession.cardioLog &&
-                    activeSession.cardioLog.executionStatus !== 'planned' &&
-                    activeSession.cardioLog.executionStatus !== 'skipped' &&
-                    (activeSession.cardioLog.caloriesKcal ?? 0) > 0 &&
-                    activeSession.estimatedCaloriesKcal === activeSession.cardioLog.caloriesKcal &&
-                    activeSession.calorieSource
-                      ? {
-                          totalKcal: activeSession.estimatedCaloriesKcal,
-                          source: activeSession.calorieSource
-                        }
-                      : null;
-
-                  const effectiveCardioEstimate =
-                    liveCardioEstimate ||
-                    (!activeSession.cardioLiveState
-                      ? lastLiveCardioEstimate || precomputedCardioOnlyEstimate
-                      : null);
-                  finishWorkout(getHrSessionData(), {
-                    ...(isCustomEmptySession && finalTitle !== activeSession.routineTitle
-                      ? { routineTitle: finalTitle }
-                      : {}),
-                    ...(finalizedCardioLog
-                      ? { cardioLog: finalizedCardioLog, cardioLiveState: undefined }
-                      : {}),
-                    ...(isCardioOnlyExecuted && effectiveCardioEstimate
-                      ? {
-                          estimatedCaloriesKcal: effectiveCardioEstimate.totalKcal,
-                          calorieSource: effectiveCardioEstimate.source
-                        }
-                      : {})
-                  });
-                  setLastLiveCardioEstimate(null);
-                  resetHrSessionData();
-                  setShowFinishConfirm(false);
-                }}
-                className="flex-1 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-xs rounded-xl shadow-lg shadow-emerald-500/20"
-              >
-                Conferma e Salva
-              </button>
-            </div>
+          const effectiveCardioEstimate =
+            liveCardioEstimate ||
+            (!activeSession.cardioLiveState
+              ? lastLiveCardioEstimate || precomputedCardioOnlyEstimate
+              : null);
+          finishWorkout(getHrSessionData(), {
+            ...(isCustomEmptySession && finalTitle !== activeSession.routineTitle
+              ? { routineTitle: finalTitle }
+              : {}),
+            ...(finalizedCardioLog
+              ? { cardioLog: finalizedCardioLog, cardioLiveState: undefined }
+              : {}),
+            ...(isCardioOnlyExecuted && effectiveCardioEstimate
+              ? {
+                  estimatedCaloriesKcal: effectiveCardioEstimate.totalKcal,
+                  calorieSource: effectiveCardioEstimate.source
+                }
+              : {})
+          });
+          setLastLiveCardioEstimate(null);
+          resetHrSessionData();
+          setShowFinishConfirm(false);
+        }}
+      >
+        <div className="space-y-3">
+          <div className="text-center">
+            <button
+              type="button"
+              onClick={() => setShowBiometricsModal(true)}
+              className="min-h-[44px] inline-flex items-center px-2 text-[11px] text-zinc-400 hover:text-white underline underline-offset-2 transition-colors"
+            >
+              {calorieEstimate.source === 'heart_rate' || calorieEstimate.source === 'hybrid'
+                ? `Dettaglio kcal (FC ${calorieEstimate.avgBpmUsed || '--'} BPM · ${userProfile.weightKg}kg)`
+                : `Dettaglio kcal (${userProfile.weightKg}kg · ${userProfile.heightCm}cm)`}
+            </button>
           </div>
+
+          {isCustomEmptySession && !isSessionEmpty && (
+            <div className="text-left bg-zinc-950/75 border border-zinc-800 rounded-2xl p-3 space-y-2.5">
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={saveAlsoAsRoutine}
+                  onChange={e => setSaveAlsoAsRoutine(e.target.checked)}
+                  className="w-4 h-4 rounded text-emerald-500 focus:ring-emerald-400 bg-zinc-800 border-zinc-700"
+                />
+                <span className="text-xs font-semibold text-zinc-200">
+                  Salva anche tra le Schede per i prossimi allenamenti
+                </span>
+              </label>
+
+              {saveAlsoAsRoutine && (
+                <div className="space-y-2 pt-1">
+                  <input
+                    type="text"
+                    value={saveRoutineTitle}
+                    placeholder="Titolo nuova scheda..."
+                    onFocus={e => e.currentTarget.select()}
+                    onChange={e => setSaveRoutineTitle(e.target.value)}
+                    className="w-full min-h-[44px] bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <div className="grid grid-cols-7 gap-1">
+                    {FINISH_WEEKDAYS.map(d => (
+                      <button
+                        key={d.key}
+                        type="button"
+                        onClick={() => setSaveRoutineDayKey(d.key)}
+                        className={`min-h-[36px] py-1 rounded-lg text-[10px] font-bold border transition-colors ${
+                          saveRoutineDayKey === d.key
+                            ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                            : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                        }`}
+                      >
+                        {d.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
-      )}
+      </ConfirmDialog>
 
       {/* Discard Confirmation Modal */}
-      {showDiscardConfirm && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm text-center shadow-2xl">
-            <div className="w-12 h-12 rounded-2xl bg-red-500/20 text-red-400 flex items-center justify-center mx-auto mb-2.5">
-              <RotateCcw className="w-6 h-6" />
-            </div>
-            <h3 className="text-base font-bold text-white mb-1">
-              Abbandonare l'allenamento?
-            </h3>
-            <p className="text-xs text-zinc-400 mb-4">
-              I dati registrati in questa sessione andranno persi. Sei sicuro?
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setShowDiscardConfirm(false)}
-                className="flex-1 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-xs font-bold"
-              >
-                Annulla
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  discardActiveWorkout();
-                  resetHrSessionData();
-                  setShowDiscardConfirm(false);
-                }}
-                className="flex-1 py-2.5 bg-red-500 hover:bg-red-400 text-white font-bold text-xs rounded-xl shadow-lg shadow-red-500/20"
-              >
-                Abbandona
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        isOpen={showDiscardConfirm}
+        variant="danger"
+        icon={<RotateCcw className="w-5 h-5" />}
+        title="Abbandonare l'allenamento?"
+        description="I dati registrati in questa sessione andranno persi. Sei sicuro?"
+        cancelLabel="Annulla"
+        confirmLabel="Abbandona"
+        onCancel={() => setShowDiscardConfirm(false)}
+        onConfirm={() => {
+          discardActiveWorkout();
+          resetHrSessionData();
+          setShowDiscardConfirm(false);
+        }}
+      />
 
 
 

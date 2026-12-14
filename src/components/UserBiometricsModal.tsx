@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { useHeartRate } from '../context/HeartRateContext';
+import { CardioUserProfile } from '../types/workout';
 import { WorkoutCalorieEstimate, calculateBmrPerMin } from '../utils/calorieCalculator';
+import { clampNumericValue } from '../utils/numericInputRules';
 import { EditableNumberInput } from './EditableNumberInput';
 import { BottomSheet } from './ui/BottomSheet';
 import { Flame, Heart, User, Activity, Dumbbell, Bluetooth } from 'lucide-react';
@@ -13,6 +15,22 @@ interface UserBiometricsModalProps {
   onOpenHeartRateModal?: () => void;
 }
 
+const BIOMETRIC_RULES = {
+  weightKg: { min: 35, max: 220, allowDecimal: true, fallback: 75 },
+  heightCm: { min: 120, max: 230, allowDecimal: false, fallback: 175 },
+  age: { min: 14, max: 99, allowDecimal: false, fallback: 30 }
+} as const;
+
+function normalizeBiometricValue(
+  value: number,
+  rule: { min: number; max: number; allowDecimal: boolean; fallback: number }
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return rule.fallback;
+  }
+  return clampNumericValue(value, rule);
+}
+
 export const UserBiometricsModal: React.FC<UserBiometricsModalProps> = ({
   isOpen,
   onClose,
@@ -21,13 +39,51 @@ export const UserBiometricsModal: React.FC<UserBiometricsModalProps> = ({
 }) => {
   const { userProfile, updateUserProfile } = useWorkout();
   const { isConnected: isHrConnected, deviceName, currentBpm, avgBpm } = useHeartRate();
+  const fieldIdPrefix = useId();
 
-  const dailyBmrKcal = Math.round(calculateBmrPerMin(userProfile) * 1440);
+  const [draftProfile, setDraftProfile] = useState<CardioUserProfile>(() => ({ ...userProfile }));
+  const draftProfileRef = useRef<CardioUserProfile>({ ...userProfile });
+  const [draftSessionKey, setDraftSessionKey] = useState(0);
+  const wasOpenRef = useRef(isOpen);
+
+  const updateDraft = (patch: Partial<CardioUserProfile>) => {
+    const next = { ...draftProfileRef.current, ...patch };
+    draftProfileRef.current = next;
+    setDraftProfile(next);
+  };
+
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
+      const fresh = { ...userProfile };
+      draftProfileRef.current = fresh;
+      setDraftProfile(fresh);
+      setDraftSessionKey(prev => prev + 1);
+    }
+    wasOpenRef.current = isOpen;
+  }, [isOpen, userProfile]);
+
+  const handleCancel = () => {
+    onClose();
+  };
+
+  const handleSave = () => {
+    const latest = draftProfileRef.current;
+    const validatedProfile: CardioUserProfile = {
+      gender: latest.gender === 'donna' ? 'donna' : 'uomo',
+      weightKg: normalizeBiometricValue(latest.weightKg, BIOMETRIC_RULES.weightKg),
+      heightCm: normalizeBiometricValue(latest.heightCm, BIOMETRIC_RULES.heightCm),
+      age: normalizeBiometricValue(latest.age, BIOMETRIC_RULES.age)
+    };
+    updateUserProfile(validatedProfile);
+    onClose();
+  };
+
+  const dailyBmrKcal = Math.round(calculateBmrPerMin(draftProfile) * 1440);
 
   return (
     <BottomSheet
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={handleCancel}
       size="md"
       title={calorieEstimate ? 'Stima Consumo Calorico' : 'Profilo Atleta & Kcal'}
       subtitle={
@@ -41,13 +97,22 @@ export const UserBiometricsModal: React.FC<UserBiometricsModalProps> = ({
         </div>
       }
       footer={
-        <button
-          type="button"
-          onClick={onClose}
-          className="w-full min-h-[44px] h-11 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs uppercase tracking-wider transition-all"
-        >
-          Salva e Chiudi
-        </button>
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={handleCancel}
+            className="min-h-[44px] h-11 px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold text-xs transition-colors"
+          >
+            Annulla
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            className="min-h-[44px] h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs uppercase tracking-wider transition-all"
+          >
+            Salva
+          </button>
+        </div>
       }
     >
       <div className="space-y-5">
@@ -151,7 +216,7 @@ export const UserBiometricsModal: React.FC<UserBiometricsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      onClose();
+                      handleCancel();
                       onOpenHeartRateModal();
                     }}
                     className="min-h-[44px] h-11 px-3.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-rose-300 border border-zinc-700/80 whitespace-nowrap shrink-0 transition-colors"
@@ -177,16 +242,23 @@ export const UserBiometricsModal: React.FC<UserBiometricsModalProps> = ({
             <div className="grid grid-cols-2 gap-2.5">
               {/* Biological Sex */}
               <div className="col-span-2">
-                <label className="block text-[11px] font-medium text-zinc-400 mb-1.5">
+                <span
+                  id={`${fieldIdPrefix}-gender-label`}
+                  className="block text-[11px] font-medium text-zinc-400 mb-1.5"
+                >
                   Sesso
-                </label>
-                <div className="grid grid-cols-2 gap-1.5 bg-zinc-950/80 p-1 rounded-xl border border-zinc-800">
+                </span>
+                <div
+                  role="group"
+                  aria-labelledby={`${fieldIdPrefix}-gender-label`}
+                  className="grid grid-cols-2 gap-1.5 bg-zinc-950/80 p-1 rounded-xl border border-zinc-800"
+                >
                   <button
                     type="button"
-                    aria-pressed={userProfile.gender === 'uomo'}
-                    onClick={() => updateUserProfile({ gender: 'uomo' })}
+                    aria-pressed={draftProfile.gender === 'uomo'}
+                    onClick={() => updateDraft({ gender: 'uomo' })}
                     className={`min-h-[44px] h-11 rounded-lg text-xs font-semibold transition-all ${
-                      userProfile.gender === 'uomo'
+                      draftProfile.gender === 'uomo'
                         ? 'bg-emerald-500 text-zinc-950 shadow-sm'
                         : 'text-zinc-400 hover:text-zinc-200'
                     }`}
@@ -195,10 +267,10 @@ export const UserBiometricsModal: React.FC<UserBiometricsModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    aria-pressed={userProfile.gender === 'donna'}
-                    onClick={() => updateUserProfile({ gender: 'donna' })}
+                    aria-pressed={draftProfile.gender === 'donna'}
+                    onClick={() => updateDraft({ gender: 'donna' })}
                     className={`min-h-[44px] h-11 rounded-lg text-xs font-semibold transition-all ${
-                      userProfile.gender === 'donna'
+                      draftProfile.gender === 'donna'
                         ? 'bg-emerald-500 text-zinc-950 shadow-sm'
                         : 'text-zinc-400 hover:text-zinc-200'
                     }`}
@@ -210,50 +282,55 @@ export const UserBiometricsModal: React.FC<UserBiometricsModalProps> = ({
 
               {/* Weight */}
               <div>
-                <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                <span className="block text-[11px] font-medium text-zinc-400 mb-1">
                   Peso corporeo (kg)
-                </label>
+                </span>
                 <EditableNumberInput
-                  min={35}
-                  max={220}
-                  allowDecimal={true}
-                  fallbackValue={75}
-                  value={userProfile.weightKg}
-                  onChange={val => updateUserProfile({ weightKg: val })}
+                  key={`weight-${draftSessionKey}`}
+                  min={BIOMETRIC_RULES.weightKg.min}
+                  max={BIOMETRIC_RULES.weightKg.max}
+                  allowDecimal={BIOMETRIC_RULES.weightKg.allowDecimal}
+                  fallbackValue={BIOMETRIC_RULES.weightKg.fallback}
+                  value={draftProfile.weightKg}
+                  onChange={val => updateDraft({ weightKg: val })}
                   ariaLabel="Peso corporeo in kg"
-                  className="w-full h-10 bg-zinc-950 border border-zinc-800 focus:border-emerald-500 rounded-xl px-3 text-sm font-mono font-bold text-white text-center focus:outline-none"
+                  className="w-full min-h-[44px] h-11 bg-zinc-950 border border-zinc-800 focus:border-emerald-500 rounded-xl px-3 text-sm font-mono font-bold text-white text-center focus:outline-none"
                 />
               </div>
 
               {/* Height */}
               <div>
-                <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                <span className="block text-[11px] font-medium text-zinc-400 mb-1">
                   Altezza (cm)
-                </label>
+                </span>
                 <EditableNumberInput
-                  min={120}
-                  max={230}
-                  fallbackValue={175}
-                  value={userProfile.heightCm}
-                  onChange={val => updateUserProfile({ heightCm: val })}
+                  key={`height-${draftSessionKey}`}
+                  min={BIOMETRIC_RULES.heightCm.min}
+                  max={BIOMETRIC_RULES.heightCm.max}
+                  allowDecimal={BIOMETRIC_RULES.heightCm.allowDecimal}
+                  fallbackValue={BIOMETRIC_RULES.heightCm.fallback}
+                  value={draftProfile.heightCm}
+                  onChange={val => updateDraft({ heightCm: val })}
                   ariaLabel="Altezza in cm"
-                  className="w-full h-10 bg-zinc-950 border border-zinc-800 focus:border-emerald-500 rounded-xl px-3 text-sm font-mono font-bold text-white text-center focus:outline-none"
+                  className="w-full min-h-[44px] h-11 bg-zinc-950 border border-zinc-800 focus:border-emerald-500 rounded-xl px-3 text-sm font-mono font-bold text-white text-center focus:outline-none"
                 />
               </div>
 
               {/* Age */}
               <div className="col-span-2">
-                <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                <span className="block text-[11px] font-medium text-zinc-400 mb-1">
                   Età (anni)
-                </label>
+                </span>
                 <EditableNumberInput
-                  min={14}
-                  max={99}
-                  fallbackValue={30}
-                  value={userProfile.age}
-                  onChange={val => updateUserProfile({ age: val })}
+                  key={`age-${draftSessionKey}`}
+                  min={BIOMETRIC_RULES.age.min}
+                  max={BIOMETRIC_RULES.age.max}
+                  allowDecimal={BIOMETRIC_RULES.age.allowDecimal}
+                  fallbackValue={BIOMETRIC_RULES.age.fallback}
+                  value={draftProfile.age}
+                  onChange={val => updateDraft({ age: val })}
                   ariaLabel="Età in anni"
-                  className="w-full h-10 bg-zinc-950 border border-zinc-800 focus:border-emerald-500 rounded-xl px-3 text-sm font-mono font-bold text-white text-center focus:outline-none"
+                  className="w-full min-h-[44px] h-11 bg-zinc-950 border border-zinc-800 focus:border-emerald-500 rounded-xl px-3 text-sm font-mono font-bold text-white text-center focus:outline-none"
                 />
               </div>
             </div>

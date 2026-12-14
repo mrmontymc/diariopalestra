@@ -3,6 +3,7 @@ import { useWorkout } from '../context/WorkoutContext';
 import { useHeartRate } from '../context/HeartRateContext';
 import { useTheme } from '../context/ThemeContext';
 import { HeartRateModal } from './HeartRateModal';
+import { ConfirmDialog } from './ui/ConfirmDialog';
 import { ActiveTimeInterval, CardioSessionConfig } from '../types/workout';
 import {
   appendActiveInterval,
@@ -751,80 +752,34 @@ export const ActiveCardioWorkoutView: React.FC = () => {
       <HeartRateModal isOpen={showHeartRateModal} onClose={() => setShowHeartRateModal(false)} />
 
       {/* Confirmation Finish Modal */}
-      {showFinishConfirm && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm text-center shadow-2xl space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center mx-auto">
-              <CheckCircle2 className="w-6 h-6 stroke-[2.5]" />
-            </div>
-
-            <div>
-              <h3 className="text-base font-bold text-white">Terminare la Seduta Cardio?</h3>
-              <p className="text-xs text-zinc-400 mt-1">
-                Hai completato {formatTime(elapsedSec)} su {config.activityLabel} (
-                {estimatedCalories} kcal). I dati della frequenza cardiaca, calorie e zone verranno
-                salvati nello storico.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowFinishConfirm(false)}
-                className="py-2.5 px-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-bold rounded-xl"
-              >
-                Continua
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmFinish}
-                className="py-2.5 px-3 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-black rounded-xl shadow-lg shadow-emerald-500/20"
-              >
-                Salva & Chiudi
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        isOpen={showFinishConfirm}
+        variant="primary"
+        icon={<CheckCircle2 className="w-6 h-6 stroke-[2.5]" />}
+        title="Terminare la Seduta Cardio?"
+        description={`Hai completato ${formatTime(elapsedSec)} su ${config.activityLabel} (${estimatedCalories} kcal). I dati della frequenza cardiaca, calorie e zone verranno salvati nello storico.`}
+        cancelLabel="Continua"
+        confirmLabel="Salva & Chiudi"
+        onCancel={() => setShowFinishConfirm(false)}
+        onConfirm={handleConfirmFinish}
+      />
 
       {/* Discard Confirmation Modal */}
-      {showDiscardConfirm && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-5 w-full max-w-sm text-center shadow-2xl space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-red-500/20 text-red-400 border border-red-500/30 flex items-center justify-center mx-auto">
-              <X className="w-6 h-6" />
-            </div>
-
-            <div>
-              <h3 className="text-base font-bold text-white">Annullare questo allenamento?</h3>
-              <p className="text-xs text-zinc-400 mt-1">
-                La sessione corrente verrà cancellata senza essere registrata nello storico.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowDiscardConfirm(false)}
-                className="py-2.5 px-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-bold rounded-xl"
-              >
-                Indietro
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  discardActiveWorkout();
-                  resetSessionData();
-                  setShowDiscardConfirm(false);
-                }}
-                className="py-2.5 px-3 bg-red-500 hover:bg-red-400 text-white text-xs font-bold rounded-xl"
-              >
-                Elimina Sessione
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        isOpen={showDiscardConfirm}
+        variant="danger"
+        icon={<X className="w-5 h-5" />}
+        title="Annullare questo allenamento?"
+        description="La sessione corrente verrà cancellata senza essere registrata nello storico."
+        cancelLabel="Indietro"
+        confirmLabel="Elimina Sessione"
+        onCancel={() => setShowDiscardConfirm(false)}
+        onConfirm={() => {
+          discardActiveWorkout();
+          resetSessionData();
+          setShowDiscardConfirm(false);
+        }}
+      />
     </div>
   );
 };
