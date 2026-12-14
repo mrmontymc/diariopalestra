@@ -13,12 +13,13 @@ import {
   FastForward,
   AlertTriangle
 } from 'lucide-react';
-import { playShortBeep, playTimerFinishBeep, playCountdownWarningBeep } from '../utils/audio';
+import { playShortBeep, playTimerFinishBeep } from '../utils/audio';
 import {
   getEffectiveMetconTimeCapSec,
   hasMetconExecutionProgress,
   resolveMetconElapsedSec
 } from '../utils/calorieCalculator';
+import { computeTabataSnapshot, formatMetconMovementMeta } from '../utils/metconTiming';
 
 interface MetconSectionProps {
   metconLog: MetconResultLog;
@@ -47,105 +48,48 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   const totalEmomDurationSec = totalEmomIntervals * intervalSec;
 
   const elapsedSec = resolveMetconElapsedSec(metconLog, tickNow);
+  const tabataSnapshot =
+    metconLog.type === 'tabata' ? computeTabataSnapshot(metconLog, elapsedSec) : null;
 
-  const latestMetconRef = useRef(metconLog);
-  latestMetconRef.current = metconLog;
+  // Resync visual clock immediately whenever timer state changes (mount, resume, pause, reset)
+  useEffect(() => {
+    setTickNow(Date.now());
+  }, [metconLog.activeTimerStartedAt, metconLog.elapsedTimeSec, metconLog.type]);
 
-  const onUpdateRef = useRef(onUpdate);
-  onUpdateRef.current = onUpdate;
-
-  const prevSoundElapsedRef = useRef(elapsedSec);
-  if (!isRunning) {
-    prevSoundElapsedRef.current = elapsedSec;
-  }
-
-  // Local 1s visual ticker when running (zero localStorage writes per second; discrete onUpdate only on completion)
+  // Pure local visual ticker when running (WorkoutContext handles background cap stop, audio cues & persistence without unmount pause)
   useEffect(() => {
     if (!isRunning) return;
 
-    const interval = setInterval(() => {
-      const nowMs = Date.now();
-      setTickNow(nowMs);
+    const syncClock = () => {
+      setTickNow(Date.now());
+    };
 
-      const current = latestMetconRef.current;
-      if (!current.activeTimerStartedAt) return;
+    syncClock();
+    const interval = window.setInterval(syncClock, 250);
 
-      const next = resolveMetconElapsedSec(current, nowMs);
-      const prev = prevSoundElapsedRef.current;
-      if (next <= prev) return;
-      prevSoundElapsedRef.current = next;
-
-      const curCap = getEffectiveMetconTimeCapSec(current);
-      const curIntervalSec = current.emomIntervalSec || 60;
-      const curTotalEmom =
-        Math.max(1, current.movements?.length || 0) *
-        (current.targetRounds || 3) *
-        curIntervalSec;
-
-      if (current.type === 'amrap' && curCap) {
-        const remaining = curCap - next;
-        if (remaining <= 3 && remaining >= 1) {
-          playCountdownWarningBeep();
-        } else if (remaining <= 0) {
-          playTimerFinishBeep();
-        }
-      } else if (current.type === 'emom') {
-        const secInInterval = next % curIntervalSec;
-        const remainingInInterval = (curIntervalSec - secInInterval) % curIntervalSec;
-        if (remainingInInterval <= 3 && remainingInInterval >= 1) {
-          playCountdownWarningBeep();
-        } else if (secInInterval === 0 && next > 0 && next < curTotalEmom) {
-          playShortBeep(1046, 0.15);
-        }
-        if (next >= curTotalEmom) {
-          playTimerFinishBeep();
-        }
-      } else if (
-        (current.type === 'rounds_cap' ||
-          current.type === 'for_time' ||
-          current.type === 'tabata') &&
-        curCap &&
-        next >= curCap
-      ) {
-        playTimerFinishBeep();
-      }
-
-      const capToReach =
-        current.type === 'emom'
-          ? curTotalEmom
-          : current.type === 'free'
-          ? undefined
-          : curCap;
-
-      if (capToReach && next >= capToReach) {
-        onUpdateRef.current(curr => ({
-          ...curr,
-          elapsedTimeSec: capToReach,
-          activeTimerStartedAt: undefined
-        }));
-      }
-    }, 1000);
-
-    return () => clearInterval(interval);
-  }, [isRunning]);
-
-  // Persist accumulated elapsed time cleanly on tab switch or unmount if timer was running
-  useEffect(() => {
-    return () => {
-      const current = latestMetconRef.current;
-      if (current.activeTimerStartedAt) {
-        const nowMs = Date.now();
-        onUpdateRef.current(prev => {
-          if (!prev.activeTimerStartedAt) return prev;
-          return {
-            ...prev,
-            elapsedTimeSec: resolveMetconElapsedSec(prev, nowMs),
-            activeTimerStartedAt: undefined
-          };
-        });
+    const handleVisibilityOrFocus = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        syncClock();
       }
     };
-  }, []);
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleVisibilityOrFocus);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    }
+
+    return () => {
+      window.clearInterval(interval);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleVisibilityOrFocus);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      }
+    };
+  }, [isRunning]);
 
   // Sync elapsed seconds to metconLog on discrete Start / Pause
   const toggleTimer = () => {
@@ -301,10 +245,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
           ? undefined
           : prev.activeTimerStartedAt
           ? nowMs
-          : undefined,
-        sensations: done
-          ? `Tutti i ${target} giri chiusi in ${formatMinSec(resolvedElapsed)}!`
-          : prev.sensations
+          : undefined
       };
     });
   };
@@ -335,6 +276,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <span className="text-[10px] text-zinc-400">
                 {metconLog.type === 'emom'
                   ? `${totalEmomIntervals} intervalli (${targetRounds} giri × ${exerciseCount} es.)`
+                  : tabataSnapshot
+                  ? `${tabataSnapshot.totalRounds} round · 20s/10s`
                   : effectiveCapSec
                   ? `Cap ${Math.round(effectiveCapSec / 60)}'`
                   : ''}
@@ -735,10 +678,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                   {activeEmomMovement.name}
                 </div>
                 <div className="text-xs text-orange-200 font-semibold font-mono mt-0.5">
-                  {activeEmomMovement.repsOrDist}
-                  {activeEmomMovement.weightKg ? ` • ${activeEmomMovement.weightKg} kg` : ''}
-                  {activeEmomMovement.caloriesKcal ? ` • ${activeEmomMovement.caloriesKcal} cal` : ''}
-                  {activeEmomMovement.distanceMeters ? ` • ${activeEmomMovement.distanceMeters} m` : ''}
+                  {formatMetconMovementMeta(activeEmomMovement, { separator: ' • ' })}
                 </div>
               </div>
             )}
@@ -794,23 +734,115 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       )}
 
       {/* ======================================================== */}
-      {/* 4. FREE / TABATA TIMER */}
+      {/* 4. TABATA (20s LAVORO / 10s RECUPERO) */}
       {/* ======================================================== */}
-      {(metconLog.type === 'free' || metconLog.type === 'tabata') && (
+      {metconLog.type === 'tabata' && tabataSnapshot && (
+        <div className="space-y-3">
+          <div
+            className={`rounded-2xl p-3.5 border transition-colors ${
+              tabataSnapshot.isCompleted
+                ? 'bg-emerald-950/30 border-emerald-500/40'
+                : tabataSnapshot.phase === 'work'
+                ? 'bg-orange-950/35 border-orange-500/50'
+                : 'bg-cyan-950/35 border-cyan-500/50'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <div>
+                <span
+                  className={`inline-block text-[10px] uppercase font-black tracking-wider px-2 py-0.5 rounded-md border mb-1 ${
+                    tabataSnapshot.isCompleted
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      : tabataSnapshot.phase === 'work'
+                      ? 'bg-orange-500/20 text-orange-300 border-orange-500/40'
+                      : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                  }`}
+                >
+                  {tabataSnapshot.isCompleted
+                    ? 'Tabata Completato'
+                    : tabataSnapshot.phase === 'work'
+                    ? 'Fase Lavoro · 20s'
+                    : 'Fase Recupero · 10s'}
+                </span>
+                <div className="text-lg font-black font-mono text-white">
+                  Round {tabataSnapshot.currentRound} di {tabataSnapshot.totalRounds}
+                </div>
+                <span className="text-[10px] text-zinc-400 font-mono">
+                  Trascorso: {formatMinSec(elapsedSec)} / {formatMinSec(tabataSnapshot.totalDurationSec)}
+                </span>
+              </div>
+
+              <div className="text-right shrink-0">
+                <span className="text-[10px] uppercase font-bold text-zinc-400 block">
+                  {tabataSnapshot.isCompleted ? 'Fine' : 'Restante Fase'}
+                </span>
+                <div
+                  data-testid="tabata-phase-remaining"
+                  className={`text-3xl font-black font-mono ${
+                    tabataSnapshot.isCompleted
+                      ? 'text-emerald-300'
+                      : tabataSnapshot.phase === 'work'
+                      ? 'text-orange-300'
+                      : 'text-cyan-300'
+                  }`}
+                >
+                  {tabataSnapshot.phaseRemainingSec}s
+                </div>
+              </div>
+            </div>
+
+            <div className="w-full bg-zinc-800 rounded-full h-2 overflow-hidden mb-3">
+              <div
+                className={`h-full transition-all duration-300 ${
+                  tabataSnapshot.isCompleted
+                    ? 'bg-emerald-400'
+                    : tabataSnapshot.phase === 'work'
+                    ? 'bg-gradient-to-r from-orange-500 to-amber-400'
+                    : 'bg-gradient-to-r from-cyan-500 to-sky-400'
+                }`}
+                style={{ width: `${tabataSnapshot.phaseProgressPct}%` }}
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={toggleTimer}
+              disabled={tabataSnapshot.isCompleted}
+              className={`w-full py-2.5 px-4 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-lg disabled:opacity-40 ${
+                isRunning
+                  ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
+                  : 'bg-orange-500 hover:bg-orange-400 text-zinc-950'
+              }`}
+            >
+              {isRunning ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current" />}
+              {isRunning ? 'Pausa' : 'Avvia'}
+            </button>
+          </div>
+
+          {tabataSnapshot.isCompleted && (
+            <div className="p-2.5 bg-emerald-500/20 border border-emerald-500/40 rounded-xl text-center">
+              <span className="text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                Tabata completato!
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* 5. FREE TIMER */}
+      {/* ======================================================== */}
+      {metconLog.type === 'free' && (
         <div className="space-y-3">
           <div className="bg-zinc-950/80 rounded-2xl p-3 border border-orange-500/30 flex items-center justify-between">
             <div>
               <span className="text-[10px] uppercase font-bold text-orange-400 tracking-wider block">
-                {metconLog.type === 'tabata' ? 'Timer Tabata' : 'Timer Circuito'}
+                Timer Circuito
               </span>
               <div className="text-3xl font-black font-mono text-white tracking-tight">
                 {formatMinSec(elapsedSec)}
               </div>
-              {metconLog.type === 'tabata' && effectiveCapSec && (
-                <span className="text-[10px] text-zinc-400">
-                  Target: {formatMinSec(effectiveCapSec)}
-                </span>
-              )}
             </div>
 
             <button
@@ -826,14 +858,6 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               {isRunning ? 'Pausa' : 'Avvia'}
             </button>
           </div>
-          {metconLog.type === 'tabata' && effectiveCapSec && elapsedSec >= effectiveCapSec && (
-            <div className="p-2.5 bg-emerald-500/20 border border-emerald-500/40 rounded-xl text-center">
-              <span className="text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                Tabata completato!
-              </span>
-            </div>
-          )}
         </div>
       )}
 
@@ -849,14 +873,19 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               {mi + 1}. {mov.name}
             </span>
             <span className="font-mono text-orange-300 text-[11px] shrink-0 font-semibold">
-              {mov.repsOrDist}
-              {mov.weightKg ? ` (${mov.weightKg} kg)` : ''}
-              {mov.caloriesKcal ? ` (${mov.caloriesKcal} cal)` : ''}
-              {mov.distanceMeters ? ` (${mov.distanceMeters} m)` : ''}
+              {formatMetconMovementMeta(mov)}
             </span>
           </div>
         ))}
       </div>
+
+      {/* Template instructions (read-only guidance, separate from athlete sensations) */}
+      {metconLog.instructions && (
+        <div className="mt-3 px-3 py-2 bg-zinc-950/70 border border-zinc-800 rounded-xl text-[11px] text-zinc-400 leading-snug">
+          <span className="font-semibold text-zinc-300">Note circuito: </span>
+          {metconLog.instructions}
+        </div>
+      )}
 
       {/* Sensations input */}
       <div className="mt-3">

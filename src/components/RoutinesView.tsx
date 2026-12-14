@@ -1,15 +1,11 @@
 import React, { useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
-import { WorkoutRoutine, MetconResultLog } from '../types/workout';
+import { WorkoutRoutine } from '../types/workout';
 import { RoutineEditorModal } from './RoutineEditorModal';
 import { RoutineCreatorModal } from './RoutineCreatorModal';
 import { WarmupModal } from './WarmupModal';
-import { MetconGeneratorModal } from './MetconGeneratorModal';
-import { MetconCustomizerModal } from './MetconCustomizerModal';
-import { NavySealWodsModal } from './NavySealWodsModal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { useToast } from '../context/ToastContext';
-import { NAVY_SEAL_WORKOUTS, ALL_CROSSFIT_WODS } from '../data/navySealWorkouts';
 import { DEFAULT_WEEKLY_ROUTINES } from '../data/defaultProgram';
 import {
   Play,
@@ -18,9 +14,7 @@ import {
   Sparkles,
   Flame,
   Coffee,
-  Dices,
   Plus,
-  Shield,
   Copy,
   Dumbbell,
   Trash2
@@ -38,8 +32,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
     deleteRoutine,
     resetRoutinesToDefault,
     playedVolleyballFriday,
-    setPlayedVolleyballFriday,
-    startMetconWorkout
+    setPlayedVolleyballFriday
   } = useWorkout();
 
   const [editingRoutine, setEditingRoutine] = useState<WorkoutRoutine | null>(null);
@@ -47,9 +40,6 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
   const [showRoutineCreator, setShowRoutineCreator] = useState(false);
   const [selectedWarmupDayKey, setSelectedWarmupDayKey] = useState<string | null>(null);
   const [showResetRoutinesConfirm, setShowResetRoutinesConfirm] = useState(false);
-  const [showMetconGenerator, setShowMetconGenerator] = useState(false);
-  const [showNavySealModal, setShowNavySealModal] = useState(false);
-  const [customizingMetcon, setCustomizingMetcon] = useState<MetconResultLog | null>(null);
 
   const { showToast } = useToast();
 
@@ -90,45 +80,6 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
             <span>Nuova</span>
           </button>
         </div>
-      </div>
-
-      {/* Compact 2-Column Tool Strip: WOD Catalog & Metcon Generator */}
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          onClick={() => setShowNavySealModal(true)}
-          className="h-11 px-3 bg-zinc-900 hover:bg-zinc-800/90 border border-amber-500/30 rounded-xl flex items-center gap-2.5 text-left transition-colors"
-        >
-          <div className="w-7 h-7 rounded-lg bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
-            <Shield className="w-3.5 h-3.5" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-white truncate">
-              Catalogo WOD
-            </div>
-            <div className="text-[10px] text-zinc-400 truncate tabular-nums">
-              {ALL_CROSSFIT_WODS.length} CrossFit & {NAVY_SEAL_WORKOUTS.length} SEAL
-            </div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setShowMetconGenerator(true)}
-          className="h-11 px-3 bg-zinc-900 hover:bg-zinc-800/90 border border-orange-500/30 rounded-xl flex items-center gap-2.5 text-left transition-colors"
-        >
-          <div className="w-7 h-7 rounded-lg bg-orange-500/15 text-orange-400 flex items-center justify-center shrink-0">
-            <Dices className="w-3.5 h-3.5" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-white truncate">
-              Genera Metcon
-            </div>
-            <div className="text-[10px] text-zinc-400 truncate">
-              AMRAP · EMOM · 9-15'
-            </div>
-          </div>
-        </button>
       </div>
 
       {/* Slim Inline Volleyball Toggle Rule */}
@@ -362,41 +313,6 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
           isOpen={true}
           onClose={() => setSelectedWarmupDayKey(null)}
           dayKey={selectedWarmupDayKey as any}
-        />
-      )}
-
-      {/* Navy SEAL Hero WODs Modal */}
-      <NavySealWodsModal
-        isOpen={showNavySealModal}
-        onClose={() => setShowNavySealModal(false)}
-        onStartSession={() => onStartSession()}
-        onCustomize={metconLog => setCustomizingMetcon(metconLog)}
-      />
-
-      {/* Metcon Generator Modal */}
-      {showMetconGenerator && (
-        <MetconGeneratorModal
-          isOpen={true}
-          onClose={() => setShowMetconGenerator(false)}
-          onStartSession={() => onStartSession()}
-          onCustomize={metconLog => {
-            setCustomizingMetcon(metconLog);
-          }}
-        />
-      )}
-
-      {/* Metcon Customizer Modal */}
-      {customizingMetcon && (
-        <MetconCustomizerModal
-          isOpen={true}
-          currentMetcon={customizingMetcon}
-          onClose={() => setCustomizingMetcon(null)}
-          onApply={finalMetcon => {
-            startMetconWorkout(finalMetcon);
-            setCustomizingMetcon(null);
-            setShowNavySealModal(false);
-            onStartSession();
-          }}
         />
       )}
 

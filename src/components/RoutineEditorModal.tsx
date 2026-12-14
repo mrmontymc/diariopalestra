@@ -23,6 +23,7 @@ import { ExerciseFormModal, ExerciseFormPayload } from './ExerciseFormModal';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { METRIC_LIMITS } from '../utils/numericInputRules';
+import { syncMovementWeightInRepsText } from '../utils/metconTiming';
 import {
   Save,
   Trash2,
@@ -597,7 +598,21 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   const handleUpdateMetconMovement = (idx: number, patch: Partial<MetconMovementItem>) => {
     setEditedRoutine(prev => {
       if (!prev.metcon) return prev;
-      const movements = prev.metcon.movements.map((m, i) => (i === idx ? { ...m, ...patch } : m));
+      const movements = prev.metcon.movements.map((m, i) => {
+        if (i !== idx) return m;
+        const next: MetconMovementItem = { ...m, ...patch };
+        if ('weightKg' in patch && !('repsOrDist' in patch)) {
+          next.repsOrDist = syncMovementWeightInRepsText(m, patch.weightKg);
+        }
+        if (patch.name !== undefined && m.variantId) {
+          const linkedVariant = variants.find(v => v.id === m.variantId);
+          const expectedName = (linkedVariant?.name ?? m.name).trim().toLowerCase();
+          if (patch.name.trim().toLowerCase() !== expectedName) {
+            next.variantId = undefined;
+          }
+        }
+        return next;
+      });
       return { ...prev, metcon: { ...prev.metcon, movements } };
     });
   };
@@ -1471,12 +1486,20 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                       <label className="block text-[10px] text-zinc-400 mb-0.5">Tipo</label>
                       <select
                         value={editedRoutine.metcon.type}
-                        onChange={e =>
+                        onChange={e => {
+                          const nextType = e.target.value as any;
                           setEditedRoutine(prev => ({
                             ...prev,
-                            metcon: prev.metcon ? { ...prev.metcon, type: e.target.value as any } : undefined
-                          }))
-                        }
+                            metcon: prev.metcon
+                              ? {
+                                  ...prev.metcon,
+                                  type: nextType,
+                                  emomIntervalSec:
+                                    nextType === 'emom' ? prev.metcon.emomIntervalSec : undefined
+                                }
+                              : undefined
+                          }));
+                        }}
                         className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs text-white"
                       >
                         <option value="amrap">AMRAP</option>
@@ -1488,23 +1511,54 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                       </select>
                     </div>
 
-                    <div>
-                      <label className="block text-[10px] text-zinc-400 mb-0.5">Cap (min)</label>
-                      <EditableNumberInput
-                        min={1}
-                        max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
-                        value={Math.max(1, Math.round((editedRoutine.metcon.timeCapSec || editedRoutine.metcon.durationSec || 600) / 60))}
-                        onChange={mins =>
-                          setEditedRoutine(prev => ({
-                            ...prev,
-                            metcon: prev.metcon
-                              ? { ...prev.metcon, durationSec: mins * 60, timeCapSec: mins * 60 }
-                              : undefined
-                          }))
-                        }
-                        className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
-                      />
-                    </div>
+                    {editedRoutine.metcon.type === 'emom' ? (
+                      <div>
+                        <label className="block text-[10px] text-zinc-400 mb-0.5">Intervallo EMOM</label>
+                        <select
+                          value={editedRoutine.metcon.emomIntervalSec ?? ''}
+                          onChange={e =>
+                            setEditedRoutine(prev => ({
+                              ...prev,
+                              metcon: prev.metcon
+                                ? {
+                                    ...prev.metcon,
+                                    emomIntervalSec: e.target.value
+                                      ? Number(e.target.value)
+                                      : undefined
+                                  }
+                                : undefined
+                            }))
+                          }
+                          aria-label="Intervallo EMOM scheda"
+                          className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono text-white"
+                        >
+                          <option value="">Predefinito (60s)</option>
+                          <option value={30}>30s</option>
+                          <option value={45}>45s</option>
+                          <option value={60}>60s</option>
+                          <option value={90}>90s</option>
+                          <option value={120}>120s</option>
+                        </select>
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block text-[10px] text-zinc-400 mb-0.5">Cap (min)</label>
+                        <EditableNumberInput
+                          min={1}
+                          max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
+                          value={Math.max(1, Math.round((editedRoutine.metcon.timeCapSec || editedRoutine.metcon.durationSec || 600) / 60))}
+                          onChange={mins =>
+                            setEditedRoutine(prev => ({
+                              ...prev,
+                              metcon: prev.metcon
+                                ? { ...prev.metcon, durationSec: mins * 60, timeCapSec: mins * 60 }
+                                : undefined
+                            }))
+                          }
+                          className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
+                        />
+                      </div>
+                    )}
 
                     <div>
                       <label className="block text-[10px] text-zinc-400 mb-0.5">Giri Target</label>

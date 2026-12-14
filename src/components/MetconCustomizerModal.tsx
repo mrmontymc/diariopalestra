@@ -15,6 +15,7 @@ import {
 } from '../data/navySealWorkouts';
 import { EditableNumberInput } from './EditableNumberInput';
 import { METRIC_LIMITS } from '../utils/numericInputRules';
+import { syncMovementWeightInRepsText } from '../utils/metconTiming';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import {
   Plus,
@@ -47,44 +48,88 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   const titleId = useId();
   const wasOpenRef = useRef(false);
 
+  const DEFAULT_CUSTOMIZER_INSTRUCTIONS =
+    'Lavoro metabolico costante a RPE 8. Gestisci il ritmo senza andare a cedimento nei primi giri.';
+  const DEFAULT_CUSTOMIZER_MOVEMENTS: MetconMovementItem[] = [
+    {
+      variantId: 'thruster_bilanciere',
+      name: 'Thruster con bilanciere',
+      repsOrDist: '10 ripetizioni',
+      weightKg: 30
+    },
+    {
+      variantId: 'air_bike',
+      name: 'Air bike (Echo / Assault Bike)',
+      repsOrDist: '12 calorie',
+      caloriesKcal: 12
+    },
+    {
+      variantId: 'pallof_press',
+      name: 'Pallof press ai cavi / elastico',
+      repsOrDist: '10 per lato',
+      weightKg: 15
+    },
+    {
+      variantId: 'burpees_over_bar',
+      name: 'Burpees over the bar / manubrio',
+      repsOrDist: '8 ripetizioni'
+    }
+  ];
+
   const [title, setTitle] = useState(currentMetcon?.title || "AMRAP 10' Funzionale");
   const [type, setType] = useState<'amrap' | 'for_time' | 'rounds_cap' | 'emom' | 'tabata' | 'free'>(
     currentMetcon?.type || 'amrap'
   );
   const [timeCapMin, setTimeCapMin] = useState(
-    currentMetcon?.timeCapSec ? Math.round(currentMetcon.timeCapSec / 60) : 10
+    currentMetcon?.timeCapSec
+      ? Math.round(currentMetcon.timeCapSec / 60)
+      : currentMetcon?.type === 'tabata'
+      ? 4
+      : 10
   );
   const [targetRounds, setTargetRounds] = useState(currentMetcon?.targetRounds || 3);
-  const [emomIntervalSec, setEmomIntervalSec] = useState(currentMetcon?.emomIntervalSec || 60);
+  const [emomIntervalSec, setEmomIntervalSec] = useState<number | undefined>(
+    currentMetcon?.emomIntervalSec
+  );
   const [instructions, setInstructions] = useState(
-    currentMetcon?.sensations || 'Lavoro metabolico costante a RPE 8. Gestisci il ritmo senza andare a cedimento nei primi giri.'
+    currentMetcon ? currentMetcon.instructions || '' : DEFAULT_CUSTOMIZER_INSTRUCTIONS
   );
 
   const [movements, setMovements] = useState<MetconMovementItem[]>(() => {
     if (currentMetcon?.movements && currentMetcon.movements.length > 0) {
-      return currentMetcon.movements;
+      return currentMetcon.movements.map(m => ({ ...m }));
     }
-    return [
-      { name: 'Thruster con bilanciere', repsOrDist: '10 ripetizioni', weightKg: 30 },
-      { name: 'Air bike (Echo / Assault)', repsOrDist: '12 calorie', caloriesKcal: 12 },
-      { name: 'Pallof press ai cavi', repsOrDist: '10 per lato', weightKg: 15 },
-      { name: 'Burpees over the bar', repsOrDist: '8 ripetizioni' }
-    ];
+    return DEFAULT_CUSTOMIZER_MOVEMENTS.map(m => ({ ...m }));
   });
 
   useEffect(() => {
-    if (isOpen && !wasOpenRef.current && currentMetcon) {
-      setTitle(currentMetcon.title || "AMRAP 10' Funzionale");
-      setType(currentMetcon.type || 'amrap');
-      setTimeCapMin(currentMetcon.timeCapSec ? Math.round(currentMetcon.timeCapSec / 60) : 10);
-      setTargetRounds(currentMetcon.targetRounds || 3);
-      setEmomIntervalSec(currentMetcon.emomIntervalSec || 60);
-      setInstructions(
-        currentMetcon.sensations ??
-          'Lavoro metabolico costante a RPE 8. Gestisci il ritmo senza andare a cedimento nei primi giri.'
-      );
-      if (currentMetcon.movements && currentMetcon.movements.length > 0) {
-        setMovements(currentMetcon.movements);
+    if (isOpen && !wasOpenRef.current) {
+      if (currentMetcon) {
+        setTitle(currentMetcon.title || "AMRAP 10' Funzionale");
+        setType(currentMetcon.type || 'amrap');
+        setTimeCapMin(
+          currentMetcon.timeCapSec
+            ? Math.round(currentMetcon.timeCapSec / 60)
+            : currentMetcon.type === 'tabata'
+            ? 4
+            : 10
+        );
+        setTargetRounds(currentMetcon.targetRounds || 3);
+        setEmomIntervalSec(currentMetcon.emomIntervalSec);
+        setInstructions(currentMetcon.instructions || '');
+        if (currentMetcon.movements && currentMetcon.movements.length > 0) {
+          setMovements(currentMetcon.movements.map(m => ({ ...m })));
+        } else {
+          setMovements(DEFAULT_CUSTOMIZER_MOVEMENTS.map(m => ({ ...m })));
+        }
+      } else {
+        setTitle("AMRAP 10' Funzionale");
+        setType('amrap');
+        setTimeCapMin(10);
+        setTargetRounds(3);
+        setEmomIntervalSec(undefined);
+        setInstructions(DEFAULT_CUSTOMIZER_INSTRUCTIONS);
+        setMovements(DEFAULT_CUSTOMIZER_MOVEMENTS.map(m => ({ ...m })));
       }
     }
     wasOpenRef.current = isOpen;
@@ -167,7 +212,21 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
 
   const handleUpdateMovement = (index: number, patch: Partial<MetconMovementItem>) => {
     setMovements(prev =>
-      prev.map((m, i) => (i === index ? { ...m, ...patch } : m))
+      prev.map((m, i) => {
+        if (i !== index) return m;
+        const next: MetconMovementItem = { ...m, ...patch };
+        if ('weightKg' in patch && !('repsOrDist' in patch)) {
+          next.repsOrDist = syncMovementWeightInRepsText(m, patch.weightKg);
+        }
+        if (patch.name !== undefined && m.variantId) {
+          const linkedVariant = variants.find(v => v.id === m.variantId);
+          const expectedName = (linkedVariant?.name ?? m.name).trim().toLowerCase();
+          if (patch.name.trim().toLowerCase() !== expectedName) {
+            next.variantId = undefined;
+          }
+        }
+        return next;
+      })
     );
   };
 
@@ -180,9 +239,10 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     const preservedElapsed = currentMetcon
       ? resolveMetconElapsedSec(currentMetcon, nowMs)
       : 0;
+    const effectiveEmomInterval = emomIntervalSec ?? 60;
     const timeCapSec =
       type === 'emom'
-        ? Math.max(1, movements.length) * targetRounds * emomIntervalSec
+        ? Math.max(1, movements.length) * targetRounds * effectiveEmomInterval
         : type === 'free'
         ? undefined
         : timeCapMin * 60;
@@ -219,7 +279,8 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       roundsCompleted: currentMetcon?.roundsCompleted || 0,
       partialReps: currentMetcon?.partialReps || 0,
       elapsedTimeSec: preservedElapsed,
-      sensations: instructions,
+      sensations: currentMetcon?.sensations ?? '',
+      instructions: instructions.trim() || undefined,
       rpe: currentMetcon?.rpe,
       finishedBeforeCap: preservedFinishedBeforeCap,
       timeCapSec,
@@ -243,38 +304,42 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       setTitle("AMRAP 8' (PDF Day 1)");
       setType('amrap');
       setTimeCapMin(8);
+      setEmomIntervalSec(undefined);
       setMovements([
-        { name: 'Goblet squat con KB', repsOrDist: '10 ripetizioni', weightKg: 16 },
-        { name: 'Push-up a terra', repsOrDist: '8 ripetizioni' },
-        { name: 'Sit-up a terra', repsOrDist: '10 ripetizioni' }
+        { variantId: 'goblet_squat_pausa', name: 'Goblet squat con KB', repsOrDist: '10 ripetizioni', weightKg: 16 },
+        { variantId: 'push_up', name: 'Push-up a terra', repsOrDist: '8 ripetizioni' },
+        { variantId: 'sit_up', name: 'Sit-up a terra', repsOrDist: '10 ripetizioni' }
       ]);
     } else if (presetKey === 'thruster_airbike') {
       setTitle('Metcon Thruster & Air Bike');
       setType('rounds_cap');
       setTargetRounds(3);
       setTimeCapMin(10);
+      setEmomIntervalSec(undefined);
       setMovements([
-        { name: 'Thruster con bilanciere', repsOrDist: '12 ripetizioni', weightKg: 35 },
-        { name: 'Air bike (Echo / Assault Bike)', repsOrDist: '15 calorie', caloriesKcal: 15 },
-        { name: 'Burpees over the bar', repsOrDist: '10 ripetizioni' }
+        { variantId: 'thruster_bilanciere', name: 'Thruster con bilanciere', repsOrDist: '12 ripetizioni', weightKg: 35 },
+        { variantId: 'air_bike', name: 'Air bike (Echo / Assault Bike)', repsOrDist: '15 calorie', caloriesKcal: 15 },
+        { variantId: 'burpees_over_bar', name: 'Burpees over the bar', repsOrDist: '10 ripetizioni' }
       ]);
     } else if (presetKey === 'core_cardio') {
       setTitle('Core & Cardio Burn (Pallof + SkiErg)');
       setType('amrap');
       setTimeCapMin(10);
+      setEmomIntervalSec(undefined);
       setMovements([
-        { name: 'SkiErg Concept2', repsOrDist: '150 metri', distanceMeters: 150 },
-        { name: 'Pallof press ai cavi / elastico', repsOrDist: '12 per lato', weightKg: 15 },
-        { name: 'Plank (a terra o zavorrato)', repsOrDist: '40 secondi' },
-        { name: 'Wall ball shot (Palla medica)', repsOrDist: '12 ripetizioni', weightKg: 6 }
+        { variantId: 'skierg', name: 'SkiErg Concept2', repsOrDist: '150 metri', distanceMeters: 150 },
+        { variantId: 'pallof_press', name: 'Pallof press ai cavi / elastico', repsOrDist: '12 per lato', weightKg: 15 },
+        { variantId: 'plank_isometrico', name: 'Plank (a terra o zavorrato)', repsOrDist: '40 secondi' },
+        { variantId: 'wall_ball', name: 'Wall ball shot (Palla medica)', repsOrDist: '12 ripetizioni', weightKg: 6 }
       ]);
     } else if (presetKey === 'tabata_speed') {
       setTitle('EMOM 10 Minuti');
       setType('emom');
       setTimeCapMin(10);
+      setEmomIntervalSec(60);
       setMovements([
         { name: 'Min 1: Air bike o Vogatore', repsOrDist: '12-15 calorie', caloriesKcal: 14 },
-        { name: 'Min 2: Devil press con manubri', repsOrDist: '8 ripetizioni', weightKg: 14 }
+        { variantId: 'devil_press', name: 'Min 2: Devil press con manubri', repsOrDist: '8 ripetizioni', weightKg: 14 }
       ]);
     }
   };
@@ -285,8 +350,8 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     setType(gen.type);
     setTimeCapMin(gen.durationMin);
     setTargetRounds(gen.targetRounds || 3);
-    setEmomIntervalSec(gen.emomIntervalSec || 60);
-    setMovements(gen.allMovements);
+    setEmomIntervalSec(gen.emomIntervalSec);
+    setMovements(gen.allMovements.map(m => ({ ...m })));
     setInstructions(gen.instructions);
   };
 
@@ -298,9 +363,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     setType(log.type);
     setTimeCapMin(log.timeCapSec ? Math.round(log.timeCapSec / 60) : 30);
     setTargetRounds(log.targetRounds || 1);
-    setEmomIntervalSec(log.emomIntervalSec || 60);
+    setEmomIntervalSec(log.emomIntervalSec);
     setMovements(log.movements);
-    setInstructions(log.sensations);
+    setInstructions(log.instructions || '');
   };
 
   return (
@@ -479,7 +544,13 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
               </label>
               <select
                 value={type}
-                onChange={e => setType(e.target.value as any)}
+                onChange={e => {
+                  const nextType = e.target.value as typeof type;
+                  setType(nextType);
+                  if (nextType === 'tabata' && type !== 'tabata' && !currentMetcon?.timeCapSec && timeCapMin === 10) {
+                    setTimeCapMin(4);
+                  }
+                }}
                 className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2.5 py-2 text-xs text-white"
               >
                 <option value="amrap">AMRAP (As Many Rounds As Possible)</option>
@@ -499,7 +570,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 <EditableNumberInput
                   min={1}
                   max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
-                  fallbackValue={10}
+                  fallbackValue={type === 'tabata' ? 4 : 10}
                   value={timeCapMin}
                   onChange={val => setTimeCapMin(val)}
                   ariaLabel="Durata o Time Cap in minuti"
@@ -512,10 +583,14 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                   Frazione Intervallo
                 </label>
                 <select
-                  value={emomIntervalSec}
-                  onChange={e => setEmomIntervalSec(Number(e.target.value))}
+                  value={emomIntervalSec ?? ''}
+                  onChange={e =>
+                    setEmomIntervalSec(e.target.value ? Number(e.target.value) : undefined)
+                  }
+                  aria-label="Frazione Intervallo EMOM"
                   className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2.5 py-2 text-xs text-white font-mono"
                 >
+                  <option value="">Predefinito (60s)</option>
                   <option value={30}>30 secondi (E30S)</option>
                   <option value={45}>45 secondi (E45S)</option>
                   <option value={60}>1 minuto (60s - Standard)</option>
@@ -539,7 +614,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                   </label>
                   {type === 'emom' && (
                     <span className="text-[10px] text-orange-400 font-mono font-semibold">
-                      Totale: {movements.length * targetRounds} intervalli ({Math.round((movements.length * targetRounds * emomIntervalSec) / 60)} min)
+                      Totale: {movements.length * targetRounds} intervalli ({Math.round((movements.length * targetRounds * (emomIntervalSec ?? 60)) / 60)} min)
                     </span>
                   )}
                 </div>
@@ -575,6 +650,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 const isArchivedMovement = Boolean(
                   linkedVariant && isVariantArchived(linkedVariant)
                 );
+                const isMissingFromCatalog = Boolean(mov.variantId && !linkedVariant);
                 return (
                 <div
                   key={idx}
@@ -594,6 +670,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                     {isArchivedMovement && (
                       <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300 shrink-0">
                         Archiviato
+                      </span>
+                    )}
+                    {isMissingFromCatalog && (
+                      <span className="px-1.5 py-0.5 rounded bg-zinc-700/60 border border-zinc-600/70 text-[10px] font-semibold text-zinc-300 shrink-0">
+                        Fuori catalogo
                       </span>
                     )}
                     <button

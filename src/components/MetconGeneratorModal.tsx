@@ -138,7 +138,6 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   const handleOpenCustomize = () => {
     if (onCustomize) {
       const metconLog = toMetconResultLog(currentMetcon);
-      onClose();
       onCustomize(metconLog);
     }
   };

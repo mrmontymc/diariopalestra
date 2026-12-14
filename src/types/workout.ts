@@ -148,6 +148,7 @@ export interface MetconConfig {
   durationSec: number; // 480 for 8', 600 for 10'
   targetRounds?: number;
   timeCapSec?: number;
+  emomIntervalSec?: number;
   movements: MetconMovementItem[];
   instructions: string;
 }
@@ -237,6 +238,7 @@ export interface MetconResultLog {
   partialReps: number;
   elapsedTimeSec: number;
   sensations: string;
+  instructions?: string;
   rpe?: number;
   finishedBeforeCap?: boolean;
   targetRounds?: number;

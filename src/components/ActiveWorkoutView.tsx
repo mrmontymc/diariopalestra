@@ -3324,27 +3324,7 @@ export const ActiveWorkoutView: React.FC = () => {
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  updateActiveSession(prev => ({
-                    ...prev,
-                    metconLog: {
-                      title: "AMRAP 10' Funzionale",
-                      type: 'amrap',
-                      timeCapSec: 600,
-                      roundsCompleted: 0,
-                      partialReps: 0,
-                      elapsedTimeSec: 0,
-                      sensations: '',
-                      executionStatus: 'planned',
-                      movements: [
-                        { name: 'Thruster con bilanciere', repsOrDist: '10 reps', weightKg: 30 },
-                        { name: 'Air bike', repsOrDist: '12 cal', caloriesKcal: 12 },
-                        { name: 'Plank', repsOrDist: '40 sec' }
-                      ]
-                    }
-                  }));
-                  setShowMetconModal(true);
-                }}
+                onClick={() => setShowMetconModal(true)}
                 className="py-2.5 px-4 bg-orange-500 hover:bg-orange-400 text-zinc-950 font-black text-xs rounded-xl inline-flex items-center gap-1.5 shadow-lg shadow-orange-500/20"
               >
                 <Plus className="w-4 h-4" />

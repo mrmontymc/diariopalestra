@@ -35,9 +35,16 @@ import {
   calculateSessionCalories,
   finalizeLiveCardioIntervals,
   isLiveCardioTargetCompleted,
+  getEffectiveMetconTimeCapSec,
   resolveMetconElapsedSec,
   resolveMetconExecutionStatus
 } from '../utils/calorieCalculator';
+import {
+  TABATA_CYCLE_SEC,
+  TABATA_WORK_SEC,
+  computeTabataSnapshot,
+  getTabataTotalDurationSec
+} from '../utils/metconTiming';
 import {
   getEffectiveSetVolumeKg
 } from '../utils/bodyweight';
@@ -556,6 +563,149 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       }
     }
   }, [currentPersistedTimer?.id, currentPersistedTimer?.status, restTimer.secondsRemaining]);
+
+  // Timer Metcon persistente in background basato su timestamp reale (nessuna scrittura su localStorage ad ogni secondo)
+  const lastMetconCueRef = useRef<{ sessionId: string; elapsed: number } | null>(null);
+  const activeMetconLog = activeSession?.metconLog;
+  const activeMetconStartedAt = activeMetconLog?.activeTimerStartedAt;
+  const activeMetconMovementsCount = activeMetconLog?.movements?.length ?? 0;
+
+  useEffect(() => {
+    if (!activeSession?.id || !activeMetconStartedAt) {
+      lastMetconCueRef.current = null;
+      return;
+    }
+
+    const syncMetconTimer = () => {
+      const liveSession = activeSessionRef.current;
+      const current = liveSession?.metconLog;
+      if (!liveSession || !current || !current.activeTimerStartedAt) return;
+
+      const now = Date.now();
+      const next = resolveMetconElapsedSec(current, now);
+      const capToReach =
+        current.type === 'free' ? undefined : getEffectiveMetconTimeCapSec(current);
+
+      const prevCue = lastMetconCueRef.current;
+      const prevElapsed =
+        prevCue && prevCue.sessionId === liveSession.id
+          ? prevCue.elapsed
+          : Math.max(0, Math.round(current.elapsedTimeSec || 0));
+
+      if (next > prevElapsed) {
+        lastMetconCueRef.current = { sessionId: liveSession.id, elapsed: next };
+
+        if (current.type === 'amrap' && capToReach) {
+          const remaining = capToReach - next;
+          if (remaining <= 3 && remaining >= 1) {
+            playCountdownWarningBeep();
+          } else if (remaining <= 0) {
+            playTimerFinishBeep();
+          }
+        } else if (current.type === 'emom') {
+          const curIntervalSec = current.emomIntervalSec || 60;
+          const curTotalEmom =
+            capToReach ??
+            Math.max(1, current.movements?.length || 0) *
+              (current.targetRounds || 3) *
+              curIntervalSec;
+          const secInInterval = next % curIntervalSec;
+          const remainingInInterval = (curIntervalSec - secInInterval) % curIntervalSec;
+          if (remainingInInterval <= 3 && remainingInInterval >= 1) {
+            playCountdownWarningBeep();
+          } else if (secInInterval === 0 && next > 0 && next < curTotalEmom) {
+            playShortBeep(1046, 0.15);
+          }
+          if (next >= curTotalEmom) {
+            playTimerFinishBeep();
+          }
+        } else if (current.type === 'tabata') {
+          const tabataCap = capToReach ?? getTabataTotalDurationSec(current);
+          if (next >= tabataCap) {
+            playTimerFinishBeep();
+          } else {
+            const snap = computeTabataSnapshot(current, next);
+            const secInCycle = next % TABATA_CYCLE_SEC;
+            if (secInCycle === TABATA_WORK_SEC) {
+              playShortBeep(520, 0.14);
+            } else if (secInCycle === 0 && next > 0) {
+              playShortBeep(1046, 0.15);
+            } else if (snap.phaseRemainingSec >= 1 && snap.phaseRemainingSec <= 3) {
+              playCountdownWarningBeep();
+            }
+          }
+        } else if (
+          (current.type === 'rounds_cap' || current.type === 'for_time') &&
+          capToReach &&
+          next >= capToReach
+        ) {
+          playTimerFinishBeep();
+        }
+      } else if (!prevCue || prevCue.sessionId !== liveSession.id) {
+        lastMetconCueRef.current = { sessionId: liveSession.id, elapsed: next };
+      }
+
+      if (capToReach && next >= capToReach) {
+        setActiveSession(prev => {
+          if (!prev || !prev.metconLog || !prev.metconLog.activeTimerStartedAt) {
+            return prev;
+          }
+          const checkCap =
+            prev.metconLog.type === 'free'
+              ? undefined
+              : getEffectiveMetconTimeCapSec(prev.metconLog);
+          const checkElapsed = resolveMetconElapsedSec(prev.metconLog, now);
+          if (!checkCap || checkElapsed < checkCap) return prev;
+          const finalizedMetcon: MetconResultLog = {
+            ...prev.metconLog,
+            elapsedTimeSec: checkCap,
+            activeTimerStartedAt: undefined
+          };
+          return {
+            ...prev,
+            metconLog: {
+              ...finalizedMetcon,
+              executionStatus: resolveMetconExecutionStatus(finalizedMetcon, now)
+            }
+          };
+        });
+      }
+    };
+
+    syncMetconTimer();
+    const intervalId = window.setInterval(syncMetconTimer, 250);
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        syncMetconTimer();
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleVisibilityOrFocus);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    }
+
+    return () => {
+      window.clearInterval(intervalId);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleVisibilityOrFocus);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      }
+    };
+  }, [
+    activeSession?.id,
+    activeMetconStartedAt,
+    activeMetconLog?.type,
+    activeMetconLog?.timeCapSec,
+    activeMetconLog?.targetRounds,
+    activeMetconLog?.emomIntervalSec,
+    activeMetconMovementsCount
+  ]);
 
   const recordActualRestPeriod = (durationSec: number, targetSec: number, label: string) => {
     if (durationSec <= 0) return;
@@ -1466,14 +1616,16 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         ? {
             title: routine.metcon.title,
             type: routine.metcon.type || 'amrap',
-            movements: routine.metcon.movements || [],
+            movements: (routine.metcon.movements || []).map(m => ({ ...m })),
             roundsCompleted: 0,
             partialReps: 0,
             elapsedTimeSec: 0,
-            sensations: routine.metcon.instructions || '',
+            sensations: '',
+            instructions: routine.metcon.instructions || undefined,
             finishedBeforeCap: false,
             timeCapSec: routine.metcon.timeCapSec || routine.metcon.durationSec,
             targetRounds: routine.metcon.targetRounds,
+            emomIntervalSec: routine.metcon.emomIntervalSec,
             executionStatus: 'planned'
           }
         : undefined,
@@ -1692,8 +1844,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
             durationSec: session.metconLog.timeCapSec || 600,
             targetRounds: session.metconLog.targetRounds,
             timeCapSec: session.metconLog.timeCapSec,
+            emomIntervalSec: session.metconLog.emomIntervalSec,
             movements: session.metconLog.movements.map(m => ({ ...m })),
-            instructions: session.metconLog.sensations || ''
+            instructions: session.metconLog.instructions || ''
           }
         : undefined,
       cardio: session.cardioLog

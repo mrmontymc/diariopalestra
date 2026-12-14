@@ -16,6 +16,7 @@ import type { ValidatedBackupPayload } from '../utils/backupService';
 import { FilterChipsBar } from './ui/FilterChipsBar';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
+import { formatMetconMovementMeta } from '../utils/metconTiming';
 import {
   ExerciseTypeFilterOption,
   generateWorkoutStatisticsPdf,
@@ -1787,10 +1788,7 @@ export const WorkoutHistoryView: React.FC = () => {
                                       >
                                         <span className="text-zinc-300 truncate">{m.name}</span>
                                         <span className="font-mono text-zinc-400 shrink-0 tabular-nums">
-                                          {m.repsOrDist}
-                                          {m.weightKg ? ` · ${m.weightKg}kg` : ''}
-                                          {m.caloriesKcal ? ` · ${m.caloriesKcal} kcal` : ''}
-                                          {m.distanceMeters ? ` · ${m.distanceMeters}m` : ''}
+                                          {formatMetconMovementMeta(m, { calorieUnit: 'kcal' })}
                                         </span>
                                       </div>
                                     ))}

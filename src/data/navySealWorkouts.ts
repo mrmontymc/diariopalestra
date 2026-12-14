@@ -428,7 +428,8 @@ export function toNavySealMetconResultLog(wod: NavySealWorkout): MetconResultLog
     roundsCompleted: 0,
     partialReps: 0,
     elapsedTimeSec: 0,
-    sensations: `${wod.honoree} — ${wod.rxNote}`,
+    sensations: '',
+    instructions: `${wod.honoree} — ${wod.rxNote}`,
     timeCapSec: wod.timeCapSec,
     targetRounds: wod.targetRounds,
     emomIntervalSec: wod.emomIntervalSec
@@ -444,6 +445,7 @@ export function toNavySealMetconConfig(wod: NavySealWorkout): MetconConfig {
     durationSec: wod.timeCapSec,
     targetRounds: wod.targetRounds,
     timeCapSec: wod.timeCapSec,
+    emomIntervalSec: wod.emomIntervalSec,
     movements: wod.movements.map(m => ({ ...m })),
     instructions: `${wod.instructions} (${wod.rxNote})`
   };

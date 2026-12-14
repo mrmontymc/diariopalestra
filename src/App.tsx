@@ -13,13 +13,12 @@ import { WorkoutHistoryView } from './components/WorkoutHistoryView';
 import { PdfGuideView } from './components/PdfGuideView';
 import { RestTimerOverlay } from './components/RestTimerOverlay';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { NavySealWodsModal } from './components/NavySealWodsModal';
-import { MetconCustomizerModal } from './components/MetconCustomizerModal';
+import { MetconHubModal } from './components/MetconHubModal';
 import { ProgressionModal } from './components/ProgressionModal';
 import { UserBiometricsModal } from './components/UserBiometricsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ConfirmDialog } from './components/ui/ConfirmDialog';
-import { MetconResultLog, WorkoutRoutine } from './types/workout';
+import { WorkoutRoutine } from './types/workout';
 import { ALL_CROSSFIT_WODS } from './data/navySealWorkouts';
 import { DEFAULT_WEEKLY_ROUTINES } from './data/defaultProgram';
 import {
@@ -39,7 +38,7 @@ import {
   Play,
   Heart,
   Activity,
-  Shield,
+  Flame,
   Coffee,
   TrendingUp,
   Target,
@@ -69,7 +68,6 @@ const MainNavigation: React.FC = () => {
     activeSession,
     startWorkout,
     startEmptyWorkout,
-    startMetconWorkout,
     routines,
     variants,
     activeProgression,
@@ -81,8 +79,7 @@ const MainNavigation: React.FC = () => {
   } = useWorkout();
   const [activeTab, setActiveTab] = useState<TabType>('allenati');
   const [showCardioSetupModal, setShowCardioSetupModal] = useState<boolean>(false);
-  const [showNavySealModal, setShowNavySealModal] = useState<boolean>(false);
-  const [customizingMetcon, setCustomizingMetcon] = useState<MetconResultLog | null>(null);
+  const [showMetconHubModal, setShowMetconHubModal] = useState<boolean>(false);
   const [progressionModalState, setProgressionModalState] = useState<{
     isOpen: boolean;
     mode: 'setup' | 'overview' | 'restart';
@@ -676,35 +673,35 @@ const MainNavigation: React.FC = () => {
                   </button>
                 </div>
 
-                {/* CrossFit & Navy SEAL Hero WODs */}
+                {/* Unified Metcon & WOD Conditioning Hub */}
                 <div className="bg-gradient-to-br from-zinc-900 via-zinc-900 to-amber-950/30 border border-amber-500/35 rounded-2xl p-4 text-left shadow-lg space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/35 flex items-center justify-center text-amber-400 shrink-0">
-                        <Shield className="w-4 h-4" />
+                        <Flame className="w-4 h-4" />
                       </div>
                       <div className="min-w-0">
                         <h3 className="text-sm sm:text-base font-bold text-white truncate">
-                          WOD CrossFit & Navy SEAL ({ALL_CROSSFIT_WODS.length})
+                          Metcon & WOD Conditioning
                         </h3>
                         <p className="text-[11px] text-amber-300/90 truncate">
-                          The Girls · Hero WOD · RX & Scaled
+                          Catalogo ({ALL_CROSSFIT_WODS.length}) · Generatore · Editor personalizzato
                         </p>
                       </div>
                     </div>
                   </div>
 
                   <p className="text-xs text-zinc-400 leading-relaxed">
-                    Fran, Cindy, Helen, Grace, Murph, DT, Kalsu, Filthy Fifty e Test BUD/S.
+                    Sfoglia WOD CrossFit e Navy SEAL, genera circuiti guidati 9-15&apos; o crea un Metcon personalizzato.
                   </p>
 
                   <button
                     type="button"
-                    onClick={() => setShowNavySealModal(true)}
-                    className="w-full py-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 active:scale-[0.99] text-zinc-950 font-black rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 transition-all"
+                    onClick={() => setShowMetconHubModal(true)}
+                    className="w-full min-h-[44px] py-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 active:scale-[0.99] text-zinc-950 font-black rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 transition-all"
                   >
-                    <Shield className="w-4 h-4 shrink-0" />
-                    <span>Sfoglia Catalogo WOD</span>
+                    <Flame className="w-4 h-4 shrink-0" />
+                    <span>Apri Metcon & WOD</span>
                   </button>
                 </div>
               </section>
@@ -747,12 +744,11 @@ const MainNavigation: React.FC = () => {
         onClose={() => setShowCardioSetupModal(false)}
       />
 
-      {/* Navy SEAL Hero WODs Modal */}
-      <NavySealWodsModal
-        isOpen={showNavySealModal}
-        onClose={() => setShowNavySealModal(false)}
+      {/* Unified Metcon & WOD Hub Modal */}
+      <MetconHubModal
+        isOpen={showMetconHubModal}
+        onClose={() => setShowMetconHubModal(false)}
         onStartSession={openWorkoutTabAtTop}
-        onCustomize={metconLog => setCustomizingMetcon(metconLog)}
       />
 
       {/* Progression Setup / Roadmap Modal */}
@@ -777,21 +773,6 @@ const MainNavigation: React.FC = () => {
         isOpen={showBiometricsModal}
         onClose={() => setShowBiometricsModal(false)}
       />
-
-      {/* Metcon Customizer Modal */}
-      {customizingMetcon && (
-        <MetconCustomizerModal
-          isOpen={true}
-          currentMetcon={customizingMetcon}
-          onClose={() => setCustomizingMetcon(null)}
-          onApply={finalMetcon => {
-            startMetconWorkout(finalMetcon);
-            setCustomizingMetcon(null);
-            setShowNavySealModal(false);
-            openWorkoutTabAtTop();
-          }}
-        />
-      )}
 
       {/* Stop Progression Confirmation Dialog */}
       <ConfirmDialog

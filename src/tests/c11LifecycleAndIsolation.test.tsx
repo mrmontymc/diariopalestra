@@ -266,7 +266,7 @@ describe('C.1.1 — Lifecycle Cardio/METCON, executionStatus e isolamento HR', (
     expect(workoutRef!.activeSession?.metconLog?.executionStatus).toBe('started');
   });
 
-  it('sincronizza il tempo Metcon al cambio tab (unmount) e richiede conferma al Reset solo dopo progresso reale', () => {
+  it('mantiene attivo il timer Metcon al cambio tab (unmount) e richiede conferma al Reset solo dopo progresso reale', () => {
     let workoutRef: ReturnType<typeof useWorkout> | null = null;
 
     const Harness: React.FC = () => {
@@ -311,25 +311,33 @@ describe('C.1.1 — Lifecycle Cardio/METCON, executionStatus e isolamento HR', (
     });
     fireEvent.click(screen.getAllByText('Cardio')[0]);
 
-    // Al cambio tab il tempo deve essere già persistito su activeSession
-    expect(workoutRef!.activeSession?.metconLog?.elapsedTimeSec).toBe(30);
-    expect(workoutRef!.activeSession?.metconLog?.activeTimerStartedAt).toBeUndefined();
+    // U.4-C Area B: al cambio tab il timer NON viene messo in pausa e continua a girare in background
+    expect(workoutRef!.activeSession?.metconLog?.activeTimerStartedAt).toBeDefined();
     expect(workoutRef!.activeSession?.metconLog?.executionStatus).toBe('started');
 
-    // Torna su Metcon: il Reset ora chiede conferma esplicita
+    // Mentre siamo su Cardio trascorrono altri 15s: al ritorno su Metcon il timer mostra 00:45 (o 04:15 remaining su 05:00)
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+
+    // Torna su Metcon: il timer è avanzato in modo continuo e il Reset chiede conferma esplicita
     fireEvent.click(screen.getByText('Metcon'));
+    expect(screen.getByText('Pausa')).toBeInTheDocument();
+    expect(screen.getByText('4:15')).toBeInTheDocument();
+
     fireEvent.click(screen.getByTitle('Azzera timer'));
     expect(screen.getByText('Conferma azzeramento')).toBeInTheDocument();
 
-    // Annulla preserva i 30s e lo stato started
+    // Annulla preserva il progresso e lo stato started
     fireEvent.click(screen.getByText('Annulla'));
-    expect(workoutRef!.activeSession?.metconLog?.elapsedTimeSec).toBe(30);
     expect(workoutRef!.activeSession?.metconLog?.executionStatus).toBe('started');
+    expect(workoutRef!.activeSession?.metconLog?.activeTimerStartedAt).toBeDefined();
 
-    // Conferma azzeramento riporta a planned con elapsed 0
+    // Conferma azzeramento riporta a planned con elapsed 0 e ferma il timer
     fireEvent.click(screen.getByTitle('Azzera timer'));
     fireEvent.click(screen.getByText('Conferma azzeramento'));
     expect(workoutRef!.activeSession?.metconLog?.elapsedTimeSec).toBe(0);
+    expect(workoutRef!.activeSession?.metconLog?.activeTimerStartedAt).toBeUndefined();
     expect(workoutRef!.activeSession?.metconLog?.executionStatus).toBe('planned');
   });
 

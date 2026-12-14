@@ -490,11 +490,12 @@ export function toMetconResultLog(gen: GeneratedMetcon): MetconResultLog {
   return {
     title: gen.title,
     type: gen.type,
-    movements: gen.allMovements,
+    movements: gen.allMovements.map(m => ({ ...m })),
     roundsCompleted: 0,
     partialReps: 0,
     elapsedTimeSec: 0,
-    sensations: gen.instructions,
+    sensations: '',
+    instructions: gen.instructions,
     timeCapSec: gen.timeCapSec,
     targetRounds: gen.targetRounds,
     emomIntervalSec: gen.emomIntervalSec
@@ -512,7 +513,8 @@ export function toMetconConfig(gen: GeneratedMetcon): MetconConfig {
     durationSec: gen.timeCapSec,
     targetRounds: gen.targetRounds,
     timeCapSec: gen.timeCapSec,
-    movements: gen.allMovements,
+    emomIntervalSec: gen.emomIntervalSec,
+    movements: gen.allMovements.map(m => ({ ...m })),
     instructions: gen.instructions
   };
 }

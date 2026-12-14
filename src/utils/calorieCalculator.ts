@@ -10,6 +10,7 @@ import {
   MetconResultLog,
   WorkoutSessionLog
 } from '../types/workout';
+import { getTabataTotalDurationSec } from './metconTiming';
 import {
   getBodyweightBiomechanics,
   getStatureWorkFactor,
@@ -294,6 +295,7 @@ export function getEffectiveMetconTimeCapSec(metcon: MetconResultLog): number | 
   }
   if (metcon.type === 'amrap') return 480;
   if (metcon.type === 'for_time' || metcon.type === 'rounds_cap') return 600;
+  if (metcon.type === 'tabata') return getTabataTotalDurationSec(metcon);
   return metcon.timeCapSec;
 }
 
