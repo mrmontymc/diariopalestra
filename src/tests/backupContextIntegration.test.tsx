@@ -298,4 +298,93 @@ describe('Integrazione Backup/Import con WorkoutContext, ThemeContext e WorkoutH
       'Seduta Live'
     );
   });
+
+  it('importa MetconConfig/MetconResultLog validi e rifiuta instructions o emomIntervalSec malformati senza corrompere stato né storage', () => {
+    render(
+      <ThemeProvider>
+        <WorkoutProvider>
+          <ContextProbe />
+        </WorkoutProvider>
+      </ThemeProvider>
+    );
+
+    fireEvent.click(screen.getByText('Mutate State'));
+    fireEvent.click(screen.getByText('Capture Export'));
+    const baseExport = JSON.parse(window.localStorage.getItem('__captured_export__')!);
+
+    const buildPayload = (metconOverrides: Record<string, unknown>, metconLogOverrides: Record<string, unknown>) => {
+      const cloned = structuredClone(baseExport);
+      cloned.data.routines[0] = {
+        ...cloned.data.routines[0],
+        metcon: {
+          id: 'mc_ctx_1',
+          title: 'EMOM Integrato',
+          type: 'emom',
+          durationSec: 480,
+          targetRounds: 4,
+          movements: [{ name: 'Kettlebell Swing', repsOrDist: '12 reps', weightKg: 20 }],
+          instructions: 'Istruzione scheda',
+          ...metconOverrides,
+        },
+      };
+      cloned.data.sessionLogs = [
+        {
+          id: 'ctx_metcon_sess_1',
+          routineId: cloned.data.routines[0].id,
+          routineTitle: 'EMOM Integrato',
+          date: '2026-11-26T15:00:00.000Z',
+          startTime: 1_795_700_000_000,
+          durationSec: 480,
+          completed: true,
+          exerciseLogs: [],
+          totalActualRestSec: 0,
+          averageRestSec: 0,
+          restPeriods: [],
+          metconLog: {
+            title: 'EMOM Integrato',
+            type: 'emom',
+            movements: [{ name: 'Kettlebell Swing', repsOrDist: '12 reps', weightKg: 20 }],
+            roundsCompleted: 4,
+            partialReps: 0,
+            elapsedTimeSec: 480,
+            sensations: 'Ottima tenuta',
+            ...metconLogOverrides,
+          },
+        },
+      ];
+      return cloned;
+    };
+
+    // Caso 1: valori malformati (emomIntervalSec: 0 oppure instructions non stringa) -> rifiutati, stato locale intatto
+    for (const badCase of [
+      buildPayload({ emomIntervalSec: 0 }, {}),
+      buildPayload({}, { emomIntervalSec: -45 }),
+      buildPayload({}, { instructions: 999 }),
+      buildPayload({}, { instructions: null }),
+    ]) {
+      window.localStorage.setItem('__captured_export__', JSON.stringify(badCase));
+      fireEvent.click(screen.getByText('Commit Captured'));
+      expect(screen.getByTestId('last-result')).toHaveTextContent('invalid:VALIDATION_ERROR');
+      expect(screen.getByTestId('sessions-count')).toHaveTextContent('0');
+      expect(screen.getByTestId('weight-kg')).toHaveTextContent('82');
+      expect(JSON.parse(window.localStorage.getItem(STORAGE_KEYS.SESSION_LOGS) || '[]')).toHaveLength(0);
+    }
+
+    // Caso 2: valori validi (emomIntervalSec positivo e instructions stringa) -> importati fedelmente
+    const validPayload = buildPayload(
+      { emomIntervalSec: 45 },
+      { emomIntervalSec: 45, instructions: 'Mantieni ritmo costante' }
+    );
+    window.localStorage.setItem('__captured_export__', JSON.stringify(validPayload));
+    fireEvent.click(screen.getByText('Commit Captured'));
+    expect(screen.getByTestId('last-result')).toHaveTextContent('imported');
+    expect(screen.getByTestId('sessions-count')).toHaveTextContent('1');
+
+    const storedRoutines = JSON.parse(window.localStorage.getItem(STORAGE_KEYS.ROUTINES)!);
+    const storedSessions = JSON.parse(window.localStorage.getItem(STORAGE_KEYS.SESSION_LOGS)!);
+    expect(storedRoutines[0].metcon.emomIntervalSec).toBe(45);
+    expect(storedSessions[0].metconLog.emomIntervalSec).toBe(45);
+    expect(storedSessions[0].metconLog.instructions).toBe('Mantieni ritmo costante');
+  });
 });
+

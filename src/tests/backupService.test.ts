@@ -436,3 +436,217 @@ describe('backupService — ripristino su storage e protezione con rollback', ()
     });
   });
 });
+
+describe('backupService U.4-C.1 — validazione MetconResultLog.instructions e MetconConfig/MetconResultLog.emomIntervalSec', () => {
+  function makeBackupWithMetcon(options: {
+    routineEmomInterval?: unknown;
+    includeRoutineEmomKey?: boolean;
+    metconLogOverrides?: Record<string, unknown>;
+    omitMetconLogInstructions?: boolean;
+    omitMetconLogEmomInterval?: boolean;
+  }) {
+    const exported = createBackupExport(sampleBackupInput);
+    if (!exported.ok) throw new Error('Setup export failed');
+    const raw = JSON.parse(exported.json) as Record<string, any>;
+
+    const baseMetconConfig: Record<string, unknown> = {
+      id: 'metcon_u4c1_cfg',
+      title: 'EMOM Test Config',
+      type: 'emom',
+      durationSec: 600,
+      targetRounds: 5,
+      movements: [{ name: 'Kettlebell Swing', repsOrDist: '12 reps', weightKg: 20 }],
+      instructions: 'Mantieni ritmo costante',
+    };
+    if (options.includeRoutineEmomKey) {
+      baseMetconConfig.emomIntervalSec = options.routineEmomInterval;
+    }
+    raw.data.routines[0] = {
+      ...raw.data.routines[0],
+      metcon: baseMetconConfig,
+    };
+
+    const baseMetconLog: Record<string, unknown> = {
+      title: 'EMOM Test Log',
+      type: 'emom',
+      movements: [{ name: 'Kettlebell Swing', repsOrDist: '12 reps', weightKg: 20 }],
+      roundsCompleted: 5,
+      partialReps: 0,
+      elapsedTimeSec: 300,
+      targetRounds: 5,
+      sensations: 'Buona tenuta',
+    };
+    if (!options.omitMetconLogInstructions) {
+      baseMetconLog.instructions = 'Istruzioni circuito';
+    }
+    if (!options.omitMetconLogEmomInterval) {
+      baseMetconLog.emomIntervalSec = 60;
+    }
+    Object.assign(baseMetconLog, options.metconLogOverrides || {});
+
+    raw.data.sessionLogs[0] = {
+      ...raw.data.sessionLogs[0],
+      metconLog: baseMetconLog,
+    };
+
+    return raw;
+  }
+
+  it('valida MetconResultLog.instructions su tutti i casi (assente, stringa vuota/piena accettati; numero, booleano, array, oggetto, null rifiutati)', () => {
+    // 1. Proprietà assente -> accettata senza inventare valori
+    const absentRaw = makeBackupWithMetcon({
+      omitMetconLogInstructions: true,
+      omitMetconLogEmomInterval: true,
+    });
+    const absentRes = validateAndParseBackup(JSON.stringify(absentRaw), defaultFallbacks);
+    expect(absentRes.ok).toBe(true);
+    if (absentRes.ok) {
+      expect(absentRes.payload.backup.data.sessionLogs[0].metconLog?.instructions).toBeUndefined();
+      expect('instructions' in (absentRes.payload.backup.data.sessionLogs[0].metconLog || {})).toBe(false);
+    }
+
+    // 2. Stringa vuota e stringa non vuota -> accettate e preservate intatte
+    for (const validValue of ['', 'Mantieni cadenza 12 rep/min']) {
+      const validRaw = makeBackupWithMetcon({
+        metconLogOverrides: { instructions: validValue },
+      });
+      const res = validateAndParseBackup(JSON.stringify(validRaw), defaultFallbacks);
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.payload.backup.data.sessionLogs[0].metconLog?.instructions).toBe(validValue);
+      }
+    }
+
+    // 3. Tipi non stringa (numero, booleano, array, oggetto, null) -> rifiutati anche su activeSession
+    const invalidInstructionsCases: unknown[] = [123, 0, true, false, ['nota'], [], { text: 'nota' }, null];
+    for (const invalidValue of invalidInstructionsCases) {
+      const invalidSessionRaw = makeBackupWithMetcon({
+        metconLogOverrides: { instructions: invalidValue },
+      });
+      const res = validateAndParseBackup(JSON.stringify(invalidSessionRaw), defaultFallbacks);
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.code).toBe('VALIDATION_ERROR');
+      }
+
+      const invalidActiveRaw = makeBackupWithMetcon({});
+      invalidActiveRaw.data.activeSession = {
+        ...invalidActiveRaw.data.activeSession,
+        metconLog: {
+          title: 'Active Metcon',
+          type: 'amrap',
+          movements: [{ name: 'Burpee', repsOrDist: '10 reps' }],
+          roundsCompleted: 1,
+          partialReps: 0,
+          elapsedTimeSec: 60,
+          sensations: '',
+          instructions: invalidValue,
+        },
+      };
+      const activeRes = validateAndParseBackup(JSON.stringify(invalidActiveRaw), defaultFallbacks);
+      expect(activeRes.ok).toBe(false);
+      if (!activeRes.ok) {
+        expect(activeRes.code).toBe('VALIDATION_ERROR');
+      }
+    }
+  });
+
+  it('valida emomIntervalSec su MetconConfig e MetconResultLog (assente e positivo finito accettati; 0, negativi, stringhe, NaN, Infinity, null rifiutati)', () => {
+    // 1. Proprietà assente su entrambi i modelli (anche in formato legacy v0) -> accettata senza inserire default
+    const legacyAbsent = JSON.stringify({
+      routines: [
+        {
+          ...DEFAULT_WEEKLY_ROUTINES[0],
+          metcon: {
+            id: 'legacy_mc_1',
+            title: 'Legacy EMOM',
+            type: 'emom',
+            durationSec: 600,
+            targetRounds: 5,
+            movements: [{ name: 'Swing', repsOrDist: '12 reps' }],
+            instructions: 'Legacy note',
+          },
+        },
+      ],
+      variants: INITIAL_EXERCISE_VARIANTS,
+      variantWeights: {},
+      sessionLogs: [
+        {
+          ...sampleSession,
+          metconLog: {
+            title: 'Legacy EMOM Log',
+            type: 'emom',
+            movements: [{ name: 'Swing', repsOrDist: '12 reps' }],
+            roundsCompleted: 5,
+            partialReps: 0,
+            elapsedTimeSec: 300,
+            sensations: 'Ok',
+          },
+        },
+      ],
+      activeProgression: null,
+    });
+    const legacyAbsentRes = validateAndParseBackup(legacyAbsent, defaultFallbacks);
+    expect(legacyAbsentRes.ok).toBe(true);
+    if (legacyAbsentRes.ok) {
+      expect(legacyAbsentRes.payload.backup.data.routines[0].metcon?.emomIntervalSec).toBeUndefined();
+      expect(legacyAbsentRes.payload.backup.data.sessionLogs[0].metconLog?.emomIntervalSec).toBeUndefined();
+      expect(legacyAbsentRes.payload.backup.data.sessionLogs[0].metconLog?.instructions).toBeUndefined();
+    }
+
+    // 2. Numero positivo finito -> accettato e preservato fedelmente su entrambi i modelli
+    const validRaw = makeBackupWithMetcon({
+      includeRoutineEmomKey: true,
+      routineEmomInterval: 45,
+      metconLogOverrides: { emomIntervalSec: 90, instructions: 'Intervalli lunghi' },
+    });
+    const validRes = validateAndParseBackup(JSON.stringify(validRaw), defaultFallbacks);
+    expect(validRes.ok).toBe(true);
+    if (validRes.ok) {
+      expect(validRes.payload.backup.data.routines[0].metcon?.emomIntervalSec).toBe(45);
+      expect(validRes.payload.backup.data.sessionLogs[0].metconLog?.emomIntervalSec).toBe(90);
+      expect(validRes.payload.backup.data.sessionLogs[0].metconLog?.instructions).toBe('Intervalli lunghi');
+    }
+
+    // 3. Valori JSON rifiutati su entrambi i modelli: 0, negativo, stringa numerica, null
+    const invalidJsonValues: unknown[] = [0, -1, -60, '60', null];
+    for (const badVal of invalidJsonValues) {
+      const badConfigRaw = makeBackupWithMetcon({
+        includeRoutineEmomKey: true,
+        routineEmomInterval: badVal,
+      });
+      const badConfigRes = validateAndParseBackup(JSON.stringify(badConfigRaw), defaultFallbacks);
+      expect(badConfigRes.ok).toBe(false);
+      if (!badConfigRes.ok) expect(badConfigRes.code).toBe('VALIDATION_ERROR');
+
+      const badLogRaw = makeBackupWithMetcon({
+        metconLogOverrides: { emomIntervalSec: badVal },
+      });
+      const badLogRes = validateAndParseBackup(JSON.stringify(badLogRaw), defaultFallbacks);
+      expect(badLogRes.ok).toBe(false);
+      if (!badLogRes.ok) expect(badLogRes.code).toBe('VALIDATION_ERROR');
+    }
+
+    // 4. Valori non finiti reali via JSON: 1e400 (JSON.parse -> Infinity), -1e400 (-> -Infinity) e token NaN/Infinity
+    const sentinel = 987654321;
+    const configWithSentinel = JSON.stringify(
+      makeBackupWithMetcon({
+        includeRoutineEmomKey: true,
+        routineEmomInterval: sentinel,
+      })
+    );
+    const logWithSentinel = JSON.stringify(
+      makeBackupWithMetcon({
+        metconLogOverrides: { emomIntervalSec: sentinel },
+      })
+    );
+
+    for (const rawToken of ['1e400', '-1e400', 'NaN', 'Infinity']) {
+      const badCfgJson = configWithSentinel.replace(String(sentinel), rawToken);
+      const badLogJson = logWithSentinel.replace(String(sentinel), rawToken);
+      expect(validateAndParseBackup(badCfgJson, defaultFallbacks).ok).toBe(false);
+      expect(validateAndParseBackup(badLogJson, defaultFallbacks).ok).toBe(false);
+    }
+  });
+});
+

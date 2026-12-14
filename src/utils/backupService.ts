@@ -269,6 +269,10 @@ function isNonNegativeFinite(value: unknown): value is number {
   return isFiniteNumber(value) && value >= 0;
 }
 
+function isPositiveFinite(value: unknown): value is number {
+  return isFiniteNumber(value) && value > 0;
+}
+
 function isValidDateString(value: unknown): value is string {
   if (!isNonEmptyString(value)) return false;
   return !Number.isNaN(Date.parse(value));
@@ -657,7 +661,7 @@ function validateMetconConfig(value: unknown, path: string): string | null {
     return failValidation(`${path}.type`, 'tipo metcon non valido');
   }
   if (!isNonNegativeFinite(value.durationSec)) return failValidation(`${path}.durationSec`, 'durationSec non valido');
-  if (value.emomIntervalSec !== undefined && !isNonNegativeFinite(value.emomIntervalSec)) {
+  if (value.emomIntervalSec !== undefined && !isPositiveFinite(value.emomIntervalSec)) {
     return failValidation(`${path}.emomIntervalSec`, 'emomIntervalSec non valido');
   }
   const movErr = validateMetconMovements(value.movements, `${path}.movements`);
@@ -983,8 +987,11 @@ function validateSessionLog(value: unknown, path: string): string | null {
     if (!isNonNegativeFinite(m.roundsCompleted)) return failValidation(`${mPath}.roundsCompleted`, 'numero non valido');
     if (!isNonNegativeFinite(m.partialReps)) return failValidation(`${mPath}.partialReps`, 'numero non valido');
     if (!isNonNegativeFinite(m.elapsedTimeSec)) return failValidation(`${mPath}.elapsedTimeSec`, 'numero non valido');
-    if (m.emomIntervalSec !== undefined && !isNonNegativeFinite(m.emomIntervalSec)) {
-      return failValidation(`${mPath}.emomIntervalSec`, 'numero non valido');
+    if (m.emomIntervalSec !== undefined && !isPositiveFinite(m.emomIntervalSec)) {
+      return failValidation(`${mPath}.emomIntervalSec`, 'emomIntervalSec non valido');
+    }
+    if (m.instructions !== undefined && typeof m.instructions !== 'string') {
+      return failValidation(`${mPath}.instructions`, 'attesa stringa');
     }
     if (typeof m.sensations !== 'string') return failValidation(`${mPath}.sensations`, 'attesa stringa');
   }
