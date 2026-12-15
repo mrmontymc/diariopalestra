@@ -36,7 +36,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   onStartSession,
   onCustomize
 }) => {
-  const { routines, applyMetconToRoutine, startMetconWorkout } = useWorkout();
+  const { routines, applyMetconToRoutine, startMetconWorkout, variants } = useWorkout();
   const titleId = useId();
 
   // Generator filter settings
@@ -47,7 +47,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   const [showFilters, setShowFilters] = useState(false);
 
   // Currently generated Metcon
-  const [currentMetcon, setCurrentMetcon] = useState<GeneratedMetcon>(() => generateRandomMetcon());
+  const [currentMetcon, setCurrentMetcon] = useState<GeneratedMetcon>(() =>
+    generateRandomMetcon({ variants })
+  );
   const [isRolling, setIsRolling] = useState(false);
   const [selectedRoutineId, setSelectedRoutineId] = useState<string>(
     () => routines.find(r => !r.isRestDay)?.id || routines[0]?.id || ''
@@ -96,6 +98,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
     rollTimerRef.current = setTimeout(() => {
       rollTimerRef.current = null;
       const generated = generateRandomMetcon({
+        variants,
         durationMin: durationFilter === 'random' ? undefined : durationFilter,
         functionalCount: functionalCountFilter === 'random' ? undefined : functionalCountFilter,
         preferredType: typeFilter,

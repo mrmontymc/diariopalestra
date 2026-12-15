@@ -569,7 +569,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   // --- Metcon Editing Helpers ---
   const handleToggleMetcon = (enabled: boolean) => {
     if (enabled && !editedRoutine.metcon) {
-      const gen = generateRandomMetcon();
+      const gen = generateRandomMetcon({ variants });
       setEditedRoutine(prev => ({ ...prev, isRestDay: false, metcon: toMetconConfig(gen) }));
     } else if (!enabled) {
       setEditedRoutine(prev => ({ ...prev, metcon: undefined }));
@@ -1378,7 +1378,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const gen = generateRandomMetcon();
+                      const gen = generateRandomMetcon({ variants });
                       setEditedRoutine(prev => ({
                         ...prev,
                         isRestDay: false,
