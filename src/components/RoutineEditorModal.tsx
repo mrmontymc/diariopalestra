@@ -570,7 +570,15 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   const handleToggleMetcon = (enabled: boolean) => {
     if (enabled && !editedRoutine.metcon) {
       const gen = generateRandomMetcon({ variants });
-      setEditedRoutine(prev => ({ ...prev, isRestDay: false, metcon: toMetconConfig(gen) }));
+      if (gen.status === 'complete') {
+        setEditedRoutine(prev => ({ ...prev, isRestDay: false, metcon: toMetconConfig(gen) }));
+      } else {
+        notifyBanner(
+          gen.status === 'missing_cardio'
+            ? 'Impossibile generare Metcon: nessun esercizio cardio eleggibile.'
+            : 'Impossibile generare Metcon: candidati insufficienti nel catalogo.'
+        );
+      }
     } else if (!enabled) {
       setEditedRoutine(prev => ({ ...prev, metcon: undefined }));
     }

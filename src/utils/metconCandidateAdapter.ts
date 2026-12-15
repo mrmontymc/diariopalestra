@@ -75,43 +75,6 @@ const GYMNASTICS_CORE_PATTERNS = new Set<MovementPattern>([
 ]);
 
 /**
- * Standard suggested default working weights for common METCON movements (in kg).
- * Movements not listed or bodyweight movements default to undefined weight.
- */
-export const DEFAULT_METCON_WEIGHTS: Readonly<Record<string, number>> = Object.freeze({
-  thruster_bilanciere: 35,
-  thruster_manubri: 16,
-  thruster_kettlebell: 16,
-  db_snatch_alt: 18,
-  hang_power_clean_db: 18,
-  push_press_db: 16,
-  push_press_manubri: 16,
-  kettlebell_clean_jerk: 20,
-  power_clean_bilanciere: 40,
-  kb_swing_usa: 24,
-  kb_swing: 20,
-  stacco_kettlebell: 24,
-  wall_ball: 9,
-  walking_lunges_db: 14,
-  affondi_indietro_manubri: 14,
-  camminata_affondi: 14,
-  goblet_squat_metcon: 20,
-  goblet_squat_pesante: 24,
-  front_squat_kb: 20,
-  slam_ball: 12,
-  sandbag_clean: 30,
-  dball_carry: 30,
-  renegade_row: 16,
-  renegade_row_db: 16,
-  devil_press: 14,
-  man_makers_db: 12,
-  dumbbell_squat_clean: 16,
-  farmer_walk: 24,
-  farmer_walk_suitcase: 24,
-  farmer_walk_rack: 20
-});
-
-/**
  * Standard execution and coaching cues for canonical METCON movements.
  */
 export const DEFAULT_METCON_NOTES: Readonly<Record<string, string>> = Object.freeze({
@@ -170,27 +133,48 @@ export function isCandidateBodyweight(variant: Partial<ExerciseVariant>): boolea
 /**
  * Scales a prescription range based on target duration (in minutes).
  * Typically calibrated for Metcons between 9 and 15 minutes.
- * Guarantees result is clamped between range.min and range.max.
+ * Guarantees result is strictly bounded between range.min and range.max,
+ * rejecting non-finite, negative, or zero inputs and producing no NaN/Infinity.
  */
 export function scalePrescriptionForDuration(
   range: MetconPrescriptionRange,
   durationMin: number,
   _format?: MetconConfig['type']
 ): number {
-  if (range.min >= range.max) {
-    return range.min;
+  if (
+    !range ||
+    typeof range.min !== 'number' ||
+    typeof range.max !== 'number' ||
+    !Number.isFinite(range.min) ||
+    !Number.isFinite(range.max) ||
+    range.min <= 0 ||
+    range.max <= 0 ||
+    range.min > range.max
+  ) {
+    if (Number.isFinite(range?.min) && range.min > 0) return Math.round(range.min);
+    if (Number.isFinite(range?.max) && range.max > 0) return Math.round(range.max);
+    return 1;
   }
-  const clampedDuration = Math.max(9, Math.min(15, durationMin));
+
+  if (range.min === range.max) {
+    return Math.round(range.min);
+  }
+
+  const validDuration =
+    typeof durationMin === 'number' && Number.isFinite(durationMin) && durationMin > 0
+      ? durationMin
+      : 12;
+  const clampedDuration = Math.max(9, Math.min(15, validDuration));
   const ratio = (clampedDuration - 9) / 6;
   const raw = range.min + (range.max - range.min) * ratio;
 
+  let scaled = Math.round(raw);
   if (range.unit === 'metri' && range.max - range.min >= 100) {
-    const roundedMeters = Math.round(raw / 25) * 25;
-    return Math.max(range.min, Math.min(range.max, roundedMeters));
+    scaled = Math.round(raw / 25) * 25;
   }
 
-  const rounded = Math.round(raw);
-  return Math.max(range.min, Math.min(range.max, rounded));
+  const clamped = Math.max(range.min, Math.min(range.max, scaled));
+  return Math.max(1, clamped);
 }
 
 /**
@@ -262,11 +246,27 @@ export function adaptMetconCandidates(
       continue;
     }
 
-    const prescriptions = normalized.metadata.prescriptions || [];
+    const rawPrescriptions = normalized.metadata.prescriptions || [];
+    const validPrescriptions = rawPrescriptions.filter(
+      p =>
+        p &&
+        typeof p.min === 'number' &&
+        typeof p.max === 'number' &&
+        Number.isFinite(p.min) &&
+        Number.isFinite(p.max) &&
+        p.min > 0 &&
+        p.max >= p.min &&
+        ['ripetizioni', 'calorie', 'metri', 'secondi'].includes(p.unit)
+    );
+
+    if (validPrescriptions.length === 0) {
+      continue;
+    }
+
     const isCardio =
       variant.category === 'cardio' || normalized.primaryPattern === 'cyclic_cardio';
 
-    const defaultWeightKg = isBw ? undefined : DEFAULT_METCON_WEIGHTS[variant.id];
+    const defaultWeightKg = undefined;
     const note =
       variant.notes ||
       DEFAULT_METCON_NOTES[variant.id] ||
@@ -281,7 +281,7 @@ export function adaptMetconCandidates(
       secondaryPatterns: normalized.secondaryPatterns,
       primaryMuscleGroup: normalized.primaryMuscleGroup || variant.muscleGroup,
       secondaryMuscles: normalized.secondaryMuscles,
-      prescriptions,
+      prescriptions: validPrescriptions,
       isBodyweight: isBw,
       isCardio,
       allowedFormats: normalized.metadata.allowedFormats,

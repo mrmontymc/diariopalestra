@@ -14,10 +14,11 @@ export interface GeneratedMetcon {
   timeCapSec: number;
   targetRounds?: number;
   emomIntervalSec?: number;
-  cardioMovement: MetconMovementItem;
+  cardioMovement?: MetconMovementItem;
   functionalMovements: MetconMovementItem[];
   allMovements: MetconMovementItem[];
   instructions: string;
+  status: 'complete' | 'insufficient_candidates' | 'missing_cardio';
 }
 
 export interface GeneratorOptions {
@@ -39,43 +40,37 @@ function buildMovementFromCandidate(
   durationMin: number,
   type: 'amrap' | 'for_time' | 'emom',
   preferCalories: boolean = false
-): MetconMovementItem {
-  let chosenPrescription = preferCalories
-    ? candidate.prescriptions.find(p => p.unit === 'calorie')
-    : candidate.prescriptions.find(p => p.unit === 'ripetizioni');
+): MetconMovementItem | null {
+  let chosenPrescription: (typeof candidate.prescriptions)[number] | undefined;
+
+  if (preferCalories) {
+    chosenPrescription = candidate.prescriptions.find(p => p.unit === 'calorie');
+  } else {
+    chosenPrescription = candidate.prescriptions.find(p => p.unit === 'ripetizioni');
+  }
 
   if (!chosenPrescription) {
     chosenPrescription =
       candidate.prescriptions.find(p => p.unit === 'metri') ||
       candidate.prescriptions.find(p => p.unit === 'secondi') ||
-      candidate.prescriptions[0];
+      candidate.prescriptions.find(p => p.unit === 'calorie') ||
+      candidate.prescriptions.find(p => p.unit === 'ripetizioni');
   }
 
-  if (chosenPrescription) {
-    const scaledVal = scalePrescriptionForDuration(chosenPrescription, durationMin, type);
-    return {
-      variantId: candidate.variantId,
-      name: candidate.name,
-      repsOrDist: formatPrescriptionLabel(chosenPrescription.unit, scaledVal, candidate.defaultWeightKg),
-      repsNum: chosenPrescription.unit === 'ripetizioni' ? scaledVal : undefined,
-      caloriesKcal: chosenPrescription.unit === 'calorie' ? scaledVal : undefined,
-      distanceMeters: chosenPrescription.unit === 'metri' ? scaledVal : undefined,
-      weightKg: candidate.defaultWeightKg,
-      note: candidate.note
-    };
+  // Never invent numbers: if candidate has no valid prescription, return null
+  if (!chosenPrescription) {
+    return null;
   }
 
-  const fallbackReps = durationMin <= 10 ? 10 : durationMin >= 14 ? 15 : 12;
-  const label = candidate.defaultWeightKg
-    ? `${fallbackReps} rip (${candidate.defaultWeightKg} kg)`
-    : `${fallbackReps} rip`;
-
+  const scaledVal = scalePrescriptionForDuration(chosenPrescription, durationMin, type);
   return {
     variantId: candidate.variantId,
     name: candidate.name,
-    repsOrDist: label,
-    repsNum: fallbackReps,
-    weightKg: candidate.defaultWeightKg,
+    repsOrDist: formatPrescriptionLabel(chosenPrescription.unit, scaledVal),
+    repsNum: chosenPrescription.unit === 'ripetizioni' ? scaledVal : undefined,
+    caloriesKcal: chosenPrescription.unit === 'calorie' ? scaledVal : undefined,
+    distanceMeters: chosenPrescription.unit === 'metri' ? scaledVal : undefined,
+    weightKg: undefined, // Explicitly no arbitrary automatic loads
     note: candidate.note
   };
 }
@@ -86,6 +81,8 @@ function buildMovementFromCandidate(
  * - 2 or 3 Functional exercises with balanced complementary movement patterns
  * - Duration randomly in the range 9 to 15 minutes (or specified)
  * - Drawn from valid, auto-eligible catalog candidates
+ * - Guaranteed global uniqueness (0 duplicate variants)
+ * - Controlled failure status without fake placeholders
  */
 export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedMetcon {
   // 1. Duration in range 9 to 15 minutes
@@ -120,44 +117,73 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
     gymnasticsCoreCandidates
   } = pools;
 
-  const usedVariantIds = new Set<string>();
-
-  // Safe fallback if catalog or filtered pools have no candidates
-  if (cardioCandidates.length === 0 && functionalCandidates.length === 0) {
-    const placeholderMovement: MetconMovementItem = {
-      name: 'Nessun esercizio disponibile',
-      repsOrDist: '0',
-      note: 'Nessun esercizio a catalogo soddisfa i filtri selezionati'
-    };
+  // 4. Strict check for cardio pool: NEVER substitute with a functional candidate!
+  if (cardioCandidates.length === 0) {
     return {
       id: `metcon_gen_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      title: options.bodyweightOnly ? 'Metcon · Corpo libero' : 'Metcon',
+      title: 'Metcon incompleto (cardio assente)',
       type,
       durationMin,
       timeCapSec: durationMin * 60,
-      cardioMovement: placeholderMovement,
+      cardioMovement: undefined,
       functionalMovements: [],
-      allMovements: [placeholderMovement],
-      instructions: 'Nessun esercizio disponibile nel catalogo per generare il Metcon con i filtri correnti.'
+      allMovements: [],
+      instructions: 'Nessun esercizio cardio compatibile nel catalogo per i filtri selezionati.',
+      status: 'missing_cardio'
     };
   }
 
-  // 4. Select 1 Cardio Movement
-  let cardioMovement: MetconMovementItem;
-  if (cardioCandidates.length > 0) {
-    const cardioCand = getRandomElement(cardioCandidates);
-    usedVariantIds.add(cardioCand.variantId);
-    cardioMovement = buildMovementFromCandidate(cardioCand, durationMin, type, true);
-  } else {
-    // If cardio pool is empty but functional is available, pick lead functional candidate
-    const leadCand = getRandomElement(functionalCandidates);
-    usedVariantIds.add(leadCand.variantId);
-    cardioMovement = buildMovementFromCandidate(leadCand, durationMin, type, false);
+  const usedVariantIds = new Set<string>();
+
+  // Select 1 Cardio Movement
+  let cardioMovement: MetconMovementItem | undefined;
+  const availableCardio = [...cardioCandidates];
+  while (availableCardio.length > 0 && !cardioMovement) {
+    const cand = getRandomElement(availableCardio);
+    const index = availableCardio.indexOf(cand);
+    availableCardio.splice(index, 1);
+
+    const mov = buildMovementFromCandidate(cand, durationMin, type, true);
+    if (mov) {
+      cardioMovement = mov;
+      usedVariantIds.add(cand.variantId);
+    }
   }
 
-  // 5. Select 2 or 3 Functional Movements
-  const requestedFunctionalCount: 2 | 3 =
-    options.functionalCount || (Math.random() > 0.45 ? 3 : 2);
+  if (!cardioMovement) {
+    return {
+      id: `metcon_gen_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      title: 'Metcon incompleto (cardio assente)',
+      type,
+      durationMin,
+      timeCapSec: durationMin * 60,
+      cardioMovement: undefined,
+      functionalMovements: [],
+      allMovements: [],
+      instructions: 'Nessun candidato cardio possiede prescrizioni valide per generare il Metcon.',
+      status: 'missing_cardio'
+    };
+  }
+
+  // 5. Select Functional Movements (minimum 2 distinct functional movements)
+  const availableUniqueFunctional = functionalCandidates.filter(c => !usedVariantIds.has(c.variantId));
+  if (availableUniqueFunctional.length < 2) {
+    return {
+      id: `metcon_gen_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      title: 'Metcon incompleto (candidati insufficienti)',
+      type,
+      durationMin,
+      timeCapSec: durationMin * 60,
+      cardioMovement: undefined,
+      functionalMovements: [],
+      allMovements: [],
+      instructions: 'Candidati funzionali insufficienti nel catalogo per generare un WOD con movimenti unici.',
+      status: 'insufficient_candidates'
+    };
+  }
+
+  const requestedCount: 2 | 3 = options.functionalCount || (Math.random() > 0.45 ? 3 : 2);
+  const targetCount = Math.min(requestedCount, availableUniqueFunctional.length >= 3 ? 3 : 2);
 
   const selectedFunctionalCandidates: MetconCandidate[] = [];
 
@@ -174,27 +200,19 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
       usedVariantIds.add(picked.variantId);
       return picked;
     }
-    if (pool.length > 0) {
-      return getRandomElement(pool);
-    }
-    if (functionalCandidates.length > 0) {
-      return getRandomElement(functionalCandidates);
-    }
+    // NEVER RETURN DUPLICATES!
     return null;
   };
 
-  const powerPool =
-    powerOverheadCandidates.length > 0 ? powerOverheadCandidates : functionalCandidates;
-  const legsPool =
-    hipsLegsCandidates.length > 0 ? hipsLegsCandidates : functionalCandidates;
-  const gymnasticsPool =
-    gymnasticsCoreCandidates.length > 0 ? gymnasticsCoreCandidates : functionalCandidates;
+  const powerPool = powerOverheadCandidates.length > 0 ? powerOverheadCandidates : functionalCandidates;
+  const legsPool = hipsLegsCandidates.length > 0 ? hipsLegsCandidates : functionalCandidates;
+  const gymnasticsPool = gymnasticsCoreCandidates.length > 0 ? gymnasticsCoreCandidates : functionalCandidates;
 
   // Pick 1 from Power / Overhead
   const powerCand = pickCandidate(powerPool);
   if (powerCand) selectedFunctionalCandidates.push(powerCand);
 
-  if (requestedFunctionalCount === 2) {
+  if (targetCount === 2) {
     // Pick 1 from either legs or gymnastics
     const otherPool = Math.random() > 0.5 ? legsPool : gymnasticsPool;
     const secondCand = pickCandidate(otherPool);
@@ -208,9 +226,37 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
     if (gymnasticsCand) selectedFunctionalCandidates.push(gymnasticsCand);
   }
 
-  const functionalMovements: MetconMovementItem[] = selectedFunctionalCandidates.map(cand =>
-    buildMovementFromCandidate(cand, durationMin, type, false)
-  );
+  // If still below minimum 2 due to pool distribution, fill from available general
+  while (selectedFunctionalCandidates.length < targetCount) {
+    const extraCand = pickCandidate(functionalCandidates);
+    if (!extraCand) break;
+    selectedFunctionalCandidates.push(extraCand);
+  }
+
+  // Convert to MetconMovementItem without arbitrary fallbacks
+  const functionalMovements: MetconMovementItem[] = [];
+  for (const cand of selectedFunctionalCandidates) {
+    const mov = buildMovementFromCandidate(cand, durationMin, type, false);
+    if (mov) {
+      functionalMovements.push(mov);
+    }
+  }
+
+  // Strict check: must have at least 2 valid functional movements
+  if (functionalMovements.length < 2) {
+    return {
+      id: `metcon_gen_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      title: 'Metcon incompleto (candidati insufficienti)',
+      type,
+      durationMin,
+      timeCapSec: durationMin * 60,
+      cardioMovement: undefined,
+      functionalMovements: [],
+      allMovements: [],
+      instructions: 'Candidati funzionali insufficienti nel catalogo per generare un WOD con movimenti unici.',
+      status: 'insufficient_candidates'
+    };
+  }
 
   // Combine movements: Cardio first, then functional exercises
   const allMovements = [cardioMovement, ...functionalMovements];
@@ -256,7 +302,8 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
     cardioMovement,
     functionalMovements,
     allMovements,
-    instructions
+    instructions,
+    status: 'complete'
   };
 }
 
@@ -264,6 +311,9 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
  * Converts a GeneratedMetcon to MetconResultLog for direct workout activation
  */
 export function toMetconResultLog(gen: GeneratedMetcon): MetconResultLog {
+  if (gen.status !== 'complete') {
+    throw new Error(`Impossibile convertire in MetconResultLog un Metcon incompleto (stato: ${gen.status})`);
+  }
   return {
     title: gen.title,
     type: gen.type,
@@ -283,6 +333,9 @@ export function toMetconResultLog(gen: GeneratedMetcon): MetconResultLog {
  * Converts a GeneratedMetcon to MetconConfig for routine saving
  */
 export function toMetconConfig(gen: GeneratedMetcon): MetconConfig {
+  if (gen.status !== 'complete') {
+    throw new Error(`Impossibile convertire in MetconConfig un Metcon incompleto (stato: ${gen.status})`);
+  }
   return {
     id: gen.id,
     title: gen.title,

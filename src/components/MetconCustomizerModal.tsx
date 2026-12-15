@@ -346,6 +346,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
 
   const handleGenerateRandom = () => {
     const gen = generateRandomMetcon({ variants });
+    if (gen.status !== 'complete' || gen.allMovements.length === 0) {
+      return;
+    }
     setTitle(gen.title);
     setType(gen.type);
     setTimeCapMin(gen.durationMin);

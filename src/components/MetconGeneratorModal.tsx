@@ -20,7 +20,8 @@ import {
   Sliders,
   ChevronDown,
   ChevronUp,
-  Edit3
+  Edit3,
+  AlertTriangle
 } from 'lucide-react';
 
 interface MetconGeneratorModalProps {
@@ -110,8 +111,10 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
     }, 120);
   };
 
+  const isComplete = currentMetcon.status === 'complete';
+
   const handleApplyToRoutine = () => {
-    if (!effectiveSelectedRoutineId) return;
+    if (!isComplete || !effectiveSelectedRoutineId) return;
     const targetRoutine = routines.find(r => r.id === effectiveSelectedRoutineId);
     if (!targetRoutine) return;
 
@@ -130,6 +133,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   };
 
   const handleStartImmediately = () => {
+    if (!isComplete) return;
     const metconLog = toMetconResultLog(currentMetcon);
     startMetconWorkout(metconLog, `Metcon Generato • ${currentMetcon.title}`);
     onClose();
@@ -139,10 +143,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   };
 
   const handleOpenCustomize = () => {
-    if (onCustomize) {
-      const metconLog = toMetconResultLog(currentMetcon);
-      onCustomize(metconLog);
-    }
+    if (!isComplete || !onCustomize) return;
+    const metconLog = toMetconResultLog(currentMetcon);
+    onCustomize(metconLog);
   };
 
   return (
@@ -384,81 +387,105 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
               </button>
             </div>
 
-            {/* Sequence of Exercises - Perfectly Balanced Row Layout (No Horizontal Overflow) */}
-            <div className="space-y-2">
-              <div className="text-[10px] font-black uppercase tracking-wider text-zinc-400 flex items-center justify-between">
-                <span>Sequenza Esercizi</span>
-                <span className="text-orange-400 font-mono">
-                  1 Cardio + {currentMetcon.functionalMovements.length} Funzionali
-                </span>
-              </div>
-
-              {/* 1. CARDIO EXERCISE WITH CALORIE TARGET */}
-              <div className="p-2.5 sm:p-3 bg-gradient-to-r from-orange-950/35 via-zinc-950 to-zinc-950 border border-orange-500/35 rounded-xl flex items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                  <div className="w-7 h-7 rounded-lg bg-orange-500/20 text-orange-400 font-black text-xs flex items-center justify-center shrink-0 border border-orange-500/40">
-                    1
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs sm:text-sm font-bold text-white leading-snug break-words">
-                      {currentMetcon.cardioMovement.name}
-                    </div>
-                    {currentMetcon.cardioMovement.note && (
-                      <p className="text-[10px] text-zinc-400 mt-0.5 leading-tight line-clamp-1">
-                        {currentMetcon.cardioMovement.note}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="shrink-0">
-                  <span className="px-2.5 py-1 bg-gradient-to-r from-orange-500 to-amber-500 text-zinc-950 font-black font-mono text-xs rounded-lg shadow-sm flex items-center gap-1 whitespace-nowrap">
-                    <Flame className="w-3.5 h-3.5 fill-current" />
-                    {currentMetcon.cardioMovement.repsOrDist}
+            {!isComplete ? (
+              <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-xl space-y-2 text-center my-2">
+                <div className="flex items-center justify-center gap-1.5 text-amber-400 font-bold text-xs uppercase tracking-wider">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    {currentMetcon.status === 'missing_cardio'
+                      ? 'Cardio Non Disponibile'
+                      : 'Candidati Insufficienti'}
                   </span>
                 </div>
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  {currentMetcon.instructions}
+                </p>
+                <p className="text-[11px] text-zinc-400">
+                  Modifica i filtri (es. disattiva corpo libero o varia la durata) oppure arricchisci il catalogo con varianti eleggibili.
+                </p>
               </div>
-
-              {/* 2 & 3 (and 4) FUNCTIONAL EXERCISES */}
-              {currentMetcon.functionalMovements.map((mov, idx) => (
-                <div
-                  key={idx}
-                  className="p-2.5 sm:p-3 bg-zinc-950 border border-zinc-800 rounded-xl flex items-center justify-between gap-2.5 hover:border-zinc-700 transition-colors"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <div className="w-7 h-7 rounded-lg bg-zinc-800 text-zinc-300 font-black text-xs flex items-center justify-center shrink-0 border border-zinc-700/60">
-                      {idx + 2}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs sm:text-sm font-bold text-white leading-snug break-words">
-                        {mov.name}
-                      </div>
-                      {mov.note && (
-                        <p className="text-[10px] text-zinc-400 mt-0.5 leading-tight line-clamp-1">
-                          {mov.note}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="shrink-0">
-                    <span className="px-2.5 py-1 bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono font-bold text-xs rounded-lg whitespace-nowrap">
-                      {mov.repsOrDist}
+            ) : (
+              <>
+                {/* Sequence of Exercises - Perfectly Balanced Row Layout (No Horizontal Overflow) */}
+                <div className="space-y-2">
+                  <div className="text-[10px] font-black uppercase tracking-wider text-zinc-400 flex items-center justify-between">
+                    <span>Sequenza Esercizi</span>
+                    <span className="text-orange-400 font-mono">
+                      {currentMetcon.cardioMovement ? '1 Cardio + ' : ''}
+                      {currentMetcon.functionalMovements.length} Funzionali
                     </span>
                   </div>
-                </div>
-              ))}
-            </div>
 
-            {/* Strategy / Instructions */}
-            <div className="p-2.5 bg-zinc-950/80 border border-zinc-800 rounded-xl">
-              <span className="text-[10px] font-bold text-orange-400 block mb-0.5">
-                💡 Strategia & Ritmo:
-              </span>
-              <p className="text-[11px] text-zinc-300 leading-snug">
-                {currentMetcon.instructions}
-              </p>
-            </div>
+                  {/* 1. CARDIO EXERCISE WITH CALORIE TARGET */}
+                  {currentMetcon.cardioMovement && (
+                    <div className="p-2.5 sm:p-3 bg-gradient-to-r from-orange-950/35 via-zinc-950 to-zinc-950 border border-orange-500/35 rounded-xl flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div className="w-7 h-7 rounded-lg bg-orange-500/20 text-orange-400 font-black text-xs flex items-center justify-center shrink-0 border border-orange-500/40">
+                          1
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs sm:text-sm font-bold text-white leading-snug break-words">
+                            {currentMetcon.cardioMovement.name}
+                          </div>
+                          {currentMetcon.cardioMovement.note && (
+                            <p className="text-[10px] text-zinc-400 mt-0.5 leading-tight line-clamp-1">
+                              {currentMetcon.cardioMovement.note}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="shrink-0">
+                        <span className="px-2.5 py-1 bg-gradient-to-r from-orange-500 to-amber-500 text-zinc-950 font-black font-mono text-xs rounded-lg shadow-sm flex items-center gap-1 whitespace-nowrap">
+                          <Flame className="w-3.5 h-3.5 fill-current" />
+                          {currentMetcon.cardioMovement.repsOrDist}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 2 & 3 (and 4) FUNCTIONAL EXERCISES */}
+                  {currentMetcon.functionalMovements.map((mov, idx) => (
+                    <div
+                      key={idx}
+                      className="p-2.5 sm:p-3 bg-zinc-950 border border-zinc-800 rounded-xl flex items-center justify-between gap-2.5 hover:border-zinc-700 transition-colors"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div className="w-7 h-7 rounded-lg bg-zinc-800 text-zinc-300 font-black text-xs flex items-center justify-center shrink-0 border border-zinc-700/60">
+                          {idx + (currentMetcon.cardioMovement ? 2 : 1)}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs sm:text-sm font-bold text-white leading-snug break-words">
+                            {mov.name}
+                          </div>
+                          {mov.note && (
+                            <p className="text-[10px] text-zinc-400 mt-0.5 leading-tight line-clamp-1">
+                              {mov.note}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="shrink-0">
+                        <span className="px-2.5 py-1 bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono font-bold text-xs rounded-lg whitespace-nowrap">
+                          {mov.repsOrDist}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Strategy / Instructions */}
+                <div className="p-2.5 bg-zinc-950/80 border border-zinc-800 rounded-xl">
+                  <span className="text-[10px] font-bold text-orange-400 block mb-0.5">
+                    💡 Strategia & Ritmo:
+                  </span>
+                  <p className="text-[11px] text-zinc-300 leading-snug">
+                    {currentMetcon.instructions}
+                  </p>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Success Banner if Assigned */}
@@ -491,7 +518,12 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
               <button
                 type="button"
                 onClick={handleApplyToRoutine}
-                className="min-h-[44px] py-2 px-3.5 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-zinc-950 font-black text-xs rounded-xl flex items-center gap-1 transition-all shrink-0 shadow-md"
+                disabled={!isComplete}
+                className={`min-h-[44px] py-2 px-3.5 ${
+                  !isComplete
+                    ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed opacity-50'
+                    : 'bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-zinc-950 shadow-md'
+                } font-black text-xs rounded-xl flex items-center gap-1 transition-all shrink-0`}
               >
                 <Check className="w-3.5 h-3.5 stroke-[3]" />
                 <span>Salva</span>
@@ -506,7 +538,12 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
             <button
               type="button"
               onClick={handleOpenCustomize}
-              className="min-h-[44px] py-2.5 px-3 bg-zinc-800 hover:bg-zinc-750 active:scale-98 text-zinc-200 border border-zinc-700/80 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shrink-0"
+              disabled={!isComplete}
+              className={`min-h-[44px] py-2.5 px-3 ${
+                !isComplete
+                  ? 'bg-zinc-800/50 text-zinc-500 border-zinc-800 cursor-not-allowed opacity-50'
+                  : 'bg-zinc-800 hover:bg-zinc-750 active:scale-98 text-zinc-200 border-zinc-700/80'
+              } border rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shrink-0`}
               title="Personalizza parametri o movimenti"
             >
               <Edit3 className="w-3.5 h-3.5 text-orange-400" />
@@ -517,10 +554,17 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
           <button
             type="button"
             onClick={handleStartImmediately}
-            className="flex-1 min-w-0 min-h-[44px] py-2.5 px-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black text-xs uppercase tracking-wider rounded-xl shadow-lg shadow-orange-500/20 flex items-center justify-center gap-1.5 transition-all truncate"
+            disabled={!isComplete}
+            className={`flex-1 min-w-0 min-h-[44px] py-2.5 px-3 ${
+              !isComplete
+                ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed opacity-50'
+                : 'bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 shadow-lg shadow-orange-500/20'
+            } font-black text-xs uppercase tracking-wider rounded-xl flex items-center justify-center gap-1.5 transition-all truncate`}
           >
             <Play className="w-4 h-4 fill-current shrink-0" />
-            <span className="truncate">Avvia Metcon ({currentMetcon.durationMin}')</span>
+            <span className="truncate">
+              {isComplete ? `Avvia Metcon (${currentMetcon.durationMin}')` : 'Generazione Non Disponibile'}
+            </span>
           </button>
         </div>
     </ModalShell>
