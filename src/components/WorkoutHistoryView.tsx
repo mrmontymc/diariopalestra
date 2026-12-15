@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { useTabSectionState } from '../context/TabUiStateContext';
 import { useToast } from '../context/ToastContext';
@@ -143,7 +143,6 @@ export const WorkoutHistoryView: React.FC = () => {
     createBackupExport,
     prepareBackupImport,
     commitBackupImport,
-    resetAllPRs,
     prsResetAt,
     userProfile
   } = useWorkout();
@@ -186,12 +185,25 @@ export const WorkoutHistoryView: React.FC = () => {
     text: string;
   } | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+  const importCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
-  const [showResetPRsConfirm, setShowResetPRsConfirm] = useState(false);
-  const [resetPRsSuccessMsg, setResetPRsSuccessMsg] = useState<string | null>(null);
   const [sessionToDelete, setSessionToDelete] = useState<WorkoutSessionLog | null>(null);
 
+  const clearImportCloseTimer = () => {
+    if (importCloseTimerRef.current !== null) {
+      clearTimeout(importCloseTimerRef.current);
+      importCloseTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearImportCloseTimer();
+    };
+  }, []);
+
   const closeBackupModal = () => {
+    clearImportCloseTimer();
     setShowExportModal(false);
     setPendingImport(null);
     setImportStatus(null);
@@ -264,6 +276,7 @@ export const WorkoutHistoryView: React.FC = () => {
 
   const handleConfirmImport = () => {
     if (!pendingImport) return;
+    clearImportCloseTimer();
     const outcome = commitBackupImport(pendingImport);
     if (outcome.ok) {
       setPendingImport(null);
@@ -273,7 +286,8 @@ export const WorkoutHistoryView: React.FC = () => {
         tone: 'success',
         text: 'Backup ripristinato con successo: dati e stato app aggiornati.'
       });
-      setTimeout(() => {
+      importCloseTimerRef.current = setTimeout(() => {
+        importCloseTimerRef.current = null;
         setImportStatus(null);
         setShowExportModal(false);
       }, 1500);
@@ -2528,54 +2542,7 @@ export const WorkoutHistoryView: React.FC = () => {
             </button>
           )}
         </div>
-
-        <div className="pt-3 border-t border-zinc-800 space-y-2">
-          <button
-            type="button"
-            onClick={() => setShowResetPRsConfirm(true)}
-            className="w-full min-h-[44px] h-11 bg-red-500/10 hover:bg-red-500/15 border border-red-500/20 text-red-400 rounded-xl text-xs font-medium flex items-center justify-center gap-2 transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Azzera tutti i record (PR)
-          </button>
-
-          {resetPRsSuccessMsg && (
-            <div className="text-xs text-emerald-400 font-medium text-center">
-              {resetPRsSuccessMsg}
-            </div>
-          )}
-        </div>
       </ModalShell>
-
-      {/* ==================================================================== */}
-      {/* MODAL: CONFERMA AZZERAMENTO PR                                       */}
-      {/* ==================================================================== */}
-      <ConfirmDialog
-        isOpen={showResetPRsConfirm}
-        variant="danger"
-        icon={<RotateCcw className="w-5 h-5" />}
-        title="Azzerare tutti i PR?"
-        description={
-          <>
-            Tutti i record personali e i carichi massimi verranno reimpostati a{' '}
-            <span className="text-red-400 font-medium">0 kg</span>.
-          </>
-        }
-        confirmLabel="Azzera PR"
-        cancelLabel="Annulla"
-        onCancel={() => setShowResetPRsConfirm(false)}
-        onConfirm={() => {
-          resetAllPRs();
-          setShowResetPRsConfirm(false);
-          setResetPRsSuccessMsg('Tutti i record sono stati azzerati a 0 kg.');
-          showToast({
-            tone: 'success',
-            title: 'PR azzerati',
-            message: 'Tutti i record sono stati azzerati a 0 kg.'
-          });
-          setTimeout(() => setResetPRsSuccessMsg(null), 3500);
-        }}
-      />
     </div>
   );
 };

@@ -6,6 +6,8 @@ export interface PesiTabUiState {
   selectedMuscle: string;
   searchQuery: string;
   expandedVariantId: string | null;
+  showArchivedSection: boolean;
+  onlyWithRecords: boolean;
 }
 
 export interface StoricoTabUiState {
@@ -31,7 +33,9 @@ const DEFAULT_TAB_UI_STATE: TabUiStateMap = {
   pesi: {
     selectedMuscle: 'all',
     searchQuery: '',
-    expandedVariantId: null
+    expandedVariantId: null,
+    showArchivedSection: false,
+    onlyWithRecords: false
   },
   storico: {
     activeSubTab: 'sedute',
@@ -67,7 +71,10 @@ export const TabUiStateProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const updateTabState = useCallback(
     <K extends keyof TabUiStateMap>(tab: K, updater: TabUiStateUpdater<K>) => {
       setState(prev => {
-        const currentSlice = prev[tab];
+        const currentSlice = {
+          ...DEFAULT_TAB_UI_STATE[tab],
+          ...prev[tab]
+        };
         const partial = typeof updater === 'function' ? updater(currentSlice) : updater;
         return {
           ...prev,
@@ -95,10 +102,11 @@ export function useTabSectionState<K extends keyof TabUiStateMap>(
 
   const setLocalSlice = useCallback((updater: TabUiStateUpdater<K>) => {
     setLocalState(prev => {
-      const partial = typeof updater === 'function' ? updater(prev) : updater;
-      return { ...prev, ...partial };
+      const base = { ...DEFAULT_TAB_UI_STATE[tab], ...prev };
+      const partial = typeof updater === 'function' ? updater(base) : updater;
+      return { ...base, ...partial };
     });
-  }, []);
+  }, [tab]);
 
   const setContextSlice = useCallback(
     (updater: TabUiStateUpdater<K>) => {
@@ -108,7 +116,7 @@ export function useTabSectionState<K extends keyof TabUiStateMap>(
   );
 
   if (ctx) {
-    return [ctx.state[tab], setContextSlice];
+    return [{ ...DEFAULT_TAB_UI_STATE[tab], ...ctx.state[tab] }, setContextSlice];
   }
   return [localState, setLocalSlice];
 }

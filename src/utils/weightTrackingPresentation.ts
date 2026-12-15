@@ -65,6 +65,8 @@ export interface VariantPresentationModel {
   hasValidProfileWeight: boolean;
   effectiveReferenceBodyweightKg: number;
   subtitleText: string;
+  subtitleCategory: string;
+  subtitleDetails: string;
   kpi1Label: string;
   kpi1Value: string;
   kpi1SubLabel: string | null;
@@ -115,6 +117,45 @@ export function formatHistoryDateLabel(rawDate?: string | null, timestampMs?: nu
     date: typeof rawDate === 'string' ? rawDate : ''
   });
   return formatLocalDateNumeric(canonicalTs);
+}
+
+export function formatHistorySourceLabel(
+  source: VariantWeightHistoryEntry['source'] | unknown
+): 'Seduta' | 'Manuale' | 'Legacy' | null {
+  if (source === 'session') return 'Seduta';
+  if (source === 'manual') return 'Manuale';
+  if (source === 'legacy') return 'Legacy';
+  return null;
+}
+
+export function hasConsultableVariantRecord(
+  model: Pick<
+    VariantPresentationModel,
+    'hasUsablePerformance' | 'preservedHistoryCount' | 'classifiedHistory'
+  >
+): boolean {
+  if (model.hasUsablePerformance) {
+    return true;
+  }
+  if (model.preservedHistoryCount <= 0) {
+    return false;
+  }
+  return model.classifiedHistory.some(item => {
+    if (
+      item.classification !== 'pre_reset_excluded' &&
+      item.classification !== 'legacy_untimed_excluded'
+    ) {
+      return false;
+    }
+    if (hasValidCompletedSets(item.entry)) {
+      return true;
+    }
+    const primary = resolveExpandedHistoryPrimaryMetric(
+      item.entry,
+      item.volumePresentation.primaryMetricContext
+    );
+    return primary.hasRecoverableRawValue || item.volumePresentation.verifiedVolumeKg !== null;
+  });
 }
 
 function getCompletedSetValidWeights(entry: VariantWeightHistoryEntry): number[] {
@@ -641,11 +682,13 @@ export function buildVariantPresentation(params: {
     ? `profilo ${userProfile.weightKg} kg`
     : 'peso di riferimento 75 kg';
 
-  const subtitleText = isBwStrength
+  const subtitleCategory = variant.category;
+  const subtitleDetails = isBwStrength
     ? hasUsablePerformance && bioLast
-      ? `${variant.category} · Corpo libero (~${bioLast.bodyMassMovedKg} kg su ${profileRefSuffix}) · ${variant.muscleGroup.replace('_', ' ')}`
-      : `${variant.category} · Corpo libero (${profileRefSuffix}) · ${variant.muscleGroup.replace('_', ' ')}`
-    : `${variant.category} · ${variant.equipment.replace('_', ' ')} · ${variant.muscleGroup.replace('_', ' ')}`;
+      ? `Corpo libero (~${bioLast.bodyMassMovedKg} kg su ${profileRefSuffix}) · ${variant.muscleGroup.replace('_', ' ')}`
+      : `Corpo libero (${profileRefSuffix}) · ${variant.muscleGroup.replace('_', ' ')}`
+    : `${variant.equipment.replace('_', ' ')} · ${variant.muscleGroup.replace('_', ' ')}`;
+  const subtitleText = `${subtitleCategory} · ${subtitleDetails}`;
 
   const isNonCardioMetricInterval =
     !isCardio && (variant.defaultUnit === 'metri' || variant.defaultUnit === 'calorie');
@@ -923,6 +966,8 @@ export function buildVariantPresentation(params: {
     hasValidProfileWeight,
     effectiveReferenceBodyweightKg,
     subtitleText,
+    subtitleCategory,
+    subtitleDetails,
     kpi1Label,
     kpi1Value,
     kpi1SubLabel,

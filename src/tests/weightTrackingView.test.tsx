@@ -3,6 +3,8 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { ThemeProvider } from '../context/ThemeContext';
+import { TabUiStateProvider } from '../context/TabUiStateContext';
+import { ToastProvider } from '../context/ToastContext';
 import { WorkoutProvider, useWorkout } from '../context/WorkoutContext';
 import { HeartRateProvider } from '../context/HeartRateContext';
 import { WeightTrackingView } from '../components/WeightTrackingView';
@@ -15,7 +17,9 @@ import {
   buildVariantPresentation,
   formatExpandedHistoryPrimaryValue,
   formatHistoryDateLabel,
+  formatHistorySourceLabel,
   getVariantUnitLabel,
+  hasConsultableVariantRecord,
   isBodyweightStrengthVariant,
   isCardioWeightVariant,
   resolveExpandedHistoryPrimaryMetric
@@ -37,9 +41,13 @@ const DEFAULT_PROFILE: CardioUserProfile = {
 function renderWithProviders(ui: React.ReactElement) {
   return render(
     <ThemeProvider>
-      <WorkoutProvider>
-        <HeartRateProvider>{ui}</HeartRateProvider>
-      </WorkoutProvider>
+      <ToastProvider>
+        <TabUiStateProvider>
+          <WorkoutProvider>
+            <HeartRateProvider>{ui}</HeartRateProvider>
+          </WorkoutProvider>
+        </TabUiStateProvider>
+      </ToastProvider>
     </ThemeProvider>
   );
 }
@@ -789,5 +797,463 @@ describe('C.2.3 — WeightTrackingView UI, classificazione prestazioni e coerenz
     fireEvent.blur(carryInput);
     fireEvent.click(screen.getByRole('button', { name: /Salva nel Tracker/i }));
     expect(within(carryCard).getAllByText('800 m')).toHaveLength(2);
+  });
+
+  it('U.4-D.1 (PESI-01): card e dettaglio archiviati hanno parità informativa completa, incluso fallback aggregato legacy', () => {
+    const resetTs = Date.parse('2026-11-10T00:00:00.000Z');
+    const preTs = Date.parse('2026-11-02T10:00:00.000Z');
+    const postTs = Date.parse('2026-11-15T10:00:00.000Z');
+    const backSquat = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'back_squat')!;
+
+    const customArchivedMixed = {
+      ...backSquat,
+      id: 'custom_arch_mixed',
+      name: 'Squat Custom Archiviato',
+      isCustom: true,
+      isArchived: true,
+      archivedAt: '2026-11-20T10:00:00.000Z'
+    };
+    const customArchivedLegacy = {
+      ...backSquat,
+      id: 'custom_arch_legacy',
+      name: 'Squat Legacy Archiviato',
+      isCustom: true,
+      isArchived: true,
+      archivedAt: '2026-11-20T10:00:00.000Z'
+    };
+
+    window.localStorage.setItem(
+      STORAGE_KEYS.VARIANTS,
+      JSON.stringify([...INITIAL_EXERCISE_VARIANTS, customArchivedMixed, customArchivedLegacy])
+    );
+
+    // 1. Con prsResetAt attivo: card archiviata con voci pre-reset + post-reset mostra parità completa
+    window.localStorage.setItem(STORAGE_KEYS.PRS_RESET_AT, JSON.stringify(resetTs));
+    window.localStorage.setItem(
+      STORAGE_KEYS.VARIANT_WEIGHTS,
+      JSON.stringify({
+        custom_arch_mixed: {
+          variantId: 'custom_arch_mixed',
+          variantName: 'Squat Custom Archiviato',
+          maxWeightKg: 110,
+          lastUsedWeightKg: 110,
+          lastUsedReps: 6,
+          lastTrainedDate: '2026-11-15T10:00:00.000Z',
+          progressionStreak: 1,
+          history: [
+            {
+              date: '2026-11-15T10:00:00.000Z',
+              sets: [{ weight: 110, reps: 6, completed: true }],
+              maxWeight: 110,
+              volumeKg: 660,
+              source: 'manual',
+              timestampMs: postTs
+            },
+            {
+              date: '2026-11-02T10:00:00.000Z',
+              sets: [{ weight: 130, reps: 5, completed: true }],
+              maxWeight: 130,
+              volumeKg: 650,
+              source: 'session',
+              sessionId: 'sess_arch_pre',
+              timestampMs: preTs
+            }
+          ]
+        }
+      })
+    );
+
+    const firstRender = renderWithProviders(<WeightTrackingView />);
+    fireEvent.click(screen.getByRole('button', { name: /Archiviati \(2\)/i }));
+
+    const archivedMixedCard = getCard('Squat Custom Archiviato (Archiviato)');
+    expect(within(archivedMixedCard).getByText('6 rip')).toBeInTheDocument();
+    expect(within(archivedMixedCard).getByText(/Ultima: 110 kg × 6 rip/)).toBeInTheDocument();
+    expect(within(archivedMixedCard).getByText(/2 · 1 escluse dai PR/)).toBeInTheDocument();
+
+    fireEvent.click(within(archivedMixedCard).getByRole('button', { name: /Dettagli & storico/i }));
+    expect(within(archivedMixedCard).getByText('130 × 5')).toBeInTheDocument();
+    expect(within(archivedMixedCard).getByText('Vol ~650')).toBeInTheDocument();
+    expect(within(archivedMixedCard).getAllByText('Valore storico — unità non verificabile').length).toBeGreaterThanOrEqual(1);
+    expect(within(archivedMixedCard).getByText(/Storico precedente al reset/)).toBeInTheDocument();
+    expect(within(archivedMixedCard).getByText(/· Manuale/)).toBeInTheDocument();
+    expect(within(archivedMixedCard).getByText(/· Seduta/)).toBeInTheDocument();
+
+    firstRender.unmount();
+
+    // 2. Senza prsResetAt: card archiviata solo con aggregato legacy mostra fallback legacy e MAI "Nessuna prestazione registrata."
+    window.localStorage.removeItem(STORAGE_KEYS.PRS_RESET_AT);
+    window.localStorage.setItem(
+      STORAGE_KEYS.VARIANT_WEIGHTS,
+      JSON.stringify({
+        custom_arch_legacy: {
+          variantId: 'custom_arch_legacy',
+          variantName: 'Squat Legacy Archiviato',
+          maxWeightKg: 95,
+          lastUsedWeightKg: 90,
+          lastUsedReps: 4,
+          lastTrainedDate: '2026-10-01',
+          progressionStreak: 0,
+          history: []
+        }
+      })
+    );
+
+    renderWithProviders(<WeightTrackingView />);
+    fireEvent.click(screen.getByRole('button', { name: /Archiviati \(2\)/i }));
+    const archivedLegacyCard = getCard('Squat Legacy Archiviato (Archiviato)');
+    expect(within(archivedLegacyCard).getByText('95 kg')).toBeInTheDocument();
+    expect(within(archivedLegacyCard).getByText('90 kg')).toBeInTheDocument();
+    expect(within(archivedLegacyCard).getByText('4 rip')).toBeInTheDocument();
+    expect(within(archivedLegacyCard).getByRole('button', { name: /Dettagli & storico \(legacy\)/i })).toBeInTheDocument();
+
+    fireEvent.click(within(archivedLegacyCard).getByRole('button', { name: /Dettagli & storico/i }));
+    expect(within(archivedLegacyCard).getByText(/Storico aggregato legacy \(senza dettaglio singole sedute\)/)).toBeInTheDocument();
+    expect(within(archivedLegacyCard).getByText(/PR: 95 kg · Ultimo: 90 kg × 4 rip/)).toBeInTheDocument();
+    expect(within(archivedLegacyCard).queryByText('Nessuna prestazione registrata.')).not.toBeInTheDocument();
+  });
+
+  it('U.4-D.1 (PESI-03): espansione storico mostra provenienza Seduta/Manuale/Legacy e omette valori mancanti o ignoti', () => {
+    expect(formatHistorySourceLabel('session')).toBe('Seduta');
+    expect(formatHistorySourceLabel('manual')).toBe('Manuale');
+    expect(formatHistorySourceLabel('legacy')).toBe('Legacy');
+    expect(formatHistorySourceLabel(undefined)).toBeNull();
+    expect(formatHistorySourceLabel('sconosciuta')).toBeNull();
+
+    const ts1 = Date.parse('2026-11-20T10:00:00.000Z');
+    const ts2 = Date.parse('2026-11-18T10:00:00.000Z');
+    const ts3 = Date.parse('2026-11-15T10:00:00.000Z');
+    const ts4 = Date.parse('2026-11-10T10:00:00.000Z');
+
+    window.localStorage.setItem(
+      STORAGE_KEYS.VARIANT_WEIGHTS,
+      JSON.stringify({
+        back_squat: {
+          variantId: 'back_squat',
+          variantName: 'Back squat',
+          maxWeightKg: 120,
+          lastUsedWeightKg: 120,
+          lastUsedReps: 5,
+          lastTrainedDate: '2026-11-20T10:00:00.000Z',
+          progressionStreak: 1,
+          history: [
+            {
+              date: '2026-11-20T10:00:00.000Z',
+              sets: [{ weight: 120, reps: 5, completed: true }],
+              maxWeight: 120,
+              volumeKg: 600,
+              source: 'session',
+              sessionId: 's_prov',
+              timestampMs: ts1
+            },
+            {
+              date: '2026-11-18T10:00:00.000Z',
+              sets: [{ weight: 115, reps: 5, completed: true }],
+              maxWeight: 115,
+              volumeKg: 575,
+              source: 'manual',
+              timestampMs: ts2
+            },
+            {
+              date: '2026-11-15T10:00:00.000Z',
+              sets: [{ weight: 110, reps: 5, completed: true }],
+              maxWeight: 110,
+              volumeKg: 550,
+              source: 'legacy',
+              timestampMs: ts3
+            },
+            {
+              date: '2026-11-10T10:00:00.000Z',
+              sets: [{ weight: 100, reps: 5, completed: true }],
+              maxWeight: 100,
+              volumeKg: 500,
+              timestampMs: ts4
+            }
+          ]
+        }
+      })
+    );
+
+    renderWithProviders(<WeightTrackingView />);
+    const squatCard = getCard('Back squat');
+    fireEvent.click(within(squatCard).getByRole('button', { name: /Dettagli & storico/i }));
+
+    expect(within(squatCard).getByText('· Seduta')).toBeInTheDocument();
+    expect(within(squatCard).getByText('· Manuale')).toBeInTheDocument();
+    expect(within(squatCard).getByText('· Legacy')).toBeInTheDocument();
+    // 4 righe, solo 3 hanno una provenienza valida -> la 4ª senza source non riceve provenienza inventata
+    expect(within(squatCard).getAllByText(/· (Seduta|Manuale|Legacy)/)).toHaveLength(3);
+  });
+
+  it('U.4-D.1 (PESI-04): filtro Solo con record, integrazione ricerca/muscolo/archiviati, persistenza TabUiStateContext e sottotitolo strutturato', () => {
+    const resetTs = Date.parse('2026-11-10T00:00:00.000Z');
+    const preTs = Date.parse('2026-11-02T10:00:00.000Z');
+    const postTs = Date.parse('2026-11-15T10:00:00.000Z');
+    const baseSquat = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'back_squat')!;
+
+    // Esercizio custom con nome breve di categoria differente per verificare assenza truncation da slice
+    const customBwActive = {
+      ...INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'trazioni_sbarra')!,
+      id: 'custom_bw_active',
+      name: 'Trazioni Custom 0kg',
+      category: 'accessorio' as const,
+      isCustom: true,
+      isArchived: false
+    };
+    const customArchWithRecord = {
+      ...baseSquat,
+      id: 'custom_arch_rec',
+      name: 'Squat Arch Con Record',
+      isCustom: true,
+      isArchived: true,
+      archivedAt: '2026-11-20T10:00:00.000Z'
+    };
+    const customArchEmpty = {
+      ...baseSquat,
+      id: 'custom_arch_empty',
+      name: 'Squat Arch Vuoto',
+      isCustom: true,
+      isArchived: true,
+      archivedAt: '2026-11-20T10:00:00.000Z'
+    };
+
+    window.localStorage.setItem(
+      STORAGE_KEYS.VARIANTS,
+      JSON.stringify([
+        ...INITIAL_EXERCISE_VARIANTS,
+        customBwActive,
+        customArchWithRecord,
+        customArchEmpty
+      ])
+    );
+
+    const panca = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'panca_piana')!;
+    const bwModel = buildVariantPresentation({
+      variant: customBwActive,
+      stats: undefined,
+      userProfile: DEFAULT_PROFILE,
+      prsResetAt: null,
+      estimated1RM: 0
+    });
+    expect(bwModel.subtitleCategory).toBe('accessorio');
+    expect(bwModel.subtitleDetails).toContain('Corpo libero');
+    expect(bwModel.subtitleText).toBe(`${bwModel.subtitleCategory} · ${bwModel.subtitleDetails}`);
+
+    // Verifica helper hasConsultableVariantRecord vs dato numerico inaffidabile
+    const unreliableModel = buildVariantPresentation({
+      variant: panca,
+      stats: {
+        variantId: 'panca_piana',
+        variantName: 'Panca piana bilanciere',
+        maxWeightKg: 140,
+        lastUsedWeightKg: 140,
+        lastUsedReps: 5,
+        lastTrainedDate: '',
+        progressionStreak: 0,
+        history: []
+      },
+      userProfile: DEFAULT_PROFILE,
+      prsResetAt: null,
+      estimated1RM: 0
+    });
+    expect(hasConsultableVariantRecord(unreliableModel)).toBe(false);
+
+    // Popoliamo:
+    // - panca_piana: PR valido post-reset
+    // - custom_bw_active: storico 0 kg senza PR ponderabile esterno
+    // - back_squat: solo record pre-reset conservato
+    // - military_press: solo aggregato numerico post-reset invalido (lastTrainedDate vuoto, history []) -> NON deve passare
+    // - curl_bilanciere: voce history con soli set incompleti (completed: false, weight/reps null) -> NON deve passare
+    // - custom_arch_rec: archiviato con record pre-reset conservato
+    // - custom_arch_empty: archiviato senza record
+    window.localStorage.setItem(STORAGE_KEYS.PRS_RESET_AT, JSON.stringify(resetTs));
+    window.localStorage.setItem(
+      STORAGE_KEYS.VARIANT_WEIGHTS,
+      JSON.stringify({
+        panca_piana: {
+          variantId: 'panca_piana',
+          variantName: 'Panca piana bilanciere',
+          maxWeightKg: 90,
+          lastUsedWeightKg: 90,
+          lastUsedReps: 5,
+          lastTrainedDate: '2026-11-15T10:00:00.000Z',
+          progressionStreak: 1,
+          history: [
+            {
+              date: '2026-11-15T10:00:00.000Z',
+              sets: [{ weight: 90, reps: 5, completed: true }],
+              maxWeight: 90,
+              volumeKg: 450,
+              source: 'session',
+              timestampMs: postTs
+            }
+          ]
+        },
+        custom_bw_active: {
+          variantId: 'custom_bw_active',
+          variantName: 'Trazioni Custom 0kg',
+          maxWeightKg: 0,
+          lastUsedWeightKg: 0,
+          lastUsedReps: 8,
+          lastTrainedDate: '2026-11-15T10:00:00.000Z',
+          progressionStreak: 0,
+          history: [
+            {
+              date: '2026-11-15T10:00:00.000Z',
+              sets: [{ weight: 0, reps: 8, completed: true }],
+              maxWeight: 0,
+              volumeKg: 0,
+              source: 'manual',
+              timestampMs: postTs
+            }
+          ]
+        },
+        back_squat: {
+          variantId: 'back_squat',
+          variantName: 'Back squat',
+          maxWeightKg: 0,
+          lastUsedWeightKg: 0,
+          lastUsedReps: 0,
+          lastTrainedDate: '',
+          progressionStreak: 0,
+          history: [
+            {
+              date: '2026-11-02T10:00:00.000Z',
+              sets: [{ weight: 130, reps: 5, completed: true }],
+              maxWeight: 130,
+              volumeKg: 650,
+              source: 'session',
+              timestampMs: preTs
+            }
+          ]
+        },
+        military_press: {
+          variantId: 'military_press',
+          variantName: 'Military press',
+          maxWeightKg: 75,
+          lastUsedWeightKg: 70,
+          lastUsedReps: 5,
+          lastTrainedDate: '',
+          progressionStreak: 0,
+          history: []
+        },
+        curl_bilanciere: {
+          variantId: 'curl_bilanciere',
+          variantName: 'Curl bilanciere dritto',
+          maxWeightKg: 50,
+          lastUsedWeightKg: 50,
+          lastUsedReps: 8,
+          lastTrainedDate: '2026-11-15T10:00:00.000Z',
+          progressionStreak: 0,
+          history: [
+            {
+              date: '2026-11-15T10:00:00.000Z',
+              sets: [{ weight: null, reps: null, completed: false }],
+              maxWeight: null,
+              volumeKg: null,
+              source: 'session',
+              timestampMs: postTs
+            }
+          ]
+        },
+        custom_arch_rec: {
+          variantId: 'custom_arch_rec',
+          variantName: 'Squat Arch Con Record',
+          maxWeightKg: 0,
+          lastUsedWeightKg: 0,
+          lastUsedReps: 0,
+          lastTrainedDate: '',
+          progressionStreak: 0,
+          history: [
+            {
+              date: '2026-11-02T10:00:00.000Z',
+              sets: [{ weight: 110, reps: 5, completed: true }],
+              maxWeight: 110,
+              volumeKg: 550,
+              source: 'session',
+              timestampMs: preTs
+            }
+          ]
+        }
+      })
+    );
+
+    const TabSwitchHarness = () => {
+      const [showPesi, setShowPesi] = React.useState(true);
+      return (
+        <div>
+          <button type="button" onClick={() => setShowPesi(prev => !prev)}>
+            Cambia Tab Test
+          </button>
+          {showPesi ? <WeightTrackingView /> : <div>Altra Scheda</div>}
+        </div>
+      );
+    };
+
+    renderWithProviders(<TabSwitchHarness />);
+
+    // Default: "Tutti" mostra anche esercizi senza record e sezione Archiviati chiusa
+    expect(screen.getByRole('article', { name: 'Military press' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Archiviati \(2\)/i })).toHaveAttribute('aria-expanded', 'false');
+
+    // Attiva "Solo con record"
+    fireEvent.click(screen.getByRole('button', { name: 'Solo con record' }));
+    expect(screen.getByRole('article', { name: 'Panca piana bilanciere' })).toBeInTheDocument();
+    expect(screen.getByRole('article', { name: 'Trazioni Custom 0kg' })).toBeInTheDocument();
+    expect(screen.getByRole('article', { name: 'Back squat' })).toBeInTheDocument();
+    // Inaffidabili / vuoti nascosti
+    expect(screen.queryByRole('article', { name: 'Military press' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('article', { name: 'Curl bilanciere dritto' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('article', { name: 'Stacco da terra (Deadlift)' })).not.toBeInTheDocument();
+
+    // Verifica persistenza apertura Archiviati + filtro "Solo con record" attraverso cambio tab
+    fireEvent.click(screen.getByRole('button', { name: /Archiviati \(2\)/i }));
+    expect(screen.getByRole('article', { name: 'Squat Arch Con Record (Archiviato)' })).toBeInTheDocument();
+    expect(screen.queryByRole('article', { name: 'Squat Arch Vuoto (Archiviato)' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cambia Tab Test' }));
+    expect(screen.getByText('Altra Scheda')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cambia Tab Test' }));
+
+    // Dopo ritorno su Pesi & PR: "Solo con record" e "Archiviati" restano attivi
+    expect(screen.getByRole('button', { name: 'Solo con record' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /Archiviati \(2\)/i })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('article', { name: 'Squat Arch Con Record (Archiviato)' })).toBeInTheDocument();
+    expect(screen.queryByRole('article', { name: 'Squat Arch Vuoto (Archiviato)' })).not.toBeInTheDocument();
+
+    // Integrazione con filtro muscolare + ricerca
+    fireEvent.click(screen.getByRole('button', { name: 'Petto' }));
+    expect(screen.getByRole('article', { name: 'Panca piana bilanciere' })).toBeInTheDocument();
+    expect(screen.queryByRole('article', { name: 'Back squat' })).not.toBeInTheDocument();
+    expect(screen.getByText('Nessun esercizio archiviato corrisponde ai filtri selezionati.')).toBeInTheDocument();
+
+    // Sottotitolo strutturato sulla card custom
+    fireEvent.click(screen.getByRole('button', { name: 'Tutti' }));
+    const bwCard = getCard('Trazioni Custom 0kg');
+    expect(within(bwCard).getByText(bwModel.subtitleCategory)).toBeInTheDocument();
+    expect(within(bwCard).getByText(/Corpo libero/)).toBeInTheDocument();
+  });
+
+  it('U.4-D.1 (PESI-04): aggregato legacy consultabile visibile con Solo con record anche in presenza di ricerca', () => {
+    window.localStorage.setItem(
+      STORAGE_KEYS.VARIANT_WEIGHTS,
+      JSON.stringify({
+        military_press: {
+          variantId: 'military_press',
+          variantName: 'Military press',
+          maxWeightKg: 65,
+          lastUsedWeightKg: 60,
+          lastUsedReps: 5,
+          lastTrainedDate: '2026-10-01',
+          progressionStreak: 0,
+          history: []
+        }
+      })
+    );
+
+    renderWithProviders(<WeightTrackingView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Solo con record' }));
+    expect(screen.getByRole('article', { name: 'Military press' })).toBeInTheDocument();
+    expect(screen.queryByRole('article', { name: 'Back squat' })).not.toBeInTheDocument();
   });
 });

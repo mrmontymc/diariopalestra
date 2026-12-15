@@ -2,16 +2,19 @@ import React, { useMemo, useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { useTabSectionState } from '../context/TabUiStateContext';
 import { useToast } from '../context/ToastContext';
-import { ExerciseVariant } from '../types/workout';
+import { ExerciseVariant, ExerciseVariantStats } from '../types/workout';
 import { getBodyweightBiomechanics } from '../utils/bodyweight';
 import { getBestEstimated1RMFromStats } from '../utils/weightStats';
 import { isCustomVariant, isVariantArchived } from '../utils/exerciseSemantics';
 import {
   buildVariantPresentation,
   formatHistoryDateLabel,
+  formatHistorySourceLabel,
+  hasConsultableVariantRecord,
   isBodyweightStrengthVariant,
   isCardioWeightVariant,
-  resolveExpandedHistoryPrimaryMetric
+  resolveExpandedHistoryPrimaryMetric,
+  VariantPresentationModel
 } from '../utils/weightTrackingPresentation';
 import { EditableNumberInput } from './EditableNumberInput';
 import { ExerciseFormModal, ExerciseFormPayload } from './ExerciseFormModal';
@@ -31,7 +34,6 @@ import {
   ChevronUp,
   Edit2,
   RotateCcw,
-  CheckCircle2,
   AlertTriangle,
   X,
   Plus,
@@ -55,14 +57,24 @@ export const WeightTrackingView: React.FC = () => {
   } = useWorkout();
   const [tabUiState, setTabUiState] = useTabSectionState('pesi');
   const { showToast } = useToast();
-  const { selectedMuscle, searchQuery, expandedVariantId } = tabUiState;
+  const {
+    selectedMuscle,
+    searchQuery,
+    expandedVariantId,
+    showArchivedSection,
+    onlyWithRecords
+  } = tabUiState;
   const setSelectedMuscle = (next: string) => setTabUiState({ selectedMuscle: next });
   const setSearchQuery = (next: string) => setTabUiState({ searchQuery: next });
   const setExpandedVariantId = (next: string | null) => setTabUiState({ expandedVariantId: next });
+  const setShowArchivedSection = (updater: boolean | ((prev: boolean) => boolean)) =>
+    setTabUiState(prev => ({
+      showArchivedSection:
+        typeof updater === 'function' ? updater(prev.showArchivedSection) : updater
+    }));
+  const setOnlyWithRecords = (next: boolean) => setTabUiState({ onlyWithRecords: next });
 
   const [showResetPRsModal, setShowResetPRsModal] = useState(false);
-  const [resetSuccessBanner, setResetSuccessBanner] = useState(false);
-  const [showArchivedSection, setShowArchivedSection] = useState(false);
   const [exerciseFormState, setExerciseFormState] = useState<{
     isOpen: boolean;
     mode: 'create' | 'edit';
@@ -123,9 +135,46 @@ export const WeightTrackingView: React.FC = () => {
     return v.muscleGroup === selectedMuscle;
   };
 
+  const presentationByVariantId = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        stats: ExerciseVariantStats | undefined;
+        model: VariantPresentationModel;
+        hasConsultableRecord: boolean;
+      }
+    >();
+    for (const variant of variants) {
+      const stats = variantWeights[variant.id];
+      const estimated1RM = getBestEstimated1RMFromStats(stats, variant, userProfile, prsResetAt);
+      const model = buildVariantPresentation({
+        variant,
+        stats,
+        userProfile,
+        prsResetAt,
+        estimated1RM,
+        sessionLogs
+      });
+      map.set(variant.id, {
+        stats,
+        model,
+        hasConsultableRecord: hasConsultableVariantRecord(model)
+      });
+    }
+    return map;
+  }, [variants, variantWeights, userProfile, prsResetAt, sessionLogs]);
+
+  const matchesRecordsFilter = (v: ExerciseVariant): boolean => {
+    if (!onlyWithRecords) return true;
+    return Boolean(presentationByVariantId.get(v.id)?.hasConsultableRecord);
+  };
+
   const filteredVariants = useMemo(
-    () => variants.filter(v => !isVariantArchived(v) && matchesCurrentFilter(v)),
-    [variants, searchQuery, selectedMuscle]
+    () =>
+      variants.filter(
+        v => !isVariantArchived(v) && matchesCurrentFilter(v) && matchesRecordsFilter(v)
+      ),
+    [variants, searchQuery, selectedMuscle, onlyWithRecords, presentationByVariantId]
   );
 
   const allArchivedCustomVariants = useMemo(
@@ -134,8 +183,11 @@ export const WeightTrackingView: React.FC = () => {
   );
 
   const filteredArchivedVariants = useMemo(
-    () => allArchivedCustomVariants.filter(matchesCurrentFilter),
-    [allArchivedCustomVariants, searchQuery, selectedMuscle]
+    () =>
+      allArchivedCustomVariants.filter(
+        v => matchesCurrentFilter(v) && matchesRecordsFilter(v)
+      ),
+    [allArchivedCustomVariants, searchQuery, selectedMuscle, onlyWithRecords, presentationByVariantId]
   );
 
   const hasVariantRecordedHistory = (variant: ExerciseVariant): boolean => {
@@ -233,15 +285,373 @@ export const WeightTrackingView: React.FC = () => {
   const handleConfirmResetAllPRs = () => {
     resetAllPRs();
     setShowResetPRsModal(false);
-    setResetSuccessBanner(true);
     showToast({
       tone: 'success',
       title: 'PR azzerati',
       message: 'Record e carichi correnti azzerati. Storico precedente archiviato.'
     });
-    setTimeout(() => {
-      setResetSuccessBanner(false);
-    }, 3500);
+  };
+
+  const renderVariantCard = (
+    variant: ExerciseVariant,
+    options: { archivedSection: boolean }
+  ) => {
+    const resolved = presentationByVariantId.get(variant.id);
+    const stats = resolved?.stats ?? variantWeights[variant.id];
+    const model =
+      resolved?.model ??
+      buildVariantPresentation({
+        variant,
+        stats,
+        userProfile,
+        prsResetAt,
+        estimated1RM: getBestEstimated1RMFromStats(stats, variant, userProfile, prsResetAt),
+        sessionLogs
+      });
+    const isExpanded = expandedVariantId === variant.id;
+    const totalStoredHistoryCount = stats?.history?.length || 0;
+    const isCustom = isCustomVariant(variant);
+    const isArchived = isVariantArchived(variant);
+
+    return (
+      <article
+        key={variant.id}
+        aria-label={options.archivedSection ? `${variant.name} (Archiviato)` : variant.name}
+        className={`rounded-2xl p-3.5 transition-colors ${
+          options.archivedSection
+            ? 'bg-zinc-900/75 border border-amber-500/25'
+            : 'bg-zinc-900 border border-zinc-800/90'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <h2
+                className={`text-sm font-semibold truncate ${
+                  options.archivedSection ? 'text-zinc-200' : 'text-white'
+                }`}
+              >
+                {variant.name}
+              </h2>
+              {isCustom && (
+                <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold shrink-0">
+                  Personalizzato
+                </span>
+              )}
+              {(isArchived || options.archivedSection) && (
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-bold shrink-0">
+                  Archiviato
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-zinc-500 truncate mt-0.5">
+              <span
+                className={`capitalize ${
+                  options.archivedSection
+                    ? 'text-amber-400/80'
+                    : variant.category === 'fondamentale'
+                    ? 'text-emerald-400/90'
+                    : 'text-amber-400/90'
+                }`}
+              >
+                {model.subtitleCategory}
+              </span>
+              {' · '}
+              {model.subtitleDetails}
+            </p>
+          </div>
+
+          {options.archivedSection ? (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  setExerciseFormState({
+                    isOpen: true,
+                    mode: 'edit',
+                    variant
+                  })
+                }
+                className="min-h-[40px] px-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium inline-flex items-center gap-1"
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                <span>Modifica esercizio</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRestoreArchived(variant)}
+                className="min-h-[40px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-bold inline-flex items-center gap-1"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Ripristina</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() =>
+                setManualLogModal({
+                  variantId: variant.id,
+                  variantName: variant.name,
+                  weight: model.manualModalConfig.initialWeight,
+                  reps: model.manualModalConfig.initialReps
+                })
+              }
+              className="min-h-[44px] h-11 px-3 text-zinc-300 hover:text-emerald-400 bg-zinc-800/80 hover:bg-zinc-800 rounded-xl text-xs font-medium flex items-center gap-1.5 shrink-0 transition-colors"
+              title="Aggiorna carico"
+            >
+              <Edit2 className="w-3.5 h-3.5" />
+              <span>Modifica</span>
+            </button>
+          )}
+        </div>
+
+        {!options.archivedSection && isCustom && (
+          <div className="flex items-center justify-end gap-1.5 mt-2">
+            <button
+              type="button"
+              onClick={() =>
+                setExerciseFormState({
+                  isOpen: true,
+                  mode: 'edit',
+                  variant
+                })
+              }
+              className="min-h-[36px] px-2.5 py-1 rounded-xl bg-zinc-800/80 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-300 hover:text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
+            >
+              <Sliders className="w-3 h-3" />
+              <span>Modifica esercizio</span>
+            </button>
+            {!isArchived ? (
+              <button
+                type="button"
+                onClick={() => setArchiveConfirmTarget(variant)}
+                className="min-h-[36px] px-2.5 py-1 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
+              >
+                <Archive className="w-3 h-3" />
+                <span>Archivia</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => handleRestoreArchived(variant)}
+                className="min-h-[36px] px-2.5 py-1 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Ripristina</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Clean Hairline 3-Column KPI Strip */}
+        <div className="grid grid-cols-3 divide-x divide-zinc-800 mt-3 pt-2.5 border-t border-zinc-800/80 text-center tabular-nums">
+          <div className="px-1">
+            <div className="text-[10px] text-amber-400/90 font-medium flex items-center justify-center gap-1">
+              <Trophy className="w-2.5 h-2.5" />
+              <span>{model.kpi1Label}</span>
+            </div>
+            <div className="text-sm font-bold font-mono text-white mt-0.5">
+              {model.kpi1Value}
+            </div>
+            {model.kpi1SubLabel && (
+              <div className="text-[10px] text-zinc-500 mt-0.5">{model.kpi1SubLabel}</div>
+            )}
+          </div>
+
+          <div className="px-1">
+            <div className="text-[10px] text-zinc-500 font-medium">
+              {model.kpi2Label}
+            </div>
+            <div className="text-sm font-bold font-mono text-emerald-400 mt-0.5">
+              {model.kpi2Value}
+            </div>
+            {model.kpi2SubLabel && (
+              <div className="text-[10px] text-zinc-500 mt-0.5">{model.kpi2SubLabel}</div>
+            )}
+          </div>
+
+          <div className="px-1">
+            <div className="text-[10px] text-zinc-500 font-medium">
+              {model.kpi3Label}
+            </div>
+            <div className="text-sm font-bold font-mono text-zinc-300 mt-0.5">
+              {model.kpi3Value}
+            </div>
+          </div>
+        </div>
+
+        {/* Explicit Performance Status & Last Session Context */}
+        {(model.statusMessage || model.lastPerformanceLine) && (
+          <div className="mt-2 pt-2 border-t border-zinc-800/50 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] tabular-nums">
+            {model.lastPerformanceLine && (
+              <span className="text-zinc-400">{model.lastPerformanceLine}</span>
+            )}
+            {model.statusMessage && (
+              <span
+                className={
+                  model.state === 'preserved_only'
+                    ? 'text-amber-400/90 font-medium'
+                    : model.state === 'recorded_no_1rm'
+                    ? 'text-zinc-400'
+                    : 'text-zinc-500'
+                }
+              >
+                {model.statusMessage}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Collapsible Details & History */}
+        <button
+          type="button"
+          onClick={() => setExpandedVariantId(isExpanded ? null : variant.id)}
+          className="w-full min-h-[44px] mt-2.5 pt-2 border-t border-zinc-800/70 flex items-center justify-between text-[11px] text-zinc-500 hover:text-zinc-300 transition-colors"
+        >
+          <span className="truncate">
+            {model.preservedHistoryCount > 0 && model.activeHistoryCount > 0
+              ? `Dettagli & storico (${totalStoredHistoryCount} · ${model.preservedHistoryCount} escluse dai PR)`
+              : model.preservedHistoryCount > 0
+              ? `Dettagli & storico (${totalStoredHistoryCount} pre-reset/arch.)`
+              : model.isLegacyAggregateOnly
+              ? 'Dettagli & storico (legacy)'
+              : `Dettagli & storico (${totalStoredHistoryCount})`}
+          </span>
+          {isExpanded ? (
+            <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+          )}
+        </button>
+
+        {isExpanded && (
+          <div className="mt-2.5 pt-2.5 border-t border-zinc-800/60 space-y-2.5">
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              <span className="text-zinc-200 font-medium">Regola: </span>
+              {variant.progressionRule}
+            </p>
+
+            {model.classifiedHistory.length > 0 ? (
+              <div className="divide-y divide-zinc-800/60">
+                {model.classifiedHistory.map((item, i) => {
+                  const vp = item.volumePresentation;
+                  const primaryMetric = resolveExpandedHistoryPrimaryMetric(
+                    item.entry,
+                    vp.primaryMetricContext
+                  );
+                  const sourceLabel = formatHistorySourceLabel(item.entry.source);
+                  const statusLabels: string[] = [];
+                  if (primaryMetric.statusLabel) {
+                    statusLabels.push(primaryMetric.statusLabel);
+                  }
+                  if (vp.statusLabel && !statusLabels.includes(vp.statusLabel)) {
+                    statusLabels.push(vp.statusLabel);
+                  }
+                  const isCautionRow =
+                    vp.tone === 'caution' ||
+                    vp.snapshotStatus === 's3' ||
+                    vp.kind === 's1_unresolved';
+                  const hasSemanticSubline = Boolean(
+                    statusLabels.length > 0 || vp.biometricsNote || vp.mixedBlocksNote
+                  );
+
+                  return (
+                    <div
+                      key={i}
+                      className={`py-2 first:pt-0 last:pb-0 space-y-0.5 text-xs tabular-nums ${
+                        !item.countsTowardCurrentKpis ? 'opacity-70' : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-zinc-400 flex items-center gap-1.5 min-w-0">
+                          <Calendar className="w-3 h-3 text-zinc-600 shrink-0" />
+                          <span>{item.dateLabel}</span>
+                          {sourceLabel && (
+                            <span className="text-[10px] text-zinc-500 font-normal">
+                              · {sourceLabel}
+                            </span>
+                          )}
+                        </span>
+                        <div className="flex items-center gap-3 font-mono shrink-0">
+                          <span
+                            aria-label={primaryMetric.ariaLabel}
+                            className={`font-semibold ${
+                              primaryMetric.isVerified && item.countsTowardCurrentKpis
+                                ? 'text-emerald-400'
+                                : isCautionRow
+                                ? 'text-amber-300'
+                                : 'text-zinc-300'
+                            }`}
+                          >
+                            {primaryMetric.text}
+                          </span>
+                          <span
+                            aria-label={vp.ariaLabel}
+                            className={`text-[11px] ${
+                              vp.tone === 'caution'
+                                ? 'text-amber-400/90'
+                                : vp.tone === 'neutral'
+                                ? 'text-zinc-500'
+                                : 'text-zinc-400'
+                            }`}
+                          >
+                            {vp.compactText}
+                          </span>
+                        </div>
+                      </div>
+                      {hasSemanticSubline && (
+                        <div
+                          className={`text-[10px] pl-4 flex flex-wrap items-center gap-x-2 gap-y-0.5 ${
+                            isCautionRow ? 'text-amber-400/90' : 'text-zinc-500'
+                          }`}
+                        >
+                          {statusLabels.map((label, labelIdx) => (
+                            <span key={labelIdx} className="inline-flex items-center gap-1">
+                              {labelIdx === 0 && isCautionRow && (
+                                <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                              )}
+                              <span>{label}</span>
+                            </span>
+                          ))}
+                          {vp.biometricsNote && <span>{vp.biometricsNote}</span>}
+                          {vp.mixedBlocksNote && <span>{vp.mixedBlocksNote}</span>}
+                        </div>
+                      )}
+                      {item.noteLabel && (
+                        <div className="text-[10px] text-amber-400/85 pl-4">
+                          {item.noteLabel}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : model.isLegacyAggregateOnly && stats ? (
+              <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800/80 space-y-1 text-xs text-zinc-400">
+                <div className="font-medium text-amber-400/90">
+                  Storico aggregato legacy (senza dettaglio singole sedute)
+                </div>
+                <div className="font-mono text-[11px] text-zinc-300 tabular-nums">
+                  PR: {model.kpi1Value} · Ultimo: {model.kpi2Value}
+                  {!model.isNonPonderableReps &&
+                  model.lastReps !== null &&
+                  model.lastReps > 0
+                    ? ` × ${model.lastReps} ${model.isIsometric ? 's' : 'rip'}`
+                    : ''}
+                  {' · '}
+                  {formatHistoryDateLabel(stats.lastTrainedDate)}
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs text-zinc-500 py-1">
+                Nessuna prestazione registrata.
+              </div>
+            )}
+          </div>
+        )}
+      </article>
+    );
   };
 
   return (
@@ -279,13 +689,6 @@ export const WeightTrackingView: React.FC = () => {
         </div>
       </div>
 
-      {resetSuccessBanner && (
-        <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl flex items-center gap-2 text-xs text-emerald-300">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>Tutti i PR e carichi correnti sono stati azzerati. Lo storico precedente resta archiviato.</span>
-        </div>
-      )}
-
       {/* Search & Muscle Filter Strip */}
       <div className="space-y-2.5">
         <div className="relative">
@@ -318,6 +721,18 @@ export const WeightTrackingView: React.FC = () => {
           value={selectedMuscle}
           onChange={setSelectedMuscle}
         />
+
+        <FilterChipsBar
+          ariaLabel="Filtra per presenza di record"
+          mode="single"
+          layout="wrap"
+          items={[
+            { id: 'all', label: 'Tutti', ariaLabel: 'Tutti gli esercizi' },
+            { id: 'with_records', label: 'Solo con record' }
+          ]}
+          value={onlyWithRecords ? 'with_records' : 'all'}
+          onChange={next => setOnlyWithRecords(next === 'with_records')}
+        />
       </div>
 
       {/* Streamlined Single-Elevation Exercise Cards */}
@@ -325,13 +740,17 @@ export const WeightTrackingView: React.FC = () => {
         {filteredVariants.length === 0 ? (
           <div className="bg-zinc-900 border border-zinc-800/90 rounded-2xl p-6 text-center space-y-3">
             <p className="text-xs text-zinc-300 font-medium">
-              {searchQuery.trim().length > 0 && selectedMuscle !== 'all'
+              {onlyWithRecords
+                ? searchQuery.trim().length > 0 || selectedMuscle !== 'all'
+                  ? 'Nessun esercizio con record trovato per i filtri selezionati.'
+                  : 'Nessun esercizio con record consultabili registrati.'
+                : searchQuery.trim().length > 0 && selectedMuscle !== 'all'
                 ? `Nessun esercizio trovato per "${searchQuery.trim()}" nel filtro selezionato.`
                 : searchQuery.trim().length > 0
                 ? `Nessun esercizio corrispondente alla ricerca "${searchQuery.trim()}".`
                 : 'Nessun esercizio disponibile per il filtro selezionato.'}
             </p>
-            <div className="flex items-center justify-center gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-2">
               {searchQuery.trim().length > 0 && (
                 <button
                   type="button"
@@ -350,321 +769,19 @@ export const WeightTrackingView: React.FC = () => {
                   Mostra tutti i filtri
                 </button>
               )}
+              {onlyWithRecords && (
+                <button
+                  type="button"
+                  onClick={() => setOnlyWithRecords(false)}
+                  className="min-h-[44px] h-11 px-3.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition-colors"
+                >
+                  Mostra tutti gli esercizi
+                </button>
+              )}
             </div>
           </div>
         ) : (
-          filteredVariants.map(variant => {
-            const stats = variantWeights[variant.id];
-            const estimated1RM = getBestEstimated1RMFromStats(stats, variant, userProfile, prsResetAt);
-            const model = buildVariantPresentation({
-              variant,
-              stats,
-              userProfile,
-              prsResetAt,
-              estimated1RM,
-              sessionLogs
-            });
-            const isExpanded = expandedVariantId === variant.id;
-            const totalStoredHistoryCount = stats?.history?.length || 0;
-
-            const isCustom = isCustomVariant(variant);
-            const isArchived = isVariantArchived(variant);
-
-            return (
-              <article
-                key={variant.id}
-                aria-label={variant.name}
-                className="bg-zinc-900 border border-zinc-800/90 rounded-2xl p-3.5 transition-colors"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <h2 className="text-sm font-semibold text-white truncate">
-                        {variant.name}
-                      </h2>
-                      {isCustom && (
-                        <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold shrink-0">
-                          Personalizzato
-                        </span>
-                      )}
-                      {isArchived && (
-                        <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-bold shrink-0">
-                          Archiviato
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-zinc-500 truncate mt-0.5">
-                      <span
-                        className={`capitalize ${
-                          variant.category === 'fondamentale' ? 'text-emerald-400/90' : 'text-amber-400/90'
-                        }`}
-                      >
-                        {variant.category}
-                      </span>
-                      {' · '}
-                      {model.subtitleText.slice(variant.category.length + 3)}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setManualLogModal({
-                        variantId: variant.id,
-                        variantName: variant.name,
-                        weight: model.manualModalConfig.initialWeight,
-                        reps: model.manualModalConfig.initialReps
-                      })
-                    }
-                    className="min-h-[44px] h-11 px-3 text-zinc-300 hover:text-emerald-400 bg-zinc-800/80 hover:bg-zinc-800 rounded-xl text-xs font-medium flex items-center gap-1.5 shrink-0 transition-colors"
-                    title="Aggiorna carico"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                    <span>Modifica</span>
-                  </button>
-                </div>
-
-                {isCustom && (
-                  <div className="flex items-center justify-end gap-1.5 mt-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExerciseFormState({
-                          isOpen: true,
-                          mode: 'edit',
-                          variant
-                        })
-                      }
-                      className="min-h-[36px] px-2.5 py-1 rounded-xl bg-zinc-800/80 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-300 hover:text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
-                    >
-                      <Sliders className="w-3 h-3" />
-                      <span>Modifica esercizio</span>
-                    </button>
-                    {!isArchived ? (
-                      <button
-                        type="button"
-                        onClick={() => setArchiveConfirmTarget(variant)}
-                        className="min-h-[36px] px-2.5 py-1 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
-                      >
-                        <Archive className="w-3 h-3" />
-                        <span>Archivia</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => handleRestoreArchived(variant)}
-                        className="min-h-[36px] px-2.5 py-1 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>Ripristina</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {/* Clean Hairline 3-Column KPI Strip */}
-                <div className="grid grid-cols-3 divide-x divide-zinc-800 mt-3 pt-2.5 border-t border-zinc-800/80 text-center tabular-nums">
-                  <div className="px-1">
-                    <div className="text-[10px] text-amber-400/90 font-medium flex items-center justify-center gap-1">
-                      <Trophy className="w-2.5 h-2.5" />
-                      <span>{model.kpi1Label}</span>
-                    </div>
-                    <div className="text-sm font-bold font-mono text-white mt-0.5">
-                      {model.kpi1Value}
-                    </div>
-                    {model.kpi1SubLabel && (
-                      <div className="text-[10px] text-zinc-500 mt-0.5">{model.kpi1SubLabel}</div>
-                    )}
-                  </div>
-
-                  <div className="px-1">
-                    <div className="text-[10px] text-zinc-500 font-medium">
-                      {model.kpi2Label}
-                    </div>
-                    <div className="text-sm font-bold font-mono text-emerald-400 mt-0.5">
-                      {model.kpi2Value}
-                    </div>
-                    {model.kpi2SubLabel && (
-                      <div className="text-[10px] text-zinc-500 mt-0.5">{model.kpi2SubLabel}</div>
-                    )}
-                  </div>
-
-                  <div className="px-1">
-                    <div className="text-[10px] text-zinc-500 font-medium">
-                      {model.kpi3Label}
-                    </div>
-                    <div className="text-sm font-bold font-mono text-zinc-300 mt-0.5">
-                      {model.kpi3Value}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Explicit Performance Status & Last Session Context */}
-                {(model.statusMessage || model.lastPerformanceLine) && (
-                  <div className="mt-2 pt-2 border-t border-zinc-800/50 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] tabular-nums">
-                    {model.lastPerformanceLine && (
-                      <span className="text-zinc-400">{model.lastPerformanceLine}</span>
-                    )}
-                    {model.statusMessage && (
-                      <span
-                        className={
-                          model.state === 'preserved_only'
-                            ? 'text-amber-400/90 font-medium'
-                            : model.state === 'recorded_no_1rm'
-                            ? 'text-zinc-400'
-                            : 'text-zinc-500'
-                        }
-                      >
-                        {model.statusMessage}
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {/* Collapsible Details & History */}
-                <button
-                  type="button"
-                  onClick={() => setExpandedVariantId(isExpanded ? null : variant.id)}
-                  className="w-full min-h-[44px] mt-2.5 pt-2 border-t border-zinc-800/70 flex items-center justify-between text-[11px] text-zinc-500 hover:text-zinc-300 transition-colors"
-                >
-                  <span className="truncate">
-                    {model.preservedHistoryCount > 0 && model.activeHistoryCount > 0
-                      ? `Dettagli & storico (${totalStoredHistoryCount} · ${model.preservedHistoryCount} escluse dai PR)`
-                      : model.preservedHistoryCount > 0
-                      ? `Dettagli & storico (${totalStoredHistoryCount} pre-reset/arch.)`
-                      : model.isLegacyAggregateOnly
-                      ? 'Dettagli & storico (legacy)'
-                      : `Dettagli & storico (${totalStoredHistoryCount})`}
-                  </span>
-                  {isExpanded ? (
-                    <ChevronUp className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                </button>
-
-                {isExpanded && (
-                  <div className="mt-2.5 pt-2.5 border-t border-zinc-800/60 space-y-2.5">
-                    <p className="text-xs text-zinc-400 leading-relaxed">
-                      <span className="text-zinc-200 font-medium">Regola: </span>
-                      {variant.progressionRule}
-                    </p>
-
-                    {model.classifiedHistory.length > 0 ? (
-                      <div className="divide-y divide-zinc-800/60">
-                        {model.classifiedHistory.map((item, i) => {
-                          const vp = item.volumePresentation;
-                          const primaryMetric = resolveExpandedHistoryPrimaryMetric(
-                            item.entry,
-                            vp.primaryMetricContext
-                          );
-                          const statusLabels: string[] = [];
-                          if (primaryMetric.statusLabel) {
-                            statusLabels.push(primaryMetric.statusLabel);
-                          }
-                          if (vp.statusLabel && !statusLabels.includes(vp.statusLabel)) {
-                            statusLabels.push(vp.statusLabel);
-                          }
-                          const isCautionRow =
-                            vp.tone === 'caution' ||
-                            vp.snapshotStatus === 's3' ||
-                            vp.kind === 's1_unresolved';
-                          const hasSemanticSubline = Boolean(
-                            statusLabels.length > 0 || vp.biometricsNote || vp.mixedBlocksNote
-                          );
-
-                          return (
-                            <div
-                              key={i}
-                              className={`py-2 first:pt-0 last:pb-0 space-y-0.5 text-xs tabular-nums ${
-                                !item.countsTowardCurrentKpis ? 'opacity-70' : ''
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-zinc-400 flex items-center gap-1.5">
-                                  <Calendar className="w-3 h-3 text-zinc-600 shrink-0" />
-                                  <span>{item.dateLabel}</span>
-                                </span>
-                                <div className="flex items-center gap-3 font-mono">
-                                  <span
-                                    aria-label={primaryMetric.ariaLabel}
-                                    className={`font-semibold ${
-                                      primaryMetric.isVerified && item.countsTowardCurrentKpis
-                                        ? 'text-emerald-400'
-                                        : isCautionRow
-                                        ? 'text-amber-300'
-                                        : 'text-zinc-300'
-                                    }`}
-                                  >
-                                    {primaryMetric.text}
-                                  </span>
-                                  <span
-                                    aria-label={vp.ariaLabel}
-                                    className={`text-[11px] ${
-                                      vp.tone === 'caution'
-                                        ? 'text-amber-400/90'
-                                        : vp.tone === 'neutral'
-                                        ? 'text-zinc-500'
-                                        : 'text-zinc-400'
-                                    }`}
-                                  >
-                                    {vp.compactText}
-                                  </span>
-                                </div>
-                              </div>
-                              {hasSemanticSubline && (
-                                <div
-                                  className={`text-[10px] pl-4 flex flex-wrap items-center gap-x-2 gap-y-0.5 ${
-                                    isCautionRow ? 'text-amber-400/90' : 'text-zinc-500'
-                                  }`}
-                                >
-                                  {statusLabels.map((label, labelIdx) => (
-                                    <span key={labelIdx} className="inline-flex items-center gap-1">
-                                      {labelIdx === 0 && isCautionRow && (
-                                        <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                      )}
-                                      <span>{label}</span>
-                                    </span>
-                                  ))}
-                                  {vp.biometricsNote && <span>{vp.biometricsNote}</span>}
-                                  {vp.mixedBlocksNote && <span>{vp.mixedBlocksNote}</span>}
-                                </div>
-                              )}
-                              {item.noteLabel && (
-                                <div className="text-[10px] text-amber-400/85 pl-4">
-                                  {item.noteLabel}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : model.isLegacyAggregateOnly && stats ? (
-                      <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800/80 space-y-1 text-xs text-zinc-400">
-                        <div className="font-medium text-amber-400/90">
-                          Storico aggregato legacy (senza dettaglio singole sedute)
-                        </div>
-                        <div className="font-mono text-[11px] text-zinc-300 tabular-nums">
-                          PR: {model.kpi1Value} · Ultimo: {model.kpi2Value}
-                          {!model.isNonPonderableReps &&
-                          model.lastReps !== null &&
-                          model.lastReps > 0
-                            ? ` × ${model.lastReps} ${model.isIsometric ? 's' : 'rip'}`
-                            : ''}
-                          {' · '}
-                          {formatHistoryDateLabel(stats.lastTrainedDate)}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="text-xs text-zinc-500 py-1">
-                        Nessuna prestazione registrata.
-                      </div>
-                    )}
-                  </div>
-                )}
-              </article>
-            );
-          })
+          filteredVariants.map(variant => renderVariantCard(variant, { archivedSection: false }))
         )}
       {/* Archived Custom Variants Collapsible Section */}
       {allArchivedCustomVariants.length > 0 && (
@@ -693,145 +810,9 @@ export const WeightTrackingView: React.FC = () => {
                   Nessun esercizio archiviato corrisponde ai filtri selezionati.
                 </div>
               ) : (
-                filteredArchivedVariants.map(variant => {
-                  const stats = variantWeights[variant.id];
-                  const estimated1RM = getBestEstimated1RMFromStats(stats, variant, userProfile, prsResetAt);
-                  const model = buildVariantPresentation({
-                    variant,
-                    stats,
-                    userProfile,
-                    prsResetAt,
-                    estimated1RM,
-                    sessionLogs
-                  });
-                  const isExpanded = expandedVariantId === variant.id;
-                  const totalStoredHistoryCount = stats?.history?.length || 0;
-
-                  return (
-                    <article
-                      key={variant.id}
-                      aria-label={`${variant.name} (Archiviato)`}
-                      className="bg-zinc-900/75 border border-amber-500/25 rounded-2xl p-3.5 transition-colors"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <h2 className="text-sm font-semibold text-zinc-200 truncate">
-                              {variant.name}
-                            </h2>
-                            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-bold shrink-0">
-                              Archiviato
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-zinc-500 truncate mt-0.5">
-                            <span className="capitalize text-amber-400/80">{variant.category}</span>
-                            {' · '}
-                            {model.subtitleText.slice(variant.category.length + 3)}
-                          </p>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExerciseFormState({
-                                isOpen: true,
-                                mode: 'edit',
-                                variant
-                              })
-                            }
-                            className="min-h-[40px] px-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium inline-flex items-center gap-1"
-                          >
-                            <Sliders className="w-3.5 h-3.5" />
-                            <span>Modifica esercizio</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRestoreArchived(variant)}
-                            className="min-h-[40px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-bold inline-flex items-center gap-1"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            <span>Ripristina</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-3 divide-x divide-zinc-800 mt-3 pt-2.5 border-t border-zinc-800/80 text-center tabular-nums">
-                        <div className="px-1">
-                          <div className="text-[10px] text-amber-400/90 font-medium flex items-center justify-center gap-1">
-                            <Trophy className="w-2.5 h-2.5" />
-                            <span>{model.kpi1Label}</span>
-                          </div>
-                          <div className="text-sm font-bold font-mono text-white mt-0.5">
-                            {model.kpi1Value}
-                          </div>
-                        </div>
-                        <div className="px-1">
-                          <div className="text-[10px] text-zinc-500 font-medium">{model.kpi2Label}</div>
-                          <div className="text-sm font-bold font-mono text-emerald-400 mt-0.5">
-                            {model.kpi2Value}
-                          </div>
-                        </div>
-                        <div className="px-1">
-                          <div className="text-[10px] text-zinc-500 font-medium">{model.kpi3Label}</div>
-                          <div className="text-sm font-bold font-mono text-zinc-300 mt-0.5">
-                            {model.kpi3Value}
-                          </div>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setExpandedVariantId(isExpanded ? null : variant.id)}
-                        className="w-full min-h-[44px] mt-2.5 pt-2 border-t border-zinc-800/70 flex items-center justify-between text-[11px] text-zinc-500 hover:text-zinc-300 transition-colors"
-                      >
-                        <span className="truncate">
-                          {model.isLegacyAggregateOnly
-                            ? 'Dettagli & storico (legacy)'
-                            : `Dettagli & storico (${totalStoredHistoryCount})`}
-                        </span>
-                        {isExpanded ? (
-                          <ChevronUp className="w-3.5 h-3.5 shrink-0" />
-                        ) : (
-                          <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-                        )}
-                      </button>
-
-                      {isExpanded && (
-                        <div className="mt-2.5 pt-2.5 border-t border-zinc-800/60 space-y-2 text-xs text-zinc-400">
-                          <p>
-                            <span className="text-zinc-200 font-medium">Regola: </span>
-                            {variant.progressionRule}
-                          </p>
-                          {model.classifiedHistory.length > 0 ? (
-                            <div className="divide-y divide-zinc-800/60">
-                              {model.classifiedHistory.map((item, i) => {
-                                const vp = item.volumePresentation;
-                                const primaryMetric = resolveExpandedHistoryPrimaryMetric(
-                                  item.entry,
-                                  vp.primaryMetricContext
-                                );
-                                return (
-                                  <div key={i} className="py-1.5 flex items-center justify-between gap-2 tabular-nums">
-                                    <span className="text-zinc-400 flex items-center gap-1.5">
-                                      <Calendar className="w-3 h-3 text-zinc-600 shrink-0" />
-                                      <span>{item.dateLabel}</span>
-                                    </span>
-                                    <span className="font-mono font-semibold text-zinc-200">
-                                      {primaryMetric.text}
-                                    </span>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          ) : (
-                            <div className="text-xs text-zinc-500">Nessuna prestazione registrata.</div>
-                          )}
-                        </div>
-                      )}
-                    </article>
-                  );
-                })
+                filteredArchivedVariants.map(variant =>
+                  renderVariantCard(variant, { archivedSection: true })
+                )
               )}
             </div>
           )}

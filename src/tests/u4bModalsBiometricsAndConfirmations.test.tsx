@@ -20,6 +20,8 @@ import { RoutineEditorModal } from '../components/RoutineEditorModal';
 import { RoutinesView } from '../components/RoutinesView';
 import { SettingsModal } from '../components/SettingsModal';
 import { UserBiometricsModal } from '../components/UserBiometricsModal';
+import { WeightTrackingView } from '../components/WeightTrackingView';
+import { WorkoutHistoryView } from '../components/WorkoutHistoryView';
 import {
   getActiveModalStack,
   getBodyScrollLockCount
@@ -802,6 +804,61 @@ describe('IRONTRACK U.4-B — Consolidamento modali, conferme e biometria draft'
       });
       fireEvent.click(within(stopDialog).getByRole('button', { name: 'Annulla' }));
       expect(screen.getByText(/Piano & Obiettivi/i)).toBeInTheDocument();
+    });
+  });
+
+  describe('STOR-01 — Rimozione duplicato Azzera PR da Storico e pulizia timer backup', () => {
+    it('rimuove Azzera PR e copy 0 kg da WorkoutHistoryView Backup modal, mantiene Backup/Restore e pulisce il timer su unmount', () => {
+      const historyRender = renderWithProviders(<WorkoutHistoryView />);
+
+      fireEvent.click(screen.getByRole('button', { name: /Backup/i }));
+      const backupModal = screen.getByRole('dialog', { name: 'Backup e ripristino' });
+      expect(backupModal).toBeInTheDocument();
+
+      // Duplicato rimosso completamente
+      expect(within(backupModal).queryByRole('button', { name: /Azzera tutti i record/i })).not.toBeInTheDocument();
+      expect(within(backupModal).queryByText(/Azzera tutti i record \(PR\)/i)).not.toBeInTheDocument();
+      expect(screen.queryByRole('alertdialog', { name: /Azzerare tutti i PR/i })).not.toBeInTheDocument();
+      expect(screen.queryByText(/0 kg/)).not.toBeInTheDocument();
+
+      // Export backup continua a funzionare nella modale
+      let exportedJson = '';
+      const Probe = () => {
+        const { createBackupExport } = useWorkout();
+        React.useEffect(() => {
+          const res = createBackupExport();
+          if (res.ok) exportedJson = res.json;
+        }, [createBackupExport]);
+        return null;
+      };
+      const probeRender = renderWithProviders(<Probe />);
+      expect(exportedJson.length).toBeGreaterThan(20);
+      probeRender.unmount();
+
+      // Ripristino backup: avvia timer 1500ms, ma unmount prima della scadenza lo annulla senza errori
+      vi.useFakeTimers();
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+      const textarea = within(backupModal).getByPlaceholderText(/Seleziona un file \.json/i);
+      fireEvent.change(textarea, { target: { value: exportedJson } });
+      fireEvent.click(within(backupModal).getByRole('button', { name: /Verifica backup prima del ripristino/i }));
+      fireEvent.click(within(backupModal).getByRole('button', { name: /Sostituisci dati/i }));
+
+      expect(
+        within(backupModal).getByText(/Backup ripristinato con successo: dati e stato app aggiornati\./i)
+      ).toBeInTheDocument();
+
+      historyRender.unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      clearTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+
+      // Pesi & PR resta l'unico punto autorevole per Azzera PR
+      renderWithProviders(<WeightTrackingView />);
+      expect(screen.getByRole('button', { name: /Azzera PR/i })).toBeInTheDocument();
     });
   });
 });
