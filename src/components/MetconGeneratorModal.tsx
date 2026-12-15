@@ -21,7 +21,8 @@ import {
   ChevronDown,
   ChevronUp,
   Edit3,
-  AlertTriangle
+  AlertTriangle,
+  Activity
 } from 'lucide-react';
 
 interface MetconGeneratorModalProps {
@@ -436,10 +437,27 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                       </div>
 
                       <div className="shrink-0">
-                        <span className="px-2.5 py-1 bg-gradient-to-r from-orange-500 to-amber-500 text-zinc-950 font-black font-mono text-xs rounded-lg shadow-sm flex items-center gap-1 whitespace-nowrap">
-                          <Flame className="w-3.5 h-3.5 fill-current" />
-                          {currentMetcon.cardioMovement.repsOrDist}
-                        </span>
+                        {(() => {
+                          const isCal =
+                            currentMetcon.cardioMovement.caloriesKcal !== undefined ||
+                            currentMetcon.cardioMovement.repsOrDist.includes('calorie');
+                          const isDist =
+                            currentMetcon.cardioMovement.distanceMeters !== undefined ||
+                            currentMetcon.cardioMovement.repsOrDist.includes('metri');
+                          const isTime = currentMetcon.cardioMovement.repsOrDist.includes('sec');
+                          const IconComp = isCal ? Flame : isDist ? Activity : isTime ? Clock : Activity;
+                          const badgeCls = isCal
+                            ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-zinc-950'
+                            : 'bg-zinc-800 text-orange-300 border border-orange-500/30';
+                          return (
+                            <span
+                              className={`px-2.5 py-1 ${badgeCls} font-black font-mono text-xs rounded-lg shadow-sm flex items-center gap-1 whitespace-nowrap`}
+                            >
+                              <IconComp className={`w-3.5 h-3.5 shrink-0 ${isCal ? 'fill-current' : ''}`} />
+                              {currentMetcon.cardioMovement.repsOrDist}
+                            </span>
+                          );
+                        })()}
                       </div>
                     </div>
                   )}

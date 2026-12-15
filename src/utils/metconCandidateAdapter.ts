@@ -140,7 +140,7 @@ export function scalePrescriptionForDuration(
   range: MetconPrescriptionRange,
   durationMin: number,
   _format?: MetconConfig['type']
-): number {
+): number | null {
   if (
     !range ||
     typeof range.min !== 'number' ||
@@ -151,20 +151,22 @@ export function scalePrescriptionForDuration(
     range.max <= 0 ||
     range.min > range.max
   ) {
-    if (Number.isFinite(range?.min) && range.min > 0) return Math.round(range.min);
-    if (Number.isFinite(range?.max) && range.max > 0) return Math.round(range.max);
-    return 1;
+    return null;
+  }
+
+  if (
+    typeof durationMin !== 'number' ||
+    !Number.isFinite(durationMin) ||
+    durationMin <= 0
+  ) {
+    return null;
   }
 
   if (range.min === range.max) {
     return Math.round(range.min);
   }
 
-  const validDuration =
-    typeof durationMin === 'number' && Number.isFinite(durationMin) && durationMin > 0
-      ? durationMin
-      : 12;
-  const clampedDuration = Math.max(9, Math.min(15, validDuration));
+  const clampedDuration = Math.max(9, Math.min(15, durationMin));
   const ratio = (clampedDuration - 9) / 6;
   const raw = range.min + (range.max - range.min) * ratio;
 
@@ -174,7 +176,10 @@ export function scalePrescriptionForDuration(
   }
 
   const clamped = Math.max(range.min, Math.min(range.max, scaled));
-  return Math.max(1, clamped);
+  if (!Number.isFinite(clamped) || clamped <= 0) {
+    return null;
+  }
+  return clamped;
 }
 
 /**

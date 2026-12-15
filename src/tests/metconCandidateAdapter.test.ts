@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   adaptMetconCandidates,
-  formatPrescriptionLabel,
   isCandidateBodyweight,
-  scalePrescriptionForDuration,
-  DEFAULT_METCON_NOTES
+  scalePrescriptionForDuration
 } from '../utils/metconCandidateAdapter';
 import {
   generateRandomMetcon,
@@ -14,7 +12,7 @@ import {
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { ExerciseVariant } from '../types/workout';
 
-describe('FASE M.1.1a.1 — Metcon Invariants, Prescriptions, Cardio & Unicity', () => {
+describe('FASE M.1.1a.2 — Metcon Invariants, Strict Scaling & Cardio Presentation', () => {
   // 1. Built-in valid and eligible variant
   it('1. correctly adapts a built-in valid and eligible variant into MetconCandidate', () => {
     const pools = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS);
@@ -27,7 +25,7 @@ describe('FASE M.1.1a.1 — Metcon Invariants, Prescriptions, Cardio & Unicity',
     expect(thruster!.prescriptions.length).toBeGreaterThan(0);
     expect(thruster!.metadata.eligibility).toBe('eligible');
     expect(thruster!.isCardio).toBe(false);
-    expect(thruster!.defaultWeightKg).toBeUndefined(); // M.1.1a.1: no automatic loads
+    expect(thruster!.defaultWeightKg).toBeUndefined();
     expect(thruster!.note).toBeTruthy();
   });
 
@@ -139,17 +137,25 @@ describe('FASE M.1.1a.1 — Metcon Invariants, Prescriptions, Cardio & Unicity',
     expect(pools.excludedVariantsCount).toBe(0);
   });
 
-  // 9. robust prescription validation & scaling
-  it('9. robustly handles invalid prescriptions and clamps scaling within range', () => {
+  // 9. strict scalePrescriptionForDuration (returns null on invalid ranges or durations)
+  it('9. scalePrescriptionForDuration returns null for invalid ranges or durations without fallbacks', () => {
     const validRange = { unit: 'ripetizioni' as const, min: 10, max: 20 };
     expect(scalePrescriptionForDuration(validRange, 9)).toBe(10);
     expect(scalePrescriptionForDuration(validRange, 12)).toBe(15);
     expect(scalePrescriptionForDuration(validRange, 15)).toBe(20);
 
-    // Invalid ranges / non-finite inputs
-    expect(scalePrescriptionForDuration({ unit: 'ripetizioni', min: -5, max: 10 } as any, 12)).toBe(10);
-    expect(scalePrescriptionForDuration({ unit: 'ripetizioni', min: NaN, max: Infinity } as any, 12)).toBe(1);
-    expect(scalePrescriptionForDuration({ unit: 'ripetizioni', min: 20, max: 10 } as any, 12)).toBe(20);
+    // Invalid ranges returning null
+    expect(scalePrescriptionForDuration({ unit: 'ripetizioni', min: 20, max: 10 }, 12)).toBeNull();
+    expect(scalePrescriptionForDuration({ unit: 'ripetizioni', min: -5, max: 10 }, 12)).toBeNull();
+    expect(scalePrescriptionForDuration({ unit: 'ripetizioni', min: 0, max: 10 }, 12)).toBeNull();
+    expect(scalePrescriptionForDuration({ unit: 'ripetizioni', min: NaN, max: 20 }, 12)).toBeNull();
+    expect(scalePrescriptionForDuration({ unit: 'ripetizioni', min: 10, max: Infinity }, 12)).toBeNull();
+
+    // Invalid durations returning null
+    expect(scalePrescriptionForDuration(validRange, 0)).toBeNull();
+    expect(scalePrescriptionForDuration(validRange, -5)).toBeNull();
+    expect(scalePrescriptionForDuration(validRange, NaN)).toBeNull();
+    expect(scalePrescriptionForDuration(validRange, Infinity)).toBeNull();
   });
 
   // 10. no automatic loads assigned
@@ -173,7 +179,6 @@ describe('FASE M.1.1a.1 — Metcon Invariants, Prescriptions, Cardio & Unicity',
     expect(generated.cardioMovement).toBeUndefined();
     expect(generated.allMovements).toEqual([]);
 
-    // Check UI guards and conversion throws
     expect(() => toMetconResultLog(generated)).toThrowError(/incompleto/);
     expect(() => toMetconConfig(generated)).toThrowError(/incompleto/);
   });

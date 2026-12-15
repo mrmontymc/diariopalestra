@@ -63,6 +63,9 @@ function buildMovementFromCandidate(
   }
 
   const scaledVal = scalePrescriptionForDuration(chosenPrescription, durationMin, type);
+  if (scaledVal === null) {
+    return null;
+  }
   return {
     variantId: candidate.variantId,
     name: candidate.name,
