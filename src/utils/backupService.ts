@@ -36,6 +36,7 @@ import {
   isBuiltInVariantId,
   stripArchivedMetadataForBuiltIn,
 } from './exerciseSemantics';
+import { validateVariantMetconClassification } from './metconCatalog';
 
 export const BACKUP_FORMAT = 'irontrack-backup' as const;
 export const BACKUP_SCHEMA_VERSION = 1 as const;
@@ -748,6 +749,13 @@ function validateVariant(value: unknown, path: string): string | null {
   }
   if (value.archivedAt !== undefined && !isNonNegativeFinite(value.archivedAt)) {
     return failValidation(`${path}.archivedAt`, 'timestamp non valido');
+  }
+  const m1Validation = validateVariantMetconClassification(
+    value as Partial<ExerciseVariant>,
+    path
+  );
+  if (!m1Validation.valid) {
+    return failValidation(path, m1Validation.errors[0]);
   }
   return null;
 }

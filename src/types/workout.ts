@@ -76,6 +76,62 @@ export type ExerciseSemanticSnapshot =
   | ResolvedExerciseSemanticSnapshot
   | UnresolvedExerciseSemanticSnapshot;
 
+export type MovementPattern =
+  | 'push_horizontal'
+  | 'push_vertical'
+  | 'pull_horizontal'
+  | 'pull_vertical'
+  | 'squat'
+  | 'hinge'
+  | 'lunge'
+  | 'carry'
+  | 'locomotion'
+  | 'cyclic_cardio'
+  | 'core_stability'
+  | 'core_dynamic'
+  | 'ballistic_power'
+  | 'olympic_lift'
+  | 'gymnastics'
+  | 'mobility'
+  | 'isolation';
+
+export type JointImpactLevel = 'low' | 'moderate' | 'high';
+
+export type StressLoadLevel = 'none' | 'low' | 'moderate' | 'high';
+
+export type TechnicalComplexityLevel = 'beginner' | 'intermediate' | 'advanced';
+
+export type MetconEligibilityStatus = 'eligible' | 'conditional' | 'not_eligible';
+
+export type MetconEligibilityRestriction =
+  | 'specific_formats_only'
+  | 'low_fatigue_context'
+  | 'technical_skill_required'
+  | 'heavy_barbell_cycling'
+  | 'machine_or_rack_setup'
+  | 'high_impact_excluded_post_fatigue'
+  | 'isolation_non_metcon';
+
+export type MetconPrescriptionUnit = 'ripetizioni' | 'calorie' | 'metri' | 'secondi';
+
+export interface MetconPrescriptionRange {
+  unit: MetconPrescriptionUnit;
+  min: number;
+  max: number;
+}
+
+export interface MetconExerciseMetadata {
+  jointImpact: JointImpactLevel;
+  lumbarLoad: StressLoadLevel;
+  axialLoad: StressLoadLevel;
+  technicalComplexity: TechnicalComplexityLevel;
+  eligibility: MetconEligibilityStatus;
+  eligibilityRestrictions?: MetconEligibilityRestriction[];
+  allowedFormats?: MetconConfig['type'][];
+  eligibilityNotes?: string;
+  prescriptions?: MetconPrescriptionRange[];
+}
+
 export interface ExerciseVariant {
   id: string;
   name: string;
@@ -90,6 +146,10 @@ export interface ExerciseVariant {
   notes?: string;
   isArchived?: boolean;
   archivedAt?: number;
+  primaryPattern?: MovementPattern;
+  secondaryPatterns?: MovementPattern[];
+  secondaryMuscles?: MuscleGroup[];
+  metconMetadata?: MetconExerciseMetadata;
 }
 
 export interface SetEntry {

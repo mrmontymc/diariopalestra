@@ -1,4 +1,5 @@
 import { MuscleGroup, ExerciseVariant } from '../types/workout';
+import { getVariantInvolvedMuscleGroups } from './metconCatalog';
 
 export interface MuscleGroupMeta {
   key: MuscleGroup;
@@ -92,8 +93,20 @@ export interface GroupedVariants {
   variants: ExerciseVariant[];
 }
 
+export interface VariantMuscleInvolvement {
+  primary: MuscleGroup | null;
+  secondary: MuscleGroup[];
+  all: MuscleGroup[];
+}
+
+export function getVariantMuscleInvolvement(
+  variant: Partial<ExerciseVariant> | null | undefined
+): VariantMuscleInvolvement {
+  return getVariantInvolvedMuscleGroups(variant);
+}
+
 /**
- * Groups and sorts variants by muscle group in canonical order, with variants alphabetically sorted.
+ * Groups and sorts variants by primary muscle group in canonical order, with variants alphabetically sorted.
  */
 export function groupVariantsByMuscleGroup(variants: ExerciseVariant[]): GroupedVariants[] {
   const map = new Map<MuscleGroup, ExerciseVariant[]>();
@@ -107,6 +120,50 @@ export function groupVariantsByMuscleGroup(variants: ExerciseVariant[]): Grouped
     const list = map.get(groupKey) || [];
     list.push(v);
     map.set(groupKey, list);
+  });
+
+  const result: GroupedVariants[] = [];
+  ORDERED_MUSCLE_GROUPS.forEach(g => {
+    const list = map.get(g) || [];
+    if (list.length > 0) {
+      list.sort((a, b) => a.name.localeCompare(b.name, 'it', { sensitivity: 'base' }));
+      result.push({
+        group: g,
+        meta: MUSCLE_GROUPS[g],
+        variants: list
+      });
+    }
+  });
+
+  return result;
+}
+
+/**
+ * Groups variants by involved muscle groups, optionally including secondaryMuscles.
+ */
+export function groupVariantsByInvolvedMuscleGroup(
+  variants: ExerciseVariant[],
+  options: { includeSecondary?: boolean } = {}
+): GroupedVariants[] {
+  if (!options.includeSecondary) {
+    return groupVariantsByMuscleGroup(variants);
+  }
+
+  const map = new Map<MuscleGroup, ExerciseVariant[]>();
+  ORDERED_MUSCLE_GROUPS.forEach(g => {
+    map.set(g, []);
+  });
+
+  variants.forEach(v => {
+    const { all } = getVariantMuscleInvolvement(v);
+    const groups = all.length > 0 ? all : [v.muscleGroup || 'full'];
+    groups.forEach(groupKey => {
+      const list = map.get(groupKey) || [];
+      if (!list.some(existing => existing.id === v.id)) {
+        list.push(v);
+        map.set(groupKey, list);
+      }
+    });
   });
 
   const result: GroupedVariants[] = [];
