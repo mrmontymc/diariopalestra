@@ -13,6 +13,7 @@ import type {
   MetconConfig,
   MetconPrescriptionUnit,
   MetconResultLog,
+  MetconSeedOrigin,
   MuscleGroup,
   ProgressionApproachId,
   ProgressionLiftGoal,
@@ -224,6 +225,10 @@ const VALID_METCON_PRESCRIPTION_UNITS = new Set<MetconPrescriptionUnit>([
   'metri',
   'secondi',
 ]);
+
+const VALID_METCON_SEED_ORIGINS = new Set<MetconSeedOrigin>(['auto', 'explicit']);
+const METCON_RULES_VERSION_REGEX = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const METCON_CATALOG_FINGERPRINT_REGEX = /^fnv1a_[0-9a-f]{8}$/;
 
 const VALID_APPROACH_IDS = new Set<ProgressionApproachId>([
   'tidow_distribuito',
@@ -669,6 +674,34 @@ function validateMetconMovements(value: unknown, path: string): string | null {
   return null;
 }
 
+function validateMetconGenerationMetadata(value: unknown, path: string): string | null {
+  if (!isPlainObject(value)) {
+    return failValidation(path, 'atteso oggetto MetconGenerationMetadata');
+  }
+  if (value.engine !== 'irontrack_metcon_generator') {
+    return failValidation(`${path}.engine`, 'engine di generazione metcon non valido');
+  }
+  if (
+    typeof value.rulesVersion !== 'string' ||
+    !METCON_RULES_VERSION_REGEX.test(value.rulesVersion)
+  ) {
+    return failValidation(`${path}.rulesVersion`, 'rulesVersion non valida');
+  }
+  if (!isNonEmptyString(value.seed)) {
+    return failValidation(`${path}.seed`, 'seed mancante o non valido');
+  }
+  if (!VALID_METCON_SEED_ORIGINS.has(value.seedOrigin as MetconSeedOrigin)) {
+    return failValidation(`${path}.seedOrigin`, 'seedOrigin non valido');
+  }
+  if (
+    typeof value.catalogFingerprint !== 'string' ||
+    !METCON_CATALOG_FINGERPRINT_REGEX.test(value.catalogFingerprint)
+  ) {
+    return failValidation(`${path}.catalogFingerprint`, 'catalogFingerprint non valido');
+  }
+  return null;
+}
+
 function validateMetconConfig(value: unknown, path: string): string | null {
   if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto MetconConfig');
   if (!isNonEmptyString(value.id)) return failValidation(`${path}.id`, 'id mancante');
@@ -683,6 +716,13 @@ function validateMetconConfig(value: unknown, path: string): string | null {
   const movErr = validateMetconMovements(value.movements, `${path}.movements`);
   if (movErr) return movErr;
   if (typeof value.instructions !== 'string') return failValidation(`${path}.instructions`, 'attesa stringa');
+  if (value.generationMetadata !== undefined) {
+    const metaErr = validateMetconGenerationMetadata(
+      value.generationMetadata,
+      `${path}.generationMetadata`
+    );
+    if (metaErr) return metaErr;
+  }
   return null;
 }
 
@@ -1017,6 +1057,13 @@ function validateSessionLog(value: unknown, path: string): string | null {
       return failValidation(`${mPath}.instructions`, 'attesa stringa');
     }
     if (typeof m.sensations !== 'string') return failValidation(`${mPath}.sensations`, 'attesa stringa');
+    if (m.generationMetadata !== undefined) {
+      const metaErr = validateMetconGenerationMetadata(
+        m.generationMetadata,
+        `${mPath}.generationMetadata`
+      );
+      if (metaErr) return metaErr;
+    }
   }
 
   if (value.cardioLog !== undefined) {

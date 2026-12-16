@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
-import { MetconResultLog, MetconMovementItem } from '../types/workout';
+import { MetconResultLog, MetconMovementItem, MetconGenerationMetadata } from '../types/workout';
 import { generateRandomMetcon } from '../utils/metconGenerator';
 import { classifyExerciseSemantics, isVariantArchived } from '../utils/exerciseSemantics';
 import {
@@ -101,6 +101,12 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     }
     return DEFAULT_CUSTOMIZER_MOVEMENTS.map(m => ({ ...m }));
   });
+  const [generationMetadata, setGenerationMetadata] = useState<MetconGenerationMetadata | undefined>(
+    () =>
+      currentMetcon?.generationMetadata
+        ? { ...currentMetcon.generationMetadata }
+        : undefined
+  );
 
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
@@ -122,6 +128,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         } else {
           setMovements(DEFAULT_CUSTOMIZER_MOVEMENTS.map(m => ({ ...m })));
         }
+        setGenerationMetadata(
+          currentMetcon.generationMetadata
+            ? { ...currentMetcon.generationMetadata }
+            : undefined
+        );
       } else {
         setTitle("AMRAP 10' Funzionale");
         setType('amrap');
@@ -130,6 +141,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         setEmomIntervalSec(undefined);
         setInstructions(DEFAULT_CUSTOMIZER_INSTRUCTIONS);
         setMovements(DEFAULT_CUSTOMIZER_MOVEMENTS.map(m => ({ ...m })));
+        setGenerationMetadata(undefined);
       }
     }
     wasOpenRef.current = isOpen;
@@ -286,7 +298,8 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       timeCapSec,
       targetRounds: nextTargetRounds,
       emomIntervalSec: type === 'emom' ? emomIntervalSec : undefined,
-      activeTimerStartedAt: currentMetcon?.activeTimerStartedAt ? nowMs : undefined
+      activeTimerStartedAt: currentMetcon?.activeTimerStartedAt ? nowMs : undefined,
+      ...(generationMetadata ? { generationMetadata: { ...generationMetadata } } : {})
     };
 
     const finalLog: MetconResultLog = {
@@ -300,6 +313,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
 
   // Preset templates
   const applyPreset = (presetKey: 'pdf_amrap8' | 'thruster_airbike' | 'core_cardio' | 'tabata_speed') => {
+    setGenerationMetadata(undefined);
     if (presetKey === 'pdf_amrap8') {
       setTitle("AMRAP 8' (PDF Day 1)");
       setType('amrap');
@@ -356,12 +370,14 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     setEmomIntervalSec(gen.emomIntervalSec);
     setMovements(gen.allMovements.map(m => ({ ...m })));
     setInstructions(gen.instructions);
+    setGenerationMetadata(gen.generationMetadata ? { ...gen.generationMetadata } : undefined);
   };
 
   const handleApplyNavySeal = (wodId: string) => {
     const wod = ALL_CROSSFIT_WODS.find(w => w.id === wodId);
     if (!wod) return;
     const log = toNavySealMetconResultLog(wod);
+    setGenerationMetadata(undefined);
     setTitle(log.title);
     setType(log.type);
     setTimeCapMin(log.timeCapSec ? Math.round(log.timeCapSec / 60) : 30);

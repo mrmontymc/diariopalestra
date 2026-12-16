@@ -920,7 +920,10 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         ? {
             ...source.metcon,
             id: `metcon_${uid}`,
-            movements: source.metcon.movements.map(m => ({ ...m }))
+            movements: source.metcon.movements.map(m => ({ ...m })),
+            ...(source.metcon.generationMetadata
+              ? { generationMetadata: { ...source.metcon.generationMetadata } }
+              : {})
           }
         : undefined,
       cardio: source.cardio ? { ...source.cardio } : undefined,
@@ -1626,7 +1629,10 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
             timeCapSec: routine.metcon.timeCapSec || routine.metcon.durationSec,
             targetRounds: routine.metcon.targetRounds,
             emomIntervalSec: routine.metcon.emomIntervalSec,
-            executionStatus: 'planned'
+            executionStatus: 'planned',
+            ...(routine.metcon.generationMetadata
+              ? { generationMetadata: { ...routine.metcon.generationMetadata } }
+              : {})
           }
         : undefined,
       cardioLog: routine.cardio
@@ -1650,8 +1656,12 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     const resolvedElapsed = resolveMetconElapsedSec(metcon, nowMs);
     const normalizedMetcon: MetconResultLog = {
       ...metcon,
+      movements: (metcon.movements || []).map(m => ({ ...m })),
       elapsedTimeSec: resolvedElapsed,
-      activeTimerStartedAt: metcon.activeTimerStartedAt ? nowMs : undefined
+      activeTimerStartedAt: metcon.activeTimerStartedAt ? nowMs : undefined,
+      ...(metcon.generationMetadata
+        ? { generationMetadata: { ...metcon.generationMetadata } }
+        : {})
     };
     const executionStatus: ActivityExecutionStatus =
       metcon.executionStatus === 'skipped'
@@ -1846,7 +1856,10 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
             timeCapSec: session.metconLog.timeCapSec,
             emomIntervalSec: session.metconLog.emomIntervalSec,
             movements: session.metconLog.movements.map(m => ({ ...m })),
-            instructions: session.metconLog.instructions || ''
+            instructions: session.metconLog.instructions || '',
+            ...(session.metconLog.generationMetadata
+              ? { generationMetadata: { ...session.metconLog.generationMetadata } }
+              : {})
           }
         : undefined,
       cardio: session.cardioLog
@@ -2025,8 +2038,15 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
   };
 
   const applyMetconToRoutine = (routineId: string, metconConfig: MetconConfig) => {
+    const clonedMetcon: MetconConfig = {
+      ...metconConfig,
+      movements: metconConfig.movements.map(m => ({ ...m })),
+      ...(metconConfig.generationMetadata
+        ? { generationMetadata: { ...metconConfig.generationMetadata } }
+        : {})
+    };
     setRoutines(prev =>
-      prev.map(r => (r.id === routineId ? { ...r, metcon: metconConfig } : r))
+      prev.map(r => (r.id === routineId ? { ...r, metcon: clonedMetcon } : r))
     );
   };
 

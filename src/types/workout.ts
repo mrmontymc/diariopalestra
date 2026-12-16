@@ -190,6 +190,16 @@ export interface SuperSetPair {
   notes?: string;
 }
 
+export type MetconSeedOrigin = 'auto' | 'explicit';
+
+export interface MetconGenerationMetadata {
+  engine: 'irontrack_metcon_generator';
+  rulesVersion: string;
+  seed: string;
+  seedOrigin: MetconSeedOrigin;
+  catalogFingerprint: string;
+}
+
 export interface MetconMovementItem {
   variantId?: string;
   name: string;
@@ -212,6 +222,7 @@ export interface MetconConfig {
   emomIntervalSec?: number;
   movements: MetconMovementItem[];
   instructions: string;
+  generationMetadata?: MetconGenerationMetadata;
 }
 
 export type CardioMode = 'steady' | 'intervals';
@@ -307,6 +318,7 @@ export interface MetconResultLog {
   emomIntervalSec?: number; // default 60s per exercise minute
   executionStatus?: ActivityExecutionStatus;
   activeTimerStartedAt?: number; // transient timestamp when timer is running; cleared on pause/finish
+  generationMetadata?: MetconGenerationMetadata;
 }
 
 export interface CardioResultLog {
