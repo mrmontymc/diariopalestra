@@ -1,0 +1,530 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createMulberry32Prng,
+  hashSeedToUint32,
+  normalizeGeneratorSeed
+} from '../utils/metconSeed';
+import {
+  adaptMetconCandidates,
+  computeMetconCatalogFingerprint
+} from '../utils/metconCandidateAdapter';
+import * as metconGenerator from '../utils/metconGenerator';
+import {
+  GeneratedMetcon,
+  generateRandomMetcon,
+  toMetconConfig
+} from '../utils/metconGenerator';
+import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
+import { DEFAULT_WEEKLY_ROUTINES } from '../data/defaultProgram';
+import { ExerciseVariant, WorkoutRoutine } from '../types/workout';
+import { RoutineEditorModal } from '../components/RoutineEditorModal';
+import { ThemeProvider } from '../context/ThemeContext';
+import { ToastProvider } from '../context/ToastContext';
+import { TabUiStateProvider } from '../context/TabUiStateContext';
+import { WorkoutProvider } from '../context/WorkoutContext';
+import { HeartRateProvider } from '../context/HeartRateContext';
+
+function semanticProjection(gen: GeneratedMetcon) {
+  return {
+    title: gen.title,
+    type: gen.type,
+    durationMin: gen.durationMin,
+    timeCapSec: gen.timeCapSec,
+    targetRounds: gen.targetRounds,
+    emomIntervalSec: gen.emomIntervalSec,
+    instructions: gen.instructions,
+    status: gen.status,
+    catalogFingerprint: gen.catalogFingerprint,
+    cardioMovement: gen.cardioMovement
+      ? {
+          variantId: gen.cardioMovement.variantId,
+          name: gen.cardioMovement.name,
+          repsOrDist: gen.cardioMovement.repsOrDist,
+          prescriptionUnit: gen.cardioMovement.prescriptionUnit,
+          repsNum: gen.cardioMovement.repsNum,
+          caloriesKcal: gen.cardioMovement.caloriesKcal,
+          distanceMeters: gen.cardioMovement.distanceMeters
+        }
+      : undefined,
+    functionalMovements: gen.functionalMovements.map(m => ({
+      variantId: m.variantId,
+      name: m.name,
+      repsOrDist: m.repsOrDist,
+      prescriptionUnit: m.prescriptionUnit,
+      repsNum: m.repsNum,
+      caloriesKcal: m.caloriesKcal,
+      distanceMeters: m.distanceMeters
+    })),
+    allMovements: gen.allMovements.map(m => ({
+      variantId: m.variantId,
+      name: m.name,
+      repsOrDist: m.repsOrDist,
+      prescriptionUnit: m.prescriptionUnit,
+      repsNum: m.repsNum,
+      caloriesKcal: m.caloriesKcal,
+      distanceMeters: m.distanceMeters
+    }))
+  };
+}
+
+function deterministicShuffle<T>(items: readonly T[], seed: string): T[] {
+  const copy = [...items];
+  const prng = createMulberry32Prng(hashSeedToUint32(seed));
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(prng() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function renderWithProviders(ui: React.ReactElement) {
+  return render(
+    React.createElement(
+      ThemeProvider,
+      null,
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(
+          TabUiStateProvider,
+          null,
+          React.createElement(
+            WorkoutProvider,
+            null,
+            React.createElement(HeartRateProvider, null, ui)
+          )
+        )
+      )
+    )
+  );
+}
+
+describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e Guardia UI', () => {
+  beforeEach(() => {
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn()
+      }))
+    });
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  describe('9.1 PRNG Mulberry32 & hashSeedToUint32', () => {
+    it('produce la stessa sequenza per lo stesso seed e tutti i valori sono finiti in [0, 1)', () => {
+      const s1 = hashSeedToUint32('irontrack-seed-alpha');
+      const s2 = hashSeedToUint32('irontrack-seed-alpha');
+      expect(s1).toBe(s2);
+      expect(Number.isInteger(s1)).toBe(true);
+      expect(s1).toBeGreaterThanOrEqual(0);
+      expect(s1).toBeLessThanOrEqual(0xffffffff);
+
+      const prngA = createMulberry32Prng(s1);
+      const prngB = createMulberry32Prng(s2);
+
+      const seqA = Array.from({ length: 100 }, () => prngA());
+      const seqB = Array.from({ length: 100 }, () => prngB());
+
+      expect(seqA).toEqual(seqB);
+      for (const val of seqA) {
+        expect(Number.isFinite(val)).toBe(true);
+        expect(val).toBeGreaterThanOrEqual(0);
+        expect(val).toBeLessThan(1);
+      }
+    });
+
+    it('produce sequenze differenti per seed diversi e gestisce seed 0 senza stato degenerato', () => {
+      const prngZero = createMulberry32Prng(0);
+      const prngOne = createMulberry32Prng(1);
+      const prngAlpha = createMulberry32Prng(hashSeedToUint32('seed-1'));
+      const prngBeta = createMulberry32Prng(hashSeedToUint32('seed-2'));
+
+      const seqZero = Array.from({ length: 30 }, () => prngZero());
+      const seqOne = Array.from({ length: 30 }, () => prngOne());
+      const seqAlpha = Array.from({ length: 30 }, () => prngAlpha());
+      const seqBeta = Array.from({ length: 30 }, () => prngBeta());
+
+      expect(seqZero).not.toEqual(seqOne);
+      expect(seqAlpha).not.toEqual(seqBeta);
+      expect(new Set(seqZero).size).toBeGreaterThan(25);
+    });
+
+    it('mantiene istanze completamente indipendenti senza stato condiviso', () => {
+      const seed = hashSeedToUint32('isolated-instance-test');
+      const refPrng = createMulberry32Prng(seed);
+      const expected = [refPrng(), refPrng(), refPrng(), refPrng()];
+
+      const p1 = createMulberry32Prng(seed);
+      const p2 = createMulberry32Prng(seed);
+      const other = createMulberry32Prng(hashSeedToUint32('noise-seed'));
+
+      expect(p1()).toBe(expected[0]);
+      other();
+      other();
+      expect(p2()).toBe(expected[0]);
+      expect(p1()).toBe(expected[1]);
+      expect(p2()).toBe(expected[1]);
+      expect(p1()).toBe(expected[2]);
+      expect(p1()).toBe(expected[3]);
+    });
+  });
+
+  describe('9.2 Normalizzazione e validazione del seed', () => {
+    it('accetta seed stringa e numerici validi senza alterarne il significato', () => {
+      expect(normalizeGeneratorSeed('wod-day-1')).toEqual({
+        ok: true,
+        seed: 'wod-day-1',
+        isAutoGenerated: false
+      });
+      expect(normalizeGeneratorSeed('  wod-trimmed  ')).toEqual({
+        ok: true,
+        seed: 'wod-trimmed',
+        isAutoGenerated: false
+      });
+      expect(normalizeGeneratorSeed(42)).toEqual({
+        ok: true,
+        seed: '42',
+        isAutoGenerated: false
+      });
+      expect(normalizeGeneratorSeed(0)).toEqual({
+        ok: true,
+        seed: '0',
+        isAutoGenerated: false
+      });
+      expect(normalizeGeneratorSeed(-0)).toEqual({
+        ok: true,
+        seed: '0',
+        isAutoGenerated: false
+      });
+    });
+
+    it('genera un seed automatico valido e riutilizzabile quando omesso', () => {
+      const r1 = normalizeGeneratorSeed(undefined);
+      const r2 = normalizeGeneratorSeed(undefined);
+
+      expect(r1.ok).toBe(true);
+      expect(r2.ok).toBe(true);
+      if (r1.ok && r2.ok) {
+        expect(r1.isAutoGenerated).toBe(true);
+        expect(r2.isAutoGenerated).toBe(true);
+        expect(r1.seed.trim().length).toBeGreaterThan(0);
+        expect(r1.seed).not.toBe(r2.seed);
+
+        const replayed = normalizeGeneratorSeed(r1.seed);
+        expect(replayed).toEqual({
+          ok: true,
+          seed: r1.seed,
+          isAutoGenerated: false
+        });
+      }
+    });
+
+    it('rifiuta seed esplicitamente invalidi senza fallback silenziosi', () => {
+      const invalidSeeds: Array<string | number> = [
+        '',
+        '   ',
+        '\t\n ',
+        NaN,
+        Infinity,
+        -Infinity
+      ];
+
+      for (const badSeed of invalidSeeds) {
+        const norm = normalizeGeneratorSeed(badSeed);
+        expect(norm.ok).toBe(false);
+
+        const gen = generateRandomMetcon({
+          seed: badSeed,
+          variants: INITIAL_EXERCISE_VARIANTS
+        });
+        expect(gen.status).toBe('invalid_options');
+        expect(gen.allMovements).toEqual([]);
+        expect(gen.functionalMovements).toEqual([]);
+        expect(gen.cardioMovement).toBeUndefined();
+        expect(gen.seed).toBeUndefined();
+        expect(gen.error).toBeTruthy();
+        expect(() => toMetconConfig(gen)).toThrowError(/incompleto/);
+      }
+    });
+  });
+
+  describe('9.3 Riproducibilità e separazione seed / ID', () => {
+    it('stesso seed + stessi input + stesso catalogo = stesso risultato semantico ma ID distinti', () => {
+      const gen1 = generateRandomMetcon({
+        seed: 'repro-seed-2026',
+        variants: INITIAL_EXERCISE_VARIANTS
+      });
+      const gen2 = generateRandomMetcon({
+        seed: 'repro-seed-2026',
+        variants: INITIAL_EXERCISE_VARIANTS
+      });
+
+      expect(gen1.status).toBe('complete');
+      expect(gen2.status).toBe('complete');
+      expect(gen1.seed).toBe('repro-seed-2026');
+      expect(gen1.isSeedAutoGenerated).toBe(false);
+      expect(gen1.id).not.toBe(gen1.seed);
+      expect(gen1.id).not.toBe(gen2.id);
+
+      expect(semanticProjection(gen1)).toEqual(semanticProjection(gen2));
+    });
+
+    it('ripassare il seed restituito da una generazione automatica riproduce esattamente la proposta', () => {
+      const autoGen = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS
+      });
+
+      expect(autoGen.status).toBe('complete');
+      expect(autoGen.seed).toBeTruthy();
+      expect(autoGen.isSeedAutoGenerated).toBe(true);
+
+      const replayed = generateRandomMetcon({
+        seed: autoGen.seed,
+        variants: INITIAL_EXERCISE_VARIANTS
+      });
+
+      expect(replayed.status).toBe('complete');
+      expect(replayed.seed).toBe(autoGen.seed);
+      expect(replayed.isSeedAutoGenerated).toBe(false);
+      expect(replayed.id).not.toBe(autoGen.id);
+      expect(semanticProjection(replayed)).toEqual(semanticProjection(autoGen));
+    });
+
+    it('non dipende da Math.random globale durante la generazione con seed esplicito', () => {
+      const mathRandomSpy = vi.spyOn(Math, 'random').mockImplementation(() => {
+        throw new Error('Math.random non deve essere chiamato dal core deterministico');
+      });
+
+      const gen = generateRandomMetcon({
+        seed: 'no-math-random',
+        variants: INITIAL_EXERCISE_VARIANTS
+      });
+
+      expect(gen.status).toBe('complete');
+      expect(mathRandomSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('9.4 Indipendenza dall ordine delle varianti', () => {
+    it('produce pool e risultati semantici identici su varianti originali, inverse e permutate', () => {
+      const reversedVariants = [...INITIAL_EXERCISE_VARIANTS].reverse();
+      const shuffledA = deterministicShuffle(INITIAL_EXERCISE_VARIANTS, 'perm-a');
+      const shuffledB = deterministicShuffle(INITIAL_EXERCISE_VARIANTS, 'perm-b');
+
+      const poolsOrig = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS);
+      const poolsRev = adaptMetconCandidates(reversedVariants);
+      const poolsShuf = adaptMetconCandidates(shuffledA);
+
+      expect(poolsRev.allEligibleCandidates.map(c => c.variantId)).toEqual(
+        poolsOrig.allEligibleCandidates.map(c => c.variantId)
+      );
+      expect(poolsShuf.cardioCandidates.map(c => c.variantId)).toEqual(
+        poolsOrig.cardioCandidates.map(c => c.variantId)
+      );
+      expect(poolsShuf.functionalCandidates.map(c => c.variantId)).toEqual(
+        poolsOrig.functionalCandidates.map(c => c.variantId)
+      );
+
+      for (const seed of ['order-test-1', 'order-test-2', 98765]) {
+        const gOrig = generateRandomMetcon({ seed, variants: INITIAL_EXERCISE_VARIANTS });
+        const gRev = generateRandomMetcon({ seed, variants: reversedVariants });
+        const gShufA = generateRandomMetcon({ seed, variants: shuffledA });
+        const gShufB = generateRandomMetcon({ seed, variants: shuffledB });
+
+        expect(semanticProjection(gRev)).toEqual(semanticProjection(gOrig));
+        expect(semanticProjection(gShufA)).toEqual(semanticProjection(gOrig));
+        expect(semanticProjection(gShufB)).toEqual(semanticProjection(gOrig));
+      }
+    });
+  });
+
+  describe('9.5 Catalog fingerprint canonico', () => {
+    it('è stabile, indipendente dall ordine e sensibile solo alle proprietà rilevanti per la generazione', () => {
+      const basePools = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS);
+      const fpBase = computeMetconCatalogFingerprint(basePools.allEligibleCandidates);
+      expect(fpBase).toMatch(/^fnv1a_[0-9a-f]{8}$/);
+      expect(basePools.catalogFingerprint).toBe(fpBase);
+
+      // Permutazione -> stesso fingerprint
+      const shuffled = deterministicShuffle(INITIAL_EXERCISE_VARIANTS, 'fp-shuffle');
+      const shuffledPools = adaptMetconCandidates(shuffled);
+      expect(shuffledPools.catalogFingerprint).toBe(fpBase);
+
+      // Modifica proprietà irrilevante (notes, eligibilityNotes, progressionRule, isDefaultInPdf) -> invariato
+      const cosmeticallyEdited: ExerciseVariant[] = INITIAL_EXERCISE_VARIANTS.map(v =>
+        v.id === 'air_squat'
+          ? {
+              ...v,
+              notes: 'Nota descrittiva aggiornata per il test',
+              progressionRule: 'custom-note-only',
+              isDefaultInPdf: !v.isDefaultInPdf,
+              metconMetadata: v.metconMetadata
+                ? {
+                    ...v.metconMetadata,
+                    eligibilityNotes: 'Nota testuale di eleggibilità'
+                  }
+                : undefined
+            }
+          : v
+      );
+      expect(adaptMetconCandidates(cosmeticallyEdited).catalogFingerprint).toBe(fpBase);
+
+      // Rimozione variante eleggibile -> fingerprint differente
+      const withoutAirSquat = INITIAL_EXERCISE_VARIANTS.filter(v => v.id !== 'air_squat');
+      expect(adaptMetconCandidates(withoutAirSquat).catalogFingerprint).not.toBe(fpBase);
+
+      // Modifica prescrizione rilevante -> fingerprint differente
+      const modifiedPrescription: ExerciseVariant[] = INITIAL_EXERCISE_VARIANTS.map(v =>
+        v.id === 'air_squat' && v.metconMetadata?.prescriptions
+          ? {
+              ...v,
+              metconMetadata: {
+                ...v.metconMetadata,
+                prescriptions: v.metconMetadata.prescriptions.map((p, idx) =>
+                  idx === 0 ? { ...p, max: p.max + 5 } : p
+                )
+              }
+            }
+          : v
+      );
+      expect(adaptMetconCandidates(modifiedPrescription).catalogFingerprint).not.toBe(fpBase);
+    });
+  });
+
+  describe('9.6 Validazione esplicita di durationMin', () => {
+    it('rispetta valori validi ai limiti (9, 15) e intermedi (12)', () => {
+      for (const durationMin of [9, 12, 15]) {
+        const gen = generateRandomMetcon({
+          seed: `dur-${durationMin}`,
+          durationMin,
+          variants: INITIAL_EXERCISE_VARIANTS
+        });
+        expect(gen.status).toBe('complete');
+        expect(gen.durationMin).toBe(durationMin);
+        expect(gen.timeCapSec).toBe(durationMin * 60);
+      }
+    });
+
+    it('rifiuta valori invalidi o fuori range senza sostituzioni casuali silenziose', () => {
+      const invalidDurations = [0, -5, NaN, Infinity, -Infinity, 8, 16];
+
+      for (const badDuration of invalidDurations) {
+        const gen = generateRandomMetcon({
+          seed: 'duration-invalid-seed',
+          durationMin: badDuration,
+          variants: INITIAL_EXERCISE_VARIANTS
+        });
+        expect(gen.status).toBe('invalid_options');
+        expect(gen.allMovements).toEqual([]);
+        expect(gen.functionalMovements).toEqual([]);
+        expect(gen.cardioMovement).toBeUndefined();
+        expect(gen.error).toBeTruthy();
+        expect(() => toMetconConfig(gen)).toThrowError(/incompleto/);
+      }
+    });
+  });
+
+  describe('9.7 Generazioni incomplete e guardia RoutineEditorModal', () => {
+    it('preserva status missing_cardio e insufficient_candidates senza inventare movimenti o prescrizioni', () => {
+      const noCardioCatalog = INITIAL_EXERCISE_VARIANTS.filter(
+        v => v.category !== 'cardio' && v.primaryPattern !== 'cyclic_cardio'
+      );
+      const missingCardio = generateRandomMetcon({
+        seed: 'incomplete-cardio',
+        variants: noCardioCatalog
+      });
+      expect(missingCardio.status).toBe('missing_cardio');
+      expect(missingCardio.cardioMovement).toBeUndefined();
+      expect(missingCardio.functionalMovements).toEqual([]);
+      expect(missingCardio.allMovements).toEqual([]);
+      expect(missingCardio.seed).toBe('incomplete-cardio');
+      expect(missingCardio.catalogFingerprint).toMatch(/^fnv1a_[0-9a-f]{8}$/);
+
+      const oneCardioOneFunctional = INITIAL_EXERCISE_VARIANTS.filter(
+        v => v.id === 'air_bike' || v.id === 'air_squat'
+      );
+      const insufficient = generateRandomMetcon({
+        seed: 'incomplete-func',
+        variants: oneCardioOneFunctional
+      });
+      expect(insufficient.status).toBe('insufficient_candidates');
+      expect(insufficient.cardioMovement).toBeUndefined();
+      expect(insufficient.functionalMovements).toEqual([]);
+      expect(insufficient.allMovements).toEqual([]);
+      expect(insufficient.seed).toBe('incomplete-func');
+      expect(insufficient.catalogFingerprint).toMatch(/^fnv1a_[0-9a-f]{8}$/);
+    });
+
+    it('in RoutineEditorModal non chiama toMetconConfig su generazione incompleta, mostra feedback e preserva il Metcon esistente', () => {
+      const existingMetcon = {
+        id: 'existing_mc_1',
+        title: 'AMRAP Esistente Intatto',
+        type: 'amrap' as const,
+        durationSec: 600,
+        timeCapSec: 600,
+        movements: [{ name: 'Air squat', repsOrDist: '15 rip', repsNum: 15 }],
+        instructions: 'Mantieni ritmo'
+      };
+      const baseRoutine: WorkoutRoutine = {
+        ...DEFAULT_WEEKLY_ROUTINES[0],
+        id: 'routine_guard_test',
+        title: 'Routine Guardia Metcon',
+        metcon: existingMetcon
+      };
+
+      const toConfigSpy = vi.spyOn(metconGenerator, 'toMetconConfig');
+      const genSpy = vi.spyOn(metconGenerator, 'generateRandomMetcon').mockReturnValue({
+        id: 'incomplete_gen_1',
+        title: 'Metcon incompleto (cardio assente)',
+        type: 'amrap',
+        durationMin: 12,
+        timeCapSec: 720,
+        cardioMovement: undefined,
+        functionalMovements: [],
+        allMovements: [],
+        instructions: 'Nessun esercizio cardio compatibile nel catalogo per i filtri selezionati.',
+        status: 'missing_cardio',
+        seed: 'guard-test-seed',
+        isSeedAutoGenerated: false,
+        catalogFingerprint: 'fnv1a_00000000'
+      });
+
+      renderWithProviders(
+        React.createElement(RoutineEditorModal, {
+          routine: baseRoutine,
+          isOpen: true,
+          onClose: vi.fn()
+        })
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      expect(screen.getByDisplayValue('AMRAP Esistente Intatto')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+
+      expect(genSpy).toHaveBeenCalledTimes(1);
+      expect(toConfigSpy).not.toHaveBeenCalled();
+      expect(screen.getByDisplayValue('AMRAP Esistente Intatto')).toBeInTheDocument();
+      expect(
+        screen.getAllByText('Impossibile generare Metcon: nessun esercizio cardio eleggibile.').length
+      ).toBeGreaterThanOrEqual(1);
+    });
+  });
+});

@@ -396,6 +396,8 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                   <span>
                     {currentMetcon.status === 'missing_cardio'
                       ? 'Cardio Non Disponibile'
+                      : currentMetcon.status === 'invalid_options'
+                      ? 'Parametri Non Validi'
                       : 'Candidati Insufficienti'}
                   </span>
                 </div>

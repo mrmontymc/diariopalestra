@@ -567,17 +567,25 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   };
 
   // --- Metcon Editing Helpers ---
+  const getIncompleteMetconFeedback = (gen: ReturnType<typeof generateRandomMetcon>): string => {
+    if (gen.status === 'missing_cardio') {
+      return 'Impossibile generare Metcon: nessun esercizio cardio eleggibile.';
+    }
+    if (gen.status === 'invalid_options') {
+      return gen.error || gen.instructions;
+    }
+    return 'Impossibile generare Metcon: candidati insufficienti nel catalogo.';
+  };
+
   const handleToggleMetcon = (enabled: boolean) => {
     if (enabled && !editedRoutine.metcon) {
       const gen = generateRandomMetcon({ variants });
       if (gen.status === 'complete') {
         setEditedRoutine(prev => ({ ...prev, isRestDay: false, metcon: toMetconConfig(gen) }));
       } else {
-        notifyBanner(
-          gen.status === 'missing_cardio'
-            ? 'Impossibile generare Metcon: nessun esercizio cardio eleggibile.'
-            : 'Impossibile generare Metcon: candidati insufficienti nel catalogo.'
-        );
+        const feedback = getIncompleteMetconFeedback(gen);
+        showToast({ tone: 'warning', message: feedback });
+        notifyBanner(feedback);
       }
     } else if (!enabled) {
       setEditedRoutine(prev => ({ ...prev, metcon: undefined }));
@@ -1387,6 +1395,12 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                     type="button"
                     onClick={() => {
                       const gen = generateRandomMetcon({ variants });
+                      if (gen.status !== 'complete') {
+                        const feedback = getIncompleteMetconFeedback(gen);
+                        showToast({ tone: 'warning', message: feedback });
+                        notifyBanner(feedback);
+                        return;
+                      }
                       setEditedRoutine(prev => ({
                         ...prev,
                         isRestDay: false,
