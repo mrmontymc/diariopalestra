@@ -203,13 +203,13 @@ export interface MetconGenerationMetadata {
 export interface ResolvedMetconMovementSemanticSnapshot {
   formulaVersion: 1;
   variantResolved: true;
-  resolvedVariantId?: string;
-  originalName?: string;
-  category?: ExerciseCategory;
-  equipment?: EquipmentType;
+  resolvedVariantId: string;
+  originalName: string;
+  category: ExerciseCategory;
+  equipment: EquipmentType;
+  primaryMuscleGroup: MuscleGroup;
   primaryPattern?: MovementPattern;
   secondaryPatterns?: MovementPattern[];
-  primaryMuscleGroup?: MuscleGroup;
   secondaryMuscles?: MuscleGroup[];
   jointImpact?: JointImpactLevel;
   lumbarLoad?: StressLoadLevel;
@@ -234,6 +234,37 @@ export interface UnresolvedMetconMovementSemanticSnapshot {
 export type MetconMovementSemanticSnapshot =
   | ResolvedMetconMovementSemanticSnapshot
   | UnresolvedMetconMovementSemanticSnapshot;
+
+export type MetconSnapshotClassificationStatus =
+  | 'resolved'
+  | 'unresolved'
+  | 'legacy_missing'
+  | 'invalid';
+
+export type MetconSnapshotCategory = 'S1-R' | 'S1-U' | 'S2' | 'S3';
+
+export type MetconMovementSemanticClassification =
+  | {
+      status: 'resolved';
+      category: 'S1-R';
+      snapshot: ResolvedMetconMovementSemanticSnapshot;
+    }
+  | {
+      status: 'unresolved';
+      category: 'S1-U';
+      snapshot: UnresolvedMetconMovementSemanticSnapshot;
+    }
+  | {
+      status: 'legacy_missing';
+      category: 'S2';
+      snapshot?: undefined;
+    }
+  | {
+      status: 'invalid';
+      category: 'S3';
+      error: string;
+      rawSnapshot: unknown;
+    };
 
 export interface MetconMovementItem {
   variantId?: string;

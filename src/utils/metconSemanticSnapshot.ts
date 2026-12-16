@@ -14,8 +14,17 @@ import type {
   ExerciseVariant,
   MetconMovementSemanticSnapshot,
   ResolvedMetconMovementSemanticSnapshot,
-  UnresolvedMetconMovementSemanticSnapshot
+  UnresolvedMetconMovementSemanticSnapshot,
+  MetconSnapshotClassificationStatus,
+  MetconSnapshotCategory,
+  MetconMovementSemanticClassification
 } from '../types/workout';
+
+export type {
+  MetconSnapshotClassificationStatus,
+  MetconSnapshotCategory,
+  MetconMovementSemanticClassification
+};
 import {
   normalizeVariantMetconMetadata,
   JOINT_IMPACT_LEVELS,
@@ -180,6 +189,37 @@ export function buildMetconMovementSemanticSnapshot(params: {
   return snapshot;
 }
 
+export const ALLOWED_RESOLVED_SNAPSHOT_KEYS = new Set<string>([
+  'formulaVersion',
+  'variantResolved',
+  'resolvedVariantId',
+  'originalName',
+  'category',
+  'equipment',
+  'primaryMuscleGroup',
+  'primaryPattern',
+  'secondaryPatterns',
+  'secondaryMuscles',
+  'jointImpact',
+  'lumbarLoad',
+  'axialLoad',
+  'technicalComplexity',
+  'eligibility',
+  'eligibilityRestrictions',
+  'allowedFormats',
+  'eligibilityNotes',
+  'prescriptions',
+  'isBodyweight',
+  'isCardio'
+]);
+
+export const ALLOWED_UNRESOLVED_SNAPSHOT_KEYS = new Set<string>([
+  'formulaVersion',
+  'variantResolved',
+  'originalVariantId',
+  'originalName'
+]);
+
 export function validateMetconMovementSemanticSnapshot(
   value: unknown,
   path: string
@@ -195,59 +235,76 @@ export function validateMetconMovementSemanticSnapshot(
   }
 
   if (value.variantResolved === false) {
-    const forbiddenKeys = [
-      'resolvedVariantId',
-      'category',
-      'equipment',
-      'primaryPattern',
-      'secondaryPatterns',
-      'primaryMuscleGroup',
-      'secondaryMuscles',
-      'jointImpact',
-      'lumbarLoad',
-      'axialLoad',
-      'technicalComplexity',
-      'eligibility',
-      'eligibilityRestrictions',
-      'allowedFormats',
-      'eligibilityNotes',
-      'prescriptions',
-      'isBodyweight',
-      'isCardio'
-    ] as const;
-    for (const key of forbiddenKeys) {
-      if (value[key] !== undefined) {
-        return failValidation(`${path}.${key}`, 'metadato non ammesso quando variantResolved è false');
+    for (const key of Object.keys(value)) {
+      if (!ALLOWED_UNRESOLVED_SNAPSHOT_KEYS.has(key)) {
+        return failValidation(
+          `${path}.${key}`,
+          'metadato non ammesso quando variantResolved è false (proprietà non consentita nello snapshot non risolto)'
+        );
       }
     }
-    if (value.originalVariantId !== undefined && typeof value.originalVariantId !== 'string') {
-      return failValidation(`${path}.originalVariantId`, 'attesa stringa');
+    if (value.originalVariantId !== undefined) {
+      if (!isNonEmptyString(value.originalVariantId)) {
+        return failValidation(`${path}.originalVariantId`, 'attesa stringa non vuota');
+      }
     }
-    if (value.originalName !== undefined && typeof value.originalName !== 'string') {
-      return failValidation(`${path}.originalName`, 'attesa stringa');
+    if (value.originalName !== undefined) {
+      if (!isNonEmptyString(value.originalName)) {
+        return failValidation(`${path}.originalName`, 'attesa stringa non vuota');
+      }
     }
     return null;
   }
 
   // Resolved snapshot validation
-  if (value.originalVariantId !== undefined) {
+  for (const key of Object.keys(value)) {
+    if (!ALLOWED_RESOLVED_SNAPSHOT_KEYS.has(key)) {
+      return failValidation(
+        `${path}.${key}`,
+        'proprietà non consentita nello snapshot risolto'
+      );
+    }
+  }
+
+  // Mandatory fields for resolved snapshot:
+  // 1. resolvedVariantId: stringa non vuota obbligatoria
+  if (!isNonEmptyString(value.resolvedVariantId)) {
     return failValidation(
-      `${path}.originalVariantId`,
-      'originalVariantId non ammesso quando variantResolved è true (atteso resolvedVariantId)'
+      `${path}.resolvedVariantId`,
+      'resolvedVariantId obbligatorio (attesa stringa non vuota)'
     );
   }
-  if (value.resolvedVariantId !== undefined && !isNonEmptyString(value.resolvedVariantId)) {
-    return failValidation(`${path}.resolvedVariantId`, 'resolvedVariantId non valido');
+
+  // 2. originalName: stringa non vuota obbligatoria
+  if (!isNonEmptyString(value.originalName)) {
+    return failValidation(
+      `${path}.originalName`,
+      'originalName obbligatorio (attesa stringa non vuota)'
+    );
   }
-  if (value.originalName !== undefined && typeof value.originalName !== 'string') {
-    return failValidation(`${path}.originalName`, 'attesa stringa');
+
+  // 3. category: ExerciseCategory obbligatoria appartenente all\'insieme chiuso
+  if (typeof value.category !== 'string' || !VALID_CATEGORIES.has(value.category as ExerciseCategory)) {
+    return failValidation(`${path}.category`, 'categoria obbligatoria e valida');
   }
-  if (value.category !== undefined && !VALID_CATEGORIES.has(value.category as ExerciseCategory)) {
-    return failValidation(`${path}.category`, 'categoria non valida');
+
+  // 4. equipment: EquipmentType obbligatorio appartenente all\'insieme chiuso
+  if (typeof value.equipment !== 'string' || !VALID_EQUIPMENTS.has(value.equipment as EquipmentType)) {
+    return failValidation(`${path}.equipment`, 'equipment obbligatorio e valido');
   }
-  if (value.equipment !== undefined && !VALID_EQUIPMENTS.has(value.equipment as EquipmentType)) {
-    return failValidation(`${path}.equipment`, 'equipment non valido');
+
+  // 5. primaryMuscleGroup: MuscleGroup obbligatorio appartenente all\'insieme chiuso
+  if (
+    typeof value.primaryMuscleGroup !== 'string' ||
+    !VALID_MUSCLE_GROUPS.has(value.primaryMuscleGroup as MuscleGroup)
+  ) {
+    return failValidation(
+      `${path}.primaryMuscleGroup`,
+      'primaryMuscleGroup obbligatorio e valido'
+    );
   }
+
+  // Optional domain properties validation
   if (value.primaryPattern !== undefined && !VALID_PATTERNS.has(value.primaryPattern as MovementPattern)) {
     return failValidation(`${path}.primaryPattern`, 'primaryPattern non valido');
   }
@@ -261,9 +318,6 @@ export function validateMetconMovementSemanticSnapshot(
         return failValidation(`${path}.secondaryPatterns[${i}]`, 'pattern non valido');
       }
     }
-  }
-  if (value.primaryMuscleGroup !== undefined && !VALID_MUSCLE_GROUPS.has(value.primaryMuscleGroup as MuscleGroup)) {
-    return failValidation(`${path}.primaryMuscleGroup`, 'primaryMuscleGroup non valido');
   }
   if (value.secondaryMuscles !== undefined) {
     if (!Array.isArray(value.secondaryMuscles)) {
@@ -332,10 +386,10 @@ export function validateMetconMovementSemanticSnapshot(
       if (!VALID_PRESCRIPTION_UNITS.has(rx.unit as MetconPrescriptionUnit)) {
         return failValidation(`${rxPath}.unit`, 'unità prescrizione non valida');
       }
-      if (typeof rx.min !== 'number' || !Number.isFinite(rx.min) || rx.min <= 0) {
+      if (typeof rx.min !== 'number' || !Number.isFinite(rx.min) || Number.isNaN(rx.min) || rx.min <= 0) {
         return failValidation(`${rxPath}.min`, 'valore min non valido (atteso numero positivo finito)');
       }
-      if (typeof rx.max !== 'number' || !Number.isFinite(rx.max) || rx.max < rx.min) {
+      if (typeof rx.max !== 'number' || !Number.isFinite(rx.max) || Number.isNaN(rx.max) || rx.max < rx.min) {
         return failValidation(`${rxPath}.max`, 'valore max non valido (atteso numero finito >= min)');
       }
     }
@@ -348,4 +402,52 @@ export function validateMetconMovementSemanticSnapshot(
   }
 
   return null;
+}
+
+/**
+ * Classificatore puro per lo stato semantico di un movimento METCON.
+ * Distingue rigorosamente:
+ * - 'resolved' / 'S1-R': snapshot valido con variante risolta (dati storici disponibili)
+ * - 'unresolved' / 'S1-U': snapshot valido con variante non risolta (incertezza storicamente registrata)
+ * - 'legacy_missing' / 'S2': snapshot assente (record storico legacy senza snapshot)
+ * - 'invalid' / 'S3': snapshot presente ma invalido o malformato
+ *
+ * Proprietà:
+ * - Funzione pura: non legge catalogo, non muta input, non usa stato globale, nessun fallback opportunistico.
+ * - Riutilizza direttamente la validazione di dominio validateMetconMovementSemanticSnapshot.
+ */
+export function classifyMetconMovementSemanticSnapshot(
+  value: unknown
+): MetconMovementSemanticClassification {
+  if (value === undefined || value === null) {
+    return {
+      status: 'legacy_missing',
+      category: 'S2'
+    };
+  }
+
+  const error = validateMetconMovementSemanticSnapshot(value, 'semanticSnapshot');
+  if (error !== null) {
+    return {
+      status: 'invalid',
+      category: 'S3',
+      error,
+      rawSnapshot: value
+    };
+  }
+
+  const snapshot = value as MetconMovementSemanticSnapshot;
+  if (snapshot.variantResolved === true) {
+    return {
+      status: 'resolved',
+      category: 'S1-R',
+      snapshot
+    };
+  }
+
+  return {
+    status: 'unresolved',
+    category: 'S1-U',
+    snapshot
+  };
 }

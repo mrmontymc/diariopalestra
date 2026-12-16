@@ -2,13 +2,19 @@ import { describe, it, expect } from 'vitest';
 import {
   buildMetconMovementSemanticSnapshot,
   buildUnresolvedMetconMovementSnapshot,
-  validateMetconMovementSemanticSnapshot
+  validateMetconMovementSemanticSnapshot,
+  classifyMetconMovementSemanticSnapshot
 } from '../utils/metconSemanticSnapshot';
 import { generateRandomMetcon, toMetconConfig, toMetconResultLog } from '../utils/metconGenerator';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { createBackupExport, validateAndParseBackup } from '../utils/backupService';
 import type { IronTrackBackupData, BackupDefaultsFallback } from '../utils/backupService';
-import type { ExerciseVariant, MetconMovementItem } from '../types/workout';
+import type {
+  ExerciseVariant,
+  MetconMovementItem,
+  ResolvedMetconMovementSemanticSnapshot,
+  UnresolvedMetconMovementSemanticSnapshot
+} from '../types/workout';
 
 const defaultFallbacks: BackupDefaultsFallback = {
   userProfile: { gender: 'uomo', weightKg: 75, heightCm: 175, age: 30 },
@@ -203,89 +209,94 @@ describe('C.8.2-D.3.1: Metcon Movement Semantic Snapshots Consolidation', () => 
   // Test 6: Enumerazioni non valide
   it('6. rifiuta stringhe arbitrarie ed enumerazioni non valide nei campi semantici', () => {
     const baseValid = {
-      formulaVersion: 1,
-      variantResolved: true,
+      formulaVersion: 1 as const,
+      variantResolved: true as const,
       resolvedVariantId: 'v1',
-      category: 'fondamentale',
-      equipment: 'bilanciere',
-      primaryPattern: 'squat',
-      primaryMuscleGroup: 'gambe',
-      jointImpact: 'low',
-      lumbarLoad: 'low',
-      axialLoad: 'none',
-      technicalComplexity: 'beginner',
-      eligibility: 'eligible'
+      originalName: 'Movimento Base',
+      category: 'fondamentale' as const,
+      equipment: 'bilanciere' as const,
+      primaryPattern: 'squat' as const,
+      primaryMuscleGroup: 'gambe' as const,
+      jointImpact: 'low' as const,
+      lumbarLoad: 'low' as const,
+      axialLoad: 'none' as const,
+      technicalComplexity: 'beginner' as const,
+      eligibility: 'eligible' as const
     };
 
     expect(validateMetconMovementSemanticSnapshot(baseValid, 'test')).toBeNull();
 
     // Invalid category
     expect(
-      validateMetconMovementSemanticSnapshot({ ...baseValid, category: 'aerobico' }, 'test')
-    ).toContain('categoria non valida');
+      validateMetconMovementSemanticSnapshot({ ...baseValid, category: 'aerobico' as any }, 'test')
+    ).toContain('categoria obbligatoria e valida');
 
     // Invalid equipment
     expect(
-      validateMetconMovementSemanticSnapshot({ ...baseValid, equipment: 'elastico' }, 'test')
-    ).toContain('equipment non valido');
+      validateMetconMovementSemanticSnapshot({ ...baseValid, equipment: 'elastico' as any }, 'test')
+    ).toContain('equipment obbligatorio e valido');
 
     // Invalid primaryPattern
     expect(
-      validateMetconMovementSemanticSnapshot({ ...baseValid, primaryPattern: 'fly' }, 'test')
+      validateMetconMovementSemanticSnapshot({ ...baseValid, primaryPattern: 'fly' as any }, 'test')
     ).toContain('primaryPattern non valido');
 
     // Invalid secondaryPattern element
     expect(
       validateMetconMovementSemanticSnapshot(
-        { ...baseValid, secondaryPatterns: ['push_horizontal', 'jump_high'] },
+        { ...baseValid, secondaryPatterns: ['push_horizontal', 'jump_high' as any] },
         'test'
       )
     ).toContain('pattern non valido');
 
     // Invalid primaryMuscleGroup
     expect(
-      validateMetconMovementSemanticSnapshot({ ...baseValid, primaryMuscleGroup: 'tricipiti' }, 'test')
-    ).toContain('primaryMuscleGroup non valido');
+      validateMetconMovementSemanticSnapshot({ ...baseValid, primaryMuscleGroup: 'tricipiti' as any }, 'test')
+    ).toContain('primaryMuscleGroup obbligatorio e valido');
 
     // Invalid jointImpact
     expect(
-      validateMetconMovementSemanticSnapshot({ ...baseValid, jointImpact: 'extreme' }, 'test')
+      validateMetconMovementSemanticSnapshot({ ...baseValid, jointImpact: 'extreme' as any }, 'test')
     ).toContain('jointImpact non valido');
 
     // Invalid lumbarLoad
     expect(
-      validateMetconMovementSemanticSnapshot({ ...baseValid, lumbarLoad: 'severe' }, 'test')
+      validateMetconMovementSemanticSnapshot({ ...baseValid, lumbarLoad: 'severe' as any }, 'test')
     ).toContain('lumbarLoad non valido');
 
     // Invalid technicalComplexity
     expect(
-      validateMetconMovementSemanticSnapshot({ ...baseValid, technicalComplexity: 'pro' }, 'test')
+      validateMetconMovementSemanticSnapshot({ ...baseValid, technicalComplexity: 'pro' as any }, 'test')
     ).toContain('technicalComplexity non valido');
 
     // Invalid eligibility
     expect(
-      validateMetconMovementSemanticSnapshot({ ...baseValid, eligibility: 'maybe' }, 'test')
+      validateMetconMovementSemanticSnapshot({ ...baseValid, eligibility: 'maybe' as any }, 'test')
     ).toContain('eligibility non valido');
   });
 
   // Test 7: Restrizioni e formati non validi
   it('7. rifiuta restrizioni e formati metcon non riconosciuti', () => {
     const baseValid = {
-      formulaVersion: 1,
-      variantResolved: true,
-      resolvedVariantId: 'v1'
+      formulaVersion: 1 as const,
+      variantResolved: true as const,
+      resolvedVariantId: 'v1',
+      originalName: 'Movimento Base',
+      category: 'fondamentale' as const,
+      equipment: 'bilanciere' as const,
+      primaryMuscleGroup: 'gambe' as const
     };
 
     expect(
       validateMetconMovementSemanticSnapshot(
-        { ...baseValid, eligibilityRestrictions: ['unknown_restriction_abc'] },
+        { ...baseValid, eligibilityRestrictions: ['unknown_restriction_abc' as any] },
         'test'
       )
     ).toContain('restrizione non valida');
 
     expect(
       validateMetconMovementSemanticSnapshot(
-        { ...baseValid, allowedFormats: ['death_by_reps'] },
+        { ...baseValid, allowedFormats: ['death_by_reps' as any] },
         'test'
       )
     ).toContain('formato metcon non valido');
@@ -306,9 +317,13 @@ describe('C.8.2-D.3.1: Metcon Movement Semantic Snapshots Consolidation', () => 
   // Test 8: Prescrizioni con unità o valori non validi
   it('8. rifiuta prescrizioni con unità non valide o intervalli non finiti/incoerenti', () => {
     const baseValid = {
-      formulaVersion: 1,
-      variantResolved: true,
-      resolvedVariantId: 'v1'
+      formulaVersion: 1 as const,
+      variantResolved: true as const,
+      resolvedVariantId: 'v1',
+      originalName: 'Movimento Base',
+      category: 'fondamentale' as const,
+      equipment: 'bilanciere' as const,
+      primaryMuscleGroup: 'gambe' as const
     };
 
     // Invalid unit
@@ -590,5 +605,426 @@ describe('C.8.2-D.3.1: Metcon Movement Semantic Snapshots Consolidation', () => 
     expect(err).not.toBeNull();
     // In presence of error, snapshot is S3 invalid: system must reject and never overwrite with live catalog
     expect(err).toContain('formulaVersion non supportata');
+  });
+});
+
+describe('C.8.2-D.3.2: Consolidamento della classificazione S1/S2/S3 e validazione rigorosa degli snapshot METCON', () => {
+  // Test 1: Snapshot risolto valido -> resolved (S1-R)
+  it('1. snapshot risolto valido viene classificato come resolved (S1-R)', () => {
+    const validResolved: ResolvedMetconMovementSemanticSnapshot = {
+      formulaVersion: 1,
+      variantResolved: true,
+      resolvedVariantId: 'back_squat',
+      originalName: 'Back Squat',
+      category: 'fondamentale',
+      equipment: 'bilanciere',
+      primaryMuscleGroup: 'gambe',
+      primaryPattern: 'squat',
+      jointImpact: 'high',
+      lumbarLoad: 'high',
+      axialLoad: 'high',
+      technicalComplexity: 'intermediate',
+      eligibility: 'eligible'
+    };
+
+    const res = classifyMetconMovementSemanticSnapshot(validResolved);
+    expect(res.status).toBe('resolved');
+    expect(res.category).toBe('S1-R');
+    if (res.status === 'resolved') {
+      expect(res.snapshot.resolvedVariantId).toBe('back_squat');
+      expect(res.snapshot.originalName).toBe('Back Squat');
+      expect(res.snapshot.category).toBe('fondamentale');
+      expect(res.snapshot.equipment).toBe('bilanciere');
+      expect(res.snapshot.primaryMuscleGroup).toBe('gambe');
+    }
+  });
+
+  // Test 2: Snapshot non risolto valido -> unresolved (S1-U)
+  it('2. snapshot non risolto valido viene classificato come unresolved (S1-U)', () => {
+    const validUnresolved: UnresolvedMetconMovementSemanticSnapshot = {
+      formulaVersion: 1,
+      variantResolved: false,
+      originalVariantId: 'custom_orphan_123',
+      originalName: 'Movimento Non Riconosciuto'
+    };
+
+    const res = classifyMetconMovementSemanticSnapshot(validUnresolved);
+    expect(res.status).toBe('unresolved');
+    expect(res.category).toBe('S1-U');
+    if (res.status === 'unresolved') {
+      expect(res.snapshot.originalVariantId).toBe('custom_orphan_123');
+      expect(res.snapshot.originalName).toBe('Movimento Non Riconosciuto');
+    }
+  });
+
+  // Test 3: Snapshot assente -> legacy_missing (S2)
+  it('3. snapshot assente (undefined o null) viene classificato come legacy_missing (S2)', () => {
+    const resUndefined = classifyMetconMovementSemanticSnapshot(undefined);
+    expect(resUndefined.status).toBe('legacy_missing');
+    expect(resUndefined.category).toBe('S2');
+    if (resUndefined.status === 'legacy_missing') {
+      expect(resUndefined.snapshot).toBeUndefined();
+    }
+
+    const resNull = classifyMetconMovementSemanticSnapshot(null);
+    expect(resNull.status).toBe('legacy_missing');
+    expect(resNull.category).toBe('S2');
+    if (resNull.status === 'legacy_missing') {
+      expect(resNull.snapshot).toBeUndefined();
+    }
+  });
+
+  // Test 4: Snapshot con versione incompatibile -> invalid (S3)
+  it('4. snapshot con versione formula incompatibile viene classificato come invalid (S3)', () => {
+    const wrongVersion = {
+      formulaVersion: 2,
+      variantResolved: false,
+      originalName: 'Test'
+    };
+    const res = classifyMetconMovementSemanticSnapshot(wrongVersion);
+    expect(res.status).toBe('invalid');
+    expect(res.category).toBe('S3');
+    if (res.status === 'invalid') {
+      expect(res.error).toContain('formulaVersion non supportata');
+      expect(res.rawSnapshot).toBe(wrongVersion);
+    }
+  });
+
+  // Test 5: Snapshot con variantResolved: true ma senza resolvedVariantId -> rifiutato
+  it('5. snapshot risolto senza resolvedVariantId (o vuoto) viene rifiutato e classificato come S3', () => {
+    const missingId = {
+      formulaVersion: 1,
+      variantResolved: true,
+      originalName: 'Air Squat',
+      category: 'metabolico',
+      equipment: 'corpo libero',
+      primaryMuscleGroup: 'gambe'
+    };
+    const errMissing = validateMetconMovementSemanticSnapshot(missingId, 'snap');
+    expect(errMissing).toContain('resolvedVariantId obbligatorio');
+    const classMissing = classifyMetconMovementSemanticSnapshot(missingId);
+    expect(classMissing.status).toBe('invalid');
+    expect(classMissing.category).toBe('S3');
+
+    const emptyId = {
+      ...missingId,
+      resolvedVariantId: '   '
+    };
+    const errEmpty = validateMetconMovementSemanticSnapshot(emptyId, 'snap');
+    expect(errEmpty).toContain('resolvedVariantId obbligatorio');
+  });
+
+  // Test 6: Snapshot risolto senza category -> rifiutato
+  it('6. snapshot risolto senza category (o con category non valida) viene rifiutato e classificato come S3', () => {
+    const missingCat = {
+      formulaVersion: 1,
+      variantResolved: true,
+      resolvedVariantId: 'back_squat',
+      originalName: 'Back Squat',
+      equipment: 'bilanciere',
+      primaryMuscleGroup: 'gambe'
+    };
+    const err = validateMetconMovementSemanticSnapshot(missingCat, 'snap');
+    expect(err).toContain('categoria obbligatoria e valida');
+    const res = classifyMetconMovementSemanticSnapshot(missingCat);
+    expect(res.status).toBe('invalid');
+    expect(res.category).toBe('S3');
+  });
+
+  // Test 7: Snapshot risolto senza equipment -> rifiutato
+  it('7. snapshot risolto senza equipment (o con equipment non valido) viene rifiutato e classificato come S3', () => {
+    const missingEq = {
+      formulaVersion: 1,
+      variantResolved: true,
+      resolvedVariantId: 'back_squat',
+      originalName: 'Back Squat',
+      category: 'fondamentale',
+      primaryMuscleGroup: 'gambe'
+    };
+    const err = validateMetconMovementSemanticSnapshot(missingEq, 'snap');
+    expect(err).toContain('equipment obbligatorio e valido');
+    const res = classifyMetconMovementSemanticSnapshot(missingEq);
+    expect(res.status).toBe('invalid');
+    expect(res.category).toBe('S3');
+  });
+
+  // Test 8: Snapshot risolto senza primaryMuscleGroup -> rifiutato
+  it('8. snapshot risolto senza primaryMuscleGroup (o con valore non valido) viene rifiutato e classificato come S3', () => {
+    const missingMuscle = {
+      formulaVersion: 1,
+      variantResolved: true,
+      resolvedVariantId: 'back_squat',
+      originalName: 'Back Squat',
+      category: 'fondamentale',
+      equipment: 'bilanciere'
+    };
+    const err = validateMetconMovementSemanticSnapshot(missingMuscle, 'snap');
+    expect(err).toContain('primaryMuscleGroup obbligatorio e valido');
+    const res = classifyMetconMovementSemanticSnapshot(missingMuscle);
+    expect(res.status).toBe('invalid');
+    expect(res.category).toBe('S3');
+  });
+
+  // Test 9: Snapshot con proprietà non previste -> comportamento esplicito e testato
+  it('9. rifiuta proprietà non previste sia nello snapshot risolto che in quello non risolto', () => {
+    const resolvedWithExtra = {
+      formulaVersion: 1,
+      variantResolved: true,
+      resolvedVariantId: 'back_squat',
+      originalName: 'Back Squat',
+      category: 'fondamentale',
+      equipment: 'bilanciere',
+      primaryMuscleGroup: 'gambe',
+      unexpectedField: 'valore_spuro',
+      hack: 123
+    };
+    const errResolved = validateMetconMovementSemanticSnapshot(resolvedWithExtra, 'snap');
+    expect(errResolved).toContain('proprietà non consentita nello snapshot risolto');
+    expect(classifyMetconMovementSemanticSnapshot(resolvedWithExtra).status).toBe('invalid');
+
+    const unresolvedWithExtra = {
+      formulaVersion: 1,
+      variantResolved: false,
+      originalName: 'Orphan',
+      bogusProperty: 'non_permessa'
+    };
+    const errUnresolved = validateMetconMovementSemanticSnapshot(unresolvedWithExtra, 'snap');
+    expect(errUnresolved).toContain('proprietà non consentita nello snapshot non risolto');
+    expect(classifyMetconMovementSemanticSnapshot(unresolvedWithExtra).status).toBe('invalid');
+  });
+
+  // Test 10: Snapshot non risolto con campi semantici risolti -> rifiutato
+  it('10. rifiuta categoricamente campi semantici risolti all’interno di uno snapshot non risolto', () => {
+    const unresolvedWithSemantics = {
+      formulaVersion: 1,
+      variantResolved: false,
+      originalName: 'Orphan',
+      category: 'fondamentale',
+      primaryPattern: 'squat'
+    };
+    const err = validateMetconMovementSemanticSnapshot(unresolvedWithSemantics, 'snap');
+    expect(err).toContain('proprietà non consentita nello snapshot non risolto');
+    const res = classifyMetconMovementSemanticSnapshot(unresolvedWithSemantics);
+    expect(res.status).toBe('invalid');
+    expect(res.category).toBe('S3');
+  });
+
+  // Test 11: Snapshot non risolto valido -> non classificato come S3
+  it('11. snapshot non risolto valido è una condizione di incertezza valida (S1-U) e NON viene classificato come S3', () => {
+    const validUnresolved = {
+      formulaVersion: 1,
+      variantResolved: false,
+      originalVariantId: 'old_unlinked_id',
+      originalName: 'Movimento Storico Non Più a Catalogo'
+    };
+    expect(validateMetconMovementSemanticSnapshot(validUnresolved, 'snap')).toBeNull();
+    const res = classifyMetconMovementSemanticSnapshot(validUnresolved);
+    expect(res.status).toBe('unresolved');
+    expect(res.category).toBe('S1-U');
+    expect(res.status).not.toBe('invalid');
+    expect(res.category).not.toBe('S3');
+  });
+
+  // Test 12: Record legacy senza snapshot -> preservato
+  it('12. record legacy senza snapshot viene classificato come S2 e preservato senza aggiunta di snapshot sintetici', () => {
+    const legacyItem: MetconMovementItem = {
+      name: 'Push-up classico',
+      repsOrDist: '15 rip'
+    };
+    const classification = classifyMetconMovementSemanticSnapshot(legacyItem.semanticSnapshot);
+    expect(classification.status).toBe('legacy_missing');
+    expect(classification.category).toBe('S2');
+    expect(legacyItem.semanticSnapshot).toBeUndefined();
+  });
+
+  // Test 13: Backup con snapshot valido -> roundtrip integro
+  it('13. roundtrip backup con snapshot validi (S1-R e S1-U) preserva integralmente i metadati', () => {
+    const backupWithBoth: IronTrackBackupData = {
+      routines: [
+        {
+          id: 'routine_s1_test',
+          title: 'Routine S1 Test',
+          dayLabel: 'Lunedì',
+          dayKey: 'lun',
+          orderCode: 'A',
+          subtitle: 'Sub',
+          description: 'Desc',
+          superSets: [],
+          metcon: {
+            id: 'metcon_s1',
+            title: "AMRAP 12'",
+            type: 'amrap',
+            durationSec: 720,
+            movements: [
+              {
+                variantId: 'thruster_bilanciere',
+                name: 'Thruster con bilanciere',
+                repsOrDist: '12 rip',
+                semanticSnapshot: {
+                  formulaVersion: 1,
+                  variantResolved: true,
+                  resolvedVariantId: 'thruster_bilanciere',
+                  originalName: 'Thruster con bilanciere',
+                  category: 'funzionale',
+                  equipment: 'bilanciere',
+                  primaryMuscleGroup: 'full',
+                  primaryPattern: 'squat',
+                  jointImpact: 'high',
+                  lumbarLoad: 'high',
+                  axialLoad: 'high',
+                  technicalComplexity: 'advanced',
+                  eligibility: 'eligible',
+                  allowedFormats: ['amrap', 'for_time']
+                }
+              },
+              {
+                variantId: 'custom_orphan',
+                name: 'Movimento Personalizzato Scomparso',
+                repsOrDist: '10 rip',
+                semanticSnapshot: {
+                  formulaVersion: 1,
+                  variantResolved: false,
+                  originalVariantId: 'custom_orphan',
+                  originalName: 'Movimento Personalizzato Scomparso'
+                }
+              }
+            ],
+            instructions: 'Esegui 12 min'
+          }
+        }
+      ],
+      variants: [...INITIAL_EXERCISE_VARIANTS],
+      variantWeights: {},
+      sessionLogs: [],
+      activeSession: null,
+      userProfile: { gender: 'uomo', weightKg: 75, heightCm: 175, age: 30 },
+      preferences: { uiTheme: 'dark', playedVolleyballFriday: false, prsResetAt: null },
+      progressions: { activeProgression: null }
+    };
+
+    const exported = createBackupExport(backupWithBoth);
+    expect(exported.ok).toBe(true);
+    if (!exported.ok) return;
+
+    const parsed = validateAndParseBackup(exported.json, defaultFallbacks);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const restoredMovs = parsed.payload.backup.data.routines[0].metcon?.movements;
+    expect(restoredMovs?.length).toBe(2);
+
+    const classR = classifyMetconMovementSemanticSnapshot(restoredMovs![0].semanticSnapshot);
+    expect(classR.status).toBe('resolved');
+    expect(classR.category).toBe('S1-R');
+
+    const classU = classifyMetconMovementSemanticSnapshot(restoredMovs![1].semanticSnapshot);
+    expect(classU.status).toBe('unresolved');
+    expect(classU.category).toBe('S1-U');
+  });
+
+  // Test 14: Backup con snapshot invalido -> rifiutato
+  it('14. backup con snapshot malformato o con proprietà non previste (S3) viene categoricamente rifiutato', () => {
+    const corruptPayload = JSON.stringify({
+      format: 'irontrack-backup',
+      schemaVersion: 1,
+      appVersion: '0.0.0',
+      exportedAt: new Date().toISOString(),
+      data: {
+        routines: [
+          {
+            id: 'r_corrupt',
+            title: 'Corrupt Routine',
+            dayLabel: 'Lunedì',
+            dayKey: 'lun',
+            orderCode: 'A',
+            subtitle: 'Sub',
+            description: 'Desc',
+            superSets: [],
+            metcon: {
+              id: 'metcon_corrupt',
+              title: 'Metcon Invalido',
+              type: 'amrap',
+              durationSec: 600,
+              instructions: 'Test',
+              movements: [
+                {
+                  name: 'Movimento Invalido',
+                  repsOrDist: '10 rip',
+                  semanticSnapshot: {
+                    formulaVersion: 1,
+                    variantResolved: true,
+                    resolvedVariantId: 'v1',
+                    originalName: 'Movimento Invalido',
+                    category: 'categoria_inesistente_che_viola_il_dominio',
+                    equipment: 'bilanciere',
+                    primaryMuscleGroup: 'gambe'
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        variants: INITIAL_EXERCISE_VARIANTS,
+        variantWeights: {},
+        sessionLogs: [],
+        activeSession: null,
+        userProfile: { gender: 'uomo', weightKg: 75, heightCm: 175, age: 30 },
+        preferences: { uiTheme: 'dark', playedVolleyballFriday: false, prsResetAt: null },
+        progressions: { activeProgression: null }
+      }
+    });
+
+    const parsed = validateAndParseBackup(corruptPayload, defaultFallbacks);
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) {
+      expect(parsed.error).toContain('categoria obbligatoria e valida');
+    }
+  });
+
+  // Test 15: Nessuna risoluzione tramite catalogo corrente in S1-U, S2 o S3
+  it('15. non effettua alcuna consultazione o fallback sul catalogo corrente per snapshot S1-U, S2 o S3', () => {
+    // 1. Movimento S1-U: sebbene esista una variante con lo stesso nome o ID simile nel catalogo corrente,
+    // il classificatore puro NON deve attribuirgli proprietà semantiche (category, pattern, ecc.)
+    const unresolvedSnap: UnresolvedMetconMovementSemanticSnapshot = {
+      formulaVersion: 1,
+      variantResolved: false,
+      originalVariantId: 'push_up', // Esiste in INITIAL_EXERCISE_VARIANTS!
+      originalName: 'Push-up a terra'
+    };
+
+    const classU = classifyMetconMovementSemanticSnapshot(unresolvedSnap);
+    expect(classU.status).toBe('unresolved');
+    expect(classU.category).toBe('S1-U');
+    if (classU.status === 'unresolved') {
+      expect((classU.snapshot as any).category).toBeUndefined();
+      expect((classU.snapshot as any).equipment).toBeUndefined();
+      expect((classU.snapshot as any).primaryPattern).toBeUndefined();
+      expect((classU.snapshot as any).primaryMuscleGroup).toBeUndefined();
+    }
+
+    // 2. Movimento S2 (legacy_missing): nessun campo semantico sintetizzato
+    const classS2 = classifyMetconMovementSemanticSnapshot(undefined);
+    expect(classS2.status).toBe('legacy_missing');
+    expect(classS2.category).toBe('S2');
+    expect((classS2 as any).equipment).toBeUndefined();
+    expect((classS2 as any).primaryMuscleGroup).toBeUndefined();
+
+    // 3. Movimento S3 (invalid): non tenta correzioni né fallback sul catalogo
+    const invalidSnap = {
+      formulaVersion: 1,
+      variantResolved: true,
+      resolvedVariantId: 'push_up',
+      originalName: 'Push-up',
+      category: 'invalid_category',
+      equipment: 'corpo libero',
+      primaryMuscleGroup: 'petto'
+    };
+    const classS3 = classifyMetconMovementSemanticSnapshot(invalidSnap);
+    expect(classS3.status).toBe('invalid');
+    expect(classS3.category).toBe('S3');
+    if (classS3.status === 'invalid') {
+      // rawSnapshot rimane esattamente l'oggetto originale non mutato
+      expect((classS3.rawSnapshot as any).category).toBe('invalid_category');
+    }
   });
 });
