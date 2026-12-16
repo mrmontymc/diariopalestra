@@ -8,6 +8,7 @@ import {
 } from '../types/workout';
 import { generateRandomMetcon } from '../utils/metconGenerator';
 import { classifyExerciseSemantics, isVariantArchived } from '../utils/exerciseSemantics';
+import { buildMetconMovementSemanticSnapshot } from '../utils/metconSemanticSnapshot';
 import {
   resolveMetconElapsedSec,
   resolveMetconExecutionStatus
@@ -267,7 +268,12 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       repsOrDist: formattedRepsOrDist,
       weightKg: weightKgInput > 0 ? weightKgInput : undefined,
       caloriesKcal: caloriesInput > 0 ? caloriesInput : undefined,
-      distanceMeters: distanceInput > 0 ? distanceInput : undefined
+      distanceMeters: distanceInput > 0 ? distanceInput : undefined,
+      semanticSnapshot: buildMetconMovementSemanticSnapshot({
+        variantId: selectedVariant.id,
+        name,
+        variants
+      })
     };
 
     setMovements(prev => [...prev, newMov]);
@@ -369,7 +375,12 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       ...m,
       weightKg: m.weightKg && m.weightKg > 0 ? m.weightKg : undefined,
       caloriesKcal: m.caloriesKcal && m.caloriesKcal > 0 ? m.caloriesKcal : undefined,
-      distanceMeters: m.distanceMeters && m.distanceMeters > 0 ? m.distanceMeters : undefined
+      distanceMeters: m.distanceMeters && m.distanceMeters > 0 ? m.distanceMeters : undefined,
+      semanticSnapshot: m.semanticSnapshot || buildMetconMovementSemanticSnapshot({
+        variantId: m.variantId,
+        name: m.name,
+        variants
+      })
     }));
 
     const draftLog: MetconResultLog = {
@@ -415,7 +426,10 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         { variantId: 'goblet_squat_pausa', name: 'Goblet squat con KB', repsOrDist: '10 ripetizioni', weightKg: 16 },
         { variantId: 'push_up', name: 'Push-up a terra', repsOrDist: '8 ripetizioni' },
         { variantId: 'sit_up', name: 'Sit-up a terra', repsOrDist: '10 ripetizioni' }
-      ]);
+      ].map(m => ({
+        ...m,
+        semanticSnapshot: buildMetconMovementSemanticSnapshot({ variantId: m.variantId, name: m.name, variants })
+      })));
     } else if (presetKey === 'thruster_airbike') {
       setTitle('Metcon Thruster & Air Bike');
       setType('rounds_cap');
@@ -426,7 +440,10 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         { variantId: 'thruster_bilanciere', name: 'Thruster con bilanciere', repsOrDist: '12 ripetizioni', weightKg: 35 },
         { variantId: 'air_bike', name: 'Air bike (Echo / Assault Bike)', repsOrDist: '15 calorie', caloriesKcal: 15 },
         { variantId: 'burpees_over_bar', name: 'Burpees over the bar', repsOrDist: '10 ripetizioni' }
-      ]);
+      ].map(m => ({
+        ...m,
+        semanticSnapshot: buildMetconMovementSemanticSnapshot({ variantId: m.variantId, name: m.name, variants })
+      })));
     } else if (presetKey === 'core_cardio') {
       setTitle('Core & Cardio Burn (Pallof + SkiErg)');
       setType('amrap');
@@ -438,7 +455,10 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         { variantId: 'pallof_press', name: 'Pallof press ai cavi / elastico', repsOrDist: '12 per lato', weightKg: 15 },
         { variantId: 'plank_isometrico', name: 'Plank (a terra o zavorrato)', repsOrDist: '40 secondi' },
         { variantId: 'wall_ball', name: 'Wall ball shot (Palla medica)', repsOrDist: '12 ripetizioni', weightKg: 6 }
-      ]);
+      ].map(m => ({
+        ...m,
+        semanticSnapshot: buildMetconMovementSemanticSnapshot({ variantId: m.variantId, name: m.name, variants })
+      })));
     } else if (presetKey === 'tabata_speed') {
       setTitle('EMOM 10 Minuti');
       setType('emom');
@@ -449,7 +469,10 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       setMovements([
         { name: 'Min 1: Air bike o Vogatore', repsOrDist: '12-15 calorie', caloriesKcal: 14 },
         { variantId: 'devil_press', name: 'Min 2: Devil press con manubri', repsOrDist: '8 ripetizioni', weightKg: 14 }
-      ]);
+      ].map(m => ({
+        ...m,
+        semanticSnapshot: buildMetconMovementSemanticSnapshot({ variantId: m.variantId, name: m.name, variants })
+      })));
     }
   };
 
@@ -466,7 +489,10 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     setRoundsCapRefRounds(0);
     setEmomIntervalSec(gen.emomIntervalSec);
     setEmomMode(gen.type === 'emom' ? gen.emomMode : undefined);
-    setMovements(gen.allMovements.map(m => ({ ...m })));
+    setMovements(gen.allMovements.map(m => ({
+      ...m,
+      semanticSnapshot: m.semanticSnapshot || buildMetconMovementSemanticSnapshot({ variantId: m.variantId, name: m.name, variants })
+    })));
     setInstructions(gen.instructions);
     setGenerationMetadata(gen.generationMetadata ? { ...gen.generationMetadata } : undefined);
   };
@@ -484,7 +510,10 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     setTargetRounds(log.targetRounds || 1);
     setRoundsCapRefRounds(log.type === 'rounds_cap' && log.targetRounds ? log.targetRounds : 0);
     setEmomIntervalSec(log.emomIntervalSec);
-    setMovements(log.movements);
+    setMovements(log.movements.map(m => ({
+      ...m,
+      semanticSnapshot: m.semanticSnapshot || buildMetconMovementSemanticSnapshot({ variantId: m.variantId, name: m.name, variants })
+    })));
     setInstructions(log.instructions || '');
   };
 

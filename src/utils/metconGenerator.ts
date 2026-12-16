@@ -24,6 +24,8 @@ import {
   resolveEmomRotationsForRequestedDuration,
   tryComputeEmomTiming
 } from './metconTiming';
+import { buildMetconMovementSemanticSnapshot } from './metconSemanticSnapshot';
+import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 
 export const METCON_GENERATOR_ENGINE_ID = 'irontrack_metcon_generator' as const;
 export const METCON_GENERATOR_RULES_VERSION = '1.0.0' as const;
@@ -70,7 +72,8 @@ function buildMovementFromCandidate(
   candidate: MetconCandidate,
   durationMin: number,
   type: 'amrap' | 'for_time' | 'emom',
-  preferCalories: boolean = false
+  preferCalories: boolean = false,
+  variants: readonly ExerciseVariant[] = INITIAL_EXERCISE_VARIANTS
 ): MetconMovementItem | null {
   let chosenPrescription: (typeof candidate.prescriptions)[number] | undefined;
 
@@ -106,7 +109,12 @@ function buildMovementFromCandidate(
     caloriesKcal: chosenPrescription.unit === 'calorie' ? scaledVal : undefined,
     distanceMeters: chosenPrescription.unit === 'metri' ? scaledVal : undefined,
     weightKg: undefined, // Explicitly no arbitrary automatic loads
-    note: candidate.note
+    note: candidate.note,
+    semanticSnapshot: buildMetconMovementSemanticSnapshot({
+      variantId: candidate.variantId,
+      name: candidate.name,
+      variants
+    })
   };
 }
 
@@ -238,7 +246,7 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
     const index = availableCardio.indexOf(cand);
     availableCardio.splice(index, 1);
 
-    const mov = buildMovementFromCandidate(cand, durationMin, type, true);
+    const mov = buildMovementFromCandidate(cand, durationMin, type, true, options.variants || INITIAL_EXERCISE_VARIANTS);
     if (mov) {
       cardioMovement = mov;
       usedVariantIds.add(cand.variantId);
@@ -337,7 +345,7 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
   // Convert to MetconMovementItem without arbitrary fallbacks
   const functionalMovements: MetconMovementItem[] = [];
   for (const cand of selectedFunctionalCandidates) {
-    const mov = buildMovementFromCandidate(cand, durationMin, type, false);
+    const mov = buildMovementFromCandidate(cand, durationMin, type, false, options.variants || INITIAL_EXERCISE_VARIANTS);
     if (mov) {
       functionalMovements.push(mov);
     }
@@ -469,14 +477,22 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
 /**
  * Converts a GeneratedMetcon to MetconResultLog for direct workout activation
  */
-export function toMetconResultLog(gen: GeneratedMetcon): MetconResultLog {
+export function toMetconResultLog(gen: GeneratedMetcon, variants?: readonly ExerciseVariant[]): MetconResultLog {
   if (gen.status !== 'complete') {
     throw new Error(`Impossibile convertire in MetconResultLog un Metcon incompleto (stato: ${gen.status})`);
   }
+  const targetVariants = variants || INITIAL_EXERCISE_VARIANTS;
   return {
     title: gen.title,
     type: gen.type,
-    movements: gen.allMovements.map(m => ({ ...m })),
+    movements: gen.allMovements.map(m => ({
+      ...m,
+      semanticSnapshot: m.semanticSnapshot || buildMetconMovementSemanticSnapshot({
+        variantId: m.variantId,
+        name: m.name,
+        variants: targetVariants
+      })
+    })),
     roundsCompleted: 0,
     partialReps: 0,
     elapsedTimeSec: 0,
@@ -495,10 +511,11 @@ export function toMetconResultLog(gen: GeneratedMetcon): MetconResultLog {
 /**
  * Converts a GeneratedMetcon to MetconConfig for routine saving
  */
-export function toMetconConfig(gen: GeneratedMetcon): MetconConfig {
+export function toMetconConfig(gen: GeneratedMetcon, variants?: readonly ExerciseVariant[]): MetconConfig {
   if (gen.status !== 'complete') {
     throw new Error(`Impossibile convertire in MetconConfig un Metcon incompleto (stato: ${gen.status})`);
   }
+  const targetVariants = variants || INITIAL_EXERCISE_VARIANTS;
   return {
     id: gen.id,
     title: gen.title,
@@ -508,7 +525,14 @@ export function toMetconConfig(gen: GeneratedMetcon): MetconConfig {
     timeCapSec: gen.timeCapSec,
     emomIntervalSec: gen.emomIntervalSec,
     ...(gen.emomMode !== undefined ? { emomMode: gen.emomMode } : {}),
-    movements: gen.allMovements.map(m => ({ ...m })),
+    movements: gen.allMovements.map(m => ({
+      ...m,
+      semanticSnapshot: m.semanticSnapshot || buildMetconMovementSemanticSnapshot({
+        variantId: m.variantId,
+        name: m.name,
+        variants: targetVariants
+      })
+    })),
     instructions: gen.instructions,
     ...(gen.generationMetadata
       ? { generationMetadata: { ...gen.generationMetadata } }

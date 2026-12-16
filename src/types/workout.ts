@@ -200,6 +200,34 @@ export interface MetconGenerationMetadata {
   catalogFingerprint: string;
 }
 
+export interface ResolvedMetconMovementSemanticSnapshot {
+  formulaVersion: 1;
+  variantResolved: true;
+  resolvedVariantId?: string;
+  category?: ExerciseCategory;
+  equipment?: EquipmentType;
+  primaryPattern?: MovementPattern;
+  secondaryPatterns?: MovementPattern[];
+  primaryMuscleGroup?: MuscleGroup;
+  secondaryMuscles?: MuscleGroup[];
+  jointImpact?: JointImpactLevel;
+  lumbarLoad?: StressLoadLevel;
+  axialLoad?: StressLoadLevel;
+  technicalComplexity?: TechnicalComplexityLevel;
+  eligibility?: MetconEligibilityStatus;
+  isBodyweight?: boolean;
+  isCardio?: boolean;
+}
+
+export interface UnresolvedMetconMovementSemanticSnapshot {
+  formulaVersion: 1;
+  variantResolved: false;
+}
+
+export type MetconMovementSemanticSnapshot =
+  | ResolvedMetconMovementSemanticSnapshot
+  | UnresolvedMetconMovementSemanticSnapshot;
+
 export interface MetconMovementItem {
   variantId?: string;
   name: string;
@@ -210,6 +238,7 @@ export interface MetconMovementItem {
   caloriesKcal?: number;
   distanceMeters?: number;
   note?: string;
+  semanticSnapshot?: MetconMovementSemanticSnapshot;
 }
 
 export type MetconEmomMode = 'alternating_station' | 'all_movements';

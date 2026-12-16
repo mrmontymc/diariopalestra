@@ -41,6 +41,7 @@ import {
 } from './exerciseSemantics';
 import { validateVariantMetconClassification } from './metconCatalog';
 import { VALID_METCON_EMOM_MODES } from './metconTiming';
+import { validateMetconMovementSemanticSnapshot } from './metconSemanticSnapshot';
 
 export const BACKUP_FORMAT = 'irontrack-backup' as const;
 export const BACKUP_SCHEMA_VERSION = 1 as const;
@@ -671,6 +672,13 @@ function validateMetconMovements(value: unknown, path: string): string | null {
     }
     if (m.distanceMeters !== undefined && !isNonNegativeFinite(m.distanceMeters)) {
       return failValidation(`${mPath}.distanceMeters`, 'distanza non valida');
+    }
+    if (m.semanticSnapshot !== undefined) {
+      const snapErr = validateMetconMovementSemanticSnapshot(
+        m.semanticSnapshot,
+        `${mPath}.semanticSnapshot`
+      );
+      if (snapErr) return snapErr;
     }
   }
   return null;
