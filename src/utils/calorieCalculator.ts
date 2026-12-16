@@ -10,7 +10,7 @@ import {
   MetconResultLog,
   WorkoutSessionLog
 } from '../types/workout';
-import { getTabataTotalDurationSec } from './metconTiming';
+import { getTabataTotalDurationSec, resolveEmomTimingForRuntime } from './metconTiming';
 import {
   getBodyweightBiomechanics,
   getStatureWorkFactor,
@@ -277,10 +277,7 @@ export function isLiveCardioTargetCompleted(live: ActiveCardioBlockState): boole
 }
 
 export function getMetconEmomTotalDurationSec(metcon: MetconResultLog): number {
-  const exerciseCount = Math.max(1, metcon.movements?.length || 0);
-  const targetRounds = metcon.targetRounds || 3;
-  const intervalSec = metcon.emomIntervalSec || 60;
-  return exerciseCount * targetRounds * intervalSec;
+  return resolveEmomTimingForRuntime(metcon).totalDurationSec;
 }
 
 export function getEffectiveMetconTimeCapSec(metcon: MetconResultLog): number | undefined {

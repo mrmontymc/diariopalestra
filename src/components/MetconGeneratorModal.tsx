@@ -362,11 +362,25 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                   </span>
                   <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-zinc-800 text-zinc-300 border border-zinc-700/60 flex items-center gap-1">
                     <Clock className="w-3 h-3 text-orange-400" />
-                    {currentMetcon.durationMin}' ({currentMetcon.timeCapSec}s cap)
+                    {currentMetcon.type === 'emom'
+                      ? `${currentMetcon.durationMin}' (${currentMetcon.timeCapSec}s)`
+                      : `${currentMetcon.durationMin}' (${currentMetcon.timeCapSec}s cap)`}
                   </span>
                   {currentMetcon.targetRounds && (
                     <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-zinc-800 text-zinc-300 border border-zinc-700/60">
-                      {currentMetcon.targetRounds} Giri
+                      {currentMetcon.type === 'emom'
+                        ? `${currentMetcon.targetRounds} Rotazioni · ${
+                            currentMetcon.emomTotalIntervals ??
+                            currentMetcon.targetRounds * currentMetcon.allMovements.length
+                          } intervalli`
+                        : `${currentMetcon.targetRounds} Giri`}
+                    </span>
+                  )}
+                  {currentMetcon.type === 'emom' && (
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-orange-500/15 text-orange-300 border border-orange-500/30">
+                      {currentMetcon.emomMode === 'all_movements'
+                        ? 'All Movements'
+                        : 'Alternating Station'}
                     </span>
                   )}
                 </div>

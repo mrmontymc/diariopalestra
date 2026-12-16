@@ -1,6 +1,11 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
-import { MetconResultLog, MetconMovementItem, MetconGenerationMetadata } from '../types/workout';
+import {
+  MetconResultLog,
+  MetconMovementItem,
+  MetconGenerationMetadata,
+  MetconEmomMode
+} from '../types/workout';
 import { generateRandomMetcon } from '../utils/metconGenerator';
 import { classifyExerciseSemantics, isVariantArchived } from '../utils/exerciseSemantics';
 import {
@@ -15,7 +20,12 @@ import {
 } from '../data/navySealWorkouts';
 import { EditableNumberInput } from './EditableNumberInput';
 import { METRIC_LIMITS } from '../utils/numericInputRules';
-import { syncMovementWeightInRepsText } from '../utils/metconTiming';
+import {
+  formatEmomDurationLabel,
+  resolveEffectiveEmomMode,
+  syncMovementWeightInRepsText,
+  tryComputeEmomTiming
+} from '../utils/metconTiming';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import {
   Plus,
@@ -91,6 +101,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   const [emomIntervalSec, setEmomIntervalSec] = useState<number | undefined>(
     currentMetcon?.emomIntervalSec
   );
+  const [emomMode, setEmomMode] = useState<MetconEmomMode | undefined>(
+    currentMetcon?.type === 'emom' ? currentMetcon.emomMode : undefined
+  );
   const [instructions, setInstructions] = useState(
     currentMetcon ? currentMetcon.instructions || '' : DEFAULT_CUSTOMIZER_INSTRUCTIONS
   );
@@ -122,6 +135,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         );
         setTargetRounds(currentMetcon.targetRounds || 3);
         setEmomIntervalSec(currentMetcon.emomIntervalSec);
+        setEmomMode(currentMetcon.type === 'emom' ? currentMetcon.emomMode : undefined);
         setInstructions(currentMetcon.instructions || '');
         if (currentMetcon.movements && currentMetcon.movements.length > 0) {
           setMovements(currentMetcon.movements.map(m => ({ ...m })));
@@ -139,6 +153,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         setTimeCapMin(10);
         setTargetRounds(3);
         setEmomIntervalSec(undefined);
+        setEmomMode(undefined);
         setInstructions(DEFAULT_CUSTOMIZER_INSTRUCTIONS);
         setMovements(DEFAULT_CUSTOMIZER_MOVEMENTS.map(m => ({ ...m })));
         setGenerationMetadata(undefined);
@@ -246,15 +261,35 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     setMovements(prev => prev.filter((_, i) => i !== index));
   };
 
+  const emomTimingState =
+    type === 'emom'
+      ? tryComputeEmomTiming({
+          movementsCount: movements.length,
+          targetRounds,
+          emomIntervalSec,
+          emomMode
+        })
+      : null;
+
+  const isLegacyEmomWithoutMode = Boolean(
+    currentMetcon?.type === 'emom' &&
+      currentMetcon.emomMode === undefined &&
+      type === 'emom' &&
+      emomMode === undefined
+  );
+
   const handleApply = () => {
+    if (type === 'emom' && !emomTimingState?.ok) {
+      return;
+    }
+
     const nowMs = Date.now();
     const preservedElapsed = currentMetcon
       ? resolveMetconElapsedSec(currentMetcon, nowMs)
       : 0;
-    const effectiveEmomInterval = emomIntervalSec ?? 60;
     const timeCapSec =
-      type === 'emom'
-        ? Math.max(1, movements.length) * targetRounds * effectiveEmomInterval
+      type === 'emom' && emomTimingState?.ok
+        ? emomTimingState.value.totalDurationSec
         : type === 'free'
         ? undefined
         : timeCapMin * 60;
@@ -298,6 +333,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       timeCapSec,
       targetRounds: nextTargetRounds,
       emomIntervalSec: type === 'emom' ? emomIntervalSec : undefined,
+      ...(type === 'emom' ? { emomMode: resolveEffectiveEmomMode(emomMode) } : {}),
       activeTimerStartedAt: currentMetcon?.activeTimerStartedAt ? nowMs : undefined,
       ...(generationMetadata ? { generationMetadata: { ...generationMetadata } } : {})
     };
@@ -314,6 +350,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   // Preset templates
   const applyPreset = (presetKey: 'pdf_amrap8' | 'thruster_airbike' | 'core_cardio' | 'tabata_speed') => {
     setGenerationMetadata(undefined);
+    setEmomMode(presetKey === 'tabata_speed' ? 'alternating_station' : undefined);
     if (presetKey === 'pdf_amrap8') {
       setTitle("AMRAP 8' (PDF Day 1)");
       setType('amrap');
@@ -350,6 +387,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       setTitle('EMOM 10 Minuti');
       setType('emom');
       setTimeCapMin(10);
+      setTargetRounds(5);
       setEmomIntervalSec(60);
       setMovements([
         { name: 'Min 1: Air bike o Vogatore', repsOrDist: '12-15 calorie', caloriesKcal: 14 },
@@ -368,6 +406,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     setTimeCapMin(gen.durationMin);
     setTargetRounds(gen.targetRounds || 3);
     setEmomIntervalSec(gen.emomIntervalSec);
+    setEmomMode(gen.type === 'emom' ? gen.emomMode : undefined);
     setMovements(gen.allMovements.map(m => ({ ...m })));
     setInstructions(gen.instructions);
     setGenerationMetadata(gen.generationMetadata ? { ...gen.generationMetadata } : undefined);
@@ -378,6 +417,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     if (!wod) return;
     const log = toNavySealMetconResultLog(wod);
     setGenerationMetadata(undefined);
+    setEmomMode(log.emomMode);
     setTitle(log.title);
     setType(log.type);
     setTimeCapMin(log.timeCapSec ? Math.round(log.timeCapSec / 60) : 30);
@@ -626,26 +666,100 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
             )}
 
             {(type === 'rounds_cap' || type === 'for_time' || type === 'emom') && (
-              <div className="col-span-2">
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-semibold text-zinc-400">
-                    Numero di Giri Multipli ({type === 'emom' ? 'Rotazione' : 'Target'})
-                  </label>
-                  {type === 'emom' && (
-                    <span className="text-[10px] text-orange-400 font-mono font-semibold">
-                      Totale: {movements.length * targetRounds} intervalli ({Math.round((movements.length * targetRounds * (emomIntervalSec ?? 60)) / 60)} min)
-                    </span>
+              <div className="col-span-2 space-y-2.5">
+                {type === 'emom' && (
+                  <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-zinc-300 uppercase tracking-wider">
+                        Modalità EMOM
+                      </span>
+                      {isLegacyEmomWithoutMode && (
+                        <span className="text-[10px] font-semibold text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-md">
+                          Legacy equivalente: Alternating Station
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        aria-pressed={resolveEffectiveEmomMode(emomMode) === 'alternating_station'}
+                        onClick={() => setEmomMode('alternating_station')}
+                        className={`px-2.5 py-2 rounded-xl border text-left transition-all ${
+                          resolveEffectiveEmomMode(emomMode) === 'alternating_station'
+                            ? 'bg-orange-500/20 border-orange-500/50 text-orange-200'
+                            : 'bg-zinc-900 border-zinc-700/70 text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        <div className="text-xs font-bold">Alternating Station</div>
+                        <div className="text-[10px] opacity-80 leading-tight mt-0.5">
+                          1 movimento per intervallo a rotazione
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={resolveEffectiveEmomMode(emomMode) === 'all_movements'}
+                        onClick={() => setEmomMode('all_movements')}
+                        className={`px-2.5 py-2 rounded-xl border text-left transition-all ${
+                          resolveEffectiveEmomMode(emomMode) === 'all_movements'
+                            ? 'bg-orange-500/20 border-orange-500/50 text-orange-200'
+                            : 'bg-zinc-900 border-zinc-700/70 text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        <div className="text-xs font-bold">All Movements</div>
+                        <div className="text-[10px] opacity-80 leading-tight mt-0.5">
+                          Tutti i movimenti in ogni intervallo
+                        </div>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-zinc-400 leading-snug">
+                      {resolveEffectiveEmomMode(emomMode) === 'alternating_station'
+                        ? 'Ogni intervallo è dedicato a un solo esercizio in sequenza ciclica. Intervalli totali = movimenti × rotazioni.'
+                        : 'Tutti i movimenti vengono completati dentro ogni singolo intervallo. Intervalli totali = numero di intervalli.'}
+                    </p>
+                  </div>
+                )}
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                    <label className="block text-xs font-semibold text-zinc-400">
+                      {type === 'emom'
+                        ? resolveEffectiveEmomMode(emomMode) === 'alternating_station'
+                          ? 'Numero di Rotazioni Complete'
+                          : 'Numero di Intervalli'
+                        : 'Numero di Giri Target'}
+                    </label>
+                    {type === 'emom' && emomTimingState?.ok && (
+                      <span
+                        data-testid="emom-customizer-summary"
+                        className="text-[10px] text-orange-400 font-mono font-semibold"
+                      >
+                        {emomTimingState.value.effectiveMode === 'alternating_station'
+                          ? `${movements.length} mov. × ${targetRounds} rotazioni = ${emomTimingState.value.totalIntervals} intervalli · ${formatEmomDurationLabel(emomTimingState.value.totalDurationSec)} (${emomTimingState.value.totalDurationSec}s)`
+                          : `${emomTimingState.value.totalIntervals} intervalli (tutti i ${movements.length} mov.) · ${formatEmomDurationLabel(emomTimingState.value.totalDurationSec)} (${emomTimingState.value.totalDurationSec}s)`}
+                      </span>
+                    )}
+                  </div>
+                  <EditableNumberInput
+                    min={1}
+                    max={METRIC_LIMITS.METCON_ROUNDS_MAX}
+                    fallbackValue={3}
+                    value={targetRounds}
+                    onChange={val => setTargetRounds(val)}
+                    ariaLabel={
+                      type === 'emom'
+                        ? resolveEffectiveEmomMode(emomMode) === 'alternating_station'
+                          ? 'Numero di rotazioni complete EMOM'
+                          : 'Numero di intervalli EMOM'
+                        : 'Numero giri target'
+                    }
+                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold focus:outline-none focus:border-orange-500"
+                  />
+                  {type === 'emom' && emomTimingState && !emomTimingState.ok && (
+                    <p className="mt-1.5 text-[11px] font-semibold text-amber-300">
+                      {emomTimingState.error}
+                    </p>
                   )}
                 </div>
-                <EditableNumberInput
-                  min={1}
-                  max={METRIC_LIMITS.METCON_ROUNDS_MAX}
-                  fallbackValue={3}
-                  value={targetRounds}
-                  onChange={val => setTargetRounds(val)}
-                  ariaLabel="Numero giri target"
-                  className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold focus:outline-none focus:border-orange-500"
-                />
               </div>
             )}
           </div>
@@ -916,7 +1030,8 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
           <button
             type="button"
             onClick={handleApply}
-            className="flex-1 min-h-[44px] py-3 bg-orange-500 hover:bg-orange-400 text-zinc-950 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-lg shadow-orange-500/20 transition-colors"
+            disabled={type === 'emom' && (!emomTimingState || !emomTimingState.ok)}
+            className="flex-1 min-h-[44px] py-3 bg-orange-500 hover:bg-orange-400 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-lg shadow-orange-500/20 transition-colors"
           >
             <Check className="w-4 h-4 stroke-[3]" />
             Applica alla Seduta

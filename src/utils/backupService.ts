@@ -11,6 +11,7 @@ import type {
   ExerciseVariantStats,
   HeartRateSessionData,
   MetconConfig,
+  MetconEmomMode,
   MetconPrescriptionUnit,
   MetconResultLog,
   MetconSeedOrigin,
@@ -39,6 +40,7 @@ import {
   stripArchivedMetadataForBuiltIn,
 } from './exerciseSemantics';
 import { validateVariantMetconClassification } from './metconCatalog';
+import { VALID_METCON_EMOM_MODES } from './metconTiming';
 
 export const BACKUP_FORMAT = 'irontrack-backup' as const;
 export const BACKUP_SCHEMA_VERSION = 1 as const;
@@ -713,6 +715,14 @@ function validateMetconConfig(value: unknown, path: string): string | null {
   if (value.emomIntervalSec !== undefined && !isPositiveFinite(value.emomIntervalSec)) {
     return failValidation(`${path}.emomIntervalSec`, 'emomIntervalSec non valido');
   }
+  if (value.emomMode !== undefined) {
+    if (value.type !== 'emom') {
+      return failValidation(`${path}.emomMode`, 'emomMode consentito solo per circuiti di tipo "emom"');
+    }
+    if (!VALID_METCON_EMOM_MODES.has(value.emomMode as MetconEmomMode)) {
+      return failValidation(`${path}.emomMode`, 'emomMode non valido');
+    }
+  }
   const movErr = validateMetconMovements(value.movements, `${path}.movements`);
   if (movErr) return movErr;
   if (typeof value.instructions !== 'string') return failValidation(`${path}.instructions`, 'attesa stringa');
@@ -1052,6 +1062,14 @@ function validateSessionLog(value: unknown, path: string): string | null {
     if (!isNonNegativeFinite(m.elapsedTimeSec)) return failValidation(`${mPath}.elapsedTimeSec`, 'numero non valido');
     if (m.emomIntervalSec !== undefined && !isPositiveFinite(m.emomIntervalSec)) {
       return failValidation(`${mPath}.emomIntervalSec`, 'emomIntervalSec non valido');
+    }
+    if (m.emomMode !== undefined) {
+      if (m.type !== 'emom') {
+        return failValidation(`${mPath}.emomMode`, 'emomMode consentito solo per circuiti di tipo "emom"');
+      }
+      if (!VALID_METCON_EMOM_MODES.has(m.emomMode as MetconEmomMode)) {
+        return failValidation(`${mPath}.emomMode`, 'emomMode non valido');
+      }
     }
     if (m.instructions !== undefined && typeof m.instructions !== 'string') {
       return failValidation(`${mPath}.instructions`, 'attesa stringa');

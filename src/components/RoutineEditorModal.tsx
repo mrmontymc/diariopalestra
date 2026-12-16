@@ -1517,7 +1517,9 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                                   ...prev.metcon,
                                   type: nextType,
                                   emomIntervalSec:
-                                    nextType === 'emom' ? prev.metcon.emomIntervalSec : undefined
+                                    nextType === 'emom' ? prev.metcon.emomIntervalSec : undefined,
+                                  emomMode:
+                                    nextType === 'emom' ? prev.metcon.emomMode : undefined
                                 }
                               : undefined
                           }));

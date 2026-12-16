@@ -212,6 +212,8 @@ export interface MetconMovementItem {
   note?: string;
 }
 
+export type MetconEmomMode = 'alternating_station' | 'all_movements';
+
 export interface MetconConfig {
   id: string;
   title: string; // e.g. "AMRAP 8'", "3 giri a tempo (cap 10')", "4 giri (cap 10')", "EMOM 10'"
@@ -220,6 +222,7 @@ export interface MetconConfig {
   targetRounds?: number;
   timeCapSec?: number;
   emomIntervalSec?: number;
+  emomMode?: MetconEmomMode;
   movements: MetconMovementItem[];
   instructions: string;
   generationMetadata?: MetconGenerationMetadata;
@@ -316,6 +319,7 @@ export interface MetconResultLog {
   targetRounds?: number;
   timeCapSec?: number;
   emomIntervalSec?: number; // default 60s per exercise minute
+  emomMode?: MetconEmomMode;
   executionStatus?: ActivityExecutionStatus;
   activeTimerStartedAt?: number; // transient timestamp when timer is running; cleared on pause/finish
   generationMetadata?: MetconGenerationMetadata;

@@ -1,9 +1,263 @@
-import { MetconMovementItem, MetconResultLog } from '../types/workout';
+import { MetconEmomMode, MetconMovementItem, MetconResultLog } from '../types/workout';
 
 export const TABATA_WORK_SEC = 20;
 export const TABATA_REST_SEC = 10;
 export const TABATA_CYCLE_SEC = TABATA_WORK_SEC + TABATA_REST_SEC; // 30s
 export const TABATA_DEFAULT_ROUNDS = 8; // 240s (4 min)
+
+export const EMOM_DEFAULT_INTERVAL_SEC = 60;
+export const EMOM_SUPPORTED_INTERVALS_SEC = [30, 45, 60, 90, 120] as const;
+export const VALID_METCON_EMOM_MODES: ReadonlySet<MetconEmomMode> = new Set([
+  'alternating_station',
+  'all_movements'
+]);
+
+export interface EmomTimingInput {
+  movementsCount: number;
+  targetRounds: number;
+  emomIntervalSec?: number;
+  emomMode?: MetconEmomMode;
+}
+
+export interface EmomTimingResult {
+  effectiveMode: MetconEmomMode;
+  isModeLegacyFallback: boolean;
+  movementsCount: number;
+  targetRounds: number;
+  intervalSec: number;
+  totalIntervals: number;
+  totalDurationSec: number;
+  totalDurationMin: number;
+}
+
+export type EmomTimingValidationResult =
+  | { ok: true; value: EmomTimingResult }
+  | { ok: false; error: string };
+
+export interface EmomIntervalSnapshot {
+  currentInterval: number;
+  totalIntervals: number;
+  secondsLeftInCurrentInterval: number;
+  currentRotation: number;
+  currentExerciseIndex: number;
+  progressPct: number;
+  isFinished: boolean;
+}
+
+export function resolveEffectiveEmomMode(emomMode?: MetconEmomMode): MetconEmomMode {
+  if (emomMode === undefined) return 'alternating_station';
+  if (VALID_METCON_EMOM_MODES.has(emomMode)) return emomMode;
+  throw new Error(`Modalità EMOM non valida: ${String(emomMode)}`);
+}
+
+export function validateEmomTimingInput(input: EmomTimingInput): string | null {
+  if (
+    typeof input.movementsCount !== 'number' ||
+    !Number.isInteger(input.movementsCount) ||
+    input.movementsCount < 1
+  ) {
+    return 'Il numero di movimenti EMOM deve essere un intero positivo (>= 1).';
+  }
+  if (
+    typeof input.targetRounds !== 'number' ||
+    !Number.isInteger(input.targetRounds) ||
+    input.targetRounds < 1
+  ) {
+    return 'Il numero di rotazioni/intervalli EMOM deve essere un intero positivo (>= 1).';
+  }
+  if (
+    input.emomIntervalSec !== undefined &&
+    (typeof input.emomIntervalSec !== 'number' ||
+      !Number.isFinite(input.emomIntervalSec) ||
+      input.emomIntervalSec <= 0)
+  ) {
+    return 'La durata dell’intervallo EMOM deve essere un numero finito positivo (> 0s).';
+  }
+  if (
+    input.emomMode !== undefined &&
+    !VALID_METCON_EMOM_MODES.has(input.emomMode)
+  ) {
+    return `Modalità EMOM non valida: ${String(input.emomMode)}.`;
+  }
+  return null;
+}
+
+export function tryComputeEmomTiming(input: EmomTimingInput): EmomTimingValidationResult {
+  const err = validateEmomTimingInput(input);
+  if (err) {
+    return { ok: false, error: err };
+  }
+
+  const isModeLegacyFallback = input.emomMode === undefined;
+  const effectiveMode = resolveEffectiveEmomMode(input.emomMode);
+  const intervalSec =
+    input.emomIntervalSec === undefined ? EMOM_DEFAULT_INTERVAL_SEC : input.emomIntervalSec;
+  const totalIntervals =
+    effectiveMode === 'alternating_station'
+      ? input.movementsCount * input.targetRounds
+      : input.targetRounds;
+  const totalDurationSec = totalIntervals * intervalSec;
+  const totalDurationMin = totalDurationSec / 60;
+
+  if (
+    !Number.isFinite(totalIntervals) ||
+    !Number.isSafeInteger(totalIntervals) ||
+    totalIntervals < 1 ||
+    !Number.isFinite(totalDurationSec) ||
+    totalDurationSec <= 0 ||
+    !Number.isFinite(totalDurationMin)
+  ) {
+    return {
+      ok: false,
+      error: 'I parametri EMOM producono una durata totale non valida o non finita.'
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      effectiveMode,
+      isModeLegacyFallback,
+      movementsCount: input.movementsCount,
+      targetRounds: input.targetRounds,
+      intervalSec,
+      totalIntervals,
+      totalDurationSec,
+      totalDurationMin
+    }
+  };
+}
+
+export function computeEmomTiming(input: EmomTimingInput): EmomTimingResult {
+  const res = tryComputeEmomTiming(input);
+  if (!res.ok) {
+    throw new Error(res.error);
+  }
+  return res.value;
+}
+
+/**
+ * Deterministically picks the complete rotation count closest to the requested duration
+ * for an `alternating_station` EMOM without enforcing an arbitrary minimum of 2 rotations.
+ * Equidistant ties break conservatively downward to avoid unnecessary duration overruns.
+ */
+export function resolveEmomRotationsForRequestedDuration(
+  requestedDurationSec: number,
+  stationsCount: number,
+  intervalSec: number = EMOM_DEFAULT_INTERVAL_SEC
+): number {
+  if (
+    typeof requestedDurationSec !== 'number' ||
+    !Number.isFinite(requestedDurationSec) ||
+    requestedDurationSec <= 0
+  ) {
+    throw new Error('La durata richiesta per l’EMOM deve essere finita e positiva.');
+  }
+  if (typeof stationsCount !== 'number' || !Number.isInteger(stationsCount) || stationsCount < 1) {
+    throw new Error('Il numero di stazioni EMOM deve essere un intero positivo (>= 1).');
+  }
+  if (typeof intervalSec !== 'number' || !Number.isFinite(intervalSec) || intervalSec <= 0) {
+    throw new Error('La durata dell’intervallo EMOM deve essere finita e positiva.');
+  }
+
+  const rotationDurationSec = stationsCount * intervalSec;
+  const exactRotations = requestedDurationSec / rotationDurationSec;
+  if (!Number.isFinite(exactRotations) || exactRotations <= 0) {
+    throw new Error('Impossibile determinare un numero valido di rotazioni EMOM.');
+  }
+
+  const floorRot = Math.floor(exactRotations);
+  const ceilRot = Math.ceil(exactRotations);
+  if (floorRot < 1) {
+    return 1;
+  }
+
+  const diffFloor = Math.abs(requestedDurationSec - floorRot * rotationDurationSec);
+  const diffCeil = Math.abs(ceilRot * rotationDurationSec - requestedDurationSec);
+  return diffCeil < diffFloor ? ceilRot : floorRot;
+}
+
+export function formatEmomDurationLabel(totalDurationSec: number): string {
+  if (typeof totalDurationSec !== 'number' || !Number.isFinite(totalDurationSec) || totalDurationSec < 0) {
+    return '—';
+  }
+  const roundedSec = Math.round(totalDurationSec);
+  if (roundedSec === 0) return '0s';
+  if (roundedSec % 60 === 0) {
+    return `${roundedSec / 60} min`;
+  }
+  if (roundedSec < 60) {
+    return `${roundedSec}s`;
+  }
+  const mins = Math.floor(roundedSec / 60);
+  const secs = roundedSec % 60;
+  return `${mins}m ${secs}s`;
+}
+
+/**
+ * Runtime resolver for persisted/historical MetconResultLog records that may omit optional
+ * `targetRounds`, `emomIntervalSec`, or `emomMode` without mutating the source object.
+ */
+export function resolveEmomTimingForRuntime(
+  metcon: Pick<MetconResultLog, 'movements' | 'targetRounds' | 'emomIntervalSec' | 'emomMode'>
+): EmomTimingResult {
+  const movementsCount = Math.max(1, metcon.movements?.length || 0);
+  const targetRounds =
+    typeof metcon.targetRounds === 'number' &&
+    Number.isInteger(metcon.targetRounds) &&
+    metcon.targetRounds >= 1
+      ? metcon.targetRounds
+      : 3;
+  const emomIntervalSec =
+    typeof metcon.emomIntervalSec === 'number' &&
+    Number.isFinite(metcon.emomIntervalSec) &&
+    metcon.emomIntervalSec > 0
+      ? metcon.emomIntervalSec
+      : undefined;
+  const emomMode =
+    metcon.emomMode !== undefined && VALID_METCON_EMOM_MODES.has(metcon.emomMode)
+      ? metcon.emomMode
+      : undefined;
+
+  return computeEmomTiming({
+    movementsCount,
+    targetRounds,
+    emomIntervalSec,
+    emomMode
+  });
+}
+
+export function getEmomIntervalSnapshot(
+  timing: EmomTimingResult,
+  rawElapsedSec: number
+): EmomIntervalSnapshot {
+  const safeElapsed = Math.max(0, Math.floor(rawElapsedSec || 0));
+  const currentInterval = Math.min(
+    timing.totalIntervals,
+    Math.floor(safeElapsed / timing.intervalSec) + 1
+  );
+  const secondsLeftInCurrentInterval = timing.intervalSec - (safeElapsed % timing.intervalSec);
+  const currentRotation =
+    timing.effectiveMode === 'alternating_station'
+      ? Math.floor((currentInterval - 1) / timing.movementsCount) + 1
+      : currentInterval;
+  const currentExerciseIndex =
+    timing.effectiveMode === 'alternating_station'
+      ? (currentInterval - 1) % timing.movementsCount
+      : 0;
+  const progressPct = ((timing.intervalSec - secondsLeftInCurrentInterval) / timing.intervalSec) * 100;
+  const isFinished = safeElapsed >= timing.totalDurationSec;
+
+  return {
+    currentInterval,
+    totalIntervals: timing.totalIntervals,
+    secondsLeftInCurrentInterval,
+    currentRotation,
+    currentExerciseIndex,
+    progressPct,
+    isFinished
+  };
+}
 
 export type TabataPhase = 'work' | 'rest';
 

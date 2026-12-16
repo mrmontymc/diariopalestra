@@ -604,11 +604,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
           }
         } else if (current.type === 'emom') {
           const curIntervalSec = current.emomIntervalSec || 60;
-          const curTotalEmom =
-            capToReach ??
-            Math.max(1, current.movements?.length || 0) *
-              (current.targetRounds || 3) *
-              curIntervalSec;
+          const curTotalEmom = capToReach ?? 0;
           const secInInterval = next % curIntervalSec;
           const remainingInInterval = (curIntervalSec - secInInterval) % curIntervalSec;
           if (remainingInInterval <= 3 && remainingInInterval >= 1) {
@@ -616,7 +612,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
           } else if (secInInterval === 0 && next > 0 && next < curTotalEmom) {
             playShortBeep(1046, 0.15);
           }
-          if (next >= curTotalEmom) {
+          if (curTotalEmom > 0 && next >= curTotalEmom) {
             playTimerFinishBeep();
           }
         } else if (current.type === 'tabata') {
@@ -704,6 +700,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     activeMetconLog?.timeCapSec,
     activeMetconLog?.targetRounds,
     activeMetconLog?.emomIntervalSec,
+    activeMetconLog?.emomMode,
     activeMetconMovementsCount
   ]);
 
@@ -1629,6 +1626,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
             timeCapSec: routine.metcon.timeCapSec || routine.metcon.durationSec,
             targetRounds: routine.metcon.targetRounds,
             emomIntervalSec: routine.metcon.emomIntervalSec,
+            ...(routine.metcon.emomMode !== undefined
+              ? { emomMode: routine.metcon.emomMode }
+              : {}),
             executionStatus: 'planned',
             ...(routine.metcon.generationMetadata
               ? { generationMetadata: { ...routine.metcon.generationMetadata } }
@@ -1855,6 +1855,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
             targetRounds: session.metconLog.targetRounds,
             timeCapSec: session.metconLog.timeCapSec,
             emomIntervalSec: session.metconLog.emomIntervalSec,
+            ...(session.metconLog.emomMode !== undefined
+              ? { emomMode: session.metconLog.emomMode }
+              : {}),
             movements: session.metconLog.movements.map(m => ({ ...m })),
             instructions: session.metconLog.instructions || '',
             ...(session.metconLog.generationMetadata

@@ -19,7 +19,13 @@ import {
   hasMetconExecutionProgress,
   resolveMetconElapsedSec
 } from '../utils/calorieCalculator';
-import { computeTabataSnapshot, formatMetconMovementMeta } from '../utils/metconTiming';
+import {
+  computeTabataSnapshot,
+  formatEmomDurationLabel,
+  formatMetconMovementMeta,
+  getEmomIntervalSnapshot,
+  resolveEmomTimingForRuntime
+} from '../utils/metconTiming';
 
 interface MetconSectionProps {
   metconLog: MetconResultLog;
@@ -41,11 +47,12 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   const targetRounds = metconLog.targetRounds || 3;
   const effectiveCapSec = getEffectiveMetconTimeCapSec(metconLog);
   const timeCapSec = effectiveCapSec ?? (metconLog.type === 'amrap' ? 480 : 600);
-  const intervalSec = metconLog.emomIntervalSec || 60; // default 60s per EMOM
-
-  // Total EMOM intervals is strictly a multiple of the number of selected exercises (N exercises * M rounds)
-  const totalEmomIntervals = exerciseCount * targetRounds;
-  const totalEmomDurationSec = totalEmomIntervals * intervalSec;
+  const emomTiming =
+    metconLog.type === 'emom' ? resolveEmomTimingForRuntime(metconLog) : null;
+  const intervalSec = emomTiming ? emomTiming.intervalSec : metconLog.emomIntervalSec || 60;
+  const totalEmomIntervals = emomTiming ? emomTiming.totalIntervals : exerciseCount * targetRounds;
+  const totalEmomDurationSec = emomTiming ? emomTiming.totalDurationSec : totalEmomIntervals * intervalSec;
+  const isAllMovementsEmom = emomTiming?.effectiveMode === 'all_movements';
 
   const elapsedSec = resolveMetconElapsedSec(metconLog, tickNow);
   const tabataSnapshot =
@@ -166,14 +173,20 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   };
 
   // --- EMOM Calculations ---
-  const currentEmomInterval = Math.min(totalEmomIntervals, Math.floor(elapsedSec / intervalSec) + 1);
-  const secondsLeftInCurrentInterval = intervalSec - (elapsedSec % intervalSec);
-  const currentEmomExerciseIdx = (currentEmomInterval - 1) % exerciseCount;
-  const currentEmomRound = Math.floor((currentEmomInterval - 1) / exerciseCount) + 1;
-  const activeEmomMovement = movements[currentEmomExerciseIdx];
-  const nextEmomMovement = movements[(currentEmomExerciseIdx + 1) % exerciseCount];
-  const emomProgressPercent = ((intervalSec - secondsLeftInCurrentInterval) / intervalSec) * 100;
-  const isEmomFinished = elapsedSec >= totalEmomDurationSec;
+  const emomSnapshot = emomTiming ? getEmomIntervalSnapshot(emomTiming, elapsedSec) : null;
+  const currentEmomInterval = emomSnapshot ? emomSnapshot.currentInterval : 1;
+  const secondsLeftInCurrentInterval = emomSnapshot
+    ? emomSnapshot.secondsLeftInCurrentInterval
+    : intervalSec;
+  const currentEmomExerciseIdx = emomSnapshot ? emomSnapshot.currentExerciseIndex : 0;
+  const currentEmomRound = emomSnapshot ? emomSnapshot.currentRotation : 1;
+  const activeEmomMovement = !isAllMovementsEmom ? movements[currentEmomExerciseIdx] : undefined;
+  const nextEmomMovement =
+    !isAllMovementsEmom && exerciseCount > 0
+      ? movements[(currentEmomExerciseIdx + 1) % exerciseCount]
+      : undefined;
+  const emomProgressPercent = emomSnapshot ? emomSnapshot.progressPct : 0;
+  const isEmomFinished = emomSnapshot ? emomSnapshot.isFinished : elapsedSec >= totalEmomDurationSec;
 
   // Skip to next interval in EMOM
   const handleSkipToNextEmomInterval = () => {
@@ -275,7 +288,9 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               </span>
               <span className="text-[10px] text-zinc-400">
                 {metconLog.type === 'emom'
-                  ? `${totalEmomIntervals} intervalli (${targetRounds} giri × ${exerciseCount} es.)`
+                  ? isAllMovementsEmom
+                    ? `${totalEmomIntervals} intervalli · Tutti i movimenti (${formatEmomDurationLabel(totalEmomDurationSec)})`
+                    : `${totalEmomIntervals} intervalli (${targetRounds} rotazioni × ${exerciseCount} es. · ${formatEmomDurationLabel(totalEmomDurationSec)})`
                   : tabataSnapshot
                   ? `${tabataSnapshot.totalRounds} round · 20s/10s`
                   : effectiveCapSec
@@ -605,14 +620,26 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             </div>
           </div>
 
-          {/* Adjust Target Rounds (Multipliers of Exercises) */}
-          <div className="flex items-center justify-between bg-zinc-950/70 px-3 py-1.5 rounded-2xl border border-zinc-800">
+          {/* Adjust Target Rounds / Intervals */}
+          <div className="flex items-center justify-between bg-zinc-950/70 px-3 py-1.5 rounded-2xl border border-zinc-800 gap-2">
             <div className="text-[11px] text-zinc-300">
-              <span className="font-bold text-orange-400">{exerciseCount} Esercizi</span> × {targetRounds} Giri ={' '}
-              <span className="font-bold text-white">{totalEmomIntervals} Intervalli Totali</span>
+              {isAllMovementsEmom ? (
+                <>
+                  <span className="font-bold text-orange-400">{totalEmomIntervals} Intervalli Totali</span> · Tutti i{' '}
+                  {movements.length} movimenti ({formatEmomDurationLabel(totalEmomDurationSec)})
+                </>
+              ) : (
+                <>
+                  <span className="font-bold text-orange-400">{exerciseCount} Esercizi</span> × {targetRounds}{' '}
+                  Rotazioni = <span className="font-bold text-white">{totalEmomIntervals} Intervalli Totali</span> (
+                  {formatEmomDurationLabel(totalEmomDurationSec)})
+                </>
+              )}
             </div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-[10px] text-zinc-500 uppercase font-bold">Giri:</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="text-[10px] text-zinc-500 uppercase font-bold">
+                {isAllMovementsEmom ? 'Intervalli:' : 'Rotazioni:'}
+              </span>
               <button
                 type="button"
                 onClick={() => adjustEmomRounds(-1)}
@@ -638,13 +665,15 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             <div className="flex items-center justify-between mb-2">
               <div>
                 <span className="text-[10px] uppercase font-bold text-orange-400 tracking-wider block">
-                  Intervallo Corrente (EMOM {intervalSec}s)
+                  Intervallo Corrente (EMOM {intervalSec}s · {isAllMovementsEmom ? 'All Movements' : 'Alternating Station'})
                 </span>
                 <div className="text-2xl font-black font-mono text-white">
                   Intervallo {currentEmomInterval} di {totalEmomIntervals}
                 </div>
                 <span className="text-[10px] text-zinc-400">
-                  Giro {currentEmomRound} di {targetRounds} • Es. {currentEmomExerciseIdx + 1} di {exerciseCount}
+                  {isAllMovementsEmom
+                    ? `Tutti i ${movements.length} movimenti in questo intervallo`
+                    : `Rotazione ${currentEmomRound} di ${targetRounds} • Es. ${currentEmomExerciseIdx + 1} di ${exerciseCount}`}
                 </span>
               </div>
 
@@ -668,29 +697,52 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             </div>
 
             {/* Active exercise banner for this specific interval */}
-            {activeEmomMovement && (
-              <div className="p-3 bg-gradient-to-r from-orange-500/20 to-zinc-900 border border-orange-500/40 rounded-xl mb-2.5">
-                <div className="text-[10px] font-black uppercase tracking-wider text-orange-400 mb-1 flex items-center justify-between">
-                  <span>👉 ESERCIZIO ATTIVO (INTERVALLO {currentEmomInterval}/{totalEmomIntervals})</span>
+            {isAllMovementsEmom ? (
+              <div className="p-3 bg-gradient-to-r from-orange-500/20 to-zinc-900 border border-orange-500/40 rounded-xl mb-2.5 space-y-1.5">
+                <div className="text-[10px] font-black uppercase tracking-wider text-orange-400 flex items-center justify-between">
+                  <span>👉 TUTTI I MOVIMENTI (INTERVALLO {currentEmomInterval}/{totalEmomIntervals})</span>
                   <span className="font-mono text-white font-bold">{secondsLeftInCurrentInterval}s rimasti</span>
                 </div>
-                <div className="text-sm font-black text-white">
-                  {activeEmomMovement.name}
-                </div>
-                <div className="text-xs text-orange-200 font-semibold font-mono mt-0.5">
-                  {formatMetconMovementMeta(activeEmomMovement, { separator: ' • ' })}
+                <div className="space-y-1">
+                  {movements.map((mov, idx) => (
+                    <div key={idx} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-white truncate">
+                        {idx + 1}. {mov.name}
+                      </span>
+                      <span className="text-orange-200 font-semibold font-mono shrink-0">
+                        {formatMetconMovementMeta(mov, { separator: ' • ' })}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
-            )}
+            ) : (
+              <>
+                {activeEmomMovement && (
+                  <div className="p-3 bg-gradient-to-r from-orange-500/20 to-zinc-900 border border-orange-500/40 rounded-xl mb-2.5">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-orange-400 mb-1 flex items-center justify-between">
+                      <span>👉 ESERCIZIO ATTIVO (INTERVALLO {currentEmomInterval}/{totalEmomIntervals})</span>
+                      <span className="font-mono text-white font-bold">{secondsLeftInCurrentInterval}s rimasti</span>
+                    </div>
+                    <div className="text-sm font-black text-white">
+                      {activeEmomMovement.name}
+                    </div>
+                    <div className="text-xs text-orange-200 font-semibold font-mono mt-0.5">
+                      {formatMetconMovementMeta(activeEmomMovement, { separator: ' • ' })}
+                    </div>
+                  </div>
+                )}
 
-            {/* Next incoming exercise preview */}
-            {currentEmomInterval < totalEmomIntervals && nextEmomMovement && (
-              <div className="text-[11px] text-zinc-400 px-1 py-1 bg-zinc-900/60 rounded-lg flex items-center justify-between mb-3 border border-zinc-800">
-                <span className="text-zinc-500">Prossimo (Intervallo {currentEmomInterval + 1}):</span>
-                <span className="font-semibold text-zinc-300 truncate max-w-[200px]">
-                  {nextEmomMovement.name}
-                </span>
-              </div>
+                {/* Next incoming exercise preview */}
+                {currentEmomInterval < totalEmomIntervals && nextEmomMovement && (
+                  <div className="text-[11px] text-zinc-400 px-1 py-1 bg-zinc-900/60 rounded-lg flex items-center justify-between mb-3 border border-zinc-800">
+                    <span className="text-zinc-500">Prossimo (Intervallo {currentEmomInterval + 1}):</span>
+                    <span className="font-semibold text-zinc-300 truncate max-w-[200px]">
+                      {nextEmomMovement.name}
+                    </span>
+                  </div>
+                )}
+              </>
             )}
 
             {/* Finished state banner */}
@@ -865,7 +917,11 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       <div className="mt-3 bg-zinc-950/80 rounded-2xl p-3 border border-zinc-800 space-y-1.5">
         <div className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1 flex items-center justify-between">
           <span>Sequenza Movimenti ({movements.length})</span>
-          <span className="text-orange-400 font-mono text-[10px]">Rotazione {targetRounds} giri</span>
+          <span className="text-orange-400 font-mono text-[10px]">
+            {isAllMovementsEmom
+              ? `${targetRounds} intervalli · Tutti i movimenti`
+              : `Rotazione ${targetRounds} giri`}
+          </span>
         </div>
         {movements.map((mov, mi) => (
           <div key={mi} className="flex items-center justify-between text-xs py-1 border-b border-zinc-800/60 last:border-b-0">
