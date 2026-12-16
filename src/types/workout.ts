@@ -204,6 +204,7 @@ export interface ResolvedMetconMovementSemanticSnapshot {
   formulaVersion: 1;
   variantResolved: true;
   resolvedVariantId?: string;
+  originalName?: string;
   category?: ExerciseCategory;
   equipment?: EquipmentType;
   primaryPattern?: MovementPattern;
@@ -215,6 +216,10 @@ export interface ResolvedMetconMovementSemanticSnapshot {
   axialLoad?: StressLoadLevel;
   technicalComplexity?: TechnicalComplexityLevel;
   eligibility?: MetconEligibilityStatus;
+  eligibilityRestrictions?: MetconEligibilityRestriction[];
+  allowedFormats?: MetconConfig['type'][];
+  eligibilityNotes?: string;
+  prescriptions?: MetconPrescriptionRange[];
   isBodyweight?: boolean;
   isCardio?: boolean;
 }
@@ -222,6 +227,8 @@ export interface ResolvedMetconMovementSemanticSnapshot {
 export interface UnresolvedMetconMovementSemanticSnapshot {
   formulaVersion: 1;
   variantResolved: false;
+  originalVariantId?: string;
+  originalName?: string;
 }
 
 export type MetconMovementSemanticSnapshot =

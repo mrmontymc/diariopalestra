@@ -129,8 +129,8 @@ describe('Attività pianificate vs eseguite (Cardio & Metcon)', () => {
 
     // Avvia Lunedì, entra nel tab Metcon, avvia timer per 45s poi mette in pausa e salva
     fireEvent.click(screen.getByText('Start Lunedì'));
-    fireEvent.click(screen.getByText('Metcon'));
-    fireEvent.click(screen.getByText('Avvia Cronometro'));
+    fireEvent.click(screen.getAllByText('Metcon')[0]);
+    fireEvent.click(screen.getByText(/Avvia (?:AMRAP|Cronometro|Rounds Cap)/));
     act(() => {
       vi.advanceTimersByTime(45_000);
     });
@@ -164,16 +164,16 @@ describe('Attività pianificate vs eseguite (Cardio & Metcon)', () => {
     expect(savedFriday.cardioLog?.durationMin).toBe(2); // 90s -> ~2 min, NON i 30' pianificati
     expect(savedFriday.cardioLog?.executionStatus).toBe('started');
 
-    // Avvia Lunedì e completa tutti i 3 giri Metcon -> executionStatus === 'completed'
+    // Avvia Lunedì e completa tutti i 3 giri Metcon raggiungendo il cap -> executionStatus === 'completed'
     fireEvent.click(screen.getByText('Start Lunedì'));
-    fireEvent.click(screen.getByText('Metcon'));
-    fireEvent.click(screen.getByText('Avvia Cronometro'));
+    fireEvent.click(screen.getAllByText('Metcon')[0]);
+    fireEvent.click(screen.getByText('Avvia Rounds Cap'));
+    fireEvent.click(screen.getByText('+1 Giro Completo'));
+    fireEvent.click(screen.getByText('+1 Giro Completo'));
+    fireEvent.click(screen.getByText('+1 Giro Completo'));
     act(() => {
-      vi.advanceTimersByTime(60_000);
+      vi.advanceTimersByTime(600_000);
     });
-    fireEvent.click(screen.getByText(/Completa Giro 1 di 3/));
-    fireEvent.click(screen.getByText(/Completa Giro 2 di 3/));
-    fireEvent.click(screen.getByText(/Completa Ultimo Giro/));
     expect(workoutRef!.activeSession?.metconLog?.executionStatus).toBe('completed');
     fireEvent.click(screen.getByTitle('Termina e salva allenamento'));
     fireEvent.click(screen.getByText('Conferma e Salva'));

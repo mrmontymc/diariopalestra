@@ -1,5 +1,7 @@
-import { MetconConfig, MetconMovementItem, MetconResultLog } from '../types/workout';
+import { ExerciseVariant, MetconConfig, MetconMovementItem, MetconResultLog } from '../types/workout';
 import { CROSSFIT_BENCHMARK_WODS } from './crossfitBenchmarkWods';
+import { INITIAL_EXERCISE_VARIANTS } from './defaultVariants';
+import { buildMetconMovementSemanticSnapshot } from '../utils/metconSemanticSnapshot';
 
 export type NavySealCategory =
   | 'hero_wod'
@@ -419,12 +421,20 @@ export function isBodyweightWod(wod: NavySealWorkout): boolean {
   );
 }
 
-export function toNavySealMetconResultLog(wod: NavySealWorkout): MetconResultLog {
+export function toNavySealMetconResultLog(wod: NavySealWorkout, variants?: readonly ExerciseVariant[]): MetconResultLog {
   const prefix = wod.id.startsWith('seal_') ? 'Navy SEAL' : 'CrossFit';
+  const targetVariants = variants || INITIAL_EXERCISE_VARIANTS;
   return {
     title: `${prefix}: ${wod.name}`,
     type: wod.type,
-    movements: wod.movements.map(m => ({ ...m })),
+    movements: wod.movements.map(m => ({
+      ...m,
+      semanticSnapshot: m.semanticSnapshot || buildMetconMovementSemanticSnapshot({
+        variantId: m.variantId,
+        name: m.name,
+        variants: targetVariants
+      })
+    })),
     roundsCompleted: 0,
     partialReps: 0,
     elapsedTimeSec: 0,
@@ -436,8 +446,9 @@ export function toNavySealMetconResultLog(wod: NavySealWorkout): MetconResultLog
   };
 }
 
-export function toNavySealMetconConfig(wod: NavySealWorkout): MetconConfig {
+export function toNavySealMetconConfig(wod: NavySealWorkout, variants?: readonly ExerciseVariant[]): MetconConfig {
   const prefix = wod.id.startsWith('seal_') ? 'Navy SEAL' : 'CrossFit';
+  const targetVariants = variants || INITIAL_EXERCISE_VARIANTS;
   return {
     id: `${wod.id}_${Date.now()}`,
     title: `${prefix}: ${wod.name}`,
@@ -446,7 +457,14 @@ export function toNavySealMetconConfig(wod: NavySealWorkout): MetconConfig {
     targetRounds: wod.targetRounds,
     timeCapSec: wod.timeCapSec,
     emomIntervalSec: wod.emomIntervalSec,
-    movements: wod.movements.map(m => ({ ...m })),
+    movements: wod.movements.map(m => ({
+      ...m,
+      semanticSnapshot: m.semanticSnapshot || buildMetconMovementSemanticSnapshot({
+        variantId: m.variantId,
+        name: m.name,
+        variants: targetVariants
+      })
+    })),
     instructions: `${wod.instructions} (${wod.rxNote})`
   };
 }

@@ -10,6 +10,7 @@ import { isVariantArchived } from '../utils/exerciseSemantics';
 import { useWorkout } from '../context/WorkoutContext';
 import { useToast } from '../context/ToastContext';
 import { generateRandomMetcon, toMetconConfig } from '../utils/metconGenerator';
+import { buildMetconMovementSemanticSnapshot } from '../utils/metconSemanticSnapshot';
 import {
   ALL_CROSSFIT_WODS,
   NAVY_SEAL_WORKOUTS,
@@ -611,7 +612,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     setEditedRoutine(prev => ({
       ...prev,
       isRestDay: false,
-      metcon: toNavySealMetconConfig(wod)
+      metcon: toNavySealMetconConfig(wod, variants)
     }));
     notifyBanner(`Caricato WOD "${wod.name}"!`);
   };
@@ -647,7 +648,15 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
           ...prev.metcon,
           movements: [
             ...prev.metcon.movements,
-            { name: 'Nuovo esercizio circuito', repsOrDist: '15 ripetizioni', repsNum: 15 }
+            {
+              name: 'Nuovo esercizio circuito',
+              repsOrDist: '15 ripetizioni',
+              repsNum: 15,
+              semanticSnapshot: buildMetconMovementSemanticSnapshot({
+                name: 'Nuovo esercizio circuito',
+                variants
+              })
+            }
           ]
         }
       };

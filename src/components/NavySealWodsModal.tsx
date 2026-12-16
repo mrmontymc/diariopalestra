@@ -59,7 +59,7 @@ export const NavySealWodsModal: React.FC<NavySealWodsModalProps> = ({
   onStartSession,
   onCustomize
 }) => {
-  const { routines, applyMetconToRoutine, startMetconWorkout } = useWorkout();
+  const { routines, variants, applyMetconToRoutine, startMetconWorkout } = useWorkout();
   const titleId = useId();
 
   const [category, setCategory] = useState<WodFilterTab>('all');
@@ -117,7 +117,7 @@ export const NavySealWodsModal: React.FC<NavySealWodsModalProps> = ({
   }, [category, searchQuery]);
 
   const handleStartWod = (wod: NavySealWorkout) => {
-    const log = toNavySealMetconResultLog(wod);
+    const log = toNavySealMetconResultLog(wod, variants);
     const prefix = wod.id.startsWith('seal_') ? 'Navy SEAL' : 'CrossFit';
     startMetconWorkout(log, `${prefix} • ${wod.name}`);
     onClose();
@@ -126,7 +126,7 @@ export const NavySealWodsModal: React.FC<NavySealWodsModalProps> = ({
 
   const handleCustomizeWod = (wod: NavySealWorkout) => {
     if (!onCustomize) return;
-    const log = toNavySealMetconResultLog(wod);
+    const log = toNavySealMetconResultLog(wod, variants);
     onCustomize(log);
   };
 
@@ -135,7 +135,7 @@ export const NavySealWodsModal: React.FC<NavySealWodsModalProps> = ({
     const targetRoutine = routines.find(r => r.id === effectiveSelectedRoutineId);
     if (!targetRoutine) return;
 
-    applyMetconToRoutine(effectiveSelectedRoutineId, toNavySealMetconConfig(wod));
+    applyMetconToRoutine(effectiveSelectedRoutineId, toNavySealMetconConfig(wod, variants));
     clearAssignTimer();
     setAssignedSuccess(`"${wod.name}" salvato in ${targetRoutine.dayLabel} (${targetRoutine.title})`);
     assignTimerRef.current = setTimeout(() => {
