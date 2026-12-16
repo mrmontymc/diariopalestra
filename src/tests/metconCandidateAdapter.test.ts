@@ -206,3 +206,283 @@ describe('FASE M.1.1a.2 — Metcon Invariants, Strict Scaling & Cardio Presentat
     }
   });
 });
+
+import {
+  BACKUP_FORMAT,
+  BACKUP_SCHEMA_VERSION,
+  createBackupExport,
+  validateAndParseBackup
+} from '../utils/backupService';
+import { DEFAULT_WEEKLY_ROUTINES } from '../data/defaultProgram';
+import {
+  MetconMovementItem,
+  MetconPrescriptionUnit,
+  WorkoutRoutine,
+  WorkoutSessionLog
+} from '../types/workout';
+import type { GeneratedMetcon } from '../utils/metconGenerator';
+
+describe('FASE M.1.1a.3 — prescriptionUnit in MetconMovementItem, Generator, Conversions & Backup', () => {
+  const baseFunctionalA = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'air_squat')!;
+  const baseFunctionalB = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'push_up')!;
+  const baseCardio = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'air_bike')!;
+
+  function makeCardioWithSinglePrescription(
+    unit: MetconPrescriptionUnit,
+    min: number,
+    max: number,
+    customName = 'Cardio Test Station'
+  ): ExerciseVariant {
+    return {
+      ...baseCardio,
+      id: `test_cardio_${unit}`,
+      name: customName,
+      metconMetadata: {
+        ...baseCardio.metconMetadata!,
+        prescriptions: [{ unit, min, max }]
+      }
+    };
+  }
+
+  it('1. populates prescriptionUnit for generated cardio movements across all four M.1 units', () => {
+    const units: Array<{ unit: MetconPrescriptionUnit; min: number; max: number }> = [
+      { unit: 'calorie', min: 10, max: 20 },
+      { unit: 'metri', min: 200, max: 400 },
+      { unit: 'secondi', min: 30, max: 60 },
+      { unit: 'ripetizioni', min: 20, max: 40 }
+    ];
+
+    for (const spec of units) {
+      // Name intentionally misleading to prove prescriptionUnit comes from M.1 range, not text
+      const cardioVariant = makeCardioWithSinglePrescription(
+        spec.unit,
+        spec.min,
+        spec.max,
+        'Station X (calorie/metri)'
+      );
+      const generated = generateRandomMetcon({
+        durationMin: 12,
+        functionalCount: 2,
+        variants: [cardioVariant, baseFunctionalA, baseFunctionalB]
+      });
+
+      expect(generated.status).toBe('complete');
+      expect(generated.cardioMovement).toBeDefined();
+      expect(generated.cardioMovement!.prescriptionUnit).toBe(spec.unit);
+
+      if (spec.unit === 'calorie') {
+        expect(generated.cardioMovement!.caloriesKcal).toBeGreaterThan(0);
+        expect(generated.cardioMovement!.distanceMeters).toBeUndefined();
+        expect(generated.cardioMovement!.repsNum).toBeUndefined();
+      } else if (spec.unit === 'metri') {
+        expect(generated.cardioMovement!.distanceMeters).toBeGreaterThan(0);
+        expect(generated.cardioMovement!.caloriesKcal).toBeUndefined();
+        expect(generated.cardioMovement!.repsNum).toBeUndefined();
+      } else if (spec.unit === 'ripetizioni') {
+        expect(generated.cardioMovement!.repsNum).toBeGreaterThan(0);
+        expect(generated.cardioMovement!.caloriesKcal).toBeUndefined();
+        expect(generated.cardioMovement!.distanceMeters).toBeUndefined();
+      } else {
+        expect(generated.cardioMovement!.repsNum).toBeUndefined();
+        expect(generated.cardioMovement!.caloriesKcal).toBeUndefined();
+        expect(generated.cardioMovement!.distanceMeters).toBeUndefined();
+      }
+
+      for (const fnMov of generated.functionalMovements) {
+        expect(fnMov.prescriptionUnit).toBeDefined();
+      }
+    }
+  });
+
+  it('2. preserves prescriptionUnit in toMetconConfig and toMetconResultLog without mutating source', () => {
+    const cardioVariant = makeCardioWithSinglePrescription('secondi', 40, 60);
+    const generated = generateRandomMetcon({
+      durationMin: 12,
+      functionalCount: 2,
+      variants: [cardioVariant, baseFunctionalA, baseFunctionalB]
+    });
+
+    expect(generated.status).toBe('complete');
+    const config = toMetconConfig(generated);
+    const resultLog = toMetconResultLog(generated);
+
+    expect(config.movements).toHaveLength(generated.allMovements.length);
+    expect(resultLog.movements).toHaveLength(generated.allMovements.length);
+    expect(config.movements[0].prescriptionUnit).toBe('secondi');
+    expect(resultLog.movements[0].prescriptionUnit).toBe('secondi');
+    expect(config.movements.map(m => m.prescriptionUnit)).toEqual(
+      generated.allMovements.map(m => m.prescriptionUnit)
+    );
+    expect(resultLog.movements.map(m => m.prescriptionUnit)).toEqual(
+      generated.allMovements.map(m => m.prescriptionUnit)
+    );
+  });
+
+  it('3. preserves legacy movements without prescriptionUnit and never infers it retroactively', () => {
+    const legacyCardio: MetconMovementItem = {
+      variantId: 'air_bike',
+      name: 'Air bike',
+      repsOrDist: '15 calorie',
+      caloriesKcal: 15
+    };
+    const legacyFunctional: MetconMovementItem = {
+      variantId: 'air_squat',
+      name: 'Air squat',
+      repsOrDist: '20 ripetizioni',
+      repsNum: 20
+    };
+    const legacyPlank: MetconMovementItem = {
+      variantId: 'plank_isometrico',
+      name: 'Plank',
+      repsOrDist: '45 sec'
+    };
+
+    const legacyGen: GeneratedMetcon = {
+      id: 'legacy_gen_1',
+      title: "AMRAP 10'",
+      type: 'amrap',
+      durationMin: 10,
+      timeCapSec: 600,
+      cardioMovement: legacyCardio,
+      functionalMovements: [legacyFunctional, legacyPlank],
+      allMovements: [legacyCardio, legacyFunctional, legacyPlank],
+      instructions: 'Legacy test',
+      status: 'complete'
+    };
+
+    const config = toMetconConfig(legacyGen);
+    const log = toMetconResultLog(legacyGen);
+
+    for (const m of [...config.movements, ...log.movements]) {
+      expect(m.prescriptionUnit).toBeUndefined();
+      expect('prescriptionUnit' in m).toBe(false);
+    }
+    expect(config.movements[0].caloriesKcal).toBe(15);
+    expect(log.movements[1].repsNum).toBe(20);
+  });
+
+  it('4. roundtrips both structured and legacy MetconMovementItem objects cleanly through backupService', () => {
+    const routineWithBoth: WorkoutRoutine = {
+      ...DEFAULT_WEEKLY_ROUTINES[0],
+      id: 'routine_metcon_unit_test',
+      metcon: {
+        id: 'mc_unit_test',
+        title: 'Metcon Backup Roundtrip',
+        type: 'amrap',
+        durationSec: 600,
+        timeCapSec: 600,
+        instructions: 'Test backup',
+        movements: [
+          {
+            variantId: 'skierg',
+            name: 'SkiErg Concept2',
+            repsOrDist: '250 metri',
+            prescriptionUnit: 'metri',
+            distanceMeters: 250
+          },
+          {
+            name: 'Movimento Legacy',
+            repsOrDist: '12 calorie',
+            caloriesKcal: 12
+          }
+        ]
+      }
+    };
+
+    const sessionWithBoth: WorkoutSessionLog = {
+      id: 'sess_metcon_unit_test',
+      routineId: routineWithBoth.id,
+      routineTitle: routineWithBoth.title,
+      date: '2026-12-16T10:00:00.000Z',
+      startTime: 1_797_415_200_000,
+      endTime: 1_797_416_000_000,
+      durationSec: 800,
+      completed: true,
+      exerciseLogs: [],
+      totalActualRestSec: 0,
+      averageRestSec: 0,
+      restPeriods: [],
+      metconLog: {
+        title: 'Metcon Log Roundtrip',
+        type: 'for_time',
+        roundsCompleted: 3,
+        partialReps: 0,
+        elapsedTimeSec: 540,
+        sensations: 'Ok',
+        movements: [
+          {
+            variantId: 'plank_isometrico',
+            name: 'Plank',
+            repsOrDist: '45 sec',
+            prescriptionUnit: 'secondi'
+          },
+          {
+            name: 'Legacy Squat',
+            repsOrDist: '15 rip',
+            repsNum: 15
+          }
+        ]
+      }
+    };
+
+    const exportRes = createBackupExport({
+      routines: [routineWithBoth],
+      variants: INITIAL_EXERCISE_VARIANTS,
+      variantWeights: {},
+      sessionLogs: [sessionWithBoth],
+      activeSession: null,
+      userProfile: { gender: 'uomo', weightKg: 75, heightCm: 178, age: 30 },
+      preferences: { uiTheme: 'dark', playedVolleyballFriday: false, prsResetAt: null },
+      progressions: { activeProgression: null }
+    });
+
+    expect(exportRes.ok).toBe(true);
+    if (!exportRes.ok) return;
+
+    const backupDefaults = {
+      userProfile: { gender: 'uomo' as const, weightKg: 75, heightCm: 178, age: 30 },
+      uiTheme: 'dark' as const,
+      playedVolleyballFriday: false,
+      prsResetAt: null
+    };
+
+    const parsedRes = validateAndParseBackup(exportRes.json, backupDefaults);
+    expect(parsedRes.ok).toBe(true);
+    if (!parsedRes.ok) return;
+
+    const restoredRoutineMovs = parsedRes.payload.backup.data.routines[0].metcon!.movements;
+    expect(restoredRoutineMovs[0].prescriptionUnit).toBe('metri');
+    expect(restoredRoutineMovs[1].prescriptionUnit).toBeUndefined();
+    expect(restoredRoutineMovs[1].caloriesKcal).toBe(12);
+
+    const restoredSessionMovs = parsedRes.payload.backup.data.sessionLogs[0].metconLog!.movements;
+    expect(restoredSessionMovs[0].prescriptionUnit).toBe('secondi');
+    expect(restoredSessionMovs[1].prescriptionUnit).toBeUndefined();
+    expect(restoredSessionMovs[1].repsNum).toBe(15);
+
+    // Invalid prescriptionUnit in backup should be rejected cleanly
+    const invalidBackupObj = {
+      format: BACKUP_FORMAT,
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      appVersion: '0.0.0',
+      exportedAt: '2026-12-16T10:00:00.000Z',
+      data: {
+        ...exportRes.backup.data,
+        routines: [
+          {
+            ...routineWithBoth,
+            metcon: {
+              ...routineWithBoth.metcon!,
+              movements: [{ name: 'Bad', repsOrDist: '10', prescriptionUnit: 'litri' }]
+            }
+          }
+        ]
+      }
+    };
+    const invalidRes = validateAndParseBackup(JSON.stringify(invalidBackupObj), backupDefaults);
+    expect(invalidRes.ok).toBe(false);
+    if (!invalidRes.ok) {
+      expect(invalidRes.code).toBe('VALIDATION_ERROR');
+    }
+  });
+});

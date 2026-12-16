@@ -11,6 +11,7 @@ import type {
   ExerciseVariantStats,
   HeartRateSessionData,
   MetconConfig,
+  MetconPrescriptionUnit,
   MetconResultLog,
   MuscleGroup,
   ProgressionApproachId,
@@ -215,6 +216,13 @@ const VALID_METCON_TYPES = new Set<MetconConfig['type']>([
   'emom',
   'tabata',
   'free',
+]);
+
+const VALID_METCON_PRESCRIPTION_UNITS = new Set<MetconPrescriptionUnit>([
+  'ripetizioni',
+  'calorie',
+  'metri',
+  'secondi',
 ]);
 
 const VALID_APPROACH_IDS = new Set<ProgressionApproachId>([
@@ -641,6 +649,13 @@ function validateMetconMovements(value: unknown, path: string): string | null {
     if (!isPlainObject(m)) return failValidation(mPath, 'atteso oggetto movimento');
     if (!isNonEmptyString(m.name)) return failValidation(`${mPath}.name`, 'nome movimento mancante');
     if (typeof m.repsOrDist !== 'string') return failValidation(`${mPath}.repsOrDist`, 'attesa stringa');
+    if (
+      m.prescriptionUnit !== undefined &&
+      (typeof m.prescriptionUnit !== 'string' ||
+        !VALID_METCON_PRESCRIPTION_UNITS.has(m.prescriptionUnit as MetconPrescriptionUnit))
+    ) {
+      return failValidation(`${mPath}.prescriptionUnit`, 'unità prescrizione non valida');
+    }
     if (m.weightKg !== undefined && !isNonNegativeFinite(m.weightKg)) {
       return failValidation(`${mPath}.weightKg`, 'peso non valido');
     }

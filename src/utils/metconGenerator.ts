@@ -70,6 +70,7 @@ function buildMovementFromCandidate(
     variantId: candidate.variantId,
     name: candidate.name,
     repsOrDist: formatPrescriptionLabel(chosenPrescription.unit, scaledVal),
+    prescriptionUnit: chosenPrescription.unit,
     repsNum: chosenPrescription.unit === 'ripetizioni' ? scaledVal : undefined,
     caloriesKcal: chosenPrescription.unit === 'calorie' ? scaledVal : undefined,
     distanceMeters: chosenPrescription.unit === 'metri' ? scaledVal : undefined,

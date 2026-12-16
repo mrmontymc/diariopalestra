@@ -194,6 +194,7 @@ export interface MetconMovementItem {
   variantId?: string;
   name: string;
   repsOrDist: string;
+  prescriptionUnit?: MetconPrescriptionUnit;
   repsNum?: number;
   weightKg?: number;
   caloriesKcal?: number;
