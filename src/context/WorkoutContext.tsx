@@ -43,7 +43,8 @@ import {
   TABATA_CYCLE_SEC,
   TABATA_WORK_SEC,
   computeTabataSnapshot,
-  getTabataTotalDurationSec
+  getTabataTotalDurationSec,
+  resolveEmomTimingForRuntime
 } from '../utils/metconTiming';
 import {
   getEffectiveSetVolumeKg
@@ -581,6 +582,22 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       const current = liveSession?.metconLog;
       if (!liveSession || !current || !current.activeTimerStartedAt) return;
 
+      const emomRuntime =
+        current.type === 'emom' ? resolveEmomTimingForRuntime(current) : null;
+      if (current.type === 'emom' && emomRuntime && !emomRuntime.ok) {
+        setActiveSession(prev => {
+          if (!prev?.metconLog?.activeTimerStartedAt) return prev;
+          return {
+            ...prev,
+            metconLog: {
+              ...prev.metconLog,
+              activeTimerStartedAt: undefined
+            }
+          };
+        });
+        return;
+      }
+
       const now = Date.now();
       const next = resolveMetconElapsedSec(current, now);
       const capToReach =
@@ -602,9 +619,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
           } else if (remaining <= 0) {
             playTimerFinishBeep();
           }
-        } else if (current.type === 'emom') {
-          const curIntervalSec = current.emomIntervalSec || 60;
-          const curTotalEmom = capToReach ?? 0;
+        } else if (current.type === 'emom' && emomRuntime?.ok) {
+          const curIntervalSec = emomRuntime.value.intervalSec;
+          const curTotalEmom = emomRuntime.value.totalDurationSec;
           const secInInterval = next % curIntervalSec;
           const remainingInInterval = (curIntervalSec - secInInterval) % curIntervalSec;
           if (remainingInInterval <= 3 && remainingInInterval >= 1) {
@@ -1653,12 +1670,17 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   const startMetconWorkout = (metcon: MetconResultLog, sessionTitle?: string) => {
     const nowMs = Date.now();
+    const canStartEmomTimer =
+      metcon.type !== 'emom' || resolveEmomTimingForRuntime(metcon).ok;
     const resolvedElapsed = resolveMetconElapsedSec(metcon, nowMs);
     const normalizedMetcon: MetconResultLog = {
       ...metcon,
-      movements: (metcon.movements || []).map(m => ({ ...m })),
+      movements: Array.isArray(metcon.movements)
+        ? metcon.movements.map(m => ({ ...m }))
+        : [],
       elapsedTimeSec: resolvedElapsed,
-      activeTimerStartedAt: metcon.activeTimerStartedAt ? nowMs : undefined,
+      activeTimerStartedAt:
+        metcon.activeTimerStartedAt && canStartEmomTimer ? nowMs : undefined,
       ...(metcon.generationMetadata
         ? { generationMetadata: { ...metcon.generationMetadata } }
         : {})

@@ -42,16 +42,23 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   const [tickNow, setTickNow] = useState(() => Date.now());
   const [confirmReset, setConfirmReset] = useState(false);
 
-  const movements = metconLog.movements || [];
-  const exerciseCount = Math.max(1, movements.length);
-  const targetRounds = metconLog.targetRounds || 3;
+  const movements = Array.isArray(metconLog.movements) ? metconLog.movements : [];
+  const exerciseCount = movements.length;
+  const targetRounds =
+    typeof metconLog.targetRounds === 'number' && Number.isFinite(metconLog.targetRounds)
+      ? metconLog.targetRounds
+      : 3;
   const effectiveCapSec = getEffectiveMetconTimeCapSec(metconLog);
   const timeCapSec = effectiveCapSec ?? (metconLog.type === 'amrap' ? 480 : 600);
-  const emomTiming =
+  const emomTimingResult =
     metconLog.type === 'emom' ? resolveEmomTimingForRuntime(metconLog) : null;
-  const intervalSec = emomTiming ? emomTiming.intervalSec : metconLog.emomIntervalSec || 60;
-  const totalEmomIntervals = emomTiming ? emomTiming.totalIntervals : exerciseCount * targetRounds;
-  const totalEmomDurationSec = emomTiming ? emomTiming.totalDurationSec : totalEmomIntervals * intervalSec;
+  const emomTiming = emomTimingResult?.ok ? emomTimingResult.value : null;
+  const emomTimingError =
+    emomTimingResult && !emomTimingResult.ok ? emomTimingResult.error : null;
+  const intervalSec = emomTiming ? emomTiming.intervalSec : 60;
+  const totalEmomIntervals = emomTiming ? emomTiming.totalIntervals : 0;
+  const totalEmomDurationSec = emomTiming ? emomTiming.totalDurationSec : 0;
+  const effectiveEmomRounds = emomTiming ? emomTiming.targetRounds : targetRounds;
   const isAllMovementsEmom = emomTiming?.effectiveMode === 'all_movements';
 
   const elapsedSec = resolveMetconElapsedSec(metconLog, tickNow);
@@ -111,6 +118,9 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
         activeTimerStartedAt: undefined
       }));
     } else {
+      if (metconLog.type === 'emom' && !emomTiming) {
+        return;
+      }
       const currentCap = effectiveCapSec;
       const alreadyAtCap =
         metconLog.type !== 'free' &&
@@ -190,6 +200,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
 
   // Skip to next interval in EMOM
   const handleSkipToNextEmomInterval = () => {
+    if (!emomTiming) return;
     const nowMs = Date.now();
     setTickNow(nowMs);
     const currentElapsed = resolveMetconElapsedSec(metconLog, nowMs);
@@ -224,7 +235,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
 
   // Adjust EMOM Target Rounds (M rounds x N exercises)
   const adjustEmomRounds = (delta: number) => {
-    const newRounds = Math.max(1, targetRounds + delta);
+    const newRounds = Math.max(1, effectiveEmomRounds + delta);
     onUpdate(prev => ({ ...prev, targetRounds: newRounds }));
   };
 
@@ -288,9 +299,11 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               </span>
               <span className="text-[10px] text-zinc-400">
                 {metconLog.type === 'emom'
-                  ? isAllMovementsEmom
-                    ? `${totalEmomIntervals} intervalli · Tutti i movimenti (${formatEmomDurationLabel(totalEmomDurationSec)})`
-                    : `${totalEmomIntervals} intervalli (${targetRounds} rotazioni × ${exerciseCount} es. · ${formatEmomDurationLabel(totalEmomDurationSec)})`
+                  ? emomTiming
+                    ? isAllMovementsEmom
+                      ? `${totalEmomIntervals} intervalli · Tutti i movimenti (${formatEmomDurationLabel(totalEmomDurationSec)})`
+                      : `${totalEmomIntervals} intervalli (${effectiveEmomRounds} rotazioni × ${exerciseCount} es. · ${formatEmomDurationLabel(totalEmomDurationSec)})`
+                    : 'Configurazione EMOM non valida'
                   : tabataSnapshot
                   ? `${tabataSnapshot.totalRounds} round · 20s/10s`
                   : effectiveCapSec
@@ -589,7 +602,46 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       {/* ======================================================== */}
       {/* 3. EMOM: CONTA IL MINUTO O FRAZIONI PER NUMERO DI GIRI MULTIPLO DEGLI ESERCIZI */}
       {/* ======================================================== */}
-      {metconLog.type === 'emom' && (
+      {metconLog.type === 'emom' && emomTimingError && (
+        <div
+          role="alert"
+          data-testid="emom-invalid-config-banner"
+          className="bg-amber-950/35 border border-amber-500/40 rounded-2xl p-3.5 space-y-2.5"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1 min-w-0">
+              <div className="text-xs font-bold text-amber-200">
+                Configurazione EMOM non valida
+              </div>
+              <p className="text-[11px] text-amber-100/80 leading-snug">
+                {emomTimingError}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenCustomizer}
+              className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center gap-1.5"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Correggi configurazione
+            </button>
+            {isRunning && (
+              <button
+                type="button"
+                onClick={toggleTimer}
+                className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold"
+              >
+                Ferma timer
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {metconLog.type === 'emom' && emomTiming && (
         <div className="space-y-3">
           {/* EMOM Interval Fraction Selector */}
           <div className="flex items-center justify-between bg-zinc-950/70 p-2 rounded-2xl border border-zinc-800 flex-wrap gap-2">
@@ -630,7 +682,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 </>
               ) : (
                 <>
-                  <span className="font-bold text-orange-400">{exerciseCount} Esercizi</span> × {targetRounds}{' '}
+                  <span className="font-bold text-orange-400">{exerciseCount} Esercizi</span> × {effectiveEmomRounds}{' '}
                   Rotazioni = <span className="font-bold text-white">{totalEmomIntervals} Intervalli Totali</span> (
                   {formatEmomDurationLabel(totalEmomDurationSec)})
                 </>
@@ -648,7 +700,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 -
               </button>
               <span className="font-mono text-xs font-black text-white px-1">
-                {targetRounds}
+                {effectiveEmomRounds}
               </span>
               <button
                 type="button"
@@ -673,7 +725,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 <span className="text-[10px] text-zinc-400">
                   {isAllMovementsEmom
                     ? `Tutti i ${movements.length} movimenti in questo intervallo`
-                    : `Rotazione ${currentEmomRound} di ${targetRounds} • Es. ${currentEmomExerciseIdx + 1} di ${exerciseCount}`}
+                    : `Rotazione ${currentEmomRound} di ${effectiveEmomRounds} • Es. ${currentEmomExerciseIdx + 1} di ${exerciseCount}`}
                 </span>
               </div>
 
@@ -918,9 +970,11 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
         <div className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1 flex items-center justify-between">
           <span>Sequenza Movimenti ({movements.length})</span>
           <span className="text-orange-400 font-mono text-[10px]">
-            {isAllMovementsEmom
-              ? `${targetRounds} intervalli · Tutti i movimenti`
-              : `Rotazione ${targetRounds} giri`}
+            {metconLog.type === 'emom' && !emomTiming
+              ? 'Configurazione non valida'
+              : isAllMovementsEmom
+              ? `${effectiveEmomRounds} intervalli · Tutti i movimenti`
+              : `Rotazione ${metconLog.type === 'emom' ? effectiveEmomRounds : targetRounds} giri`}
           </span>
         </div>
         {movements.map((mov, mi) => (

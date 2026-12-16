@@ -276,8 +276,9 @@ export function isLiveCardioTargetCompleted(live: ActiveCardioBlockState): boole
   return live.targetDurationSec > 0 && live.elapsedSec >= live.targetDurationSec;
 }
 
-export function getMetconEmomTotalDurationSec(metcon: MetconResultLog): number {
-  return resolveEmomTimingForRuntime(metcon).totalDurationSec;
+export function getMetconEmomTotalDurationSec(metcon: MetconResultLog): number | undefined {
+  const timing = resolveEmomTimingForRuntime(metcon);
+  return timing.ok ? timing.value.totalDurationSec : undefined;
 }
 
 export function getEffectiveMetconTimeCapSec(metcon: MetconResultLog): number | undefined {
@@ -299,6 +300,9 @@ export function getEffectiveMetconTimeCapSec(metcon: MetconResultLog): number | 
 export function resolveMetconElapsedSec(metcon: MetconResultLog, nowMs = Date.now()): number {
   const base = Math.max(0, Math.round(metcon.elapsedTimeSec || 0));
   if (!metcon.activeTimerStartedAt || !Number.isFinite(metcon.activeTimerStartedAt)) {
+    return base;
+  }
+  if (metcon.type === 'emom' && !resolveEmomTimingForRuntime(metcon).ok) {
     return base;
   }
   const deltaSec = Math.max(0, Math.floor((nowMs - metcon.activeTimerStartedAt) / 1000));
@@ -338,7 +342,7 @@ export function isMetconExecutionCompleted(metcon: MetconResultLog, nowMs = Date
 
   if (metcon.type === 'emom') {
     const totalEmom = getMetconEmomTotalDurationSec(metcon);
-    return totalEmom > 0 && effectiveElapsed >= totalEmom;
+    return totalEmom !== undefined && totalEmom > 0 && effectiveElapsed >= totalEmom;
   }
 
   if (metcon.type === 'amrap' || metcon.type === 'tabata') {
@@ -481,11 +485,14 @@ export function calculateSessionCalories(
     session.metconLog?.executionStatus === 'skipped';
   if (session.metconLog && !metconSkippedOrPlanned) {
     const m = session.metconLog;
+    const isInvalidEmom = m.type === 'emom' && !resolveEmomTimingForRuntime(m).ok;
     const effectiveMetconElapsed = resolveMetconElapsedSec(m);
+    const hasExplicitElapsed = effectiveMetconElapsed > 0;
     const hasActivity =
-      effectiveMetconElapsed > 0 || (m.roundsCompleted || 0) > 0 || (m.partialReps || 0) > 0;
-    if (hasActivity) {
-      if (effectiveMetconElapsed > 0) {
+      hasExplicitElapsed ||
+      (!isInvalidEmom && ((m.roundsCompleted || 0) > 0 || (m.partialReps || 0) > 0));
+    if (hasActivity && (!isInvalidEmom || hasExplicitElapsed)) {
+      if (hasExplicitElapsed) {
         estimatedMetconMinutes = effectiveMetconElapsed / 60;
       } else {
         const capMin = m.timeCapSec ? m.timeCapSec / 60 : 20;

@@ -38,8 +38,10 @@ import {
   tryComputeEmomTiming
 } from '../utils/metconTiming';
 import {
+  calculateSessionCalories,
   getEffectiveMetconTimeCapSec,
-  getMetconEmomTotalDurationSec
+  getMetconEmomTotalDurationSec,
+  resolveMetconElapsedSec
 } from '../utils/calorieCalculator';
 import {
   BACKUP_FORMAT,
@@ -287,10 +289,13 @@ describe('FASE M.1.1b.3 — EMOM: doppia modalità, coerenza temporale e compati
 
       expect(resolveEffectiveEmomMode(legacyLog.emomMode)).toBe('alternating_station');
       const resolved = resolveEmomTimingForRuntime(legacyLog);
-      expect(resolved.effectiveMode).toBe('alternating_station');
-      expect(resolved.isModeLegacyFallback).toBe(true);
-      expect(resolved.totalIntervals).toBe(9);
-      expect(resolved.totalDurationSec).toBe(540);
+      expect(resolved.ok).toBe(true);
+      if (resolved.ok) {
+        expect(resolved.value.effectiveMode).toBe('alternating_station');
+        expect(resolved.value.isModeLegacyFallback).toBe(true);
+        expect(resolved.value.totalIntervals).toBe(9);
+        expect(resolved.value.totalDurationSec).toBe(540);
+      }
       expect(getMetconEmomTotalDurationSec(legacyLog)).toBe(540);
       expect(getEffectiveMetconTimeCapSec(legacyLog)).toBe(540);
       // Record sorgente mai mutato retroattivamente
@@ -908,6 +913,248 @@ describe('FASE M.1.1b.3 — EMOM: doppia modalità, coerenza temporale e compati
       const sealLog = toNavySealMetconResultLog(NAVY_SEAL_WORKOUTS[0]);
       expect('emomMode' in sealCfg).toBe(false);
       expect('emomMode' in sealLog).toBe(false);
+    });
+  });
+
+  describe('F. M.1.1b.3.1 — Validità strutturale runtime e fallback legacy EMOM', () => {
+    it('1 & 8. risolve un EMOM legacy valido senza emomMode come alternating_station senza mutare la sorgente né usare titolo/istruzioni', () => {
+      const legacySnapshot: MetconResultLog = {
+        title: 'All Movements Ignorato',
+        type: 'emom',
+        movements: [
+          { name: 'Swing', repsOrDist: '12 rip' },
+          { name: 'Push-up', repsOrDist: '10 rip' }
+        ],
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 0,
+        targetRounds: 4,
+        emomIntervalSec: 60,
+        instructions: 'All Movements nelle note',
+        sensations: ''
+      };
+      const before = structuredClone(legacySnapshot);
+
+      const res = resolveEmomTimingForRuntime(legacySnapshot);
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.value.effectiveMode).toBe('alternating_station');
+        expect(res.value.isModeLegacyFallback).toBe(true);
+        expect(res.value.totalIntervals).toBe(8);
+        expect(res.value.totalDurationSec).toBe(480);
+      }
+      expect(legacySnapshot).toEqual(before);
+      expect('emomMode' in legacySnapshot).toBe(false);
+    });
+
+    it('2 & 3. rifiuta EMOM con movements assente o lista vuota [] senza inventare 1 movimento', () => {
+      const missingMovements = {
+        title: 'EMOM senza movements',
+        type: 'emom' as const,
+        movements: undefined as unknown as MetconResultLog['movements'],
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 0,
+        targetRounds: 3,
+        emomIntervalSec: 60,
+        sensations: ''
+      };
+      const resMissing = resolveEmomTimingForRuntime(missingMovements);
+      expect(resMissing.ok).toBe(false);
+
+      const emptyMovements: MetconResultLog = {
+        ...missingMovements,
+        title: 'EMOM lista vuota',
+        movements: []
+      };
+      const resEmpty = resolveEmomTimingForRuntime(emptyMovements);
+      expect(resEmpty.ok).toBe(false);
+      expect(getMetconEmomTotalDurationSec(missingMovements)).toBeUndefined();
+      expect(getMetconEmomTotalDurationSec(emptyMovements)).toBeUndefined();
+    });
+
+    it('4, 5 & 6. distingue targetRounds assente (legacy default 3) da targetRounds presente ma invalido (0, negativo, non intero)', () => {
+      const legacyOmittedRounds: MetconResultLog = {
+        title: 'EMOM Legacy senza targetRounds',
+        type: 'emom',
+        movements: [
+          { name: 'Kettlebell Swing', repsOrDist: '12 rip' },
+          { name: 'Burpee', repsOrDist: '10 rip' }
+        ],
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 0,
+        sensations: ''
+      };
+      const resLegacy = resolveEmomTimingForRuntime(legacyOmittedRounds);
+      expect(resLegacy.ok).toBe(true);
+      if (resLegacy.ok) {
+        expect(resLegacy.value.targetRounds).toBe(3);
+        expect(resLegacy.value.intervalSec).toBe(60);
+        expect(resLegacy.value.effectiveMode).toBe('alternating_station');
+        expect(resLegacy.value.totalIntervals).toBe(6);
+        expect(resLegacy.value.totalDurationSec).toBe(360);
+      }
+
+      for (const badRounds of [0, -1, -3, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const invalidRoundsLog: MetconResultLog = {
+          ...legacyOmittedRounds,
+          targetRounds: badRounds
+        };
+        const resInvalid = resolveEmomTimingForRuntime(invalidRoundsLog);
+        expect(resInvalid.ok, `targetRounds=${String(badRounds)} doveva fallire`).toBe(false);
+        expect(getMetconEmomTotalDurationSec(invalidRoundsLog)).toBeUndefined();
+      }
+    });
+
+    it('7. rifiuta emomMode sconosciuto invece di ricadere su alternating_station', () => {
+      const unknownModeLog: MetconResultLog = {
+        title: 'EMOM Mode Sconosciuto',
+        type: 'emom',
+        movements: [{ name: 'Swing', repsOrDist: '12 rip' }],
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 0,
+        targetRounds: 3,
+        emomIntervalSec: 60,
+        emomMode: 'mystery_mode' as MetconEmomMode,
+        sensations: ''
+      };
+      const res = resolveEmomTimingForRuntime(unknownModeLog);
+      expect(res.ok).toBe(false);
+      expect(getMetconEmomTotalDurationSec(unknownModeLog)).toBeUndefined();
+    });
+
+    it('9. renderizza MetconSection senza crash su configurazione EMOM non valida, blocca avvio timer e mostra recovery action', () => {
+      const invalidEmom: MetconResultLog = {
+        title: 'EMOM Corrotto',
+        type: 'emom',
+        movements: [],
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 0,
+        targetRounds: 0,
+        emomIntervalSec: 60,
+        sensations: ''
+      };
+      const onUpdate = vi.fn();
+      const onOpenCustomizer = vi.fn();
+
+      render(
+        <MetconSection
+          metconLog={invalidEmom}
+          onUpdate={onUpdate}
+          onOpenCustomizer={onOpenCustomizer}
+        />
+      );
+
+      expect(screen.getByTestId('emom-invalid-config-banner')).toBeTruthy();
+      expect(screen.getAllByText(/Configurazione EMOM non valida/i).length).toBeGreaterThanOrEqual(1);
+      expect(screen.queryByRole('button', { name: /Avvia Timer EMOM/i })).toBeNull();
+      expect(screen.queryByText(/Intervallo 1 di/i)).toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: /Correggi configurazione/i }));
+      expect(onOpenCustomizer).toHaveBeenCalledTimes(1);
+      expect(onUpdate).not.toHaveBeenCalled();
+
+      // Anche con movimenti presenti ma modalità sconosciuta
+      cleanup();
+      render(
+        <MetconSection
+          metconLog={{
+            ...invalidEmom,
+            movements: [{ name: 'Push-up', repsOrDist: '10 rip' }],
+            targetRounds: 3,
+            emomMode: 'unknown_mode' as MetconEmomMode
+          }}
+          onUpdate={onUpdate}
+          onOpenCustomizer={onOpenCustomizer}
+        />
+      );
+      expect(screen.getByTestId('emom-invalid-config-banner')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Avvia Timer EMOM/i })).toBeNull();
+    });
+
+    it('10. non inventa durata, cap o calorie per EMOM non valido e impedisce avvio timer persistente in WorkoutContext', () => {
+      const nowMs = 1_797_415_200_000;
+      const invalidEmomWithTimer: MetconResultLog = {
+        title: 'EMOM Invalido con Timer',
+        type: 'emom',
+        movements: [],
+        roundsCompleted: 2,
+        partialReps: 0,
+        elapsedTimeSec: 0,
+        activeTimerStartedAt: nowMs - 60_000,
+        targetRounds: 0,
+        emomIntervalSec: 60,
+        executionStatus: 'started',
+        sensations: ''
+      };
+
+      expect(getMetconEmomTotalDurationSec(invalidEmomWithTimer)).toBeUndefined();
+      expect(getEffectiveMetconTimeCapSec(invalidEmomWithTimer)).toBeUndefined();
+      expect(resolveMetconElapsedSec(invalidEmomWithTimer, nowMs)).toBe(0);
+
+      const sessionInvalidEmom: WorkoutSessionLog = {
+        id: 'sess_invalid_emom',
+        routineId: 'metcon_standalone',
+        routineTitle: 'EMOM Invalido',
+        date: '2026-12-16T10:00:00.000Z',
+        startTime: nowMs,
+        durationSec: 0,
+        completed: false,
+        exerciseLogs: [],
+        totalActualRestSec: 0,
+        averageRestSec: 0,
+        restPeriods: [],
+        metconLog: invalidEmomWithTimer
+      };
+
+      const kcalInvalid = calculateSessionCalories(
+        sessionInvalidEmom,
+        INITIAL_EXERCISE_VARIANTS,
+        defaultFallbacks.userProfile
+      );
+      expect(kcalInvalid.metconKcal).toBe(0);
+      expect(kcalInvalid.totalKcal).toBe(0);
+
+      // Verifica che un EMOM legacy valido continui invece a calcolare durata e calorie correttamente
+      const validLegacySession: WorkoutSessionLog = {
+        ...sessionInvalidEmom,
+        id: 'sess_valid_legacy_emom',
+        metconLog: {
+          title: 'EMOM Legacy Valido',
+          type: 'emom',
+          movements: [
+            { name: 'Swing', repsOrDist: '12 rip', weightKg: 20 },
+            { name: 'Push-up', repsOrDist: '10 rip' }
+          ],
+          roundsCompleted: 0,
+          partialReps: 0,
+          elapsedTimeSec: 360,
+          executionStatus: 'completed',
+          sensations: 'Ok'
+        }
+      };
+      expect(getMetconEmomTotalDurationSec(validLegacySession.metconLog!)).toBe(360);
+      const kcalValid = calculateSessionCalories(
+        validLegacySession,
+        INITIAL_EXERCISE_VARIANTS,
+        defaultFallbacks.userProfile
+      );
+      expect(kcalValid.metconKcal).toBeGreaterThan(0);
+
+      // Verifica che WorkoutContext.startMetconWorkout non avvii activeTimerStartedAt per EMOM non valido
+      let ctxApi!: ReturnType<typeof useWorkout>;
+      const Harness = () => {
+        ctxApi = useWorkout();
+        return null;
+      };
+      renderWithProviders(<Harness />);
+      act(() => {
+        ctxApi.startMetconWorkout(invalidEmomWithTimer);
+      });
+      expect(ctxApi.activeSession?.metconLog?.activeTimerStartedAt).toBeUndefined();
     });
   });
 });

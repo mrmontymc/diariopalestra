@@ -195,35 +195,31 @@ export function formatEmomDurationLabel(totalDurationSec: number): string {
 }
 
 /**
- * Runtime resolver for persisted/historical MetconResultLog records that may omit optional
- * `targetRounds`, `emomIntervalSec`, or `emomMode` without mutating the source object.
+ * Runtime resolver for persisted/historical MetconResultLog records.
+ * - Preserves documented legacy compatibility when optional fields (`emomMode`,
+ *   `emomIntervalSec`, or omitted `targetRounds`) are absent (`undefined`), without mutating source.
+ * - Rejects structurally invalid configurations (missing/empty movements, non-positive or
+ *   non-integer present `targetRounds`, invalid `emomIntervalSec`, or unknown `emomMode`)
+ *   without inventing fallback numbers.
  */
 export function resolveEmomTimingForRuntime(
   metcon: Pick<MetconResultLog, 'movements' | 'targetRounds' | 'emomIntervalSec' | 'emomMode'>
-): EmomTimingResult {
-  const movementsCount = Math.max(1, metcon.movements?.length || 0);
-  const targetRounds =
-    typeof metcon.targetRounds === 'number' &&
-    Number.isInteger(metcon.targetRounds) &&
-    metcon.targetRounds >= 1
-      ? metcon.targetRounds
-      : 3;
-  const emomIntervalSec =
-    typeof metcon.emomIntervalSec === 'number' &&
-    Number.isFinite(metcon.emomIntervalSec) &&
-    metcon.emomIntervalSec > 0
-      ? metcon.emomIntervalSec
-      : undefined;
-  const emomMode =
-    metcon.emomMode !== undefined && VALID_METCON_EMOM_MODES.has(metcon.emomMode)
-      ? metcon.emomMode
-      : undefined;
+): EmomTimingValidationResult {
+  if (!Array.isArray(metcon.movements)) {
+    return {
+      ok: false,
+      error: 'La configurazione EMOM è priva della lista movimenti.'
+    };
+  }
 
-  return computeEmomTiming({
+  const movementsCount = metcon.movements.length;
+  const targetRounds = metcon.targetRounds === undefined ? 3 : metcon.targetRounds;
+
+  return tryComputeEmomTiming({
     movementsCount,
     targetRounds,
-    emomIntervalSec,
-    emomMode
+    emomIntervalSec: metcon.emomIntervalSec,
+    emomMode: metcon.emomMode
   });
 }
 
