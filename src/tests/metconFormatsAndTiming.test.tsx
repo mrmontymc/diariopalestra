@@ -236,7 +236,7 @@ describe('FASE M.1.1b.4 — Consolidamento Tabata e separazione semantica For Ti
     });
 
     it('rifiuta targetRounds o timeCapSec invalidi senza fallback silenziosi a 8 round o timeCapSec', () => {
-      for (const badRounds of [0, -2, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      for (const badRounds of [0, -2, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER, 1e308, Number.MAX_SAFE_INTEGER + 1]) {
         const res = resolveTabataTimingForRuntime({ targetRounds: badRounds, timeCapSec: 240 });
         expect(res.ok, `targetRounds=${String(badRounds)}`).toBe(false);
         expect(getTabataTotalDurationSec({ targetRounds: badRounds, timeCapSec: 240 })).toBeUndefined();
@@ -244,11 +244,15 @@ describe('FASE M.1.1b.4 — Consolidamento Tabata e separazione semantica For Ti
         expect(() => computeTabataSnapshot({ targetRounds: badRounds, timeCapSec: 240 }, 10)).toThrow();
       }
 
-      for (const badCap of [0, -30, 22.5, Number.NaN]) {
+      for (const badCap of [0, -30, 22.5, Number.NaN, 1e308, Number.MAX_SAFE_INTEGER + 1]) {
         const res = resolveTabataTimingForRuntime({ targetRounds: undefined, timeCapSec: badCap });
         expect(res.ok, `timeCapSec=${String(badCap)}`).toBe(false);
         expect(getTabataTotalDurationSec({ targetRounds: undefined, timeCapSec: badCap })).toBeUndefined();
+        expect(tryComputeTabataSnapshot({ targetRounds: undefined, timeCapSec: badCap }, 10)).toBeNull();
       }
+
+      const maxSafeCapRes = resolveTabataTimingForRuntime({ targetRounds: undefined, timeCapSec: Number.MAX_SAFE_INTEGER });
+      expect(maxSafeCapRes.ok).toBe(true);
     });
 
     it('mostra banner di errore in MetconSection, blocca avvio timer in WorkoutContext e non imposta finishedBeforeCap al completamento', () => {
@@ -711,7 +715,7 @@ describe('FASE M.1.1b.4 — Consolidamento Tabata e separazione semantica For Ti
       );
       const applyBtn = screen.getByRole('button', { name: /Applica alla Seduta/i }) as HTMLButtonElement;
       expect(applyBtn.disabled).toBe(true);
-      expect(screen.getByText(/Il numero di round Tabata deve essere un intero positivo/i)).toBeTruthy();
+      expect(screen.getByText(/Il numero di round Tabata deve essere un intero/i)).toBeTruthy();
 
       fireEvent.change(screen.getByLabelText('Tipo di Circuito'), { target: { value: 'rounds_cap' } });
       expect(applyBtn.disabled).toBe(false);

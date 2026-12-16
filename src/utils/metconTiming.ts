@@ -304,16 +304,25 @@ export function resolveTabataTimingForRuntime(
   if (metcon.targetRounds !== undefined) {
     if (
       typeof metcon.targetRounds !== 'number' ||
-      !Number.isInteger(metcon.targetRounds) ||
+      !Number.isSafeInteger(metcon.targetRounds) ||
       metcon.targetRounds < 1
     ) {
       return {
         ok: false,
-        error: 'Il numero di round Tabata deve essere un intero positivo (>= 1).'
+        error: 'Il numero di round Tabata deve essere un intero sicuro positivo (>= 1).'
       };
     }
     const totalRounds = metcon.targetRounds;
     const totalDurationSec = totalRounds * TABATA_CYCLE_SEC;
+    if (
+      !Number.isSafeInteger(totalDurationSec) ||
+      totalDurationSec <= 0
+    ) {
+      return {
+        ok: false,
+        error: 'I parametri Tabata producono una durata totale non valida o non sicura.'
+      };
+    }
     return {
       ok: true,
       value: {
@@ -329,17 +338,29 @@ export function resolveTabataTimingForRuntime(
   if (metcon.timeCapSec !== undefined) {
     if (
       typeof metcon.timeCapSec !== 'number' ||
-      !Number.isInteger(metcon.timeCapSec) ||
+      !Number.isSafeInteger(metcon.timeCapSec) ||
       metcon.timeCapSec <= 0
     ) {
       return {
         ok: false,
-        error: 'La durata Tabata legacy (timeCapSec) deve essere un intero positivo (> 0s).'
+        error: 'La durata Tabata legacy (timeCapSec) deve essere un intero sicuro positivo (> 0s).'
       };
     }
     const totalDurationSec = metcon.timeCapSec;
     const completeCycles = Math.floor(totalDurationSec / TABATA_CYCLE_SEC);
     const totalRounds = Math.max(1, Math.ceil(totalDurationSec / TABATA_CYCLE_SEC));
+    if (
+      !Number.isSafeInteger(completeCycles) ||
+      !Number.isSafeInteger(totalRounds) ||
+      !Number.isSafeInteger(totalDurationSec) ||
+      totalDurationSec <= 0 ||
+      totalRounds < 1
+    ) {
+      return {
+        ok: false,
+        error: 'La durata Tabata legacy produce valori non sicuri.'
+      };
+    }
     return {
       ok: true,
       value: {
