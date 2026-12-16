@@ -20,11 +20,14 @@ import {
   resolveMetconElapsedSec
 } from '../utils/calorieCalculator';
 import {
-  computeTabataSnapshot,
+  AMRAP_DEFAULT_DURATION_SEC,
+  ROUNDS_CAP_DEFAULT_WINDOW_SEC,
   formatEmomDurationLabel,
   formatMetconMovementMeta,
   getEmomIntervalSnapshot,
-  resolveEmomTimingForRuntime
+  resolveEmomTimingForRuntime,
+  resolveTabataTimingForRuntime,
+  tryComputeTabataSnapshot
 } from '../utils/metconTiming';
 
 interface MetconSectionProps {
@@ -49,7 +52,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       ? metconLog.targetRounds
       : 3;
   const effectiveCapSec = getEffectiveMetconTimeCapSec(metconLog);
-  const timeCapSec = effectiveCapSec ?? (metconLog.type === 'amrap' ? 480 : 600);
+  const amrapCapSec = effectiveCapSec ?? AMRAP_DEFAULT_DURATION_SEC;
+  const roundsCapSec = effectiveCapSec ?? ROUNDS_CAP_DEFAULT_WINDOW_SEC;
   const emomTimingResult =
     metconLog.type === 'emom' ? resolveEmomTimingForRuntime(metconLog) : null;
   const emomTiming = emomTimingResult?.ok ? emomTimingResult.value : null;
@@ -61,9 +65,17 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   const effectiveEmomRounds = emomTiming ? emomTiming.targetRounds : targetRounds;
   const isAllMovementsEmom = emomTiming?.effectiveMode === 'all_movements';
 
+  const tabataTimingResult =
+    metconLog.type === 'tabata' ? resolveTabataTimingForRuntime(metconLog) : null;
+  const tabataTiming = tabataTimingResult?.ok ? tabataTimingResult.value : null;
+  const tabataTimingError =
+    tabataTimingResult && !tabataTimingResult.ok ? tabataTimingResult.error : null;
+
   const elapsedSec = resolveMetconElapsedSec(metconLog, tickNow);
   const tabataSnapshot =
-    metconLog.type === 'tabata' ? computeTabataSnapshot(metconLog, elapsedSec) : null;
+    metconLog.type === 'tabata' && tabataTiming
+      ? tryComputeTabataSnapshot(metconLog, elapsedSec)
+      : null;
 
   // Resync visual clock immediately whenever timer state changes (mount, resume, pause, reset)
   useEffect(() => {
@@ -121,13 +133,16 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       if (metconLog.type === 'emom' && !emomTiming) {
         return;
       }
+      if (metconLog.type === 'tabata' && !tabataTiming) {
+        return;
+      }
       const currentCap = effectiveCapSec;
       const alreadyAtCap =
         metconLog.type !== 'free' &&
         Boolean(currentCap && elapsedSec >= currentCap);
       if (alreadyAtCap) return;
       if (
-        (metconLog.type === 'for_time' || metconLog.type === 'rounds_cap') &&
+        metconLog.type === 'for_time' &&
         (metconLog.finishedBeforeCap || metconLog.roundsCompleted >= targetRounds)
       ) {
         return;
@@ -175,12 +190,17 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   };
 
   // --- AMRAP Calculations ---
-  const amrapRemainingSec = Math.max(0, timeCapSec - elapsedSec);
+  const amrapRemainingSec = Math.max(0, amrapCapSec - elapsedSec);
+  const isAmrapDone = elapsedSec >= amrapCapSec;
 
   // Quick set AMRAP Cap
   const setAmrapCapMinutes = (mins: number) => {
-    onUpdate(prev => ({ ...prev, timeCapSec: mins * 60 }));
+    onUpdate(prev => ({ ...prev, timeCapSec: mins * 60, finishedBeforeCap: false }));
   };
+
+  // --- Rounds Cap Calculations ---
+  const roundsCapRemainingSec = Math.max(0, roundsCapSec - elapsedSec);
+  const isRoundsCapDone = elapsedSec >= roundsCapSec;
 
   // --- EMOM Calculations ---
   const emomSnapshot = emomTiming ? getEmomIntervalSnapshot(emomTiming, elapsedSec) : null;
@@ -240,12 +260,17 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   };
 
   // --- For Time Calculations ---
-  const isForTimeDone = metconLog.finishedBeforeCap || metconLog.roundsCompleted >= targetRounds;
+  const isForTimeDone =
+    metconLog.type === 'for_time' &&
+    (Boolean(metconLog.finishedBeforeCap) || metconLog.roundsCompleted >= targetRounds);
+  const isForTimeCapReached =
+    metconLog.type === 'for_time' &&
+    !isForTimeDone &&
+    Boolean(effectiveCapSec && elapsedSec >= effectiveCapSec);
 
   const handleForTimeRoundComplete = () => {
     const nowMs = Date.now();
     setTickNow(nowMs);
-    const currentElapsed = resolveMetconElapsedSec(metconLog, nowMs);
     const nextRounds = metconLog.roundsCompleted + 1;
     const isDone = nextRounds >= targetRounds;
 
@@ -260,10 +285,12 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       const resolvedElapsed = resolveMetconElapsedSec(prev, nowMs);
       const updatedRounds = prev.roundsCompleted + 1;
       const done = updatedRounds >= target;
+      const cap = getEffectiveMetconTimeCapSec(prev);
+      const finishedBefore = done && (!cap || resolvedElapsed < cap);
       return {
         ...prev,
         roundsCompleted: updatedRounds,
-        finishedBeforeCap: done,
+        finishedBeforeCap: finishedBefore,
         elapsedTimeSec: resolvedElapsed,
         activeTimerStartedAt: done
           ? undefined
@@ -304,10 +331,20 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                       ? `${totalEmomIntervals} intervalli · Tutti i movimenti (${formatEmomDurationLabel(totalEmomDurationSec)})`
                       : `${totalEmomIntervals} intervalli (${effectiveEmomRounds} rotazioni × ${exerciseCount} es. · ${formatEmomDurationLabel(totalEmomDurationSec)})`
                     : 'Configurazione EMOM non valida'
-                  : tabataSnapshot
-                  ? `${tabataSnapshot.totalRounds} round · 20s/10s`
+                  : metconLog.type === 'tabata'
+                  ? tabataTiming
+                    ? `${tabataTiming.totalRounds} round · 20s/10s (${formatEmomDurationLabel(tabataTiming.totalDurationSec)})`
+                    : 'Configurazione Tabata non valida'
+                  : metconLog.type === 'free'
+                  ? 'Senza limite di tempo'
+                  : metconLog.type === 'for_time'
+                  ? effectiveCapSec
+                    ? `Cap ${formatEmomDurationLabel(effectiveCapSec)}`
+                    : 'Nessun Time Cap'
+                  : metconLog.type === 'rounds_cap'
+                  ? `Finestra ${formatEmomDurationLabel(roundsCapSec)}`
                   : effectiveCapSec
-                  ? `Cap ${Math.round(effectiveCapSec / 60)}'`
+                  ? `Cap ${formatEmomDurationLabel(effectiveCapSec)}`
                   : ''}
               </span>
             </div>
@@ -381,14 +418,15 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 {formatMinSec(amrapRemainingSec)}
               </div>
               <span className="text-[10px] text-zinc-400">
-                Trascorso: {formatMinSec(elapsedSec)} / {formatMinSec(timeCapSec)}
+                Trascorso: {formatMinSec(elapsedSec)} / {formatMinSec(amrapCapSec)}
               </span>
             </div>
 
             <button
               type="button"
               onClick={toggleTimer}
-              className={`px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg ${
+              disabled={isAmrapDone}
+              className={`px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 ${
                 isRunning
                   ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-amber-500/20'
                   : 'bg-orange-500 hover:bg-orange-400 text-zinc-950 shadow-orange-500/20'
@@ -399,6 +437,16 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             </button>
           </div>
 
+          {isAmrapDone && (
+            <div className="p-2.5 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-center">
+              <span className="text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                AMRAP completato! ({metconLog.roundsCompleted} giri
+                {metconLog.partialReps > 0 ? ` + ${metconLog.partialReps} reps` : ''})
+              </span>
+            </div>
+          )}
+
           {/* Quick Time Cap Selector */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
             <span className="text-[10px] text-zinc-500 font-bold uppercase shrink-0">Durata:</span>
@@ -408,7 +456,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 type="button"
                 onClick={() => setAmrapCapMinutes(m)}
                 className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold transition-all ${
-                  timeCapSec === m * 60
+                  amrapCapSec === m * 60
                     ? 'bg-orange-500 text-zinc-950 shadow-sm'
                     : 'bg-zinc-800/80 text-zinc-400 hover:text-white border border-zinc-700/60'
                 }`}
@@ -482,9 +530,9 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       )}
 
       {/* ======================================================== */}
-      {/* 2. FOR TIME / ROUNDS CAP: CRONOMETRO + CONTAGIRI PER FOR TIME */}
+      {/* 2. FOR TIME: CRONOMETRO ASCENDENTE + TARGET GIRI (+ CAP OPZ.) */}
       {/* ======================================================== */}
-      {(metconLog.type === 'for_time' || metconLog.type === 'rounds_cap') && (
+      {metconLog.type === 'for_time' && (
         <div className="space-y-3">
           {/* Main Stopwatch Display */}
           <div className="bg-zinc-950/80 rounded-2xl p-3 border border-orange-500/30 flex items-center justify-between">
@@ -496,14 +544,15 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 {formatMinSec(elapsedSec)}
               </div>
               <span className="text-[10px] text-zinc-400">
-                Time Cap: {formatMinSec(timeCapSec)}
+                {effectiveCapSec ? `Time Cap: ${formatMinSec(effectiveCapSec)}` : 'Senza Time Cap'}
               </span>
             </div>
 
             <button
               type="button"
               onClick={toggleTimer}
-              className={`px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg ${
+              disabled={isForTimeDone || isForTimeCapReached}
+              className={`px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 ${
                 isRunning
                   ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-amber-500/20'
                   : 'bg-orange-500 hover:bg-orange-400 text-zinc-950 shadow-orange-500/20'
@@ -572,8 +621,28 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               })}
             </div>
 
-            {/* Round Action Button */}
-            {!isForTimeDone ? (
+            {/* Round Action Button / Result Banner */}
+            {isForTimeDone ? (
+              <div className="p-2.5 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-center space-y-1">
+                <span className="text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  Circuito Completato in {formatMinSec(elapsedSec)}!
+                </span>
+                <span className="text-[10px] text-zinc-400 block font-mono">
+                  {targetRounds} giri terminati con successo
+                </span>
+              </div>
+            ) : isForTimeCapReached ? (
+              <div className="p-2.5 bg-amber-500/15 border border-amber-500/35 rounded-xl text-center space-y-1">
+                <span className="text-xs font-bold text-amber-200 flex items-center justify-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  Time Cap raggiunto ({formatMinSec(effectiveCapSec!)})
+                </span>
+                <span className="text-[10px] text-zinc-400 block font-mono">
+                  {metconLog.roundsCompleted} di {targetRounds} giri completati entro il limite
+                </span>
+              </div>
+            ) : (
               <button
                 type="button"
                 onClick={handleForTimeRoundComplete}
@@ -584,17 +653,127 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                   ? `🏁 Completa Ultimo Giro e Ferma Tempo`
                   : `Completa Giro ${metconLog.roundsCompleted + 1} di ${targetRounds}`}
               </button>
-            ) : (
-              <div className="p-2.5 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-center space-y-1">
-                <span className="text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  Circuito Completato in {formatMinSec(elapsedSec)}!
-                </span>
-                <span className="text-[10px] text-zinc-400 block font-mono">
-                  {targetRounds} giri terminati con successo
-                </span>
-              </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* 2B. ROUNDS CAP: FINESTRA A TEMPO (COUNTDOWN) + MAX GIRI   */}
+      {/* ======================================================== */}
+      {metconLog.type === 'rounds_cap' && (
+        <div className="space-y-3">
+          {/* Main Countdown Window Display */}
+          <div className="bg-zinc-950/80 rounded-2xl p-3 border border-orange-500/30 flex items-center justify-between">
+            <div>
+              <span className="text-[10px] uppercase font-bold text-orange-400 tracking-wider block">
+                Finestra a Tempo (Rounds Cap)
+              </span>
+              <div className="text-3xl font-black font-mono text-white tracking-tight">
+                {formatMinSec(roundsCapRemainingSec)}
+              </div>
+              <span className="text-[10px] text-zinc-400">
+                Trascorso: {formatMinSec(elapsedSec)} / {formatMinSec(roundsCapSec)}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={toggleTimer}
+              disabled={isRoundsCapDone}
+              className={`px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 ${
+                isRunning
+                  ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-amber-500/20'
+                  : 'bg-orange-500 hover:bg-orange-400 text-zinc-950 shadow-orange-500/20'
+              }`}
+            >
+              {isRunning ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current" />}
+              {isRunning ? 'Pausa' : 'Avvia Rounds Cap'}
+            </button>
+          </div>
+
+          {isRoundsCapDone && (
+            <div className="p-2.5 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-center">
+              <span className="text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                Finestra Rounds Cap terminata! ({metconLog.roundsCompleted} giri completati
+                {metconLog.partialReps > 0 ? ` + ${metconLog.partialReps} reps` : ''})
+              </span>
+            </div>
+          )}
+
+          <div className="bg-zinc-900/90 rounded-2xl p-3 border border-zinc-800">
+            <div className="text-xs font-bold text-zinc-300 uppercase tracking-wide mb-2 flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5">
+                <span>Contagiri Rounds Cap</span>
+                {metconLog.targetRounds && metconLog.targetRounds > 0 && (
+                  <span className="text-[10px] font-normal text-zinc-400">
+                    (Rif.: {metconLog.targetRounds} giri)
+                  </span>
+                )}
+              </div>
+              <span className="text-orange-400 text-xs font-mono font-black">
+                {metconLog.roundsCompleted} Giri {metconLog.partialReps > 0 ? `+ ${metconLog.partialReps} reps` : ''}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  playShortBeep(880, 0.08);
+                  onUpdate(prev => ({
+                    ...prev,
+                    roundsCompleted: prev.roundsCompleted + 1,
+                    finishedBeforeCap: false
+                  }));
+                }}
+                className="py-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-md shadow-orange-500/20"
+              >
+                <Plus className="w-4 h-4 stroke-[3]" />
+                +1 Giro Completo
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdate(prev => ({
+                    ...prev,
+                    roundsCompleted: Math.max(0, prev.roundsCompleted - 1),
+                    finishedBeforeCap: false
+                  }))
+                }
+                className="py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1 border border-zinc-700"
+              >
+                <Minus className="w-3.5 h-3.5" />
+                Correggi Giro (-1)
+              </button>
+            </div>
+
+            <div className="mt-2.5 pt-2 border-t border-zinc-800 flex items-center justify-between">
+              <span className="text-[11px] text-zinc-400">
+                Ripetizioni parziali ultimo giro:
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onUpdate(prev => ({ ...prev, partialReps: Math.max(0, prev.partialReps - 1) }))}
+                  className="w-7 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-xs"
+                >
+                  -
+                </button>
+                <span className="font-mono font-bold text-white min-w-[28px] text-center text-xs">
+                  {metconLog.partialReps}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onUpdate(prev => ({ ...prev, partialReps: prev.partialReps + 1 }))}
+                  className="w-7 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-xs"
+                >
+                  +
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -840,6 +1019,45 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       {/* ======================================================== */}
       {/* 4. TABATA (20s LAVORO / 10s RECUPERO) */}
       {/* ======================================================== */}
+      {metconLog.type === 'tabata' && tabataTimingError && (
+        <div
+          role="alert"
+          data-testid="tabata-invalid-config-banner"
+          className="bg-amber-950/35 border border-amber-500/40 rounded-2xl p-3.5 space-y-2.5"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1 min-w-0">
+              <div className="text-xs font-bold text-amber-200">
+                Configurazione Tabata non valida
+              </div>
+              <p className="text-[11px] text-amber-100/80 leading-snug">
+                {tabataTimingError}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenCustomizer}
+              className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center gap-1.5"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Correggi configurazione
+            </button>
+            {isRunning && (
+              <button
+                type="button"
+                onClick={toggleTimer}
+                className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold"
+              >
+                Ferma timer
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {metconLog.type === 'tabata' && tabataSnapshot && (
         <div className="space-y-3">
           <div
@@ -873,6 +1091,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 </div>
                 <span className="text-[10px] text-zinc-400 font-mono">
                   Trascorso: {formatMinSec(elapsedSec)} / {formatMinSec(tabataSnapshot.totalDurationSec)}
+                  {tabataSnapshot.isPartialFinalRound ? ' · ultimo round parziale' : ''}
                 </span>
               </div>
 
@@ -942,11 +1161,14 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
           <div className="bg-zinc-950/80 rounded-2xl p-3 border border-orange-500/30 flex items-center justify-between">
             <div>
               <span className="text-[10px] uppercase font-bold text-orange-400 tracking-wider block">
-                Timer Circuito
+                Timer Circuito Libero
               </span>
               <div className="text-3xl font-black font-mono text-white tracking-tight">
                 {formatMinSec(elapsedSec)}
               </div>
+              <span className="text-[10px] text-zinc-400">
+                Nessun time cap o completamento automatico
+              </span>
             </div>
 
             <button
@@ -970,11 +1192,25 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
         <div className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1 flex items-center justify-between">
           <span>Sequenza Movimenti ({movements.length})</span>
           <span className="text-orange-400 font-mono text-[10px]">
-            {metconLog.type === 'emom' && !emomTiming
-              ? 'Configurazione non valida'
-              : isAllMovementsEmom
-              ? `${effectiveEmomRounds} intervalli · Tutti i movimenti`
-              : `Rotazione ${metconLog.type === 'emom' ? effectiveEmomRounds : targetRounds} giri`}
+            {metconLog.type === 'emom'
+              ? emomTiming
+                ? isAllMovementsEmom
+                  ? `${effectiveEmomRounds} intervalli · Tutti i movimenti`
+                  : `Rotazione ${effectiveEmomRounds} giri`
+                : 'Configurazione non valida'
+              : metconLog.type === 'tabata'
+              ? tabataTiming
+                ? `${tabataTiming.totalRounds} round · 20s/10s`
+                : 'Configurazione non valida'
+              : metconLog.type === 'for_time'
+              ? `${targetRounds} giri target`
+              : metconLog.type === 'rounds_cap'
+              ? metconLog.targetRounds && metconLog.targetRounds > 0
+                ? `Rif. ${metconLog.targetRounds} giri`
+                : 'Max giri nella finestra'
+              : metconLog.type === 'amrap'
+              ? 'Max giri nel tempo'
+              : 'Circuito libero'}
           </span>
         </div>
         {movements.map((mov, mi) => (

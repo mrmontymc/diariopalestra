@@ -42,9 +42,10 @@ import {
 import {
   TABATA_CYCLE_SEC,
   TABATA_WORK_SEC,
-  computeTabataSnapshot,
   getTabataTotalDurationSec,
-  resolveEmomTimingForRuntime
+  resolveEmomTimingForRuntime,
+  resolveTabataTimingForRuntime,
+  tryComputeTabataSnapshot
 } from '../utils/metconTiming';
 import {
   getEffectiveSetVolumeKg
@@ -598,6 +599,22 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         return;
       }
 
+      const tabataRuntime =
+        current.type === 'tabata' ? resolveTabataTimingForRuntime(current) : null;
+      if (current.type === 'tabata' && tabataRuntime && !tabataRuntime.ok) {
+        setActiveSession(prev => {
+          if (!prev?.metconLog?.activeTimerStartedAt) return prev;
+          return {
+            ...prev,
+            metconLog: {
+              ...prev.metconLog,
+              activeTimerStartedAt: undefined
+            }
+          };
+        });
+        return;
+      }
+
       const now = Date.now();
       const next = resolveMetconElapsedSec(current, now);
       const capToReach =
@@ -632,19 +649,21 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
           if (curTotalEmom > 0 && next >= curTotalEmom) {
             playTimerFinishBeep();
           }
-        } else if (current.type === 'tabata') {
-          const tabataCap = capToReach ?? getTabataTotalDurationSec(current);
+        } else if (current.type === 'tabata' && tabataRuntime?.ok) {
+          const tabataCap = capToReach ?? tabataRuntime.value.totalDurationSec;
           if (next >= tabataCap) {
             playTimerFinishBeep();
           } else {
-            const snap = computeTabataSnapshot(current, next);
-            const secInCycle = next % TABATA_CYCLE_SEC;
-            if (secInCycle === TABATA_WORK_SEC) {
-              playShortBeep(520, 0.14);
-            } else if (secInCycle === 0 && next > 0) {
-              playShortBeep(1046, 0.15);
-            } else if (snap.phaseRemainingSec >= 1 && snap.phaseRemainingSec <= 3) {
-              playCountdownWarningBeep();
+            const snap = tryComputeTabataSnapshot(current, next);
+            if (snap) {
+              const secInCycle = next % TABATA_CYCLE_SEC;
+              if (secInCycle === TABATA_WORK_SEC) {
+                playShortBeep(520, 0.14);
+              } else if (secInCycle === 0 && next > 0) {
+                playShortBeep(1046, 0.15);
+              } else if (snap.phaseRemainingSec >= 1 && snap.phaseRemainingSec <= 3) {
+                playCountdownWarningBeep();
+              }
             }
           }
         } else if (
@@ -672,7 +691,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
           const finalizedMetcon: MetconResultLog = {
             ...prev.metconLog,
             elapsedTimeSec: checkCap,
-            activeTimerStartedAt: undefined
+            activeTimerStartedAt: undefined,
+            ...(prev.metconLog.type !== 'for_time' ? { finishedBeforeCap: false } : {})
           };
           return {
             ...prev,
@@ -1630,27 +1650,45 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       averageRestSec: 0,
       restPeriods: [],
       metconLog: routine.metcon
-        ? {
-            title: routine.metcon.title,
-            type: routine.metcon.type || 'amrap',
-            movements: (routine.metcon.movements || []).map(m => ({ ...m })),
-            roundsCompleted: 0,
-            partialReps: 0,
-            elapsedTimeSec: 0,
-            sensations: '',
-            instructions: routine.metcon.instructions || undefined,
-            finishedBeforeCap: false,
-            timeCapSec: routine.metcon.timeCapSec || routine.metcon.durationSec,
-            targetRounds: routine.metcon.targetRounds,
-            emomIntervalSec: routine.metcon.emomIntervalSec,
-            ...(routine.metcon.emomMode !== undefined
-              ? { emomMode: routine.metcon.emomMode }
-              : {}),
-            executionStatus: 'planned',
-            ...(routine.metcon.generationMetadata
-              ? { generationMetadata: { ...routine.metcon.generationMetadata } }
-              : {})
-          }
+        ? (() => {
+            const mc = routine.metcon;
+            const mcType = mc.type || 'amrap';
+            const resolvedTimeCapSec =
+              mcType === 'free'
+                ? undefined
+                : mcType === 'for_time'
+                ? mc.timeCapSec && mc.timeCapSec > 0
+                  ? mc.timeCapSec
+                  : undefined
+                : mcType === 'tabata'
+                ? mc.timeCapSec && mc.timeCapSec > 0
+                  ? mc.timeCapSec
+                  : mc.targetRounds === undefined && mc.durationSec && mc.durationSec > 0
+                  ? mc.durationSec
+                  : undefined
+                : mc.timeCapSec || mc.durationSec;
+            return {
+              title: mc.title,
+              type: mcType,
+              movements: (mc.movements || []).map(m => ({ ...m })),
+              roundsCompleted: 0,
+              partialReps: 0,
+              elapsedTimeSec: 0,
+              sensations: '',
+              instructions: mc.instructions || undefined,
+              finishedBeforeCap: false,
+              timeCapSec: resolvedTimeCapSec,
+              targetRounds: mcType === 'free' ? undefined : mc.targetRounds,
+              emomIntervalSec: mcType === 'emom' ? mc.emomIntervalSec : undefined,
+              ...(mcType === 'emom' && mc.emomMode !== undefined
+                ? { emomMode: mc.emomMode }
+                : {}),
+              executionStatus: 'planned' as const,
+              ...(mc.generationMetadata
+                ? { generationMetadata: { ...mc.generationMetadata } }
+                : {})
+            };
+          })()
         : undefined,
       cardioLog: routine.cardio
         ? {
@@ -1670,8 +1708,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   const startMetconWorkout = (metcon: MetconResultLog, sessionTitle?: string) => {
     const nowMs = Date.now();
-    const canStartEmomTimer =
-      metcon.type !== 'emom' || resolveEmomTimingForRuntime(metcon).ok;
+    const canStartMetconTimer =
+      (metcon.type !== 'emom' || resolveEmomTimingForRuntime(metcon).ok) &&
+      (metcon.type !== 'tabata' || resolveTabataTimingForRuntime(metcon).ok);
     const resolvedElapsed = resolveMetconElapsedSec(metcon, nowMs);
     const normalizedMetcon: MetconResultLog = {
       ...metcon,
@@ -1680,7 +1719,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         : [],
       elapsedTimeSec: resolvedElapsed,
       activeTimerStartedAt:
-        metcon.activeTimerStartedAt && canStartEmomTimer ? nowMs : undefined,
+        metcon.activeTimerStartedAt && canStartMetconTimer ? nowMs : undefined,
       ...(metcon.generationMetadata
         ? { generationMetadata: { ...metcon.generationMetadata } }
         : {})
@@ -1869,23 +1908,43 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       superSets,
       standaloneExercises: standaloneExercises.length > 0 ? standaloneExercises : undefined,
       metcon: session.metconLog
-        ? {
-            id: `metcon_${uid}`,
-            title: session.metconLog.title,
-            type: session.metconLog.type,
-            durationSec: session.metconLog.timeCapSec || 600,
-            targetRounds: session.metconLog.targetRounds,
-            timeCapSec: session.metconLog.timeCapSec,
-            emomIntervalSec: session.metconLog.emomIntervalSec,
-            ...(session.metconLog.emomMode !== undefined
-              ? { emomMode: session.metconLog.emomMode }
-              : {}),
-            movements: session.metconLog.movements.map(m => ({ ...m })),
-            instructions: session.metconLog.instructions || '',
-            ...(session.metconLog.generationMetadata
-              ? { generationMetadata: { ...session.metconLog.generationMetadata } }
-              : {})
-          }
+        ? (() => {
+            const m = session.metconLog;
+            const resolvedDurationSec =
+              m.type === 'free'
+                ? 0
+                : m.type === 'for_time'
+                ? m.timeCapSec && m.timeCapSec > 0
+                  ? m.timeCapSec
+                  : 0
+                : m.type === 'tabata'
+                ? getTabataTotalDurationSec(m) ?? 0
+                : getEffectiveMetconTimeCapSec(m) ?? 0;
+            return {
+              id: `metcon_${uid}`,
+              title: m.title,
+              type: m.type,
+              durationSec: resolvedDurationSec,
+              targetRounds: m.type === 'free' ? undefined : m.targetRounds,
+              timeCapSec:
+                m.type === 'free'
+                  ? undefined
+                  : m.type === 'for_time'
+                  ? m.timeCapSec && m.timeCapSec > 0
+                    ? m.timeCapSec
+                    : undefined
+                  : m.timeCapSec,
+              emomIntervalSec: m.type === 'emom' ? m.emomIntervalSec : undefined,
+              ...(m.type === 'emom' && m.emomMode !== undefined
+                ? { emomMode: m.emomMode }
+                : {}),
+              movements: m.movements.map(mv => ({ ...mv })),
+              instructions: m.instructions || '',
+              ...(m.generationMetadata
+                ? { generationMetadata: { ...m.generationMetadata } }
+                : {})
+            };
+          })()
         : undefined,
       cardio: session.cardioLog
         ? {

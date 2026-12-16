@@ -257,6 +257,20 @@ export function getEmomIntervalSnapshot(
 
 export type TabataPhase = 'work' | 'rest';
 
+export type TabataTimingSource = 'target_rounds' | 'legacy_time_cap' | 'legacy_default';
+
+export interface TabataTimingResult {
+  totalRounds: number;
+  completeCycles: number;
+  isPartialFinalRound: boolean;
+  totalDurationSec: number;
+  source: TabataTimingSource;
+}
+
+export type TabataTimingValidationResult =
+  | { ok: true; value: TabataTimingResult }
+  | { ok: false; error: string };
+
 export interface TabataSnapshot {
   phase: TabataPhase;
   phaseRemainingSec: number;
@@ -266,28 +280,107 @@ export interface TabataSnapshot {
   totalRounds: number;
   totalDurationSec: number;
   elapsedSec: number;
+  isPartialFinalRound: boolean;
   isCompleted: boolean;
+}
+
+export const AMRAP_DEFAULT_DURATION_SEC = 480;
+export const ROUNDS_CAP_DEFAULT_WINDOW_SEC = 600;
+
+/**
+ * Runtime resolver for Tabata configurations:
+ * 1. Explicit `targetRounds` is primary (must be a finite positive integer >= 1) and
+ *    is never overwritten by `timeCapSec`. Invalid present `targetRounds` returns a
+ *    controlled error without falling back to `timeCapSec` or default 8 rounds.
+ * 2. When `targetRounds` is omitted (`undefined`) and legacy `timeCapSec` is present,
+ *    `timeCapSec` must be a finite positive integer (> 0s). Non-multiples of 30s are
+ *    preserved verbatim without silent rounding (`isPartialFinalRound: true`), and
+ *    invalid present `timeCapSec` returns a controlled error.
+ * 3. When both `targetRounds` and `timeCapSec` are omitted, defaults to 8 rounds (240s).
+ */
+export function resolveTabataTimingForRuntime(
+  metcon: Pick<MetconResultLog, 'timeCapSec' | 'targetRounds'>
+): TabataTimingValidationResult {
+  if (metcon.targetRounds !== undefined) {
+    if (
+      typeof metcon.targetRounds !== 'number' ||
+      !Number.isInteger(metcon.targetRounds) ||
+      metcon.targetRounds < 1
+    ) {
+      return {
+        ok: false,
+        error: 'Il numero di round Tabata deve essere un intero positivo (>= 1).'
+      };
+    }
+    const totalRounds = metcon.targetRounds;
+    const totalDurationSec = totalRounds * TABATA_CYCLE_SEC;
+    return {
+      ok: true,
+      value: {
+        totalRounds,
+        completeCycles: totalRounds,
+        isPartialFinalRound: false,
+        totalDurationSec,
+        source: 'target_rounds'
+      }
+    };
+  }
+
+  if (metcon.timeCapSec !== undefined) {
+    if (
+      typeof metcon.timeCapSec !== 'number' ||
+      !Number.isInteger(metcon.timeCapSec) ||
+      metcon.timeCapSec <= 0
+    ) {
+      return {
+        ok: false,
+        error: 'La durata Tabata legacy (timeCapSec) deve essere un intero positivo (> 0s).'
+      };
+    }
+    const totalDurationSec = metcon.timeCapSec;
+    const completeCycles = Math.floor(totalDurationSec / TABATA_CYCLE_SEC);
+    const totalRounds = Math.max(1, Math.ceil(totalDurationSec / TABATA_CYCLE_SEC));
+    return {
+      ok: true,
+      value: {
+        totalRounds,
+        completeCycles,
+        isPartialFinalRound: totalDurationSec % TABATA_CYCLE_SEC !== 0,
+        totalDurationSec,
+        source: 'legacy_time_cap'
+      }
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      totalRounds: TABATA_DEFAULT_ROUNDS,
+      completeCycles: TABATA_DEFAULT_ROUNDS,
+      isPartialFinalRound: false,
+      totalDurationSec: TABATA_DEFAULT_ROUNDS * TABATA_CYCLE_SEC,
+      source: 'legacy_default'
+    }
+  };
 }
 
 export function getTabataTotalDurationSec(
   metcon: Pick<MetconResultLog, 'timeCapSec' | 'targetRounds'>
-): number {
-  if (metcon.timeCapSec && metcon.timeCapSec > 0) {
-    return metcon.timeCapSec;
-  }
-  if (metcon.targetRounds && metcon.targetRounds > 0) {
-    return metcon.targetRounds * TABATA_CYCLE_SEC;
-  }
-  return TABATA_DEFAULT_ROUNDS * TABATA_CYCLE_SEC;
+): number | undefined {
+  const timing = resolveTabataTimingForRuntime(metcon);
+  return timing.ok ? timing.value.totalDurationSec : undefined;
 }
 
-export function computeTabataSnapshot(
+export function tryComputeTabataSnapshot(
   metcon: Pick<MetconResultLog, 'timeCapSec' | 'targetRounds'>,
   rawElapsedSec: number
-): TabataSnapshot {
-  const totalDurationSec = Math.max(1, getTabataTotalDurationSec(metcon));
-  const totalRounds = Math.max(1, Math.ceil(totalDurationSec / TABATA_CYCLE_SEC));
-  const elapsedSec = Math.max(0, Math.min(Math.floor(rawElapsedSec), totalDurationSec));
+): TabataSnapshot | null {
+  const timing = resolveTabataTimingForRuntime(metcon);
+  if (!timing.ok) {
+    return null;
+  }
+  const { totalDurationSec, totalRounds, isPartialFinalRound } = timing.value;
+  const elapsedSec = Math.max(0, Math.min(Math.floor(rawElapsedSec || 0), totalDurationSec));
   const isCompleted = elapsedSec >= totalDurationSec;
 
   if (isCompleted) {
@@ -300,6 +393,7 @@ export function computeTabataSnapshot(
       totalRounds,
       totalDurationSec,
       elapsedSec,
+      isPartialFinalRound,
       isCompleted: true
     };
   }
@@ -325,6 +419,7 @@ export function computeTabataSnapshot(
       totalRounds,
       totalDurationSec,
       elapsedSec,
+      isPartialFinalRound,
       isCompleted: false
     };
   }
@@ -342,8 +437,65 @@ export function computeTabataSnapshot(
     totalRounds,
     totalDurationSec,
     elapsedSec,
+    isPartialFinalRound,
     isCompleted: false
   };
+}
+
+export function computeTabataSnapshot(
+  metcon: Pick<MetconResultLog, 'timeCapSec' | 'targetRounds'>,
+  rawElapsedSec: number
+): TabataSnapshot {
+  const timing = resolveTabataTimingForRuntime(metcon);
+  if (!timing.ok) {
+    throw new Error(timing.error);
+  }
+  const snap = tryComputeTabataSnapshot(metcon, rawElapsedSec);
+  if (!snap) {
+    throw new Error('Configurazione Tabata non valida.');
+  }
+  return snap;
+}
+
+/**
+ * Single source of truth for effective time cap / total duration across all Metcon formats:
+ * - `emom`: derived via `resolveEmomTimingForRuntime` (`undefined` if invalid)
+ * - `tabata`: derived via `resolveTabataTimingForRuntime` (`undefined` if invalid)
+ * - `free`: always `undefined`
+ * - `for_time`: optional positive `timeCapSec` (`undefined` when absent; no 600s default)
+ * - `rounds_cap`: positive `timeCapSec` or compatible legacy window fallback (`600s`)
+ * - `amrap`: positive `timeCapSec` or legacy default (`480s`)
+ */
+export function resolveMetconTimeCapSec(
+  metcon: Pick<
+    MetconResultLog,
+    'type' | 'timeCapSec' | 'targetRounds' | 'movements' | 'emomIntervalSec' | 'emomMode'
+  >
+): number | undefined {
+  if (metcon.type === 'emom') {
+    const timing = resolveEmomTimingForRuntime(metcon);
+    return timing.ok ? timing.value.totalDurationSec : undefined;
+  }
+  if (metcon.type === 'tabata') {
+    return getTabataTotalDurationSec(metcon);
+  }
+  if (metcon.type === 'free') {
+    return undefined;
+  }
+  const hasValidTimeCap =
+    typeof metcon.timeCapSec === 'number' &&
+    Number.isFinite(metcon.timeCapSec) &&
+    metcon.timeCapSec > 0;
+  if (metcon.type === 'for_time') {
+    return hasValidTimeCap ? metcon.timeCapSec : undefined;
+  }
+  if (metcon.type === 'rounds_cap') {
+    return hasValidTimeCap ? metcon.timeCapSec : ROUNDS_CAP_DEFAULT_WINDOW_SEC;
+  }
+  if (metcon.type === 'amrap') {
+    return hasValidTimeCap ? metcon.timeCapSec : AMRAP_DEFAULT_DURATION_SEC;
+  }
+  return hasValidTimeCap ? metcon.timeCapSec : undefined;
 }
 
 function escapeRegExp(value: string): string {

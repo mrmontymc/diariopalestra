@@ -21,8 +21,11 @@ import {
 import { EditableNumberInput } from './EditableNumberInput';
 import { METRIC_LIMITS } from '../utils/numericInputRules';
 import {
+  TABATA_CYCLE_SEC,
+  TABATA_DEFAULT_ROUNDS,
   formatEmomDurationLabel,
   resolveEffectiveEmomMode,
+  resolveTabataTimingForRuntime,
   syncMovementWeightInRepsText,
   tryComputeEmomTiming
 } from '../utils/metconTiming';
@@ -86,18 +89,40 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     }
   ];
 
+  const deriveInitialTabataRounds = (mc?: MetconResultLog): number => {
+    if (!mc || mc.type !== 'tabata') return TABATA_DEFAULT_ROUNDS;
+    if (mc.targetRounds !== undefined) return mc.targetRounds;
+    if (mc.timeCapSec && mc.timeCapSec > 0) {
+      return Math.max(1, Math.ceil(mc.timeCapSec / TABATA_CYCLE_SEC));
+    }
+    return TABATA_DEFAULT_ROUNDS;
+  };
+
   const [title, setTitle] = useState(currentMetcon?.title || "AMRAP 10' Funzionale");
   const [type, setType] = useState<'amrap' | 'for_time' | 'rounds_cap' | 'emom' | 'tabata' | 'free'>(
     currentMetcon?.type || 'amrap'
   );
   const [timeCapMin, setTimeCapMin] = useState(
-    currentMetcon?.timeCapSec
-      ? Math.round(currentMetcon.timeCapSec / 60)
-      : currentMetcon?.type === 'tabata'
-      ? 4
+    currentMetcon?.timeCapSec && currentMetcon.timeCapSec > 0
+      ? Math.max(1, Math.round(currentMetcon.timeCapSec / 60))
+      : currentMetcon?.type === 'amrap'
+      ? 8
       : 10
   );
+  const [hasForTimeCap, setHasForTimeCap] = useState(
+    Boolean(
+      currentMetcon?.type === 'for_time' &&
+        currentMetcon.timeCapSec &&
+        currentMetcon.timeCapSec > 0
+    )
+  );
   const [targetRounds, setTargetRounds] = useState(currentMetcon?.targetRounds || 3);
+  const [tabataRounds, setTabataRounds] = useState(() => deriveInitialTabataRounds(currentMetcon));
+  const [roundsCapRefRounds, setRoundsCapRefRounds] = useState(
+    currentMetcon?.type === 'rounds_cap' && currentMetcon.targetRounds
+      ? currentMetcon.targetRounds
+      : 0
+  );
   const [emomIntervalSec, setEmomIntervalSec] = useState<number | undefined>(
     currentMetcon?.emomIntervalSec
   );
@@ -127,13 +152,26 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         setTitle(currentMetcon.title || "AMRAP 10' Funzionale");
         setType(currentMetcon.type || 'amrap');
         setTimeCapMin(
-          currentMetcon.timeCapSec
-            ? Math.round(currentMetcon.timeCapSec / 60)
-            : currentMetcon.type === 'tabata'
-            ? 4
+          currentMetcon.timeCapSec && currentMetcon.timeCapSec > 0
+            ? Math.max(1, Math.round(currentMetcon.timeCapSec / 60))
+            : currentMetcon.type === 'amrap'
+            ? 8
             : 10
         );
+        setHasForTimeCap(
+          Boolean(
+            currentMetcon.type === 'for_time' &&
+              currentMetcon.timeCapSec &&
+              currentMetcon.timeCapSec > 0
+          )
+        );
         setTargetRounds(currentMetcon.targetRounds || 3);
+        setTabataRounds(deriveInitialTabataRounds(currentMetcon));
+        setRoundsCapRefRounds(
+          currentMetcon.type === 'rounds_cap' && currentMetcon.targetRounds
+            ? currentMetcon.targetRounds
+            : 0
+        );
         setEmomIntervalSec(currentMetcon.emomIntervalSec);
         setEmomMode(currentMetcon.type === 'emom' ? currentMetcon.emomMode : undefined);
         setInstructions(currentMetcon.instructions || '');
@@ -151,7 +189,10 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         setTitle("AMRAP 10' Funzionale");
         setType('amrap');
         setTimeCapMin(10);
+        setHasForTimeCap(false);
         setTargetRounds(3);
+        setTabataRounds(TABATA_DEFAULT_ROUNDS);
+        setRoundsCapRefRounds(0);
         setEmomIntervalSec(undefined);
         setEmomMode(undefined);
         setInstructions(DEFAULT_CUSTOMIZER_INSTRUCTIONS);
@@ -271,6 +312,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         })
       : null;
 
+  const tabataTimingState =
+    type === 'tabata'
+      ? resolveTabataTimingForRuntime({ targetRounds: tabataRounds })
+      : null;
+
   const isLegacyEmomWithoutMode = Boolean(
     currentMetcon?.type === 'emom' &&
       currentMetcon.emomMode === undefined &&
@@ -282,6 +328,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     if (type === 'emom' && !emomTimingState?.ok) {
       return;
     }
+    if (type === 'tabata' && !tabataTimingState?.ok) {
+      return;
+    }
 
     const nowMs = Date.now();
     const preservedElapsed = currentMetcon
@@ -290,26 +339,30 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     const timeCapSec =
       type === 'emom' && emomTimingState?.ok
         ? emomTimingState.value.totalDurationSec
+        : type === 'tabata' && tabataTimingState?.ok
+        ? tabataTimingState.value.totalDurationSec
         : type === 'free'
         ? undefined
+        : type === 'for_time'
+        ? hasForTimeCap
+          ? timeCapMin * 60
+          : undefined
         : timeCapMin * 60;
     const nextTargetRounds =
-      type === 'rounds_cap' || type === 'for_time' || type === 'emom'
+      type === 'for_time' || type === 'emom'
         ? targetRounds
+        : type === 'tabata'
+        ? tabataRounds
+        : type === 'rounds_cap' && roundsCapRefRounds > 0
+        ? roundsCapRefRounds
         : undefined;
     const sameType = Boolean(currentMetcon && currentMetcon.type === type);
 
     let preservedFinishedBeforeCap = false;
-    if (currentMetcon && sameType && currentMetcon.finishedBeforeCap) {
-      if (type === 'for_time' || type === 'rounds_cap') {
-        preservedFinishedBeforeCap = nextTargetRounds
-          ? (currentMetcon.roundsCompleted || 0) >= nextTargetRounds
-          : true;
-      } else if (type === 'amrap' || type === 'emom' || type === 'tabata') {
-        preservedFinishedBeforeCap = timeCapSec ? preservedElapsed >= timeCapSec : true;
-      } else {
-        preservedFinishedBeforeCap = true;
-      }
+    if (currentMetcon && sameType && type === 'for_time' && currentMetcon.finishedBeforeCap) {
+      preservedFinishedBeforeCap = nextTargetRounds
+        ? (currentMetcon.roundsCompleted || 0) >= nextTargetRounds
+        : true;
     }
 
     const normalizedMovements = movements.map(m => ({
@@ -351,10 +404,12 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   const applyPreset = (presetKey: 'pdf_amrap8' | 'thruster_airbike' | 'core_cardio' | 'tabata_speed') => {
     setGenerationMetadata(undefined);
     setEmomMode(presetKey === 'tabata_speed' ? 'alternating_station' : undefined);
+    setHasForTimeCap(false);
     if (presetKey === 'pdf_amrap8') {
       setTitle("AMRAP 8' (PDF Day 1)");
       setType('amrap');
       setTimeCapMin(8);
+      setRoundsCapRefRounds(0);
       setEmomIntervalSec(undefined);
       setMovements([
         { variantId: 'goblet_squat_pausa', name: 'Goblet squat con KB', repsOrDist: '10 ripetizioni', weightKg: 16 },
@@ -364,7 +419,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     } else if (presetKey === 'thruster_airbike') {
       setTitle('Metcon Thruster & Air Bike');
       setType('rounds_cap');
-      setTargetRounds(3);
+      setRoundsCapRefRounds(3);
       setTimeCapMin(10);
       setEmomIntervalSec(undefined);
       setMovements([
@@ -376,6 +431,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       setTitle('Core & Cardio Burn (Pallof + SkiErg)');
       setType('amrap');
       setTimeCapMin(10);
+      setRoundsCapRefRounds(0);
       setEmomIntervalSec(undefined);
       setMovements([
         { variantId: 'skierg', name: 'SkiErg Concept2', repsOrDist: '150 metri', distanceMeters: 150 },
@@ -388,6 +444,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       setType('emom');
       setTimeCapMin(10);
       setTargetRounds(5);
+      setRoundsCapRefRounds(0);
       setEmomIntervalSec(60);
       setMovements([
         { name: 'Min 1: Air bike o Vogatore', repsOrDist: '12-15 calorie', caloriesKcal: 14 },
@@ -404,7 +461,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     setTitle(gen.title);
     setType(gen.type);
     setTimeCapMin(gen.durationMin);
+    setHasForTimeCap(gen.type === 'for_time' && Boolean(gen.timeCapSec && gen.timeCapSec > 0));
     setTargetRounds(gen.targetRounds || 3);
+    setRoundsCapRefRounds(0);
     setEmomIntervalSec(gen.emomIntervalSec);
     setEmomMode(gen.type === 'emom' ? gen.emomMode : undefined);
     setMovements(gen.allMovements.map(m => ({ ...m })));
@@ -420,8 +479,10 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     setEmomMode(log.emomMode);
     setTitle(log.title);
     setType(log.type);
+    setHasForTimeCap(log.type === 'for_time' && Boolean(log.timeCapSec && log.timeCapSec > 0));
     setTimeCapMin(log.timeCapSec ? Math.round(log.timeCapSec / 60) : 30);
     setTargetRounds(log.targetRounds || 1);
+    setRoundsCapRefRounds(log.type === 'rounds_cap' && log.targetRounds ? log.targetRounds : 0);
     setEmomIntervalSec(log.emomIntervalSec);
     setMovements(log.movements);
     setInstructions(log.instructions || '');
@@ -606,10 +667,36 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 onChange={e => {
                   const nextType = e.target.value as typeof type;
                   setType(nextType);
-                  if (nextType === 'tabata' && type !== 'tabata' && !currentMetcon?.timeCapSec && timeCapMin === 10) {
-                    setTimeCapMin(4);
+                  if (nextType === 'tabata' && type !== 'tabata') {
+                    setTabataRounds(deriveInitialTabataRounds(currentMetcon));
+                  } else if (nextType === 'for_time' && type !== 'for_time') {
+                    setHasForTimeCap(
+                      Boolean(
+                        currentMetcon?.type === 'for_time' &&
+                          currentMetcon.timeCapSec &&
+                          currentMetcon.timeCapSec > 0
+                      )
+                    );
+                  } else if (nextType === 'rounds_cap' && type !== 'rounds_cap') {
+                    setRoundsCapRefRounds(
+                      currentMetcon?.type === 'rounds_cap' && currentMetcon.targetRounds
+                        ? currentMetcon.targetRounds
+                        : 0
+                    );
+                    if (type === 'tabata') {
+                      setTimeCapMin(10);
+                    }
+                  } else if (nextType === 'amrap' && type !== 'amrap') {
+                    if (type === 'tabata') {
+                      setTimeCapMin(8);
+                    }
+                  }
+                  if (nextType !== 'emom') {
+                    setEmomIntervalSec(undefined);
+                    setEmomMode(undefined);
                   }
                 }}
+                aria-label="Tipo di Circuito"
                 className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2.5 py-2 text-xs text-white"
               >
                 <option value="amrap">AMRAP (As Many Rounds As Possible)</option>
@@ -621,20 +708,83 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
               </select>
             </div>
 
-            {type !== 'emom' && type !== 'free' ? (
+            {type === 'amrap' || type === 'rounds_cap' ? (
               <div>
                 <label className="block text-xs font-semibold text-zinc-400 mb-1">
-                  {type === 'amrap' ? 'Durata (Minuti)' : 'Time Cap (Minuti)'}
+                  {type === 'amrap' ? 'Durata (Minuti)' : 'Finestra Time Cap (Minuti)'}
                 </label>
                 <EditableNumberInput
                   min={1}
                   max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
-                  fallbackValue={type === 'tabata' ? 4 : 10}
+                  fallbackValue={type === 'amrap' ? 8 : 10}
                   value={timeCapMin}
                   onChange={val => setTimeCapMin(val)}
                   ariaLabel="Durata o Time Cap in minuti"
                   className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold focus:outline-none focus:border-orange-500"
                 />
+              </div>
+            ) : type === 'for_time' ? (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-semibold text-zinc-400">
+                    Time Cap (opz.)
+                  </label>
+                  <label className="flex items-center gap-1 text-[10px] text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={hasForTimeCap}
+                      onChange={e => setHasForTimeCap(e.target.checked)}
+                      aria-label="Attiva Time Cap For Time"
+                      className="rounded text-orange-500 bg-zinc-800 border-zinc-700"
+                    />
+                    <span>Attivo</span>
+                  </label>
+                </div>
+                {hasForTimeCap ? (
+                  <EditableNumberInput
+                    min={1}
+                    max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
+                    fallbackValue={10}
+                    value={timeCapMin}
+                    onChange={val => setTimeCapMin(val)}
+                    ariaLabel="Durata o Time Cap in minuti"
+                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold focus:outline-none focus:border-orange-500"
+                  />
+                ) : (
+                  <div className="w-full bg-zinc-900/70 border border-zinc-800 rounded-xl px-3 py-2 text-[11px] text-zinc-400 text-center italic">
+                    Nessun Time Cap
+                  </div>
+                )}
+              </div>
+            ) : type === 'tabata' ? (
+              <div>
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <label className="block text-xs font-semibold text-zinc-400">
+                    Round Tabata (20s/10s)
+                  </label>
+                  {tabataTimingState?.ok && (
+                    <span
+                      data-testid="tabata-customizer-summary"
+                      className="text-[10px] text-orange-400 font-mono font-semibold"
+                    >
+                      {formatEmomDurationLabel(tabataTimingState.value.totalDurationSec)} ({tabataTimingState.value.totalDurationSec}s)
+                    </span>
+                  )}
+                </div>
+                <EditableNumberInput
+                  min={1}
+                  max={METRIC_LIMITS.METCON_ROUNDS_MAX}
+                  fallbackValue={TABATA_DEFAULT_ROUNDS}
+                  value={tabataRounds}
+                  onChange={val => setTabataRounds(val)}
+                  ariaLabel="Round Tabata"
+                  className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold focus:outline-none focus:border-orange-500"
+                />
+                {tabataTimingState && !tabataTimingState.ok && (
+                  <p className="mt-1 text-[11px] font-semibold text-amber-300">
+                    {tabataTimingState.error}
+                  </p>
+                )}
               </div>
             ) : type === 'emom' ? (
               <div>
@@ -660,12 +810,30 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
             ) : (
               <div className="flex items-end pb-2">
                 <span className="text-[11px] text-zinc-400 italic">
-                  Nessun limite di tempo fisso
+                  Nessun limite di tempo o target fisso
                 </span>
               </div>
             )}
 
-            {(type === 'rounds_cap' || type === 'for_time' || type === 'emom') && (
+            {type === 'rounds_cap' && (
+              <div className="col-span-2">
+                <label className="block text-xs font-semibold text-zinc-400 mb-1">
+                  Giri di riferimento (opzionale — non ferma la finestra)
+                </label>
+                <EditableNumberInput
+                  min={0}
+                  max={METRIC_LIMITS.METCON_ROUNDS_MAX}
+                  allowEmptyZero={true}
+                  placeholder="Nessuno"
+                  value={roundsCapRefRounds}
+                  onChange={val => setRoundsCapRefRounds(val)}
+                  ariaLabel="Giri riferimento Rounds Cap"
+                  className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold focus:outline-none focus:border-orange-500"
+                />
+              </div>
+            )}
+
+            {(type === 'for_time' || type === 'emom') && (
               <div className="col-span-2 space-y-2.5">
                 {type === 'emom' && (
                   <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-2.5 space-y-2">
@@ -1030,7 +1198,10 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
           <button
             type="button"
             onClick={handleApply}
-            disabled={type === 'emom' && (!emomTimingState || !emomTimingState.ok)}
+            disabled={
+              (type === 'emom' && (!emomTimingState || !emomTimingState.ok)) ||
+              (type === 'tabata' && (!tabataTimingState || !tabataTimingState.ok))
+            }
             className="flex-1 min-h-[44px] py-3 bg-orange-500 hover:bg-orange-400 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-lg shadow-orange-500/20 transition-colors"
           >
             <Check className="w-4 h-4 stroke-[3]" />

@@ -23,7 +23,12 @@ import { ExerciseFormModal, ExerciseFormPayload } from './ExerciseFormModal';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { METRIC_LIMITS } from '../utils/numericInputRules';
-import { syncMovementWeightInRepsText } from '../utils/metconTiming';
+import {
+  TABATA_CYCLE_SEC,
+  TABATA_DEFAULT_ROUNDS,
+  formatEmomDurationLabel,
+  syncMovementWeightInRepsText
+} from '../utils/metconTiming';
 import {
   Save,
   Trash2,
@@ -1508,21 +1513,123 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                       <label className="block text-[10px] text-zinc-400 mb-0.5">Tipo</label>
                       <select
                         value={editedRoutine.metcon.type}
+                        aria-label="Tipo Metcon scheda"
                         onChange={e => {
-                          const nextType = e.target.value as any;
-                          setEditedRoutine(prev => ({
-                            ...prev,
-                            metcon: prev.metcon
-                              ? {
-                                  ...prev.metcon,
-                                  type: nextType,
-                                  emomIntervalSec:
-                                    nextType === 'emom' ? prev.metcon.emomIntervalSec : undefined,
-                                  emomMode:
-                                    nextType === 'emom' ? prev.metcon.emomMode : undefined
+                          const nextType = e.target.value as NonNullable<
+                            WorkoutRoutine['metcon']
+                          >['type'];
+                          setEditedRoutine(prev => {
+                            if (!prev.metcon) return prev;
+                            const prevMc = prev.metcon;
+                            if (nextType === 'free') {
+                              return {
+                                ...prev,
+                                metcon: {
+                                  ...prevMc,
+                                  type: 'free',
+                                  durationSec: 0,
+                                  timeCapSec: undefined,
+                                  targetRounds: undefined,
+                                  emomIntervalSec: undefined,
+                                  emomMode: undefined
                                 }
-                              : undefined
-                          }));
+                              };
+                            }
+                            if (nextType === 'tabata') {
+                              const rounds =
+                                prevMc.type === 'tabata' &&
+                                prevMc.targetRounds &&
+                                prevMc.targetRounds >= 1
+                                  ? prevMc.targetRounds
+                                  : TABATA_DEFAULT_ROUNDS;
+                              const totalSec = rounds * TABATA_CYCLE_SEC;
+                              return {
+                                ...prev,
+                                metcon: {
+                                  ...prevMc,
+                                  type: 'tabata',
+                                  targetRounds: rounds,
+                                  durationSec: totalSec,
+                                  timeCapSec: totalSec,
+                                  emomIntervalSec: undefined,
+                                  emomMode: undefined
+                                }
+                              };
+                            }
+                            if (nextType === 'for_time') {
+                              const existingCap =
+                                prevMc.type === 'for_time' &&
+                                prevMc.timeCapSec &&
+                                prevMc.timeCapSec > 0
+                                  ? prevMc.timeCapSec
+                                  : undefined;
+                              return {
+                                ...prev,
+                                metcon: {
+                                  ...prevMc,
+                                  type: 'for_time',
+                                  timeCapSec: existingCap,
+                                  durationSec: existingCap ?? 0,
+                                  targetRounds:
+                                    prevMc.targetRounds && prevMc.targetRounds >= 1
+                                      ? prevMc.targetRounds
+                                      : 3,
+                                  emomIntervalSec: undefined,
+                                  emomMode: undefined
+                                }
+                              };
+                            }
+                            if (nextType === 'rounds_cap') {
+                              const capSec =
+                                prevMc.timeCapSec && prevMc.timeCapSec > 0
+                                  ? prevMc.timeCapSec
+                                  : 600;
+                              return {
+                                ...prev,
+                                metcon: {
+                                  ...prevMc,
+                                  type: 'rounds_cap',
+                                  timeCapSec: capSec,
+                                  durationSec: capSec,
+                                  targetRounds:
+                                    prevMc.type === 'rounds_cap' ? prevMc.targetRounds : undefined,
+                                  emomIntervalSec: undefined,
+                                  emomMode: undefined
+                                }
+                              };
+                            }
+                            if (nextType === 'amrap') {
+                              const capSec =
+                                prevMc.timeCapSec && prevMc.timeCapSec > 0
+                                  ? prevMc.timeCapSec
+                                  : 480;
+                              return {
+                                ...prev,
+                                metcon: {
+                                  ...prevMc,
+                                  type: 'amrap',
+                                  timeCapSec: capSec,
+                                  durationSec: capSec,
+                                  targetRounds: undefined,
+                                  emomIntervalSec: undefined,
+                                  emomMode: undefined
+                                }
+                              };
+                            }
+                            return {
+                              ...prev,
+                              metcon: {
+                                ...prevMc,
+                                type: 'emom',
+                                targetRounds:
+                                  prevMc.targetRounds && prevMc.targetRounds >= 1
+                                    ? prevMc.targetRounds
+                                    : 3,
+                                emomIntervalSec: prevMc.emomIntervalSec,
+                                emomMode: prevMc.emomMode
+                              }
+                            };
+                          });
                         }}
                         className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs text-white"
                       >
@@ -1536,41 +1643,180 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                     </div>
 
                     {editedRoutine.metcon.type === 'emom' ? (
-                      <div>
-                        <label className="block text-[10px] text-zinc-400 mb-0.5">Intervallo EMOM</label>
-                        <select
-                          value={editedRoutine.metcon.emomIntervalSec ?? ''}
-                          onChange={e =>
-                            setEditedRoutine(prev => ({
-                              ...prev,
-                              metcon: prev.metcon
-                                ? {
-                                    ...prev.metcon,
-                                    emomIntervalSec: e.target.value
-                                      ? Number(e.target.value)
-                                      : undefined
-                                  }
-                                : undefined
-                            }))
-                          }
-                          aria-label="Intervallo EMOM scheda"
-                          className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono text-white"
-                        >
-                          <option value="">Predefinito (60s)</option>
-                          <option value={30}>30s</option>
-                          <option value={45}>45s</option>
-                          <option value={60}>60s</option>
-                          <option value={90}>90s</option>
-                          <option value={120}>120s</option>
-                        </select>
-                      </div>
-                    ) : (
-                      <div>
-                        <label className="block text-[10px] text-zinc-400 mb-0.5">Cap (min)</label>
+                      <>
+                        <div>
+                          <label className="block text-[10px] text-zinc-400 mb-0.5">Intervallo EMOM</label>
+                          <select
+                            value={editedRoutine.metcon.emomIntervalSec ?? ''}
+                            onChange={e =>
+                              setEditedRoutine(prev => ({
+                                ...prev,
+                                metcon: prev.metcon
+                                  ? {
+                                      ...prev.metcon,
+                                      emomIntervalSec: e.target.value
+                                        ? Number(e.target.value)
+                                        : undefined
+                                    }
+                                  : undefined
+                              }))
+                            }
+                            aria-label="Intervallo EMOM scheda"
+                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono text-white"
+                          >
+                            <option value="">Predefinito (60s)</option>
+                            <option value={30}>30s</option>
+                            <option value={45}>45s</option>
+                            <option value={60}>60s</option>
+                            <option value={90}>90s</option>
+                            <option value={120}>120s</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-zinc-400 mb-0.5">Giri Target</label>
+                          <EditableNumberInput
+                            min={1}
+                            max={METRIC_LIMITS.METCON_ROUNDS_MAX}
+                            value={editedRoutine.metcon.targetRounds || 3}
+                            onChange={rounds =>
+                              setEditedRoutine(prev => ({
+                                ...prev,
+                                metcon: prev.metcon
+                                  ? { ...prev.metcon, targetRounds: rounds }
+                                  : undefined
+                              }))
+                            }
+                            ariaLabel="Giri Target EMOM scheda"
+                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
+                          />
+                        </div>
+                      </>
+                    ) : editedRoutine.metcon.type === 'tabata' ? (
+                      <>
+                        <div>
+                          <label className="block text-[10px] text-zinc-400 mb-0.5">Round (20s/10s)</label>
+                          <EditableNumberInput
+                            min={1}
+                            max={METRIC_LIMITS.METCON_ROUNDS_MAX}
+                            fallbackValue={TABATA_DEFAULT_ROUNDS}
+                            value={
+                              editedRoutine.metcon.targetRounds ??
+                              (editedRoutine.metcon.timeCapSec && editedRoutine.metcon.timeCapSec > 0
+                                ? Math.max(
+                                    1,
+                                    Math.ceil(editedRoutine.metcon.timeCapSec / TABATA_CYCLE_SEC)
+                                  )
+                                : TABATA_DEFAULT_ROUNDS)
+                            }
+                            onChange={rounds =>
+                              setEditedRoutine(prev => ({
+                                ...prev,
+                                metcon: prev.metcon
+                                  ? {
+                                      ...prev.metcon,
+                                      targetRounds: rounds,
+                                      durationSec: rounds * TABATA_CYCLE_SEC,
+                                      timeCapSec: rounds * TABATA_CYCLE_SEC
+                                    }
+                                  : undefined
+                              }))
+                            }
+                            ariaLabel="Round Tabata scheda"
+                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
+                          />
+                        </div>
+                        <div className="flex flex-col justify-end pb-1">
+                          <span className="text-[10px] text-zinc-400">Durata totale</span>
+                          <span className="text-xs font-mono font-bold text-orange-300">
+                            {formatEmomDurationLabel(
+                              (editedRoutine.metcon.targetRounds ?? TABATA_DEFAULT_ROUNDS) *
+                                TABATA_CYCLE_SEC
+                            )}
+                          </span>
+                        </div>
+                      </>
+                    ) : editedRoutine.metcon.type === 'for_time' ? (
+                      <>
+                        <div>
+                          <div className="flex items-center justify-between mb-0.5">
+                            <label className="text-[10px] text-zinc-400">Cap (opz.)</label>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(
+                                editedRoutine.metcon.timeCapSec &&
+                                  editedRoutine.metcon.timeCapSec > 0
+                              )}
+                              onChange={e =>
+                                setEditedRoutine(prev => ({
+                                  ...prev,
+                                  metcon: prev.metcon
+                                    ? {
+                                        ...prev.metcon,
+                                        timeCapSec: e.target.checked ? 600 : undefined,
+                                        durationSec: e.target.checked ? 600 : 0
+                                      }
+                                    : undefined
+                                }))
+                              }
+                              aria-label="Attiva Cap For Time scheda"
+                              className="rounded text-orange-500 bg-zinc-800 border-zinc-700"
+                            />
+                          </div>
+                          {editedRoutine.metcon.timeCapSec && editedRoutine.metcon.timeCapSec > 0 ? (
+                            <EditableNumberInput
+                              min={1}
+                              max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
+                              value={Math.max(1, Math.round(editedRoutine.metcon.timeCapSec / 60))}
+                              onChange={mins =>
+                                setEditedRoutine(prev => ({
+                                  ...prev,
+                                  metcon: prev.metcon
+                                    ? { ...prev.metcon, durationSec: mins * 60, timeCapSec: mins * 60 }
+                                    : undefined
+                                }))
+                              }
+                              ariaLabel="Cap For Time minuti scheda"
+                              className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
+                            />
+                          ) : (
+                            <div className="w-full bg-zinc-950/70 border border-zinc-800 rounded-xl px-2 py-1.5 text-[10px] text-zinc-500 text-center">
+                              Senza Cap
+                            </div>
+                          )}
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-zinc-400 mb-0.5">Giri Target</label>
+                          <EditableNumberInput
+                            min={1}
+                            max={METRIC_LIMITS.METCON_ROUNDS_MAX}
+                            value={editedRoutine.metcon.targetRounds || 3}
+                            onChange={rounds =>
+                              setEditedRoutine(prev => ({
+                                ...prev,
+                                metcon: prev.metcon
+                                  ? { ...prev.metcon, targetRounds: rounds }
+                                  : undefined
+                              }))
+                            }
+                            ariaLabel="Giri Target For Time scheda"
+                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
+                          />
+                        </div>
+                      </>
+                    ) : editedRoutine.metcon.type === 'amrap' ? (
+                      <div className="col-span-2">
+                        <label className="block text-[10px] text-zinc-400 mb-0.5">Durata AMRAP (min)</label>
                         <EditableNumberInput
                           min={1}
                           max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
-                          value={Math.max(1, Math.round((editedRoutine.metcon.timeCapSec || editedRoutine.metcon.durationSec || 600) / 60))}
+                          value={Math.max(
+                            1,
+                            Math.round(
+                              (editedRoutine.metcon.timeCapSec ||
+                                editedRoutine.metcon.durationSec ||
+                                480) / 60
+                            )
+                          )}
                           onChange={mins =>
                             setEditedRoutine(prev => ({
                               ...prev,
@@ -1579,30 +1825,65 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                                 : undefined
                             }))
                           }
+                          ariaLabel="Durata AMRAP minuti scheda"
                           className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
                         />
                       </div>
+                    ) : editedRoutine.metcon.type === 'rounds_cap' ? (
+                      <>
+                        <div>
+                          <label className="block text-[10px] text-zinc-400 mb-0.5">Finestra (min)</label>
+                          <EditableNumberInput
+                            min={1}
+                            max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
+                            value={Math.max(
+                              1,
+                              Math.round(
+                                (editedRoutine.metcon.timeCapSec ||
+                                  editedRoutine.metcon.durationSec ||
+                                  600) / 60
+                              )
+                            )}
+                            onChange={mins =>
+                              setEditedRoutine(prev => ({
+                                ...prev,
+                                metcon: prev.metcon
+                                  ? { ...prev.metcon, durationSec: mins * 60, timeCapSec: mins * 60 }
+                                  : undefined
+                              }))
+                            }
+                            ariaLabel="Finestra Rounds Cap minuti scheda"
+                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-zinc-400 mb-0.5">Giri rif. (opz.)</label>
+                          <EditableNumberInput
+                            min={0}
+                            max={METRIC_LIMITS.METCON_ROUNDS_MAX}
+                            allowEmptyZero
+                            value={editedRoutine.metcon.targetRounds || 0}
+                            onChange={rounds =>
+                              setEditedRoutine(prev => ({
+                                ...prev,
+                                metcon: prev.metcon
+                                  ? { ...prev.metcon, targetRounds: rounds > 0 ? rounds : undefined }
+                                  : undefined
+                              }))
+                            }
+                            placeholder="-"
+                            ariaLabel="Giri riferimento Rounds Cap scheda"
+                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <div className="col-span-2 flex items-end pb-1">
+                        <span className="text-[11px] text-zinc-400 italic">
+                          Timer libero ascendente · Nessun Cap o target
+                        </span>
+                      </div>
                     )}
-
-                    <div>
-                      <label className="block text-[10px] text-zinc-400 mb-0.5">Giri Target</label>
-                      <EditableNumberInput
-                        min={0}
-                        max={METRIC_LIMITS.METCON_ROUNDS_MAX}
-                        allowEmptyZero
-                        value={editedRoutine.metcon.targetRounds || 0}
-                        onChange={rounds =>
-                          setEditedRoutine(prev => ({
-                            ...prev,
-                            metcon: prev.metcon
-                              ? { ...prev.metcon, targetRounds: rounds > 0 ? rounds : undefined }
-                              : undefined
-                          }))
-                        }
-                        placeholder="-"
-                        className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
-                      />
-                    </div>
                   </div>
 
                   {/* Editable Movements */}

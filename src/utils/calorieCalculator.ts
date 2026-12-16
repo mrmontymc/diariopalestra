@@ -10,7 +10,12 @@ import {
   MetconResultLog,
   WorkoutSessionLog
 } from '../types/workout';
-import { getTabataTotalDurationSec, resolveEmomTimingForRuntime } from './metconTiming';
+import {
+  getTabataTotalDurationSec,
+  resolveEmomTimingForRuntime,
+  resolveMetconTimeCapSec,
+  resolveTabataTimingForRuntime
+} from './metconTiming';
 import {
   getBodyweightBiomechanics,
   getStatureWorkFactor,
@@ -282,19 +287,7 @@ export function getMetconEmomTotalDurationSec(metcon: MetconResultLog): number |
 }
 
 export function getEffectiveMetconTimeCapSec(metcon: MetconResultLog): number | undefined {
-  if (metcon.type === 'emom') {
-    return getMetconEmomTotalDurationSec(metcon);
-  }
-  if (metcon.type === 'free') {
-    return undefined;
-  }
-  if (metcon.timeCapSec && metcon.timeCapSec > 0) {
-    return metcon.timeCapSec;
-  }
-  if (metcon.type === 'amrap') return 480;
-  if (metcon.type === 'for_time' || metcon.type === 'rounds_cap') return 600;
-  if (metcon.type === 'tabata') return getTabataTotalDurationSec(metcon);
-  return metcon.timeCapSec;
+  return resolveMetconTimeCapSec(metcon);
 }
 
 export function resolveMetconElapsedSec(metcon: MetconResultLog, nowMs = Date.now()): number {
@@ -303,6 +296,9 @@ export function resolveMetconElapsedSec(metcon: MetconResultLog, nowMs = Date.no
     return base;
   }
   if (metcon.type === 'emom' && !resolveEmomTimingForRuntime(metcon).ok) {
+    return base;
+  }
+  if (metcon.type === 'tabata' && !resolveTabataTimingForRuntime(metcon).ok) {
     return base;
   }
   const deltaSec = Math.max(0, Math.floor((nowMs - metcon.activeTimerStartedAt) / 1000));
@@ -326,12 +322,17 @@ export function hasMetconExecutionProgress(metcon: MetconResultLog, nowMs = Date
 }
 
 export function isMetconExecutionCompleted(metcon: MetconResultLog, nowMs = Date.now()): boolean {
-  if (metcon.finishedBeforeCap) return true;
   const effectiveElapsed = resolveMetconElapsedSec(metcon, nowMs);
   const effectiveCap = getEffectiveMetconTimeCapSec(metcon);
 
-  if (metcon.type === 'for_time' || metcon.type === 'rounds_cap') {
-    if (metcon.targetRounds && (metcon.roundsCompleted || 0) >= metcon.targetRounds) {
+  if (metcon.type === 'for_time') {
+    if (metcon.finishedBeforeCap) return true;
+    if (
+      typeof metcon.targetRounds === 'number' &&
+      Number.isFinite(metcon.targetRounds) &&
+      metcon.targetRounds > 0 &&
+      (metcon.roundsCompleted || 0) >= metcon.targetRounds
+    ) {
       return true;
     }
     if (effectiveCap && effectiveElapsed >= effectiveCap) {
@@ -340,13 +341,22 @@ export function isMetconExecutionCompleted(metcon: MetconResultLog, nowMs = Date
     return false;
   }
 
+  if (metcon.type === 'rounds_cap') {
+    return Boolean(effectiveCap && effectiveElapsed >= effectiveCap);
+  }
+
   if (metcon.type === 'emom') {
     const totalEmom = getMetconEmomTotalDurationSec(metcon);
     return totalEmom !== undefined && totalEmom > 0 && effectiveElapsed >= totalEmom;
   }
 
-  if (metcon.type === 'amrap' || metcon.type === 'tabata') {
+  if (metcon.type === 'amrap') {
     return Boolean(effectiveCap && effectiveElapsed >= effectiveCap);
+  }
+
+  if (metcon.type === 'tabata') {
+    const tabataTotal = getTabataTotalDurationSec(metcon);
+    return tabataTotal !== undefined && tabataTotal > 0 && effectiveElapsed >= tabataTotal;
   }
 
   return false;
@@ -486,16 +496,18 @@ export function calculateSessionCalories(
   if (session.metconLog && !metconSkippedOrPlanned) {
     const m = session.metconLog;
     const isInvalidEmom = m.type === 'emom' && !resolveEmomTimingForRuntime(m).ok;
+    const isInvalidTabata = m.type === 'tabata' && !resolveTabataTimingForRuntime(m).ok;
     const effectiveMetconElapsed = resolveMetconElapsedSec(m);
     const hasExplicitElapsed = effectiveMetconElapsed > 0;
     const hasActivity =
       hasExplicitElapsed ||
-      (!isInvalidEmom && ((m.roundsCompleted || 0) > 0 || (m.partialReps || 0) > 0));
-    if (hasActivity && (!isInvalidEmom || hasExplicitElapsed)) {
+      (!isInvalidEmom && !isInvalidTabata && ((m.roundsCompleted || 0) > 0 || (m.partialReps || 0) > 0));
+    if (hasActivity && ((!isInvalidEmom && !isInvalidTabata) || hasExplicitElapsed)) {
       if (hasExplicitElapsed) {
         estimatedMetconMinutes = effectiveMetconElapsed / 60;
       } else {
-        const capMin = m.timeCapSec ? m.timeCapSec / 60 : 20;
+        const effectiveCapSec = getEffectiveMetconTimeCapSec(m);
+        const capMin = effectiveCapSec && effectiveCapSec > 0 ? effectiveCapSec / 60 : 20;
         estimatedMetconMinutes = Math.min(
           capMin,
           Math.max(2.5, (m.roundsCompleted || 0) * 1.9 + ((m.partialReps || 0) > 0 ? 1 : 0))
