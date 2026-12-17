@@ -582,7 +582,8 @@ describe('FASE C.4 — Integrità dati R-01 e coerenza cross-modulo R-02', () =>
     expect(within(rowerRow).getByText('PR 500 m')).toBeInTheDocument();
 
     const shuttleRow = findRowButton('Corsa a navetta (Shuttle run 10m sprint)');
-    expect(within(shuttleRow).getByText('Ultimo 18 cal')).toBeInTheDocument();
+    expect(within(shuttleRow).getByText('Ultimo 18 m')).toBeInTheDocument();
+    expect(within(shuttleRow).getByText('PR 18 m')).toBeInTheDocument();
     expect(within(shuttleRow).queryByText(/~75kg/)).not.toBeInTheDocument();
     expect(within(shuttleRow).queryByText(/100%/)).not.toBeInTheDocument();
 
@@ -745,9 +746,10 @@ describe('FASE C.4 — Integrità dati R-01 e coerenza cross-modulo R-02', () =>
     expect(screen.getByText('PR 500 m')).toBeInTheDocument();
     expect(screen.getByText('Distanza (m)')).toBeInTheDocument();
 
-    // 5. Shuttle run cardio -> PR 18 cal e NESSUN C.L. ~75 kg
+    // 5. Shuttle run cardio -> PR 18 m + label Distanza (m) e NESSUN C.L. ~75 kg
     clickStandaloneTab(/Corsa a navetta/i);
-    expect(screen.getByText('PR 18 cal')).toBeInTheDocument();
+    expect(screen.getByText('PR 18 m')).toBeInTheDocument();
+    expect(screen.getByText('Distanza (m)')).toBeInTheDocument();
     expect(screen.queryByText(/C\.L\. ~75/)).not.toBeInTheDocument();
 
     // 6. Military press solo pre-reset -> PR --

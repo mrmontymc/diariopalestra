@@ -603,7 +603,7 @@ describe('FASE C.5 — Semantica Estimated 1RM, progressione e metriche non pond
     fireEvent.click(screen.getByText('Seduta C5'));
     expect(screen.getByText('500 m')).toBeInTheDocument();
     expect(screen.getByText(/26 kg\/lato×8/)).toBeInTheDocument();
-    expect(screen.getByText('20 cal')).toBeInTheDocument();
+    expect(screen.getByText('20 m')).toBeInTheDocument();
 
     // Espandi seduta S2: nessuna unità dedotta dal catalogo (nessun '22 kg/lato')
     fireEvent.click(screen.getByText('Seduta C5 Legacy S2'));
@@ -615,7 +615,7 @@ describe('FASE C.5 — Semantica Estimated 1RM, progressione e metriche non pond
     fireEvent.click(screen.getByRole('button', { name: /Statistiche/i }));
     expect(screen.getByText('500 m')).toBeInTheDocument();
     expect(screen.getByText('26 kg/lato')).toBeInTheDocument();
-    expect(screen.getByText('20 cal')).toBeInTheDocument();
+    expect(screen.getByText('20 m')).toBeInTheDocument();
 
     // Filtra Corpo libero in Diario: sessione con solo cardio/pesi NON compare sotto Corpo libero
     fireEvent.click(screen.getByRole('button', { name: /^Diario \(/i }));

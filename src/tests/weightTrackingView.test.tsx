@@ -517,23 +517,40 @@ describe('C.2.3 — WeightTrackingView UI, classificazione prestazioni e coerenz
     expect(screen.getByText('Distanza registrata (m)')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Annulla/i }));
 
-    // E.20: shuttle_run_metcon e jump_rope_du NON sono trattati come forza a corpo libero
+    // E.20: shuttle_run_metcon (metri) e jump_rope_du (ripetizioni) NON sono trattati come forza a corpo libero
     act(() => {
       workoutRef.recordExerciseSetWeight('shuttle_run_metcon', 18, 1);
+      workoutRef.recordExerciseSetWeight('jump_rope_du', 50, 1);
     });
     const shuttleCard = getCard('Corsa a navetta (Shuttle run 10m sprint)');
     expect(within(shuttleCard).getByText('PR')).toBeInTheDocument();
     expect(within(shuttleCard).getByText('Ultimo')).toBeInTheDocument();
     expect(within(shuttleCard).getByText('Metrica')).toBeInTheDocument();
-    expect(within(shuttleCard).getAllByText('18 cal')).toHaveLength(2);
+    expect(within(shuttleCard).getAllByText('18 m')).toHaveLength(2);
+    expect(within(shuttleCard).getByText('Distanza (m)')).toBeInTheDocument();
     expect(within(shuttleCard).queryByText('Max Tot.')).not.toBeInTheDocument();
     expect(within(shuttleCard).queryByText(/71\.3 kg/)).not.toBeInTheDocument();
+    fireEvent.click(within(shuttleCard).getByRole('button', { name: /Modifica/i }));
+    const shuttleModal = screen.getByRole('dialog', { name: 'Aggiorna Carico & PR' });
+    expect(within(shuttleModal).getByText('Distanza registrata (m)')).toBeInTheDocument();
+    expect(within(shuttleModal).getByText('Serie / Intervalli')).toBeInTheDocument();
+    fireEvent.click(within(shuttleModal).getByRole('button', { name: /Annulla/i }));
 
-    const jumpCard = getCard('Salto con la corda veloce / Double unders');
+    const jumpCard = getCard('Double under con corda (Salti doppi)');
     expect(within(jumpCard).getByText('PR')).toBeInTheDocument();
+    expect(within(jumpCard).getByText('Ultimo')).toBeInTheDocument();
+    expect(within(jumpCard).getByText('Metrica')).toBeInTheDocument();
+    expect(within(jumpCard).getAllByText('50 rip')).toHaveLength(2);
+    expect(within(jumpCard).getByText('rip')).toBeInTheDocument();
+    expect(within(jumpCard).getByText('Prestazioni registrate · 1RM non calcolabile')).toBeInTheDocument();
     expect(within(jumpCard).queryByText('Max Tot.')).not.toBeInTheDocument();
+    expect(within(jumpCard).queryByText(/71\.3 kg/)).not.toBeInTheDocument();
     fireEvent.click(within(jumpCard).getByRole('button', { name: /Modifica/i }));
-    expect(screen.getByText('Calorie registrate (cal)')).toBeInTheDocument();
+    const jumpModal = screen.getByRole('dialog', { name: 'Aggiorna Carico & PR' });
+    expect(within(jumpModal).getByText('Serie / Intervalli')).toBeInTheDocument();
+    expect(within(jumpModal).queryByText(/Zavorra aggiuntiva/)).not.toBeInTheDocument();
+    expect(within(jumpModal).queryByText(/Stima su profilo/)).not.toBeInTheDocument();
+    expect(within(jumpModal).queryByText('Calorie registrate (cal)')).not.toBeInTheDocument();
   });
 
   it('F.21: profilo peso non valido o <= 30 kg usa peso di riferimento 75 kg in modo prudente', () => {
@@ -568,7 +585,7 @@ describe('C.2.3 — WeightTrackingView UI, classificazione prestazioni e coerenz
     expect(screen.getByRole('article', { name: 'Push-up (piegamenti a terra)' })).toBeInTheDocument();
     expect(screen.queryByRole('article', { name: 'Plank (a terra o zavorrato)' })).not.toBeInTheDocument();
     expect(screen.queryByRole('article', { name: 'Corsa a navetta (Shuttle run 10m sprint)' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('article', { name: 'Salto con la corda veloce / Double unders' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('article', { name: 'Double under con corda (Salti doppi)' })).not.toBeInTheDocument();
     expect(screen.queryByRole('article', { name: 'Burpees over the bar / manubrio' })).not.toBeInTheDocument();
 
     // G.23: Ricerca + filtro senza risultati -> mostra messaggio + pulsanti reset ricerca e reset filtri

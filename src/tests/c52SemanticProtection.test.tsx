@@ -174,7 +174,7 @@ describe('FASE C.5.2 — Microcorrezioni semantiche e protezione dei dati legacy
         screen.queryByRole('article', { name: 'Corsa a navetta (Shuttle run 10m sprint)' })
       ).not.toBeInTheDocument();
       expect(
-        screen.queryByRole('article', { name: 'Salto con la corda veloce / Double unders' })
+        screen.queryByRole('article', { name: 'Double under con corda (Salti doppi)' })
       ).not.toBeInTheDocument();
       expect(
         screen.queryByRole('article', { name: 'Farmer walk (manubri o kettlebell)' })
