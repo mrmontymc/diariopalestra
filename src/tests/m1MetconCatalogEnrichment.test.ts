@@ -87,8 +87,8 @@ const PRE_M1_BASELINE_SPECS: Array<{
   { id: 'skierg', defaultUnit: 'metri', muscleGroup: 'dorso', parentPattern: 'cardio', category: 'cardio' },
   { id: 'tapis_roulant', defaultUnit: 'metri', muscleGroup: 'gambe', parentPattern: 'cardio', category: 'cardio' },
   { id: 'curved_treadmill', defaultUnit: 'calorie', muscleGroup: 'gambe', parentPattern: 'cardio', category: 'cardio' },
-  { id: 'shuttle_run_metcon', defaultUnit: 'calorie', muscleGroup: 'gambe', parentPattern: 'cardio', category: 'cardio' },
-  { id: 'jump_rope_du', defaultUnit: 'calorie', muscleGroup: 'gambe', parentPattern: 'cardio', category: 'cardio' },
+  { id: 'shuttle_run_metcon', defaultUnit: 'metri', muscleGroup: 'gambe', parentPattern: 'cardio', category: 'cardio' },
+  { id: 'jump_rope_du', defaultUnit: 'ripetizioni', muscleGroup: 'gambe', parentPattern: 'cardio', category: 'cardio' },
   { id: 'air_runner', defaultUnit: 'calorie', muscleGroup: 'full', parentPattern: 'cardio', category: 'cardio' },
   { id: 'thruster_bilanciere', defaultUnit: 'kg', muscleGroup: 'full', parentPattern: 'thruster', category: 'funzionale' },
   { id: 'thruster_manubri', defaultUnit: 'kg_lato', muscleGroup: 'full', parentPattern: 'thruster', category: 'funzionale' },
@@ -623,5 +623,157 @@ describe('FASE M.1 — Arricchimento catalogo esercizi e modellazione dominio ME
         expect(parsed.code).toBe('VALIDATION_ERROR');
       }
     }
+  });
+
+  it('F — M.3.2.1-C.1: correzioni catalogo CAT-003, CAT-005, CAT-007, CAT-010, CAT-011, CAT-012 e regressione complessiva', () => {
+    const byId = (id: string) => INITIAL_EXERCISE_VARIANTS.find(v => v.id === id)!;
+
+    // Integrità catalogo complessiva: esattamente 101 varianti, nessun ID perso o aggiunto
+    const expectedAllIds = new Set([
+      ...PRE_M1_BASELINE_SPECS.map(s => s.id),
+      ...NEW_M1_VARIANT_IDS,
+    ]);
+    expect(INITIAL_EXERCISE_VARIANTS).toHaveLength(101);
+    expect(expectedAllIds.size).toBe(101);
+    expect(new Set(INITIAL_EXERCISE_VARIANTS.map(v => v.id))).toEqual(expectedAllIds);
+
+    // CAT-003: unità predefinite coerenti con le prescrizioni METCON disponibili
+    const shuttle = byId('shuttle_run_metcon');
+    const jumpRope = byId('jump_rope_du');
+    expect(shuttle.defaultUnit).toBe('metri');
+    expect(getVariantPrescriptionForUnit(shuttle)?.unit).toBe('metri');
+    expect(jumpRope.defaultUnit).toBe('ripetizioni');
+    expect(getVariantPrescriptionForUnit(jumpRope)?.unit).toBe('ripetizioni');
+    // Nessuna prescrizione fittizia in calorie introdotta
+    expect(shuttle.metconMetadata?.prescriptions?.some(p => p.unit === 'calorie')).toBe(false);
+    expect(jumpRope.metconMetadata?.prescriptions?.some(p => p.unit === 'calorie')).toBe(false);
+
+    // CAT-007: stacco_rumeno_manubri -> conditional coerente con stacco_manubri; front_squat chiarito
+    const rdlDb = byId('stacco_rumeno_manubri');
+    const deadliftDb = byId('stacco_manubri');
+    const frontSquat = byId('front_squat');
+
+    expect(deadliftDb.metconMetadata?.eligibility).toBe('conditional');
+    expect(rdlDb.metconMetadata?.eligibility).toBe('conditional');
+    expect(rdlDb.metconMetadata?.eligibilityRestrictions).toEqual(['low_fatigue_context']);
+    expect(rdlDb.metconMetadata?.allowedFormats).toEqual(deadliftDb.metconMetadata?.allowedFormats);
+    expect(rdlDb.metconMetadata?.prescriptions?.length).toBeGreaterThan(0);
+    expect(isVariantMetconAutoEligible(rdlDb)).toBe(false);
+    expect(isVariantMetconAutoEligible(rdlDb, { allowConditional: true, format: 'amrap' })).toBe(true);
+    expect(isVariantMetconAutoEligible(rdlDb, { allowConditional: true, format: 'tabata' })).toBe(false);
+
+    expect(frontSquat.metconMetadata?.eligibility).toBe('conditional');
+    expect(frontSquat.metconMetadata?.eligibilityRestrictions).toEqual([
+      'heavy_barbell_cycling',
+      'machine_or_rack_setup',
+    ]);
+    expect(frontSquat.metconMetadata?.allowedFormats).toEqual(['emom', 'for_time', 'rounds_cap']);
+    expect(frontSquat.metconMetadata?.technicalComplexity).toBe('intermediate');
+    const frontSquatText = `${frontSquat.notes || ''} ${frontSquat.metconMetadata?.eligibilityNotes || ''}`.toLowerCase();
+    expect(frontSquatText).toContain('rack');
+    expect(frontSquatText).toContain('clean');
+    expect(frontSquatText).toContain('oppure');
+
+    // CAT-011: identità RX preservando ID storici
+    const hspu = byId('handstand_pushup');
+    expect(hspu.id).toBe('handstand_pushup');
+    expect(hspu.metconMetadata?.technicalComplexity).toBe('advanced');
+    expect(`${hspu.name} ${hspu.notes || ''} ${hspu.metconMetadata?.eligibilityNotes || ''}`).not.toMatch(/pike/i);
+    expect(`${hspu.name} ${hspu.notes || ''} ${hspu.metconMetadata?.eligibilityNotes || ''}`).toMatch(/parete/i);
+
+    expect(jumpRope.id).toBe('jump_rope_du');
+    expect(jumpRope.metconMetadata?.technicalComplexity).toBe('intermediate');
+    expect(`${jumpRope.name} ${jumpRope.notes || ''} ${jumpRope.metconMetadata?.eligibilityNotes || ''}`).toMatch(/double under/i);
+    expect(`${jumpRope.name} ${jumpRope.notes || ''} ${jumpRope.metconMetadata?.eligibilityNotes || ''}`).toMatch(/corda/i);
+    expect(`${jumpRope.name} ${jumpRope.notes || ''} ${jumpRope.metconMetadata?.eligibilityNotes || ''}`).not.toMatch(/single under|singol/i);
+
+    // CAT-005: compatibilità esplicita con Tabata sulle sole varianti eligible incompatibili
+    const expectedTabataExcludedIds = [
+      // Carries
+      'farmer_walk',
+      'farmer_walk_suitcase',
+      'farmer_walk_rack',
+      'dball_carry',
+      // Ciclici lunghi / prescrizioni minime incompatibili con 20s
+      'vogatore_metcon',
+      'skierg',
+      'tapis_roulant',
+      'tapis_salita_camminata',
+      'curved_treadmill',
+      'air_runner',
+      'corsa_libera',
+      // Movimenti composti lenti / bilanciere pesante in ciclaggio
+      'man_makers_db',
+      'devil_press',
+      'thruster_bilanciere',
+    ];
+
+    for (const id of expectedTabataExcludedIds) {
+      const v = byId(id);
+      expect(v.metconMetadata?.eligibility, `${id} resta eligible`).toBe('eligible');
+      expect(v.metconMetadata?.allowedFormats, `${id} allowedFormats`).toEqual([
+        'amrap',
+        'for_time',
+        'rounds_cap',
+        'emom',
+      ]);
+      expect(isVariantMetconAutoEligible(v, { format: 'tabata' }), `${id} escluso da tabata`).toBe(false);
+      for (const fmt of ['amrap', 'for_time', 'rounds_cap', 'emom'] as const) {
+        expect(isVariantMetconAutoEligible(v, { format: fmt }), `${id} ammesso in ${fmt}`).toBe(true);
+      }
+    }
+
+    const expectedTabataCompatibleIds = [
+      'air_bike',
+      'shuttle_run_metcon',
+      'jump_rope_du',
+      'air_squat',
+      'push_up',
+      'kb_swing',
+      'trazioni_sbarra',
+      'burpees_classici',
+      'wall_ball',
+      'sit_up',
+      'v_up',
+    ];
+
+    for (const id of expectedTabataCompatibleIds) {
+      const v = byId(id);
+      expect(v.metconMetadata?.eligibility, `${id} resta eligible`).toBe('eligible');
+      expect(v.metconMetadata?.allowedFormats, `${id} senza restrizioni artificiali`).toBeUndefined();
+      expect(isVariantMetconAutoEligible(v, { format: 'tabata' }), `${id} compatibile con tabata`).toBe(true);
+    }
+
+    // Regressione complessiva su tutte le varianti eligible: nessun allowedFormats vuoto e nessuna perdita su amrap/for_time/emom
+    const allEligible = INITIAL_EXERCISE_VARIANTS.filter(
+      v => v.metconMetadata?.eligibility === 'eligible'
+    );
+    expect(allEligible.length).toBe(57);
+    for (const v of allEligible) {
+      expect(isVariantMetconAutoEligible(v, { format: 'amrap' }), `${v.id} amrap`).toBe(true);
+      expect(isVariantMetconAutoEligible(v, { format: 'for_time' }), `${v.id} for_time`).toBe(true);
+      expect(isVariantMetconAutoEligible(v, { format: 'emom' }), `${v.id} emom`).toBe(true);
+    }
+
+    // CAT-010: secondaryPatterns di stacco_manubri
+    expect(deadliftDb.primaryPattern).toBe('hinge');
+    expect(deadliftDb.secondaryPatterns).toEqual(['core_stability']);
+    expect(deadliftDb.secondaryMuscles).toEqual(['glutei', 'dorso', 'core']);
+
+    // CAT-012: distinzione tapis_roulant (corsa) vs tapis_salita_camminata (camminata in salita low-impact)
+    const treadmillRun = byId('tapis_roulant');
+    const treadmillWalk = byId('tapis_salita_camminata');
+    expect(treadmillRun.id).toBe('tapis_roulant');
+    expect(treadmillRun.equipment).toBe('tapis_roulant');
+    expect(treadmillRun.metconMetadata?.jointImpact).toBe('high');
+    expect(treadmillRun.name).toMatch(/Corsa/i);
+    expect(treadmillRun.name).not.toMatch(/Incline Walk/i);
+    expect(treadmillRun.notes || '').not.toMatch(/camminata/i);
+
+    expect(treadmillWalk.id).toBe('tapis_salita_camminata');
+    expect(treadmillWalk.equipment).toBe('tapis_roulant');
+    expect(treadmillWalk.metconMetadata?.jointImpact).toBe('low');
+    expect(treadmillWalk.name).toMatch(/camminata/i);
+    expect(treadmillWalk.name).toMatch(/salita/i);
   });
 });
