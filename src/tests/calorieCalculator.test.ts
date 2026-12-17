@@ -1,17 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   calculateBmrPerMin,
   calculateCardioCalories,
   calculateKeytelCalPerMin,
   calculateSessionCalories,
   filterHeartRateSamplesToIntervals,
+  isMetconMovementBodyweight,
   resolveMetconElapsedSec,
   resolveMetconExecutionStatus,
 } from '../utils/calorieCalculator';
+import * as metconSemanticSnapshot from '../utils/metconSemanticSnapshot';
 import type {
   CardioUserProfile,
   ExerciseVariant,
   HeartRateSample,
+  MetconMovementItem,
+  ResolvedMetconMovementSemanticSnapshot,
   WorkoutSessionLog,
 } from '../types/workout';
 
@@ -607,5 +611,374 @@ describe('calorieCalculator — calculateSessionCalories', () => {
     };
     expect(resolveMetconElapsedSec(freeTimer, t0 + 600_000)).toBe(720);
     expect(resolveMetconExecutionStatus(freeTimer, t0 + 600_000)).toBe('started');
+  });
+});
+
+describe('calorieCalculator — Gate calorico M.3.1-C su snapshot semantici METCON', () => {
+  // Altezza > 175 cm affinché getStatureWorkFactor(profile) !== 1 e bwFraction influenzi visibilmente statureMetconFactor
+  const tallProfile: CardioUserProfile = {
+    gender: 'uomo',
+    weightKg: 82,
+    heightCm: 192,
+    age: 31,
+  };
+
+  const makeResolvedSnapshot = (
+    overrides: Partial<ResolvedMetconMovementSemanticSnapshot> = {}
+  ): ResolvedMetconMovementSemanticSnapshot => ({
+    formulaVersion: 1,
+    variantResolved: true,
+    resolvedVariantId: 'var_custom_1',
+    originalName: 'Movimento Test',
+    category: 'funzionale',
+    equipment: 'kettlebell',
+    primaryPattern: 'hinge',
+    primaryMuscleGroup: 'dorso',
+    ...overrides,
+  });
+
+  const makeMetconSessionWithMovements = (movements: MetconMovementItem[]): WorkoutSessionLog =>
+    makeEmptySession({
+      routineId: 'metcon_only',
+      durationSec: 1200,
+      metconLog: {
+        title: 'Metcon Gate Test',
+        type: 'amrap',
+        timeCapSec: 1200,
+        movements,
+        roundsCompleted: 5,
+        partialReps: 0,
+        elapsedTimeSec: 1200,
+        rpe: 8,
+        sensations: '',
+        executionStatus: 'completed',
+      },
+    });
+
+  it('S1-R (resolved): usa esclusivamente semanticSnapshot.isBodyweight === true', () => {
+    const bwTrueMove: MetconMovementItem = {
+      variantId: 'push_up',
+      name: 'Push-up',
+      repsOrDist: '15',
+      semanticSnapshot: makeResolvedSnapshot({
+        resolvedVariantId: 'push_up',
+        originalName: 'Push-up',
+        equipment: 'corpo libero',
+        isBodyweight: true,
+      }),
+    };
+    const bwFalseMove: MetconMovementItem = {
+      variantId: 'weighted_bar',
+      name: 'Burpee Pull-up Push-up', // nome ingannevole stile bodyweight, ma snapshot dichiara false
+      repsOrDist: '10',
+      semanticSnapshot: makeResolvedSnapshot({
+        resolvedVariantId: 'weighted_bar',
+        originalName: 'Burpee Pull-up Push-up',
+        equipment: 'bilanciere',
+        isBodyweight: false,
+      }),
+    };
+    const bwUndefinedCompatibleEquipMove: MetconMovementItem = {
+      variantId: 'sbarra_legacy_snapshot',
+      name: 'Push-up', // nome bodyweight + attrezzatura compatibile corpo libero/sbarra, ma isBodyweight assente
+      repsOrDist: '10',
+      semanticSnapshot: makeResolvedSnapshot({
+        resolvedVariantId: 'sbarra_legacy_snapshot',
+        originalName: 'Push-up',
+        equipment: 'corpo libero',
+        isBodyweight: undefined,
+      }),
+    };
+    const bwUndefinedBarEquipMove: MetconMovementItem = {
+      variantId: 'sbarra_move',
+      name: 'Trazioni alla sbarra',
+      repsOrDist: '10',
+      semanticSnapshot: makeResolvedSnapshot({
+        resolvedVariantId: 'sbarra_move',
+        originalName: 'Trazioni alla sbarra',
+        equipment: 'sbarra',
+      }),
+    };
+
+    expect(isMetconMovementBodyweight(bwTrueMove)).toBe(true);
+    expect(isMetconMovementBodyweight(bwFalseMove)).toBe(false);
+    expect(isMetconMovementBodyweight(bwUndefinedCompatibleEquipMove)).toBe(false);
+    expect(isMetconMovementBodyweight(bwUndefinedBarEquipMove)).toBe(false);
+
+    const resTrue = calculateSessionCalories(
+      makeMetconSessionWithMovements([bwTrueMove]),
+      baseVariants,
+      tallProfile
+    );
+    const resFalse = calculateSessionCalories(
+      makeMetconSessionWithMovements([bwFalseMove]),
+      baseVariants,
+      tallProfile
+    );
+    const resUndefined = calculateSessionCalories(
+      makeMetconSessionWithMovements([bwUndefinedCompatibleEquipMove]),
+      baseVariants,
+      tallProfile
+    );
+
+    expect(resTrue.metconKcal).toBeGreaterThan(resFalse.metconKcal);
+    expect(resFalse.metconKcal).toBe(resUndefined.metconKcal);
+  });
+
+  it('S1-U (unresolved): restituisce sempre false senza fallback su nome né lookup da originalVariantId', () => {
+    const variantsWithPushUp: ExerciseVariant[] = [
+      ...baseVariants,
+      {
+        id: 'push_up',
+        name: 'Push-up',
+        parentPattern: 'spinta_orizzontale',
+        category: 'funzionale',
+        muscleGroup: 'petto',
+        equipment: 'corpo libero',
+        defaultUnit: 'ripetizioni',
+        progressionRule: '',
+        isDefaultInPdf: true,
+      },
+    ];
+
+    const unresolvedPushUp: MetconMovementItem = {
+      name: 'Push-up',
+      repsOrDist: '15',
+      semanticSnapshot: metconSemanticSnapshot.buildUnresolvedMetconMovementSnapshot({
+        originalVariantId: 'push_up',
+        originalName: 'Push-up',
+      }),
+    };
+    const unresolvedPullUp: MetconMovementItem = {
+      name: 'Pull-up',
+      repsOrDist: '10',
+      semanticSnapshot: metconSemanticSnapshot.buildUnresolvedMetconMovementSnapshot({
+        originalName: 'Pull-up',
+      }),
+    };
+
+    expect(isMetconMovementBodyweight(unresolvedPushUp)).toBe(false);
+    expect(isMetconMovementBodyweight(unresolvedPullUp)).toBe(false);
+
+    const nonBwReference: MetconMovementItem = {
+      variantId: 'kb_swing',
+      name: 'Kettlebell Swing',
+      repsOrDist: '15',
+      semanticSnapshot: makeResolvedSnapshot({
+        resolvedVariantId: 'kb_swing',
+        originalName: 'Kettlebell Swing',
+        equipment: 'kettlebell',
+        isBodyweight: false,
+      }),
+    };
+
+    const resUnresolved = calculateSessionCalories(
+      makeMetconSessionWithMovements([unresolvedPushUp, unresolvedPullUp]),
+      variantsWithPushUp,
+      tallProfile
+    );
+    const resNonBw = calculateSessionCalories(
+      makeMetconSessionWithMovements([nonBwReference]),
+      variantsWithPushUp,
+      tallProfile
+    );
+
+    expect(resUnresolved.metconKcal).toBe(resNonBw.metconKcal);
+  });
+
+  it('S2 (legacy_missing): preserva il comportamento legacy su nome senza mutare o promuovere a S1-R', () => {
+    const legacyBurpee: MetconMovementItem = {
+      name: 'Burpee',
+      repsOrDist: '12',
+    };
+    const legacyPushUp: MetconMovementItem = {
+      name: 'Push-up',
+      repsOrDist: '20',
+    };
+    const legacySwing: MetconMovementItem = {
+      name: 'Kettlebell Swing',
+      repsOrDist: '15',
+    };
+
+    expect(isMetconMovementBodyweight(legacyBurpee)).toBe(true);
+    expect(isMetconMovementBodyweight(legacyPushUp)).toBe(true);
+    expect(isMetconMovementBodyweight(legacySwing)).toBe(false);
+
+    const sessionLegacyBw = makeMetconSessionWithMovements([legacyBurpee, legacyPushUp]);
+    const sessionLegacySwing = makeMetconSessionWithMovements([legacySwing]);
+
+    const resLegacyBw = calculateSessionCalories(sessionLegacyBw, baseVariants, tallProfile);
+    const resLegacySwing = calculateSessionCalories(sessionLegacySwing, baseVariants, tallProfile);
+
+    expect(resLegacyBw.metconKcal).toBeGreaterThan(resLegacySwing.metconKcal);
+    // Verifica assenza di mutazione/promozione verso S1-R
+    expect(legacyBurpee.semanticSnapshot).toBeUndefined();
+    expect(legacyPushUp.semanticSnapshot).toBeUndefined();
+    expect(sessionLegacyBw.metconLog?.movements[0].semanticSnapshot).toBeUndefined();
+  });
+
+  it('S3 (invalid): snapshot corrotto restituisce false senza leggere campi corrotti né ricadere sul nome', () => {
+    const corruptedWithIsBwTrue = {
+      name: 'Burpee',
+      repsOrDist: '15',
+      semanticSnapshot: {
+        formulaVersion: 99,
+        variantResolved: true,
+        resolvedVariantId: 'burpee',
+        category: 'funzionale',
+        equipment: 'corpo libero',
+        isBodyweight: true,
+      },
+    } as unknown as MetconMovementItem;
+
+    const corruptedUnresolvedWithBwTrue = {
+      name: 'Push-up',
+      repsOrDist: '20',
+      semanticSnapshot: {
+        formulaVersion: 1,
+        variantResolved: false,
+        isBodyweight: true,
+      },
+    } as unknown as MetconMovementItem;
+
+    const corruptedPrimitiveSnapshot = {
+      name: 'Push-up',
+      repsOrDist: '10',
+      semanticSnapshot: 'corrupted-string',
+    } as unknown as MetconMovementItem;
+
+    expect(isMetconMovementBodyweight(corruptedWithIsBwTrue)).toBe(false);
+    expect(isMetconMovementBodyweight(corruptedUnresolvedWithBwTrue)).toBe(false);
+    expect(isMetconMovementBodyweight(corruptedPrimitiveSnapshot)).toBe(false);
+
+    const nonBwReference: MetconMovementItem = {
+      variantId: 'kb_swing',
+      name: 'Kettlebell Swing',
+      repsOrDist: '15',
+      semanticSnapshot: makeResolvedSnapshot({
+        resolvedVariantId: 'kb_swing',
+        isBodyweight: false,
+      }),
+    };
+
+    const resInvalid = calculateSessionCalories(
+      makeMetconSessionWithMovements([
+        corruptedWithIsBwTrue,
+        corruptedUnresolvedWithBwTrue,
+        corruptedPrimitiveSnapshot,
+      ]),
+      baseVariants,
+      tallProfile
+    );
+    const resNonBw = calculateSessionCalories(
+      makeMetconSessionWithMovements([nonBwReference]),
+      baseVariants,
+      tallProfile
+    );
+
+    expect(resInvalid.metconKcal).toBe(resNonBw.metconKcal);
+  });
+
+  it('Fallback difensivo: eventuale esito inatteso del classificatore restituisce false senza inferenza', () => {
+    const spy = vi
+      .spyOn(metconSemanticSnapshot, 'classifyMetconMovementSemanticSnapshot')
+      .mockReturnValueOnce({
+        status: 'unexpected_future_status' as never,
+        category: 'S3',
+        snapshot: null,
+        error: 'unknown',
+      } as never);
+
+    try {
+      const move: MetconMovementItem = {
+        name: 'Push-up',
+        repsOrDist: '15',
+      };
+      expect(isMetconMovementBodyweight(move)).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('Regressione: seduta mista (forza + cardio + METCON S2 legacy) mantiene invariati strengthKcal, cardioKcal e metconKcal', () => {
+    const legacyMixedSession = makeEmptySession({
+      routineId: 'mixed-legacy',
+      durationSec: 2700,
+      exerciseLogs: [
+        {
+          variantId: 'squat_bilanciere',
+          variantName: 'Squat Bilanciere',
+          isFondamentale: true,
+          sets: [
+            { setNumber: 1, targetReps: 5, actualReps: 5, targetWeight: 100, actualWeight: 100, completed: true },
+            { setNumber: 2, targetReps: 5, actualReps: 5, targetWeight: 100, actualWeight: 100, completed: true },
+          ],
+        },
+      ],
+      metconLog: {
+        title: 'Legacy Mixed Metcon',
+        type: 'amrap',
+        timeCapSec: 600,
+        movements: [
+          { name: 'Burpee', repsOrDist: '10' },
+          { name: 'Kettlebell Swing', repsOrDist: '15' },
+        ],
+        roundsCompleted: 4,
+        partialReps: 0,
+        elapsedTimeSec: 600,
+        rpe: 8,
+        sensations: '',
+        executionStatus: 'completed',
+      },
+      cardioLog: {
+        equipment: 'vogatore',
+        durationMin: 15,
+        caloriesKcal: 0,
+        sensations: '',
+        executionStatus: 'completed',
+      },
+    });
+
+    const equivalentResolvedMixedSession: WorkoutSessionLog = {
+      ...legacyMixedSession,
+      metconLog: {
+        ...legacyMixedSession.metconLog!,
+        movements: [
+          {
+            variantId: 'burpee',
+            name: 'Burpee',
+            repsOrDist: '10',
+            semanticSnapshot: makeResolvedSnapshot({
+              resolvedVariantId: 'burpee',
+              originalName: 'Burpee',
+              equipment: 'corpo libero',
+              isBodyweight: true,
+            }),
+          },
+          {
+            variantId: 'kb_swing',
+            name: 'Kettlebell Swing',
+            repsOrDist: '15',
+            semanticSnapshot: makeResolvedSnapshot({
+              resolvedVariantId: 'kb_swing',
+              originalName: 'Kettlebell Swing',
+              equipment: 'kettlebell',
+              isBodyweight: false,
+            }),
+          },
+        ],
+      },
+    };
+
+    const legacyResult = calculateSessionCalories(legacyMixedSession, baseVariants, tallProfile);
+    const resolvedResult = calculateSessionCalories(equivalentResolvedMixedSession, baseVariants, tallProfile);
+
+    expect(legacyResult.strengthKcal).toBeGreaterThan(0);
+    expect(legacyResult.cardioKcal).toBeGreaterThan(0);
+    expect(legacyResult.metconKcal).toBeGreaterThan(0);
+    expect(legacyResult.strengthKcal).toBe(resolvedResult.strengthKcal);
+    expect(legacyResult.cardioKcal).toBe(resolvedResult.cardioKcal);
+    expect(legacyResult.metconKcal).toBe(resolvedResult.metconKcal);
+    expect(legacyResult.totalKcal).toBe(resolvedResult.totalKcal);
   });
 });

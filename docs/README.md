@@ -37,9 +37,8 @@ IronTrack è una Progressive Web App offline-first sviluppata con **React 19**, 
 - **Completati:**
   - **Intervento A:** collegamento di `metconContextAnalyzer.ts` (+ `src/types/metconContext.ts`) a `classifyMetconMovementSemanticSnapshot()` per la classificazione `S1-R` / `S1-U` / `S2` / `S3`.
   - **Intervento B:** aggiornamento controllato dello snapshot su rinomina manuale in `MetconCustomizerModal.tsx` e `RoutineEditorModal.tsx` (passaggio da `S1-R` a `S1-U` con tracciamento di `originalVariantId`, nessuna auto-risoluzione per nome, preservazione `S2` legacy).
+  - **Intervento C (`M.3.1-C`):** integrazione del gate calorico in `src/utils/calorieCalculator.ts` (`isMetconMovementBodyweight()` via `classifyMetconMovementSemanticSnapshot()`): `S1-R` usa `isBodyweight === true`, `S1-U` e `S3` restituiscono `false` senza fallback, `S2` preserva `isBodyweightExerciseName(mv.name)`.
   - **Intervento D:** passaggio delle `variants` vive a `toMetconConfig(..., variants)` e `toMetconResultLog(..., variants)` in `MetconGeneratorModal.tsx` e `RoutineEditorModal.tsx`.
   - **Intervento E:** creazione di `docs/adr/001-metcon-engine-boundaries.md` e `docs/README.md` e rimozione di cast `as any` nei componenti METCON modificati.
-- **In attesa di conferma prodotto (Gate Calorico — Intervento C):**
-  - `src/utils/calorieCalculator.ts` **non è stato ancora modificato**; richiede conferma esplicita sulle regole di classificazione `S1-U`, `S2`, `S3` (e assenza opzionale di `isBodyweight` su `S1-R`) prima dell'implementazione.
 - **Fuori perimetro / fasi successive:**
   - **M.3.2+** (scoring, `ContextBridge`, filtri avanzati, lock/swap) non è stata avviata.

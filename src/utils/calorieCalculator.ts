@@ -7,6 +7,7 @@ import {
   ExerciseVariant,
   HeartRateSample,
   HeartRateSessionData,
+  MetconMovementItem,
   MetconResultLog,
   WorkoutSessionLog
 } from '../types/workout';
@@ -21,6 +22,7 @@ import {
   getStatureWorkFactor,
   isBodyweightExerciseName
 } from './bodyweight';
+import { classifyMetconMovementSemanticSnapshot } from './metconSemanticSnapshot';
 import {
   STORAGE_KEYS,
   StorageResult,
@@ -375,6 +377,29 @@ export function resolveMetconExecutionStatus(
 }
 
 /**
+ * Determines whether a METCON movement counts as bodyweight for caloric stature scaling,
+ * strictly respecting the S1-R / S1-U / S2 / S3 semantic snapshot contract:
+ * - S1-R ('resolved'): uses frozen snapshot.isBodyweight === true (no equipment/name fallback)
+ * - S1-U ('unresolved'): conservative false (no name or catalog lookup)
+ * - S2 ('legacy_missing'): preserves legacy isBodyweightExerciseName(mv.name)
+ * - S3 ('invalid') / unexpected: conservative false (no fallback)
+ */
+export function isMetconMovementBodyweight(mv: MetconMovementItem): boolean {
+  const classification = classifyMetconMovementSemanticSnapshot(mv.semanticSnapshot);
+  switch (classification.status) {
+    case 'resolved':
+      return classification.snapshot.isBodyweight === true;
+    case 'unresolved':
+      return false;
+    case 'legacy_missing':
+      return isBodyweightExerciseName(mv.name);
+    case 'invalid':
+    default:
+      return false;
+  }
+}
+
+/**
  * Estimates total energy expenditure (kcal) for ANY started workout session,
  * integrating:
  * 1. User biometric profile (gender, weight, height, age) via Mifflin-St Jeor + Keytel
@@ -514,7 +539,7 @@ export function calculateSessionCalories(
         );
       }
       const rpeFactor = m.rpe ? 0.72 + (Math.max(4, Math.min(10, m.rpe)) / 10) * 0.42 : 1.0;
-      const bwMovesCount = (m.movements || []).filter(mv => isBodyweightExerciseName(mv.name)).length;
+      const bwMovesCount = (m.movements || []).filter(isMetconMovementBodyweight).length;
       const bwFraction = m.movements && m.movements.length > 0 ? bwMovesCount / m.movements.length : 0;
       const statureMetconFactor = 1 + (getStatureWorkFactor(profile) - 1) * (0.35 + 0.65 * bwFraction);
       const metconMet = 8.5 * rpeFactor * statureMetconFactor;

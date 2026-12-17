@@ -1,6 +1,6 @@
 # ADR 001 — Confini architetturali del motore METCON, analisi di contesto e snapshot semantici
 
-- **Stato:** Accettata (parziale rispetto alla fase M.3.1 — Intervento C su `calorieCalculator.ts` in attesa di conferma prodotto)
+- **Stato:** Accettata (fase M.3.1 completa, incluso Intervento M.3.1-C sul Gate calorico in `calorieCalculator.ts`)
 - **Data:** 2026-12-17
 - **Ambito:** `src/utils/metconContextAnalyzer.ts`, `src/types/metconContext.ts`, `src/utils/metconSemanticSnapshot.ts`, `src/utils/metconGenerator.ts`, `src/utils/calorieCalculator.ts`, modali UI METCON (`MetconGeneratorModal.tsx`, `MetconCustomizerModal.tsx`, `RoutineEditorModal.tsx`)
 
@@ -40,8 +40,12 @@ IronTrack evolve il generatore METCON in modo incrementale e verificabile:
    - **Modifiche non semantiche:** modifiche a ripetizioni/target, carico (`weightKg`), calorie, metri o note non invalidano `variantId` né lo snapshot `S1-R`.
    - **Propagazione `variants`:** `toMetconConfig(gen, variants)` e `toMetconResultLog(gen, variants)` ricevono il catalogo live `variants` dai componenti UI così da risolvere varianti custom create dall'utente.
 
-4. **Gate sul calcolo calorico (`calorieCalculator.ts`):**
-   - L'integrazione degli snapshot S1-R / S1-U / S2 / S3 in `calculateSessionCalories()` è soggetta a conferma esplicita del prodotto sulle regole per `S1-U`, `S2`, `S3` e sul caso `S1-R` privo di `isBodyweight` opzionale. Fino a tale conferma, `calorieCalculator.ts` non viene modificato.
+4. **Gate sul calcolo calorico (`calorieCalculator.ts` — M.3.1-C):**
+   - `calculateSessionCalories()` utilizza `isMetconMovementBodyweight()` (basata esclusivamente su `classifyMetconMovementSemanticSnapshot()`) secondo la matrice approvata:
+     - **S1-R (`resolved`):** `semanticSnapshot.isBodyweight === true` -> `true`; `false` o `undefined` -> `false` (nessuna inferenza da `equipment` o `name`).
+     - **S1-U (`unresolved`):** sempre `false` (nessun fallback su `isBodyweightExerciseName(mv.name)` né lookup su `originalVariantId`).
+     - **S2 (`legacy_missing`):** preserva il comportamento legacy `isBodyweightExerciseName(mv.name)` senza promuovere il movimento a `S1-R`.
+     - **S3 (`invalid`) / esito inatteso:** `false` conservativo (nessuna lettura di campi corrotti e nessun fallback sul nome).
 
 ---
 
