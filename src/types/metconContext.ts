@@ -5,8 +5,11 @@ import type {
   ExerciseVariant,
   MetconConfig,
   MetconExerciseMetadata,
+  MetconSnapshotCategory,
+  MetconSnapshotClassificationStatus,
   MovementPattern,
   MuscleGroup,
+  ResolvedMetconMovementSemanticSnapshot,
   WorkoutRoutine,
   WorkoutSessionLog,
 } from './workout';
@@ -148,11 +151,39 @@ export interface PlannedMetconMovementRef {
   variantId: string | null;
 }
 
+export interface AnalyzedMetconMovement {
+  name: string;
+  repsOrDist: string;
+  variantId: string | null;
+  snapshotStatus: MetconSnapshotClassificationStatus;
+  snapshotCategory: MetconSnapshotCategory;
+  semantics: ResolvedMetconMovementSemanticSnapshot | null;
+  snapshotError?: string;
+}
+
+export interface MetconSemanticClassificationSummary {
+  total: number;
+  resolvedCount: number;
+  unresolvedCount: number;
+  legacyMissingCount: number;
+  invalidCount: number;
+}
+
+export type MetconActivitySemanticStatus =
+  | 'classified'
+  | 'partial'
+  | 'unresolved'
+  | 'legacy_missing'
+  | 'invalid'
+  | 'not_applicable';
+
 export interface AnalyzedMetconActivity {
   present: boolean;
   executionState: 'executed' | 'planned' | 'none';
   executionStatus: ActivityExecutionStatus | null;
-  semanticClassificationStatus: 'unclassified_pending_snapshot' | 'not_applicable';
+  semanticClassificationStatus: MetconActivitySemanticStatus;
+  classificationSummary: MetconSemanticClassificationSummary;
+  movements: AnalyzedMetconMovement[];
   title: string | null;
   type: MetconConfig['type'] | null;
   movementsCount: number;
@@ -172,7 +203,9 @@ export type MetconContextWarningCode =
   | 'invalid_variant_classification'
   | 'archived_variant_referenced'
   | 'missing_quantitative_data'
-  | 'unclassified_metcon_pending_snapshot'
+  | 'metcon_unresolved_snapshot'
+  | 'metcon_legacy_missing_snapshot'
+  | 'metcon_invalid_snapshot'
   | 'legacy_cardio_without_execution_status'
   | 'incomplete_cardio_metrics';
 

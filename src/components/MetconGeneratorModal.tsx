@@ -120,7 +120,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
     const targetRoutine = routines.find(r => r.id === effectiveSelectedRoutineId);
     if (!targetRoutine) return;
 
-    const metconConfig = toMetconConfig(currentMetcon);
+    const metconConfig = toMetconConfig(currentMetcon, variants);
     applyMetconToRoutine(effectiveSelectedRoutineId, metconConfig);
 
     if (successTimerRef.current) {
@@ -136,7 +136,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
 
   const handleStartImmediately = () => {
     if (!isComplete) return;
-    const metconLog = toMetconResultLog(currentMetcon);
+    const metconLog = toMetconResultLog(currentMetcon, variants);
     startMetconWorkout(metconLog, `Metcon Generato • ${currentMetcon.title}`);
     onClose();
     if (onStartSession) {
@@ -146,7 +146,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
 
   const handleOpenCustomize = () => {
     if (!isComplete || !onCustomize) return;
-    const metconLog = toMetconResultLog(currentMetcon);
+    const metconLog = toMetconResultLog(currentMetcon, variants);
     onCustomize(metconLog);
   };
 
@@ -232,18 +232,18 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                   Durata (range 9 - 15 minuti):
                 </label>
                 <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-                  {[
+                  {([
                     { id: 'random', label: '🎲 Qualsiasi' },
                     { id: 9, label: "9'" },
                     { id: 10, label: "10'" },
                     { id: 12, label: "12'" },
                     { id: 14, label: "14'" },
                     { id: 15, label: "15'" }
-                  ].map(opt => (
+                  ] as const).map(opt => (
                     <button
                       key={String(opt.id)}
                       type="button"
-                      onClick={() => setDurationFilter(opt.id as any)}
+                      onClick={() => setDurationFilter(opt.id)}
                       className={`px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 border transition-all ${
                         durationFilter === opt.id
                           ? 'bg-orange-500 text-zinc-950 border-orange-400'
@@ -263,15 +263,15 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                     Esercizi Funzionali:
                   </label>
                   <div className="flex gap-1">
-                    {[
+                    {([
                       { id: 'random', label: '🎲 2 o 3' },
                       { id: 2, label: '2 Ex' },
                       { id: 3, label: '3 Ex' }
-                    ].map(opt => (
+                    ] as const).map(opt => (
                       <button
                         key={String(opt.id)}
                         type="button"
-                        onClick={() => setFunctionalCountFilter(opt.id as any)}
+                        onClick={() => setFunctionalCountFilter(opt.id)}
                         className={`flex-1 py-1 text-[11px] font-bold rounded-lg border transition-all text-center ${
                           functionalCountFilter === opt.id
                             ? 'bg-orange-500/20 text-orange-300 border-orange-500/40'
@@ -289,16 +289,16 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                     Tipologia:
                   </label>
                   <div className="flex gap-1">
-                    {[
+                    {([
                       { id: 'random', label: '🎲 Tutti' },
                       { id: 'amrap', label: 'AMRAP' },
                       { id: 'for_time', label: 'For Time' },
                       { id: 'emom', label: 'EMOM' }
-                    ].map(opt => (
+                    ] as const).map(opt => (
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setTypeFilter(opt.id as any)}
+                        onClick={() => setTypeFilter(opt.id)}
                         className={`flex-1 py-1 text-[10px] font-bold rounded-lg border transition-all text-center truncate ${
                           typeFilter === opt.id
                             ? 'bg-orange-500/20 text-orange-300 border-orange-500/40'

@@ -15,12 +15,15 @@ import type {
   AnalyzedContextExercise,
   AnalyzedExerciseUnit,
   AnalyzedMetconActivity,
+  AnalyzedMetconMovement,
   HomogeneousVolumeBucket,
+  MetconActivitySemanticStatus,
   MetconAnalysisCompleteness,
   MetconContextAnalysis,
   MetconContextInput,
   MetconContextWarning,
   MetconObservableContext,
+  MetconSemanticClassificationSummary,
   MovementPatternContextSummary,
   MuscleGroupContextSummary,
   SessionHeartRateSummary,
@@ -31,6 +34,7 @@ import {
   isVariantMetconAutoEligible,
   normalizeVariantMetconMetadata,
 } from './metconCatalog';
+import { classifyMetconMovementSemanticSnapshot } from './metconSemanticSnapshot';
 import {
   ORDERED_MUSCLE_GROUPS,
   getVariantMuscleInvolvement,
@@ -967,12 +971,24 @@ function extractPlannedCardio(routine: WorkoutRoutine): AnalyzedCardioActivity[]
   ];
 }
 
-function extractExecutedMetcon(session: WorkoutSessionLog): AnalyzedMetconActivity {
-  const empty: AnalyzedMetconActivity = {
+function createEmptyMetconClassificationSummary(): MetconSemanticClassificationSummary {
+  return {
+    total: 0,
+    resolvedCount: 0,
+    unresolvedCount: 0,
+    legacyMissingCount: 0,
+    invalidCount: 0,
+  };
+}
+
+function createEmptyMetconActivity(): AnalyzedMetconActivity {
+  return {
     present: false,
     executionState: 'none',
     executionStatus: null,
     semanticClassificationStatus: 'not_applicable',
+    classificationSummary: createEmptyMetconClassificationSummary(),
+    movements: [],
     title: null,
     type: null,
     movementsCount: 0,
@@ -983,6 +999,124 @@ function extractExecutedMetcon(session: WorkoutSessionLog): AnalyzedMetconActivi
     timeCapSec: null,
     plannedMovements: [],
   };
+}
+
+function classifyMetconMovements(rawMovements: unknown): {
+  movements: AnalyzedMetconMovement[];
+  summary: MetconSemanticClassificationSummary;
+  status: MetconActivitySemanticStatus;
+} {
+  if (!Array.isArray(rawMovements) || rawMovements.length === 0) {
+    return {
+      movements: [],
+      summary: createEmptyMetconClassificationSummary(),
+      status: 'not_applicable',
+    };
+  }
+
+  const movements: AnalyzedMetconMovement[] = [];
+  let resolvedCount = 0;
+  let unresolvedCount = 0;
+  let legacyMissingCount = 0;
+  let invalidCount = 0;
+
+  for (const rawItem of rawMovements) {
+    const item = isPlainObject(rawItem) ? rawItem : null;
+    const name = item && typeof item.name === 'string' ? item.name : '';
+    const repsOrDist = item && typeof item.repsOrDist === 'string' ? item.repsOrDist : '';
+    const variantId =
+      item && typeof item.variantId === 'string' && item.variantId.trim().length > 0
+        ? item.variantId.trim()
+        : null;
+
+    if (!item) {
+      invalidCount += 1;
+      movements.push({
+        name,
+        repsOrDist,
+        variantId,
+        snapshotStatus: 'invalid',
+        snapshotCategory: 'S3',
+        semantics: null,
+        snapshotError: 'Voce movimento METCON non valida.',
+      });
+      continue;
+    }
+
+    const classification = classifyMetconMovementSemanticSnapshot(item.semanticSnapshot);
+    if (classification.status === 'resolved') {
+      resolvedCount += 1;
+      movements.push({
+        name,
+        repsOrDist,
+        variantId,
+        snapshotStatus: 'resolved',
+        snapshotCategory: 'S1-R',
+        semantics: classification.snapshot,
+      });
+    } else if (classification.status === 'unresolved') {
+      unresolvedCount += 1;
+      movements.push({
+        name,
+        repsOrDist,
+        variantId,
+        snapshotStatus: 'unresolved',
+        snapshotCategory: 'S1-U',
+        semantics: null,
+      });
+    } else if (classification.status === 'legacy_missing') {
+      legacyMissingCount += 1;
+      movements.push({
+        name,
+        repsOrDist,
+        variantId,
+        snapshotStatus: 'legacy_missing',
+        snapshotCategory: 'S2',
+        semantics: null,
+      });
+    } else {
+      invalidCount += 1;
+      movements.push({
+        name,
+        repsOrDist,
+        variantId,
+        snapshotStatus: 'invalid',
+        snapshotCategory: 'S3',
+        semantics: null,
+        snapshotError: classification.error,
+      });
+    }
+  }
+
+  const total = movements.length;
+  let status: MetconActivitySemanticStatus;
+  if (resolvedCount === total) {
+    status = 'classified';
+  } else if (resolvedCount > 0) {
+    status = 'partial';
+  } else if (invalidCount > 0) {
+    status = 'invalid';
+  } else if (unresolvedCount > 0) {
+    status = 'unresolved';
+  } else {
+    status = 'legacy_missing';
+  }
+
+  return {
+    movements,
+    summary: {
+      total,
+      resolvedCount,
+      unresolvedCount,
+      legacyMissingCount,
+      invalidCount,
+    },
+    status,
+  };
+}
+
+function extractExecutedMetcon(session: WorkoutSessionLog): AnalyzedMetconActivity {
+  const empty = createEmptyMetconActivity();
 
   const m: MetconResultLog | undefined = session.metconLog;
   if (!m) return empty;
@@ -1009,12 +1143,15 @@ function extractExecutedMetcon(session: WorkoutSessionLog): AnalyzedMetconActivi
           ? 'completed'
           : 'started';
 
+  const classified = classifyMetconMovements(m.movements);
+
   return {
     present: true,
     executionState: 'executed',
     executionStatus,
-    // Dipendenza C.8.2-D: mai ricostruire la semantica dei movimenti METCON storici dal catalogo o dal nome
-    semanticClassificationStatus: 'unclassified_pending_snapshot',
+    semanticClassificationStatus: classified.status,
+    classificationSummary: classified.summary,
+    movements: classified.movements,
     title: typeof m.title === 'string' && m.title.trim().length > 0 ? m.title.trim() : null,
     type: m.type ?? null,
     movementsCount: Array.isArray(m.movements) ? m.movements.length : 0,
@@ -1023,37 +1160,27 @@ function extractExecutedMetcon(session: WorkoutSessionLog): AnalyzedMetconActivi
     elapsedTimeSec: isNonNegativeFinite(m.elapsedTimeSec) ? m.elapsedTimeSec : null,
     targetRounds: isPositiveFinite(m.targetRounds) ? m.targetRounds : null,
     timeCapSec: isPositiveFinite(m.timeCapSec) ? m.timeCapSec : null,
+    // WorkoutSessionLog non conserva uno snapshot separato del METCON pianificato in routine
     plannedMovements: [],
   };
 }
 
 function extractPlannedMetcon(routine: WorkoutRoutine): AnalyzedMetconActivity {
   if (!routine.metcon) {
-    return {
-      present: false,
-      executionState: 'none',
-      executionStatus: null,
-      semanticClassificationStatus: 'not_applicable',
-      title: null,
-      type: null,
-      movementsCount: 0,
-      roundsCompleted: null,
-      partialReps: null,
-      elapsedTimeSec: null,
-      targetRounds: null,
-      timeCapSec: null,
-      plannedMovements: [],
-    };
+    return createEmptyMetconActivity();
   }
 
   const m = routine.metcon;
   const movements = Array.isArray(m.movements) ? m.movements : [];
+  const classified = classifyMetconMovements(movements);
 
   return {
     present: true,
     executionState: 'planned',
     executionStatus: 'planned',
-    semanticClassificationStatus: 'unclassified_pending_snapshot',
+    semanticClassificationStatus: classified.status,
+    classificationSummary: classified.summary,
+    movements: classified.movements,
     title: typeof m.title === 'string' && m.title.trim().length > 0 ? m.title.trim() : null,
     type: m.type ?? null,
     movementsCount: movements.length,
@@ -1245,11 +1372,31 @@ function buildDeterministicExplanation(analysis: Omit<MetconContextAnalysis, 'ex
 
   if (metcon.present) {
     const metconLabel = metcon.title || metcon.type || 'METCON';
-    parts.push(
-      identity.mode === 'executed'
-        ? `METCON presente (${metconLabel}, movimenti non classificati semanticamente).`
-        : `METCON pianificato (${metconLabel}, ${metcon.movementsCount} movimenti).`
-    );
+    const modeLabel = identity.mode === 'executed' ? 'presente' : 'pianificato';
+    const summary = metcon.classificationSummary;
+    if (metcon.semanticClassificationStatus === 'classified') {
+      parts.push(
+        `METCON ${modeLabel} (${metconLabel}, ${metcon.movementsCount} movimenti classificati S1-R).`
+      );
+    } else if (metcon.semanticClassificationStatus === 'partial') {
+      parts.push(
+        `METCON ${modeLabel} (${metconLabel}, classificazione parziale: ${summary.resolvedCount}/${summary.total} S1-R).`
+      );
+    } else if (metcon.semanticClassificationStatus === 'invalid') {
+      parts.push(
+        `METCON ${modeLabel} (${metconLabel}, snapshot semantici non validi S3 non utilizzabili).`
+      );
+    } else if (metcon.semanticClassificationStatus === 'unresolved') {
+      parts.push(
+        `METCON ${modeLabel} (${metconLabel}, movimenti con identità non risolta S1-U).`
+      );
+    } else if (metcon.semanticClassificationStatus === 'legacy_missing') {
+      parts.push(
+        `METCON ${modeLabel} (${metconLabel}, movimenti legacy privi di snapshot S2).`
+      );
+    } else {
+      parts.push(`METCON ${modeLabel} (${metconLabel}, ${metcon.movementsCount} movimenti).`);
+    }
   }
 
   if (contextualConditions.playedVolleyballFriday === true) {
@@ -1284,7 +1431,7 @@ function buildWarningsAndQuality(params: {
   exercises: AnalyzedContextExercise[];
   unclassifiedPatternCount: number;
   unknownMuscleCount: number;
-  unclassifiedMetconPresent: boolean;
+  metcon: AnalyzedMetconActivity;
   legacyCardioWithoutStatus: boolean;
   hasIncompleteCardioMetrics: boolean;
   sourceWarnings: MetconContextWarning[];
@@ -1340,11 +1487,31 @@ function buildWarningsAndQuality(params: {
     }
   }
 
-  if (params.unclassifiedMetconPresent) {
+  const metconSummary = params.metcon.classificationSummary;
+  const unclassifiedMetconPresent =
+    params.metcon.present &&
+    (metconSummary.unresolvedCount > 0 ||
+      metconSummary.legacyMissingCount > 0 ||
+      metconSummary.invalidCount > 0);
+
+  if (params.metcon.present && metconSummary.unresolvedCount > 0) {
     warnings.push({
-      code: 'unclassified_metcon_pending_snapshot',
-      message:
-        'Movimenti METCON non classificati semanticamente in attesa degli snapshot C.8.2-D.',
+      code: 'metcon_unresolved_snapshot',
+      message: `${metconSummary.unresolvedCount} movimenti METCON hanno identità non risolta (S1-U).`,
+    });
+  }
+
+  if (params.metcon.present && metconSummary.legacyMissingCount > 0) {
+    warnings.push({
+      code: 'metcon_legacy_missing_snapshot',
+      message: `${metconSummary.legacyMissingCount} movimenti METCON legacy sono privi di snapshot semantico (S2).`,
+    });
+  }
+
+  if (params.metcon.present && metconSummary.invalidCount > 0) {
+    warnings.push({
+      code: 'metcon_invalid_snapshot',
+      message: `${metconSummary.invalidCount} movimenti METCON contengono uno snapshot semantico non valido/inaffidabile (S3).`,
     });
   }
 
@@ -1368,7 +1535,7 @@ function buildWarningsAndQuality(params: {
     unclassifiedVariantCount === 0 &&
     invalidVariantCount === 0 &&
     missingQuantitativeDataCount === 0 &&
-    !params.unclassifiedMetconPresent &&
+    !unclassifiedMetconPresent &&
     !params.legacyCardioWithoutStatus &&
     !params.hasIncompleteCardioMetrics;
 
@@ -1383,7 +1550,7 @@ function buildWarningsAndQuality(params: {
       unknownPatternExerciseCount: params.unclassifiedPatternCount,
       unknownMuscleExerciseCount: params.unknownMuscleCount,
       missingQuantitativeDataCount,
-      unclassifiedMetconPresent: params.unclassifiedMetconPresent,
+      unclassifiedMetconPresent,
       legacyCardioWithoutStatus: params.legacyCardioWithoutStatus,
       warnings,
     },
@@ -1422,21 +1589,7 @@ export function analyzeMetconContext(
       muscleGroups: { items: [], unknownMuscleExerciseCount: 0 },
       observableVolume: buildObservableVolume('standalone', []),
       cardio: { activities: [], excludedPlannedOrSkippedCount: 0, sessionHeartRate: null },
-      metcon: {
-        present: false,
-        executionState: 'none',
-        executionStatus: null,
-        semanticClassificationStatus: 'not_applicable',
-        title: null,
-        type: null,
-        movementsCount: 0,
-        roundsCompleted: null,
-        partialReps: null,
-        elapsedTimeSec: null,
-        targetRounds: null,
-        timeCapSec: null,
-        plannedMovements: [],
-      },
+      metcon: createEmptyMetconActivity(),
       equipment: buildEquipmentSummary(undefined, [], []),
       contextualConditions: normalizeContextualConditions(undefined),
       dataQuality: {
@@ -1477,21 +1630,7 @@ export function analyzeMetconContext(
       muscleGroups: { items: [], unknownMuscleExerciseCount: 0 },
       observableVolume: buildObservableVolume('standalone', []),
       cardio: { activities: [], excludedPlannedOrSkippedCount: 0, sessionHeartRate: null },
-      metcon: {
-        present: false,
-        executionState: 'none',
-        executionStatus: null,
-        semanticClassificationStatus: 'not_applicable',
-        title: null,
-        type: null,
-        movementsCount: 0,
-        roundsCompleted: null,
-        partialReps: null,
-        elapsedTimeSec: null,
-        targetRounds: null,
-        timeCapSec: null,
-        plannedMovements: [],
-      },
+      metcon: createEmptyMetconActivity(),
       equipment,
       contextualConditions,
       dataQuality: {
@@ -1539,21 +1678,7 @@ export function analyzeMetconContext(
         muscleGroups: { items: [], unknownMuscleExerciseCount: 0 },
         observableVolume: buildObservableVolume('executed', []),
         cardio: { activities: [], excludedPlannedOrSkippedCount: 0, sessionHeartRate: null },
-        metcon: {
-          present: false,
-          executionState: 'none',
-          executionStatus: null,
-          semanticClassificationStatus: 'not_applicable',
-          title: null,
-          type: null,
-          movementsCount: 0,
-          roundsCompleted: null,
-          partialReps: null,
-          elapsedTimeSec: null,
-          targetRounds: null,
-          timeCapSec: null,
-          plannedMovements: [],
-        },
+        metcon: createEmptyMetconActivity(),
         equipment: buildEquipmentSummary(input.context, [], []),
         contextualConditions: normalizeContextualConditions(input.context),
         dataQuality: {
@@ -1586,7 +1711,7 @@ export function analyzeMetconContext(
       exercises,
       unclassifiedPatternCount: movementPatterns.unclassifiedExerciseCount,
       unknownMuscleCount: muscleGroups.unknownMuscleExerciseCount,
-      unclassifiedMetconPresent: metcon.present,
+      metcon,
       legacyCardioWithoutStatus: cardioInfo.legacyCardioWithoutStatus,
       hasIncompleteCardioMetrics: cardioInfo.hasIncompleteCardioMetrics,
       sourceWarnings: [],
@@ -1659,21 +1784,7 @@ export function analyzeMetconContext(
       muscleGroups: { items: [], unknownMuscleExerciseCount: 0 },
       observableVolume: buildObservableVolume('planned', []),
       cardio: { activities: [], excludedPlannedOrSkippedCount: 0, sessionHeartRate: null },
-      metcon: {
-        present: false,
-        executionState: 'none',
-        executionStatus: null,
-        semanticClassificationStatus: 'not_applicable',
-        title: null,
-        type: null,
-        movementsCount: 0,
-        roundsCompleted: null,
-        partialReps: null,
-        elapsedTimeSec: null,
-        targetRounds: null,
-        timeCapSec: null,
-        plannedMovements: [],
-      },
+      metcon: createEmptyMetconActivity(),
       equipment: buildEquipmentSummary(input.context, [], []),
       contextualConditions: normalizeContextualConditions(input.context),
       dataQuality: {
@@ -1706,7 +1817,7 @@ export function analyzeMetconContext(
     exercises,
     unclassifiedPatternCount: movementPatterns.unclassifiedExerciseCount,
     unknownMuscleCount: muscleGroups.unknownMuscleExerciseCount,
-    unclassifiedMetconPresent: metcon.present,
+    metcon,
     legacyCardioWithoutStatus: false,
     hasIncompleteCardioMetrics: plannedCardio.some(c => c.hasIncompleteMetrics),
     sourceWarnings: [],

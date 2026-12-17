@@ -8,7 +8,11 @@ import {
 } from '../types/workout';
 import { generateRandomMetcon } from '../utils/metconGenerator';
 import { classifyExerciseSemantics, isVariantArchived } from '../utils/exerciseSemantics';
-import { buildMetconMovementSemanticSnapshot } from '../utils/metconSemanticSnapshot';
+import {
+  buildMetconMovementSemanticSnapshot,
+  buildUnresolvedMetconMovementSnapshot,
+  classifyMetconMovementSemanticSnapshot
+} from '../utils/metconSemanticSnapshot';
 import {
   resolveMetconElapsedSec,
   resolveMetconExecutionStatus
@@ -90,6 +94,16 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     }
   ];
 
+  const buildDefaultCustomizerMovements = (): MetconMovementItem[] =>
+    DEFAULT_CUSTOMIZER_MOVEMENTS.map(m => ({
+      ...m,
+      semanticSnapshot: buildMetconMovementSemanticSnapshot({
+        variantId: m.variantId,
+        name: m.name,
+        variants
+      })
+    }));
+
   const deriveInitialTabataRounds = (mc?: MetconResultLog): number => {
     if (!mc || mc.type !== 'tabata') return TABATA_DEFAULT_ROUNDS;
     if (mc.targetRounds !== undefined) return mc.targetRounds;
@@ -138,7 +152,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     if (currentMetcon?.movements && currentMetcon.movements.length > 0) {
       return currentMetcon.movements.map(m => ({ ...m }));
     }
-    return DEFAULT_CUSTOMIZER_MOVEMENTS.map(m => ({ ...m }));
+    return buildDefaultCustomizerMovements();
   });
   const [generationMetadata, setGenerationMetadata] = useState<MetconGenerationMetadata | undefined>(
     () =>
@@ -179,7 +193,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         if (currentMetcon.movements && currentMetcon.movements.length > 0) {
           setMovements(currentMetcon.movements.map(m => ({ ...m })));
         } else {
-          setMovements(DEFAULT_CUSTOMIZER_MOVEMENTS.map(m => ({ ...m })));
+          setMovements(buildDefaultCustomizerMovements());
         }
         setGenerationMetadata(
           currentMetcon.generationMetadata
@@ -197,7 +211,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         setEmomIntervalSec(undefined);
         setEmomMode(undefined);
         setInstructions(DEFAULT_CUSTOMIZER_INSTRUCTIONS);
-        setMovements(DEFAULT_CUSTOMIZER_MOVEMENTS.map(m => ({ ...m })));
+        setMovements(buildDefaultCustomizerMovements());
         setGenerationMetadata(undefined);
       }
     }
@@ -292,11 +306,43 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         if ('weightKg' in patch && !('repsOrDist' in patch)) {
           next.repsOrDist = syncMovementWeightInRepsText(m, patch.weightKg);
         }
-        if (patch.name !== undefined && m.variantId) {
-          const linkedVariant = variants.find(v => v.id === m.variantId);
-          const expectedName = (linkedVariant?.name ?? m.name).trim().toLowerCase();
-          if (patch.name.trim().toLowerCase() !== expectedName) {
+        if (patch.name !== undefined) {
+          const classification = classifyMetconMovementSemanticSnapshot(m.semanticSnapshot);
+          const normalizedNewName = patch.name.trim().toLowerCase();
+          if (classification.status === 'resolved') {
+            const linkedVariant = m.variantId
+              ? variants.find(v => v.id === m.variantId)
+              : undefined;
+            const expectedName = (
+              linkedVariant?.name ??
+              classification.snapshot.originalName ??
+              m.name
+            )
+              .trim()
+              .toLowerCase();
+            if (normalizedNewName !== expectedName) {
+              next.variantId = undefined;
+              next.semanticSnapshot = buildUnresolvedMetconMovementSnapshot({
+                originalVariantId: m.variantId ?? classification.snapshot.resolvedVariantId,
+                originalName: patch.name.trim() || undefined
+              });
+            }
+          } else if (classification.status === 'unresolved') {
             next.variantId = undefined;
+            if (normalizedNewName !== m.name.trim().toLowerCase()) {
+              next.semanticSnapshot = buildUnresolvedMetconMovementSnapshot({
+                originalVariantId: classification.snapshot.originalVariantId ?? m.variantId,
+                originalName: patch.name.trim() || undefined
+              });
+            }
+          } else {
+            if (m.variantId) {
+              const linkedVariant = variants.find(v => v.id === m.variantId);
+              const expectedName = (linkedVariant?.name ?? m.name).trim().toLowerCase();
+              if (normalizedNewName !== expectedName) {
+                next.variantId = undefined;
+              }
+            }
           }
         }
         return next;
@@ -376,11 +422,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       weightKg: m.weightKg && m.weightKg > 0 ? m.weightKg : undefined,
       caloriesKcal: m.caloriesKcal && m.caloriesKcal > 0 ? m.caloriesKcal : undefined,
       distanceMeters: m.distanceMeters && m.distanceMeters > 0 ? m.distanceMeters : undefined,
-      semanticSnapshot: m.semanticSnapshot || buildMetconMovementSemanticSnapshot({
-        variantId: m.variantId,
-        name: m.name,
-        variants
-      })
+      ...(m.semanticSnapshot !== undefined ? { semanticSnapshot: m.semanticSnapshot } : {})
     }));
 
     const draftLog: MetconResultLog = {
@@ -1096,16 +1138,16 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
             </span>
 
             <div className="flex flex-wrap gap-1.5">
-              {[
+              {([
                 { id: 'all', label: 'Tutti' },
                 { id: 'corpo_libero', label: 'Corpo libero' },
                 { id: 'funzionale', label: 'Funzionali' },
                 { id: 'cardio', label: 'Cardio' }
-              ].map(tab => (
+              ] as const).map(tab => (
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setVariantFilter(tab.id as any)}
+                  onClick={() => setVariantFilter(tab.id)}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
                     variantFilter === tab.id
                       ? 'bg-emerald-500 text-zinc-950 border-emerald-400'

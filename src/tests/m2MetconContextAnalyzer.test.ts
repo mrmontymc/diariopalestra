@@ -10,6 +10,8 @@ import {
 import { generateRandomMetcon } from '../utils/metconGenerator';
 import type {
   ExerciseVariant,
+  MetconMovementItem,
+  ResolvedMetconMovementSemanticSnapshot,
   WorkoutRoutine,
   WorkoutSessionLog,
 } from '../types/workout';
@@ -377,9 +379,21 @@ describe('FASE M.2 — Analizzatore deterministico di contesto METCON', () => {
     expect(res.metcon.present).toBe(true);
     expect(res.metcon.executionState).toBe('executed');
     expect(res.metcon.executionStatus).toBe('completed');
-    expect(res.metcon.semanticClassificationStatus).toBe('unclassified_pending_snapshot');
+    expect(res.metcon.semanticClassificationStatus).toBe('legacy_missing');
+    expect(res.metcon.classificationSummary).toEqual({
+      total: 2,
+      resolvedCount: 0,
+      unresolvedCount: 0,
+      legacyMissingCount: 2,
+      invalidCount: 0,
+    });
+    expect(res.metcon.movements.map(m => m.snapshotCategory)).toEqual(['S2', 'S2']);
+    expect(res.metcon.movements.every(m => m.semantics === null)).toBe(true);
     expect(res.metcon.movementsCount).toBe(2);
     expect(res.dataQuality.unclassifiedMetconPresent).toBe(true);
+    expect(
+      res.dataQuality.warnings.some(w => w.code === 'metcon_legacy_missing_snapshot')
+    ).toBe(true);
 
     // Nessun pattern/muscolo ricostruito dai movimenti METCON
     expect(res.movementPatterns.items).toEqual([]);
@@ -428,7 +442,7 @@ describe('FASE M.2 — Analizzatore deterministico di contesto METCON', () => {
     expect(resStarted.metcon.present).toBe(true);
     expect(resStarted.metcon.executionState).toBe('executed');
     expect(resStarted.metcon.executionStatus).toBe('started');
-    expect(resStarted.metcon.semanticClassificationStatus).toBe('unclassified_pending_snapshot');
+    expect(resStarted.metcon.semanticClassificationStatus).toBe('legacy_missing');
   });
 
   it('E — Planned: analizza WorkoutRoutine senza trasformare i target in lavoro eseguito', () => {
@@ -959,4 +973,365 @@ describe('FASE M.2 — Analizzatore deterministico di contesto METCON', () => {
     expect(resSkippedResidual.metcon.present).toBe(false);
     expect(resSkippedResidual.metcon.executionState).toBe('none');
   });
+
+  it('O — M.3.1: Classificazione S1-R in executed e planned usa solo lo snapshot storico senza fallback su catalogo', () => {
+    const historicalSnapshot: ResolvedMetconMovementSemanticSnapshot = {
+      formulaVersion: 1,
+      variantResolved: true,
+      resolvedVariantId: 'back_squat',
+      originalName: 'Back squat (storico)',
+      category: 'fondamentale',
+      equipment: 'bilanciere',
+      primaryMuscleGroup: 'gambe',
+      primaryPattern: 'squat',
+      secondaryPatterns: ['core_stability'],
+      secondaryMuscles: ['glutei', 'core'],
+      jointImpact: 'high',
+      lumbarLoad: 'high',
+      axialLoad: 'high',
+      technicalComplexity: 'intermediate',
+      eligibility: 'conditional',
+      isBodyweight: false,
+      isCardio: false,
+    };
+
+    const mutatedCatalog: ExerciseVariant[] = [
+      {
+        id: 'back_squat',
+        name: 'Back squat cambiato nel catalogo',
+        parentPattern: 'push',
+        category: 'cardio',
+        muscleGroup: 'braccia',
+        equipment: 'vogatore',
+        defaultUnit: 'calorie',
+        progressionRule: 'Libera',
+        isDefaultInPdf: false,
+        primaryPattern: 'cyclic_cardio',
+      },
+    ];
+
+    const executedSession = makeSession({
+      completed: true,
+      metconLog: {
+        title: 'AMRAP S1-R',
+        type: 'amrap',
+        movements: [
+          {
+            variantId: 'back_squat',
+            name: 'Back squat (storico)',
+            repsOrDist: '10 rip',
+            semanticSnapshot: historicalSnapshot,
+          },
+        ],
+        roundsCompleted: 4,
+        partialReps: 0,
+        elapsedTimeSec: 480,
+        sensations: '',
+        executionStatus: 'completed',
+      },
+    });
+
+    const resExecuted = analyzeMetconContext(
+      { mode: 'executed', session: executedSession },
+      mutatedCatalog
+    );
+
+    expect(resExecuted.metcon.present).toBe(true);
+    expect(resExecuted.metcon.semanticClassificationStatus).toBe('classified');
+    expect(resExecuted.metcon.classificationSummary).toEqual({
+      total: 1,
+      resolvedCount: 1,
+      unresolvedCount: 0,
+      legacyMissingCount: 0,
+      invalidCount: 0,
+    });
+    expect(resExecuted.metcon.plannedMovements).toEqual([]);
+    expect(resExecuted.metcon.movements).toHaveLength(1);
+    expect(resExecuted.metcon.movements[0]).toMatchObject({
+      name: 'Back squat (storico)',
+      variantId: 'back_squat',
+      snapshotStatus: 'resolved',
+      snapshotCategory: 'S1-R',
+      semantics: historicalSnapshot,
+    });
+    expect(resExecuted.metcon.movements[0].semantics?.equipment).toBe('bilanciere');
+    expect(resExecuted.metcon.movements[0].semantics?.primaryPattern).toBe('squat');
+    expect(resExecuted.dataQuality.unclassifiedMetconPresent).toBe(false);
+    expect(resExecuted.dataQuality.isSourceComplete).toBe(true);
+    expect(resExecuted.explanation).toContain('movimenti classificati S1-R');
+
+    const plannedRoutine: WorkoutRoutine = {
+      id: 'routine_s1r',
+      title: 'Scheda S1-R',
+      dayLabel: 'Giovedì',
+      dayKey: 'gio',
+      orderCode: 'A1',
+      subtitle: '',
+      description: '',
+      superSets: [],
+      metcon: {
+        id: 'mc_s1r',
+        title: 'AMRAP Pianificato S1-R',
+        type: 'amrap',
+        durationSec: 600,
+        instructions: 'Ritmo costante',
+        movements: [
+          {
+            variantId: 'back_squat',
+            name: 'Back squat (storico)',
+            repsOrDist: '10 rip',
+            semanticSnapshot: historicalSnapshot,
+          },
+        ],
+      },
+    };
+
+    const resPlanned = analyzeMetconContext(
+      { mode: 'planned', routine: plannedRoutine },
+      []
+    );
+    expect(resPlanned.metcon.semanticClassificationStatus).toBe('classified');
+    expect(resPlanned.metcon.plannedMovements).toHaveLength(1);
+    expect(resPlanned.metcon.movements[0].snapshotCategory).toBe('S1-R');
+    expect(resPlanned.metcon.movements[0].semantics).toEqual(historicalSnapshot);
+    expect(resPlanned.dataQuality.unclassifiedMetconPresent).toBe(false);
+    expect(resPlanned.dataQuality.isSourceComplete).toBe(true);
+  });
+
+  it('P — M.3.1: Classificazione S1-U e S2 senza alcuna inferenza sul catalogo', () => {
+    const sessionS1U = makeSession({
+      completed: true,
+      metconLog: {
+        title: 'AMRAP S1-U',
+        type: 'amrap',
+        movements: [
+          {
+            variantId: 'push_up',
+            name: 'Push-up a terra',
+            repsOrDist: '12 rip',
+            semanticSnapshot: {
+              formulaVersion: 1,
+              variantResolved: false,
+              originalVariantId: 'push_up',
+              originalName: 'Push-up rinominato',
+            },
+          },
+        ],
+        roundsCompleted: 5,
+        partialReps: 0,
+        elapsedTimeSec: 600,
+        sensations: '',
+        executionStatus: 'completed',
+      },
+    });
+
+    const resU = analyzeMetconContext(
+      { mode: 'executed', session: sessionS1U },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(resU.metcon.semanticClassificationStatus).toBe('unresolved');
+    expect(resU.metcon.classificationSummary).toEqual({
+      total: 1,
+      resolvedCount: 0,
+      unresolvedCount: 1,
+      legacyMissingCount: 0,
+      invalidCount: 0,
+    });
+    expect(resU.metcon.movements[0]).toMatchObject({
+      snapshotStatus: 'unresolved',
+      snapshotCategory: 'S1-U',
+      semantics: null,
+    });
+    expect(resU.dataQuality.unclassifiedMetconPresent).toBe(true);
+    expect(resU.dataQuality.isSourceComplete).toBe(false);
+    expect(resU.dataQuality.warnings.some(w => w.code === 'metcon_unresolved_snapshot')).toBe(true);
+
+    const legacyItem: MetconMovementItem = {
+      variantId: 'air_squat',
+      name: 'Air squat',
+      repsOrDist: '15 rip',
+    };
+    const sessionS2 = makeSession({
+      completed: true,
+      metconLog: {
+        title: 'AMRAP S2 Legacy',
+        type: 'amrap',
+        movements: [legacyItem],
+        roundsCompleted: 4,
+        partialReps: 0,
+        elapsedTimeSec: 480,
+        sensations: '',
+        executionStatus: 'completed',
+      },
+    });
+
+    const resS2 = analyzeMetconContext(
+      { mode: 'executed', session: sessionS2 },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(resS2.metcon.semanticClassificationStatus).toBe('legacy_missing');
+    expect(resS2.metcon.movements[0].snapshotCategory).toBe('S2');
+    expect(resS2.metcon.movements[0].semantics).toBeNull();
+    expect(legacyItem.semanticSnapshot).toBeUndefined();
+    expect(resS2.dataQuality.warnings.some(w => w.code === 'metcon_invalid_snapshot')).toBe(false);
+    expect(resS2.dataQuality.warnings.some(w => w.code === 'metcon_legacy_missing_snapshot')).toBe(true);
+  });
+
+  it('Q — M.3.1: Snapshot S3 malformato non interrompe analisi di esercizi e cardio e segnala errore', () => {
+    const corruptedMovement = {
+      variantId: 'back_squat',
+      name: 'Movimento Corrotto',
+      repsOrDist: '10 rip',
+      semanticSnapshot: {
+        formulaVersion: 99,
+        variantResolved: true,
+        category: 'categoria_inventata',
+      },
+    } as unknown as MetconMovementItem;
+
+    const sessionWithS3 = makeSession({
+      completed: true,
+      exerciseLogs: [
+        {
+          variantId: 'panca_piana',
+          variantName: 'Panca piana bilanciere',
+          isFondamentale: true,
+          sets: [
+            { setNumber: 1, targetWeight: 80, actualWeight: 80, targetReps: 5, actualReps: 5, completed: true },
+          ],
+        },
+      ],
+      cardioLog: {
+        equipment: 'vogatore',
+        durationMin: 15,
+        sensations: '',
+        executionStatus: 'completed',
+      },
+      metconLog: {
+        title: 'Metcon S3',
+        type: 'amrap',
+        movements: [corruptedMovement],
+        roundsCompleted: 3,
+        partialReps: 0,
+        elapsedTimeSec: 360,
+        sensations: '',
+        executionStatus: 'completed',
+      },
+    });
+
+    const res = analyzeMetconContext(
+      { mode: 'executed', session: sessionWithS3 },
+      INITIAL_EXERCISE_VARIANTS
+    );
+
+    expect(res.exercises).toHaveLength(1);
+    expect(res.observableVolume.loadByUnit.kgTonnage).toBe(400);
+    expect(res.cardio.activities).toHaveLength(1);
+    expect(res.metcon.semanticClassificationStatus).toBe('invalid');
+    expect(res.metcon.classificationSummary).toEqual({
+      total: 1,
+      resolvedCount: 0,
+      unresolvedCount: 0,
+      legacyMissingCount: 0,
+      invalidCount: 1,
+    });
+    expect(res.metcon.movements[0].snapshotStatus).toBe('invalid');
+    expect(res.metcon.movements[0].snapshotCategory).toBe('S3');
+    expect(res.metcon.movements[0].semantics).toBeNull();
+    expect(res.metcon.movements[0].snapshotError).toBeTruthy();
+    expect(res.dataQuality.unclassifiedMetconPresent).toBe(true);
+    expect(res.dataQuality.isSourceComplete).toBe(false);
+    expect(res.dataQuality.warnings.some(w => w.code === 'metcon_invalid_snapshot')).toBe(true);
+  });
+
+  it('R — M.3.1: Classificazione mista (S1-R + S1-U + S2 + S3) produce stato partial e tutti i warning coerenti', () => {
+    const resolvedSnap: ResolvedMetconMovementSemanticSnapshot = {
+      formulaVersion: 1,
+      variantResolved: true,
+      resolvedVariantId: 'air_bike',
+      originalName: 'Air bike',
+      category: 'cardio',
+      equipment: 'air_bike',
+      primaryMuscleGroup: 'full',
+      primaryPattern: 'cyclic_cardio',
+      isBodyweight: false,
+      isCardio: true,
+    };
+
+    const mixedMovements = [
+      {
+        variantId: 'air_bike',
+        name: 'Air bike',
+        repsOrDist: '12 cal',
+        semanticSnapshot: resolvedSnap,
+      },
+      {
+        name: 'Custom rinominato',
+        repsOrDist: '10 rip',
+        semanticSnapshot: {
+          formulaVersion: 1,
+          variantResolved: false,
+          originalVariantId: 'push_up',
+          originalName: 'Custom rinominato',
+        },
+      },
+      {
+        name: 'Legacy senza snapshot',
+        repsOrDist: '15 rip',
+      },
+      {
+        name: 'Corrotto S3',
+        repsOrDist: '8 rip',
+        semanticSnapshot: {
+          formulaVersion: 1,
+          variantResolved: false,
+          category: 'fondamentale',
+        },
+      },
+    ] as unknown as MetconMovementItem[];
+
+    const mixedSession = makeSession({
+      completed: true,
+      metconLog: {
+        title: 'Metcon Misto',
+        type: 'amrap',
+        movements: mixedMovements,
+        roundsCompleted: 4,
+        partialReps: 0,
+        elapsedTimeSec: 480,
+        sensations: '',
+        executionStatus: 'completed',
+      },
+    });
+
+    const res = analyzeMetconContext(
+      { mode: 'executed', session: mixedSession },
+      INITIAL_EXERCISE_VARIANTS
+    );
+
+    expect(res.metcon.semanticClassificationStatus).toBe('partial');
+    expect(res.metcon.classificationSummary).toEqual({
+      total: 4,
+      resolvedCount: 1,
+      unresolvedCount: 1,
+      legacyMissingCount: 1,
+      invalidCount: 1,
+    });
+    expect(res.metcon.movements.map(m => m.snapshotCategory)).toEqual([
+      'S1-R',
+      'S1-U',
+      'S2',
+      'S3',
+    ]);
+    expect(res.dataQuality.unclassifiedMetconPresent).toBe(true);
+    expect(res.dataQuality.isSourceComplete).toBe(false);
+    expect(res.dataQuality.warnings.map(w => w.code)).toEqual(
+      expect.arrayContaining([
+        'metcon_unresolved_snapshot',
+        'metcon_legacy_missing_snapshot',
+        'metcon_invalid_snapshot',
+      ])
+    );
+  });
 });
+

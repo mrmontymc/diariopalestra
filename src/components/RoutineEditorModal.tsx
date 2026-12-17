@@ -10,7 +10,11 @@ import { isVariantArchived } from '../utils/exerciseSemantics';
 import { useWorkout } from '../context/WorkoutContext';
 import { useToast } from '../context/ToastContext';
 import { generateRandomMetcon, toMetconConfig } from '../utils/metconGenerator';
-import { buildMetconMovementSemanticSnapshot } from '../utils/metconSemanticSnapshot';
+import {
+  buildMetconMovementSemanticSnapshot,
+  buildUnresolvedMetconMovementSnapshot,
+  classifyMetconMovementSemanticSnapshot
+} from '../utils/metconSemanticSnapshot';
 import {
   ALL_CROSSFIT_WODS,
   NAVY_SEAL_WORKOUTS,
@@ -587,7 +591,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     if (enabled && !editedRoutine.metcon) {
       const gen = generateRandomMetcon({ variants });
       if (gen.status === 'complete') {
-        setEditedRoutine(prev => ({ ...prev, isRestDay: false, metcon: toMetconConfig(gen) }));
+        setEditedRoutine(prev => ({ ...prev, isRestDay: false, metcon: toMetconConfig(gen, variants) }));
       } else {
         const feedback = getIncompleteMetconFeedback(gen);
         showToast({ tone: 'warning', message: feedback });
@@ -626,11 +630,43 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
         if ('weightKg' in patch && !('repsOrDist' in patch)) {
           next.repsOrDist = syncMovementWeightInRepsText(m, patch.weightKg);
         }
-        if (patch.name !== undefined && m.variantId) {
-          const linkedVariant = variants.find(v => v.id === m.variantId);
-          const expectedName = (linkedVariant?.name ?? m.name).trim().toLowerCase();
-          if (patch.name.trim().toLowerCase() !== expectedName) {
+        if (patch.name !== undefined) {
+          const classification = classifyMetconMovementSemanticSnapshot(m.semanticSnapshot);
+          const normalizedNewName = patch.name.trim().toLowerCase();
+          if (classification.status === 'resolved') {
+            const linkedVariant = m.variantId
+              ? variants.find(v => v.id === m.variantId)
+              : undefined;
+            const expectedName = (
+              linkedVariant?.name ??
+              classification.snapshot.originalName ??
+              m.name
+            )
+              .trim()
+              .toLowerCase();
+            if (normalizedNewName !== expectedName) {
+              next.variantId = undefined;
+              next.semanticSnapshot = buildUnresolvedMetconMovementSnapshot({
+                originalVariantId: m.variantId ?? classification.snapshot.resolvedVariantId,
+                originalName: patch.name.trim() || undefined
+              });
+            }
+          } else if (classification.status === 'unresolved') {
             next.variantId = undefined;
+            if (normalizedNewName !== m.name.trim().toLowerCase()) {
+              next.semanticSnapshot = buildUnresolvedMetconMovementSnapshot({
+                originalVariantId: classification.snapshot.originalVariantId ?? m.variantId,
+                originalName: patch.name.trim() || undefined
+              });
+            }
+          } else {
+            if (m.variantId) {
+              const linkedVariant = variants.find(v => v.id === m.variantId);
+              const expectedName = (linkedVariant?.name ?? m.name).trim().toLowerCase();
+              if (normalizedNewName !== expectedName) {
+                next.variantId = undefined;
+              }
+            }
           }
         }
         return next;
@@ -1418,7 +1454,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                       setEditedRoutine(prev => ({
                         ...prev,
                         isRestDay: false,
-                        metcon: toMetconConfig(gen)
+                        metcon: toMetconConfig(gen, variants)
                       }));
                       notifyBanner(`Nuovo Metcon casuale: ${gen.title}!`);
                     }}
