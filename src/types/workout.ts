@@ -120,6 +120,36 @@ export interface MetconPrescriptionRange {
   max: number;
 }
 
+export type MetconLoadMode =
+  | 'none'
+  | 'optional'
+  | 'required';
+
+export type MetconEquipmentToken =
+  | 'bilanciere'
+  | 'manubri'
+  | 'kettlebell'
+  | 'sbarra'
+  | 'corda'
+  | 'parallele'
+  | 'anelli'
+  | 'box_plyo'
+  | 'med_ball'
+  | 'sandbag_o_dball'
+  | 'vogatore'
+  | 'air_bike'
+  | 'skierg'
+  | 'tapis_roulant'
+  | 'curved_treadmill';
+
+export type MetconEquipmentRequirementGroup = MetconEquipmentToken[];
+
+export type MetconEnvironmentRequirement =
+  | 'wall_support'
+  | 'wall_target'
+  | 'elevated_surface'
+  | 'linear_space';
+
 export interface MetconExerciseMetadata {
   jointImpact: JointImpactLevel;
   lumbarLoad: StressLoadLevel;
@@ -130,6 +160,10 @@ export interface MetconExerciseMetadata {
   allowedFormats?: MetconConfig['type'][];
   eligibilityNotes?: string;
   prescriptions?: MetconPrescriptionRange[];
+  loadMode?: MetconLoadMode;
+  equipmentRequirements?: MetconEquipmentRequirementGroup[];
+  environmentRequirements?: MetconEnvironmentRequirement[];
+  redundancyGroup?: string;
 }
 
 export interface ExerciseVariant {

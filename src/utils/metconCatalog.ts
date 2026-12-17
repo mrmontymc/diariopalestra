@@ -4,7 +4,11 @@ import {
   MetconConfig,
   MetconEligibilityRestriction,
   MetconEligibilityStatus,
+  MetconEnvironmentRequirement,
+  MetconEquipmentRequirementGroup,
+  MetconEquipmentToken,
   MetconExerciseMetadata,
+  MetconLoadMode,
   MetconPrescriptionRange,
   MetconPrescriptionUnit,
   MovementPattern,
@@ -13,6 +17,37 @@ import {
   TechnicalComplexityLevel,
 } from '../types/workout';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
+
+export const METCON_LOAD_MODES: readonly MetconLoadMode[] = [
+  'none',
+  'optional',
+  'required',
+] as const;
+
+export const METCON_EQUIPMENT_TOKENS: readonly MetconEquipmentToken[] = [
+  'bilanciere',
+  'manubri',
+  'kettlebell',
+  'sbarra',
+  'corda',
+  'parallele',
+  'anelli',
+  'box_plyo',
+  'med_ball',
+  'sandbag_o_dball',
+  'vogatore',
+  'air_bike',
+  'skierg',
+  'tapis_roulant',
+  'curved_treadmill',
+] as const;
+
+export const METCON_ENVIRONMENT_REQUIREMENTS: readonly MetconEnvironmentRequirement[] = [
+  'wall_support',
+  'wall_target',
+  'elevated_surface',
+  'linear_space',
+] as const;
 
 export const MOVEMENT_PATTERNS: readonly MovementPattern[] = [
   'push_horizontal',
@@ -114,6 +149,13 @@ export const VALID_METCON_PRESCRIPTION_UNIT_SET = new Set<MetconPrescriptionUnit
 );
 export const VALID_METCON_FORMAT_SET = new Set<MetconConfig['type']>(METCON_FORMAT_TYPES);
 export const VALID_MUSCLE_GROUP_SET = new Set<MuscleGroup>(MUSCLE_GROUP_VALUES);
+export const VALID_LOAD_MODE_SET = new Set<MetconLoadMode>(METCON_LOAD_MODES);
+export const VALID_METCON_EQUIPMENT_TOKEN_SET = new Set<MetconEquipmentToken>(
+  METCON_EQUIPMENT_TOKENS
+);
+export const VALID_ENVIRONMENT_REQUIREMENT_SET = new Set<MetconEnvironmentRequirement>(
+  METCON_ENVIRONMENT_REQUIREMENTS
+);
 
 const CANONICAL_BUILTIN_VARIANTS_MAP = new Map<string, ExerciseVariant>(
   INITIAL_EXERCISE_VARIANTS.map(variant => [variant.id, variant])
@@ -121,6 +163,26 @@ const CANONICAL_BUILTIN_VARIANTS_MAP = new Map<string, ExerciseVariant>(
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function isValidMetconLoadMode(value: unknown): value is MetconLoadMode {
+  return typeof value === 'string' && VALID_LOAD_MODE_SET.has(value as MetconLoadMode);
+}
+
+export function isValidMetconEquipmentToken(value: unknown): value is MetconEquipmentToken {
+  return (
+    typeof value === 'string' &&
+    VALID_METCON_EQUIPMENT_TOKEN_SET.has(value as MetconEquipmentToken)
+  );
+}
+
+export function isValidMetconEnvironmentRequirement(
+  value: unknown
+): value is MetconEnvironmentRequirement {
+  return (
+    typeof value === 'string' &&
+    VALID_ENVIRONMENT_REQUIREMENT_SET.has(value as MetconEnvironmentRequirement)
+  );
 }
 
 export function isValidMovementPattern(value: unknown): value is MovementPattern {
@@ -280,6 +342,89 @@ export function validateMetconExerciseMetadata(
           seenUnits.add(p.unit);
         }
       }
+    }
+  }
+
+  if (value.loadMode !== undefined) {
+    if (
+      typeof value.loadMode !== 'string' ||
+      !VALID_LOAD_MODE_SET.has(value.loadMode as MetconLoadMode)
+    ) {
+      errors.push(`${pathPrefix}.loadMode: modalità di carico non valida`);
+    }
+  }
+
+  if (value.equipmentRequirements !== undefined) {
+    if (!Array.isArray(value.equipmentRequirements)) {
+      errors.push(`${pathPrefix}.equipmentRequirements: atteso array`);
+    } else {
+      const seenGroups = new Set<string>();
+      for (let i = 0; i < value.equipmentRequirements.length; i++) {
+        const group = value.equipmentRequirements[i];
+        if (!Array.isArray(group) || group.length === 0) {
+          errors.push(`${pathPrefix}.equipmentRequirements[${i}]: atteso gruppo non vuoto`);
+        } else {
+          const seenTokens = new Set<string>();
+          for (let j = 0; j < group.length; j++) {
+            const token = group[j];
+            if (
+              typeof token !== 'string' ||
+              !VALID_METCON_EQUIPMENT_TOKEN_SET.has(token as MetconEquipmentToken)
+            ) {
+              errors.push(
+                `${pathPrefix}.equipmentRequirements[${i}][${j}]: token attrezzatura non valido`
+              );
+            } else if (seenTokens.has(token)) {
+              errors.push(
+                `${pathPrefix}.equipmentRequirements[${i}][${j}]: token duplicato nello stesso gruppo`
+              );
+            } else {
+              seenTokens.add(token);
+            }
+          }
+          const groupKey = [...group].sort().join(',');
+          if (seenGroups.has(groupKey)) {
+            errors.push(`${pathPrefix}.equipmentRequirements[${i}]: gruppo alternativo duplicato`);
+          } else {
+            seenGroups.add(groupKey);
+          }
+        }
+      }
+    }
+  }
+
+  if (value.environmentRequirements !== undefined) {
+    if (!Array.isArray(value.environmentRequirements)) {
+      errors.push(`${pathPrefix}.environmentRequirements: atteso array`);
+    } else {
+      const seenEnv = new Set<string>();
+      for (let i = 0; i < value.environmentRequirements.length; i++) {
+        const env = value.environmentRequirements[i];
+        if (
+          typeof env !== 'string' ||
+          !VALID_ENVIRONMENT_REQUIREMENT_SET.has(env as MetconEnvironmentRequirement)
+        ) {
+          errors.push(`${pathPrefix}.environmentRequirements[${i}]: requisito ambientale non valido`);
+        } else if (seenEnv.has(env)) {
+          errors.push(`${pathPrefix}.environmentRequirements[${i}]: requisito ambientale duplicato`);
+        } else {
+          seenEnv.add(env);
+        }
+      }
+    }
+  }
+
+  if (value.redundancyGroup !== undefined) {
+    if (typeof value.redundancyGroup !== 'string' || value.redundancyGroup.trim().length === 0) {
+      errors.push(`${pathPrefix}.redundancyGroup: attesa stringa non vuota`);
+    }
+  }
+
+  if (value.loadMode === 'required') {
+    if (value.equipmentRequirements === undefined) {
+      errors.push(`${pathPrefix}: loadMode='required' richiede equipmentRequirements dichiarato`);
+    } else if (Array.isArray(value.equipmentRequirements) && value.equipmentRequirements.length === 0) {
+      errors.push(`${pathPrefix}: loadMode='required' non coerente con equipmentRequirements vuoto ([])`);
     }
   }
 

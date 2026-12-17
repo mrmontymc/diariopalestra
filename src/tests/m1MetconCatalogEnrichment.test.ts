@@ -18,8 +18,11 @@ import {
   resolveVariantForSemantics,
 } from '../utils/exerciseSemantics';
 import {
+  VALID_ENVIRONMENT_REQUIREMENT_SET,
   VALID_JOINT_IMPACT_SET,
+  VALID_LOAD_MODE_SET,
   VALID_METCON_ELIGIBILITY_SET,
+  VALID_METCON_EQUIPMENT_TOKEN_SET,
   VALID_MOVEMENT_PATTERN_SET,
   VALID_STRESS_LOAD_SET,
   VALID_TECHNICAL_COMPLEXITY_SET,
@@ -776,4 +779,66 @@ describe('FASE M.1 — Arricchimento catalogo esercizi e modellazione dominio ME
     expect(treadmillWalk.name).toMatch(/camminata/i);
     expect(treadmillWalk.name).toMatch(/salita/i);
   });
+
+  it('G — M.3.2.1-C.2: presenza, validità e coerenza dei metadati di carico, attrezzatura, ambiente e ridondanza nel catalogo arricchito', () => {
+    const activeVariants = INITIAL_EXERCISE_VARIANTS.filter(
+      v => v.metconMetadata?.eligibility !== 'not_eligible'
+    );
+    const notEligibleVariants = INITIAL_EXERCISE_VARIANTS.filter(
+      v => v.metconMetadata?.eligibility === 'not_eligible'
+    );
+
+    expect(activeVariants).toHaveLength(73);
+    expect(notEligibleVariants).toHaveLength(28);
+    expect(INITIAL_EXERCISE_VARIANTS).toHaveLength(101);
+
+    // Tutte le 73 attive hanno loadMode, equipmentRequirements ed environmentRequirements validi
+    for (const v of activeVariants) {
+      const meta = v.metconMetadata!;
+      expect(meta.loadMode, `${v.id} loadMode`).toBeDefined();
+      expect(VALID_LOAD_MODE_SET.has(meta.loadMode!), `${v.id} loadMode valido`).toBe(true);
+
+      expect(Array.isArray(meta.equipmentRequirements), `${v.id} equipmentRequirements array`).toBe(true);
+      for (const group of meta.equipmentRequirements!) {
+        expect(Array.isArray(group), `${v.id} gruppo array`).toBe(true);
+        expect(group.length, `${v.id} gruppo non vuoto`).toBeGreaterThan(0);
+        for (const token of group) {
+          expect(VALID_METCON_EQUIPMENT_TOKEN_SET.has(token), `${v.id} token valido`).toBe(true);
+        }
+      }
+
+      expect(Array.isArray(meta.environmentRequirements), `${v.id} environmentRequirements array`).toBe(true);
+      for (const env of meta.environmentRequirements!) {
+        expect(VALID_ENVIRONMENT_REQUIREMENT_SET.has(env), `${v.id} env valido`).toBe(true);
+      }
+    }
+
+    // Le 28 not_eligible non hanno campi C.2
+    for (const v of notEligibleVariants) {
+      expect(v.metconMetadata?.loadMode, `${v.id} not_eligible loadMode`).toBeUndefined();
+      expect(v.metconMetadata?.equipmentRequirements, `${v.id} not_eligible equipmentRequirements`).toBeUndefined();
+      expect(v.metconMetadata?.environmentRequirements, `${v.id} not_eligible environmentRequirements`).toBeUndefined();
+      expect(v.metconMetadata?.redundancyGroup, `${v.id} not_eligible redundancyGroup`).toBeUndefined();
+    }
+
+    // Esattamente 6 gruppi di ridondanza, con esattamente 2 varianti ciascuno
+    const redundancyMap = new Map<string, string[]>();
+    for (const v of INITIAL_EXERCISE_VARIANTS) {
+      const g = v.metconMetadata?.redundancyGroup;
+      if (g) {
+        const list = redundancyMap.get(g) || [];
+        list.push(v.id);
+        redundancyMap.set(g, list);
+      }
+    }
+    expect(redundancyMap.size).toBe(6);
+    for (const [groupName, members] of redundancyMap.entries()) {
+      expect(members.length, `Gruppo ${groupName} deve avere 2 membri`).toBe(2);
+      for (const id of members) {
+        const v = INITIAL_EXERCISE_VARIANTS.find(x => x.id === id)!;
+        expect(v.metconMetadata?.eligibility, `${id} in gruppo ${groupName} deve essere eligible`).toBe('eligible');
+      }
+    }
+  });
 });
+
