@@ -650,3 +650,420 @@ describe('backupService U.4-C.1 — validazione MetconResultLog.instructions e M
   });
 });
 
+import {
+  createMetconInventoryFromPreset,
+  createUnspecifiedMetconInventory,
+  customizeMetconInventory,
+} from '../utils/metconInventory';
+
+describe('backupService M.3.2.5.1 — inventario METCON (export, validazione rigorosa, compatibilità e rollback)', () => {
+  it('17 & 18. export v1 include sempre metconInventory sia specified (incl. bodyweight_only []) sia unspecified (null/null)', () => {
+    const specifiedInput: IronTrackBackupData = {
+      ...sampleBackupInput,
+      preferences: {
+        ...sampleBackupInput.preferences,
+        metconInventory: createMetconInventoryFromPreset('bodyweight_only', 1_700_000_000_000),
+      },
+    };
+    const specifiedExport = createBackupExport(specifiedInput);
+    expect(specifiedExport.ok).toBe(true);
+    if (specifiedExport.ok) {
+      expect(specifiedExport.backup.data.preferences.metconInventory).toEqual({
+        availabilityState: 'specified',
+        availableEquipment: [],
+        availableEnvironment: [],
+        presetId: 'bodyweight_only',
+        isCustomized: false,
+        updatedAt: 1_700_000_000_000,
+      });
+    }
+
+    const unspecifiedInput: IronTrackBackupData = {
+      ...sampleBackupInput,
+      preferences: {
+        ...sampleBackupInput.preferences,
+        metconInventory: createUnspecifiedMetconInventory(),
+      },
+    };
+    const unspecifiedExport = createBackupExport(unspecifiedInput);
+    expect(unspecifiedExport.ok).toBe(true);
+    if (unspecifiedExport.ok) {
+      expect(unspecifiedExport.backup.data.preferences.metconInventory).toEqual({
+        availabilityState: 'unspecified',
+        availableEquipment: null,
+        availableEnvironment: null,
+        presetId: null,
+        isCustomized: false,
+        updatedAt: null,
+      });
+    }
+  });
+
+  it('19 & 20. valida positivamente sia backup v1 precedenti senza metconInventory sia backup con inventario valido', () => {
+    const baseExport = createBackupExport(sampleBackupInput);
+    if (!baseExport.ok) throw new Error('Setup export failed');
+
+    // v1 pre-M.3.2.5 (privo di preferences.metconInventory)
+    const preM325Raw = JSON.parse(baseExport.json);
+    delete preM325Raw.data.preferences.metconInventory;
+    const preRes = validateAndParseBackup(JSON.stringify(preM325Raw), defaultFallbacks);
+    expect(preRes.ok).toBe(true);
+    if (preRes.ok) {
+      expect(preRes.payload.legacyPreservedFields).toContain('metconInventory');
+      expect(preRes.payload.warnings.some(w => /inventario METCON/i.test(w))).toBe(true);
+    }
+
+    // v1 con inventario custom valido
+    const customInventory = customizeMetconInventory(
+      createMetconInventoryFromPreset('home_gym_essential', 1_700_000_000_000),
+      { availableEquipment: ['manubri', 'bilanciere'], availableEnvironment: ['linear_space'] },
+      1_700_000_100_000
+    );
+    const withCustom = createBackupExport({
+      ...sampleBackupInput,
+      preferences: {
+        ...sampleBackupInput.preferences,
+        metconInventory: customInventory,
+      },
+    });
+    if (!withCustom.ok) throw new Error('Setup custom export failed');
+    const customRes = validateAndParseBackup(withCustom.json, defaultFallbacks);
+    expect(customRes.ok).toBe(true);
+    if (customRes.ok) {
+      expect(customRes.payload.backup.data.preferences.metconInventory).toEqual(customInventory);
+      expect(customRes.payload.legacyPreservedFields).toBeUndefined();
+    }
+  });
+
+  it('21, 22, 23 & 30. rifiuta con VALIDATION_ERROR token sconosciuti, duplicati, strutture incoerenti e timestamp invalidi senza alterare storage', () => {
+    const baseExport = createBackupExport(sampleBackupInput);
+    if (!baseExport.ok) throw new Error('Setup export failed');
+    const baseObj = JSON.parse(baseExport.json);
+
+    const invalidCases: unknown[] = [
+      // Token attrezzatura sconosciuto
+      {
+        availabilityState: 'specified',
+        availableEquipment: ['attrezzo_inesistente'],
+        availableEnvironment: [],
+        presetId: 'custom',
+        isCustomized: true,
+        updatedAt: null,
+      },
+      // Token ambiente sconosciuto
+      {
+        availabilityState: 'specified',
+        availableEquipment: [],
+        availableEnvironment: ['ambiente_finto'],
+        presetId: 'custom',
+        isCustomized: true,
+        updatedAt: null,
+      },
+      // Token duplicati
+      {
+        availabilityState: 'specified',
+        availableEquipment: ['manubri', 'manubri'],
+        availableEnvironment: [],
+        presetId: 'custom',
+        isCustomized: true,
+        updatedAt: null,
+      },
+      // Unspecified con array vuoti o preset implicito
+      {
+        availabilityState: 'unspecified',
+        availableEquipment: [],
+        availableEnvironment: [],
+        presetId: null,
+        isCustomized: false,
+        updatedAt: null,
+      },
+      {
+        availabilityState: 'unspecified',
+        availableEquipment: null,
+        availableEnvironment: null,
+        presetId: 'bodyweight_only',
+        isCustomized: false,
+        updatedAt: null,
+      },
+      // Specified con null invece di array
+      {
+        availabilityState: 'specified',
+        availableEquipment: null,
+        availableEnvironment: [],
+        presetId: 'custom',
+        isCustomized: true,
+        updatedAt: null,
+      },
+      // Incoerenza presetId / isCustomized
+      {
+        availabilityState: 'specified',
+        availableEquipment: ['bilanciere'],
+        availableEnvironment: [],
+        presetId: 'home_gym_essential',
+        isCustomized: false,
+        updatedAt: null,
+      },
+      {
+        availabilityState: 'specified',
+        availableEquipment: [],
+        availableEnvironment: [],
+        presetId: 'custom',
+        isCustomized: false,
+        updatedAt: null,
+      },
+      // Timestamp invalido (negativo o stringa)
+      {
+        availabilityState: 'specified',
+        availableEquipment: [],
+        availableEnvironment: [],
+        presetId: 'bodyweight_only',
+        isCustomized: false,
+        updatedAt: -100,
+      },
+      {
+        availabilityState: 'specified',
+        availableEquipment: [],
+        availableEnvironment: [],
+        presetId: 'bodyweight_only',
+        isCustomized: false,
+        updatedAt: '2026-01-01',
+      },
+    ];
+
+    const storage = createMemStorage({
+      [STORAGE_KEYS.METCON_INVENTORY]: JSON.stringify(
+        createMetconInventoryFromPreset('full_gym', 1_700_000_000_000)
+      ),
+    });
+    const beforeDump = storage.dump();
+
+    for (const badInventory of invalidCases) {
+      const candidate = structuredClone(baseObj);
+      candidate.data.preferences.metconInventory = badInventory;
+      const res = validateAndParseBackup(JSON.stringify(candidate), defaultFallbacks, storage);
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.code).toBe('VALIDATION_ERROR');
+      }
+      expect(storage.dump()).toEqual(beforeDump);
+    }
+  });
+
+  it('24, 25 & 34. backup v1 senza inventario preserva quello locale e non introduce entry nella transazione', () => {
+    const baseExport = createBackupExport(sampleBackupInput);
+    if (!baseExport.ok) throw new Error('Setup export failed');
+    const preM325Raw = JSON.parse(baseExport.json);
+    delete preM325Raw.data.preferences.metconInventory;
+    const preJson = JSON.stringify(preM325Raw);
+
+    // Caso A: inventario locale presente -> preservato e nessuna scrittura sulla chiave
+    const localHomeGym = createMetconInventoryFromPreset('home_gym_essential', 1_700_000_000_000);
+    const touchedKeysA: string[] = [];
+    const backingA = new Map<string, string>([
+      [STORAGE_KEYS.METCON_INVENTORY, JSON.stringify(localHomeGym)],
+    ]);
+    const trackedStorageA: StorageLike = {
+      getItem: k => (backingA.has(k) ? backingA.get(k)! : null),
+      setItem: (k, v) => {
+        touchedKeysA.push(k);
+        backingA.set(k, v);
+      },
+      removeItem: k => {
+        touchedKeysA.push(k);
+        backingA.delete(k);
+      },
+    };
+
+    const prepA = validateAndParseBackup(preJson, defaultFallbacks, trackedStorageA);
+    expect(prepA.ok).toBe(true);
+    if (!prepA.ok) return;
+    const restoreA = executeBackupRestore(prepA.payload, trackedStorageA);
+    expect(restoreA.ok).toBe(true);
+    expect(touchedKeysA).not.toContain(STORAGE_KEYS.METCON_INVENTORY);
+    expect(JSON.parse(backingA.get(STORAGE_KEYS.METCON_INVENTORY)!)).toEqual(localHomeGym);
+
+    // Caso B: chiave locale assente -> rimane assente (unspecified), nessuna entry aggiunta
+    const touchedKeysB: string[] = [];
+    const backingB = new Map<string, string>();
+    const trackedStorageB: StorageLike = {
+      getItem: k => (backingB.has(k) ? backingB.get(k)! : null),
+      setItem: (k, v) => {
+        touchedKeysB.push(k);
+        backingB.set(k, v);
+      },
+      removeItem: k => {
+        touchedKeysB.push(k);
+        backingB.delete(k);
+      },
+    };
+
+    const prepB = validateAndParseBackup(preJson, defaultFallbacks, trackedStorageB);
+    expect(prepB.ok).toBe(true);
+    if (!prepB.ok) return;
+    const restoreB = executeBackupRestore(prepB.payload, trackedStorageB);
+    expect(restoreB.ok).toBe(true);
+    expect(touchedKeysB).not.toContain(STORAGE_KEYS.METCON_INVENTORY);
+    expect(backingB.has(STORAGE_KEYS.METCON_INVENTORY)).toBe(false);
+  });
+
+  it('26, 27 & 34. backup legacy v0 senza inventario preserva quello locale (o resta unspecified se assente) senza entry nella transazione', () => {
+    const legacyPayload = JSON.stringify({
+      routines: DEFAULT_WEEKLY_ROUTINES,
+      variants: INITIAL_EXERCISE_VARIANTS,
+      variantWeights: sampleBackupInput.variantWeights,
+      sessionLogs: [sampleSession],
+      activeProgression: null,
+      exportedAt: '2026-11-25T12:00:00.000Z',
+    });
+
+    // Con inventario locale presente
+    const localFullGym = createMetconInventoryFromPreset('full_gym', 1_700_000_000_000);
+    const touchedWithLocal: string[] = [];
+    const backingWithLocal = new Map<string, string>([
+      [STORAGE_KEYS.METCON_INVENTORY, JSON.stringify(localFullGym)],
+    ]);
+    const storageWithLocal: StorageLike = {
+      getItem: k => (backingWithLocal.has(k) ? backingWithLocal.get(k)! : null),
+      setItem: (k, v) => {
+        touchedWithLocal.push(k);
+        backingWithLocal.set(k, v);
+      },
+      removeItem: k => {
+        touchedWithLocal.push(k);
+        backingWithLocal.delete(k);
+      },
+    };
+
+    const prepLocal = validateAndParseBackup(legacyPayload, defaultFallbacks, storageWithLocal);
+    expect(prepLocal.ok).toBe(true);
+    if (!prepLocal.ok) return;
+    expect(prepLocal.payload.legacyPreservedFields).toContain('metconInventory');
+    expect(executeBackupRestore(prepLocal.payload, storageWithLocal).ok).toBe(true);
+    expect(touchedWithLocal).not.toContain(STORAGE_KEYS.METCON_INVENTORY);
+    expect(JSON.parse(backingWithLocal.get(STORAGE_KEYS.METCON_INVENTORY)!)).toEqual(localFullGym);
+
+    // Senza chiave locale -> rimane assente (unspecified)
+    const emptyStorage = createMemStorage();
+    const prepEmpty = validateAndParseBackup(legacyPayload, defaultFallbacks, emptyStorage);
+    expect(prepEmpty.ok).toBe(true);
+    if (!prepEmpty.ok) return;
+    expect(executeBackupRestore(prepEmpty.payload, emptyStorage).ok).toBe(true);
+    expect(emptyStorage.dump()[STORAGE_KEYS.METCON_INVENTORY]).toBeUndefined();
+  });
+
+  it('28, 29 & 31. ripristina fedelmente specified, rimuove la chiave se unspecified e conserva round-trip completo', () => {
+    const customInv = customizeMetconInventory(
+      createMetconInventoryFromPreset('home_gym_essential', 1_700_000_000_000),
+      { availableEquipment: ['manubri', 'kettlebell', 'air_bike'], availableEnvironment: ['wall_target'] },
+      1_700_000_999_000
+    );
+
+    const specifiedExport = createBackupExport({
+      ...sampleBackupInput,
+      preferences: { ...sampleBackupInput.preferences, metconInventory: customInv },
+    });
+    if (!specifiedExport.ok) throw new Error('Export specified failed');
+    const parsedSpec = validateAndParseBackup(specifiedExport.json, defaultFallbacks);
+    if (!parsedSpec.ok) throw new Error('Validate specified failed');
+
+    const storage = createMemStorage();
+    expect(executeBackupRestore(parsedSpec.payload, storage).ok).toBe(true);
+    expect(JSON.parse(storage.dump()[STORAGE_KEYS.METCON_INVENTORY])).toEqual(customInv);
+
+    // Ora import di un backup con unspecified esplicito deve rimuovere la chiave esistente
+    const unspecifiedExport = createBackupExport({
+      ...sampleBackupInput,
+      preferences: {
+        ...sampleBackupInput.preferences,
+        metconInventory: createUnspecifiedMetconInventory(),
+      },
+    });
+    if (!unspecifiedExport.ok) throw new Error('Export unspecified failed');
+    const parsedUnspec = validateAndParseBackup(unspecifiedExport.json, defaultFallbacks);
+    if (!parsedUnspec.ok) throw new Error('Validate unspecified failed');
+
+    expect(executeBackupRestore(parsedUnspec.payload, storage).ok).toBe(true);
+    expect(storage.dump()[STORAGE_KEYS.METCON_INVENTORY]).toBeUndefined();
+  });
+
+  it('32 & 33. rollback atomico quando fallisce la scrittura su METCON_INVENTORY o su una chiave precedente/successiva', () => {
+    const newInv = createMetconInventoryFromPreset('full_gym', 1_700_000_500_000);
+    const exp = createBackupExport({
+      ...sampleBackupInput,
+      preferences: { ...sampleBackupInput.preferences, metconInventory: newInv },
+    });
+    if (!exp.ok) throw new Error('Export failed');
+    const validated = validateAndParseBackup(exp.json, defaultFallbacks);
+    if (!validated.ok) throw new Error('Validation failed');
+
+    const originalInv = createMetconInventoryFromPreset('bodyweight_only', 1_600_000_000_000);
+
+    // Caso 32: errore direttamente su METCON_INVENTORY -> tutte le chiavi scritte prima vengono ripristinate
+    const backing32 = new Map<string, string>([
+      [STORAGE_KEYS.ROUTINES, '[{"id":"orig-routine"}]'],
+      [STORAGE_KEYS.METCON_INVENTORY, JSON.stringify(originalInv)],
+    ]);
+    const failOnInventoryStorage: StorageLike = {
+      getItem: k => (backing32.has(k) ? backing32.get(k)! : null),
+      setItem: (k, v) => {
+        if (k === STORAGE_KEYS.METCON_INVENTORY && v.includes('full_gym')) {
+          const err = new Error('Quota exceeded on METCON_INVENTORY');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        backing32.set(k, v);
+      },
+      removeItem: k => {
+        backing32.delete(k);
+      },
+    };
+
+    const res32 = executeBackupRestore(validated.payload, failOnInventoryStorage);
+    expect(res32.ok).toBe(false);
+    if (!res32.ok) {
+      expect(res32.rolledBack).toBe(true);
+      expect(res32.failedKey).toBe(STORAGE_KEYS.METCON_INVENTORY);
+    }
+    expect(Object.fromEntries(backing32.entries())).toEqual({
+      [STORAGE_KEYS.ROUTINES]: '[{"id":"orig-routine"}]',
+      [STORAGE_KEYS.METCON_INVENTORY]: JSON.stringify(originalInv),
+    });
+
+    // Caso 33: errore su una chiave successiva (UI_THEME) dopo che METCON_INVENTORY è già stata scritta → rollback ripristina anche METCON_INVENTORY
+    const backing33 = new Map<string, string>([
+      [STORAGE_KEYS.ROUTINES, '[{"id":"orig-routine"}]'],
+      [STORAGE_KEYS.UI_THEME, 'dark'],
+      [STORAGE_KEYS.METCON_INVENTORY, JSON.stringify(originalInv)],
+    ]);
+    let metconInvWrittenBeforeFailure = false;
+    const failOnSubsequentKeyStorage: StorageLike = {
+      getItem: k => (backing33.has(k) ? backing33.get(k)! : null),
+      setItem: (k, v) => {
+        if (k === STORAGE_KEYS.METCON_INVENTORY && v.includes('full_gym')) {
+          metconInvWrittenBeforeFailure = true;
+        }
+        if (k === STORAGE_KEYS.UI_THEME && v === 'apple3d') {
+          const err = new Error('Write failed on subsequent UI_THEME');
+          err.name = 'SecurityError';
+          throw err;
+        }
+        backing33.set(k, v);
+      },
+      removeItem: k => {
+        backing33.delete(k);
+      },
+    };
+    const res33 = executeBackupRestore(validated.payload, failOnSubsequentKeyStorage);
+    expect(metconInvWrittenBeforeFailure).toBe(true);
+    expect(res33.ok).toBe(false);
+    if (!res33.ok) {
+      expect(res33.rolledBack).toBe(true);
+      expect(res33.failedKey).toBe(STORAGE_KEYS.UI_THEME);
+    }
+    expect(backing33.get(STORAGE_KEYS.ROUTINES)).toBe('[{"id":"orig-routine"}]');
+    expect(backing33.get(STORAGE_KEYS.UI_THEME)).toBe('dark');
+    expect(backing33.get(STORAGE_KEYS.METCON_INVENTORY)).toBe(JSON.stringify(originalInv));
+  });
+});
+
+

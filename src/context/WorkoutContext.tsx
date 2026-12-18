@@ -18,7 +18,10 @@ import {
   ProgressionApproachId,
   ProgressionLiftGoal,
   ProgressionLiftSessionSummary,
-  PersistedRestTimerState
+  PersistedRestTimerState,
+  MetconEquipmentToken,
+  MetconEnvironmentRequirement,
+  MetconUserInventory
 } from '../types/workout';
 import { DEFAULT_WEEKLY_ROUTINES } from '../data/defaultProgram';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
@@ -77,10 +80,22 @@ import {
 } from '../utils/temporal';
 import {
   STORAGE_KEYS,
+  StorageResult,
   safeGetStorageItem,
   safeRemoveStorageItem,
   safeSetJson
 } from '../utils/storagePersistence';
+import {
+  OfficialMetconInventoryPresetId,
+  createMetconInventoryFromPreset,
+  createUnspecifiedMetconInventory,
+  customizeMetconInventory
+} from '../utils/metconInventory';
+import {
+  MetconInventoryReadResult,
+  readPersistedMetconInventory,
+  writePersistedMetconInventory
+} from '../utils/metconInventoryStorage';
 import {
   BackupExportResult,
   BackupRestoreResult,
@@ -202,6 +217,21 @@ interface WorkoutContextType {
   // Volleyball toggle for Saturday fatigue management
   setPlayedVolleyballFriday: (played: boolean) => void;
 
+  // Metcon equipment & environment inventory
+  metconInventory: MetconUserInventory;
+  setMetconInventoryPreset: (
+    presetId: OfficialMetconInventoryPresetId,
+    nowMs?: number
+  ) => StorageResult<MetconUserInventory>;
+  updateMetconInventoryCustomization: (
+    patch: {
+      availableEquipment?: MetconEquipmentToken[];
+      availableEnvironment?: MetconEnvironmentRequirement[];
+    },
+    nowMs?: number
+  ) => StorageResult<MetconUserInventory>;
+  resetMetconInventory: () => StorageResult<MetconUserInventory>;
+
   // Export / Import & Storage Protection
   storageWarning: string | null;
   dismissStorageWarning: () => void;
@@ -216,7 +246,14 @@ const WorkoutContext = createContext<WorkoutContextType | undefined>(undefined);
 
 export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const themeContext = useOptionalTheme();
-  const [storageWarning, setStorageWarning] = useState<string | null>(null);
+  const [initialMetconInventoryRead] = useState<MetconInventoryReadResult>(() =>
+    readPersistedMetconInventory()
+  );
+  const [storageWarning, setStorageWarning] = useState<string | null>(() =>
+    initialMetconInventoryRead.hadAnomaly && initialMetconInventoryRead.anomalyMessage
+      ? initialMetconInventoryRead.anomalyMessage
+      : null
+  );
   const skipSyncKeysRef = React.useRef<Set<string>>(new Set());
 
   const reportStorageError = React.useCallback((message: string) => {
@@ -387,6 +424,60 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       reportStorageError(writeRes.error.message);
     }
   };
+
+  // 8b. Metcon equipment & environment inventory (scrittura esplicita senza sync al mount)
+  const [metconInventory, setMetconInventoryState] = useState<MetconUserInventory>(
+    () => initialMetconInventoryRead.inventory
+  );
+  const metconInventoryRef = useRef<MetconUserInventory>(metconInventory);
+  metconInventoryRef.current = metconInventory;
+
+  const commitMetconInventoryChange = useCallback(
+    (candidate: MetconUserInventory): StorageResult<MetconUserInventory> => {
+      const writeRes = writePersistedMetconInventory(candidate);
+      if (!writeRes.ok) {
+        reportStorageError(writeRes.error.message);
+        return writeRes;
+      }
+      metconInventoryRef.current = writeRes.value;
+      setMetconInventoryState(writeRes.value);
+      return writeRes;
+    },
+    [reportStorageError]
+  );
+
+  const setMetconInventoryPreset = useCallback(
+    (
+      presetId: OfficialMetconInventoryPresetId,
+      nowMs?: number
+    ): StorageResult<MetconUserInventory> => {
+      const next = createMetconInventoryFromPreset(presetId, nowMs ?? Date.now());
+      return commitMetconInventoryChange(next);
+    },
+    [commitMetconInventoryChange]
+  );
+
+  const updateMetconInventoryCustomization = useCallback(
+    (
+      patch: {
+        availableEquipment?: MetconEquipmentToken[];
+        availableEnvironment?: MetconEnvironmentRequirement[];
+      },
+      nowMs?: number
+    ): StorageResult<MetconUserInventory> => {
+      const next = customizeMetconInventory(
+        metconInventoryRef.current,
+        patch,
+        nowMs ?? Date.now()
+      );
+      return commitMetconInventoryChange(next);
+    },
+    [commitMetconInventoryChange]
+  );
+
+  const resetMetconInventory = useCallback((): StorageResult<MetconUserInventory> => {
+    return commitMetconInventoryChange(createUnspecifiedMetconInventory());
+  }, [commitMetconInventoryChange]);
 
   // 9. Active Guided Progression Plan
   const [activeProgression, setActiveProgression] = useState<ActiveProgressionPlan | null>(() => {
@@ -2540,7 +2631,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       preferences: {
         uiTheme: themeContext?.uiTheme || 'dark',
         playedVolleyballFriday,
-        prsResetAt
+        prsResetAt,
+        metconInventory: metconInventoryRef.current
       },
       progressions: {
         activeProgression
@@ -2554,6 +2646,7 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       uiTheme: themeContext?.uiTheme || 'dark',
       playedVolleyballFriday,
       prsResetAt,
+      metconInventory: metconInventoryRef.current,
       activeSession,
       activeProgression
     });
@@ -2670,6 +2763,12 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       prsResetAtRef.current = restoredData.preferences.prsResetAt;
       setPrsResetAt(restoredData.preferences.prsResetAt);
     }
+    if (!preserved.has('metconInventory')) {
+      const nextInventory =
+        restoredData.preferences.metconInventory ?? createUnspecifiedMetconInventory();
+      metconInventoryRef.current = nextInventory;
+      setMetconInventoryState(nextInventory);
+    }
     if (!preserved.has('userProfile')) {
       setUserProfile(restoredData.userProfile);
     }
@@ -2754,6 +2853,10 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         stopProgressionPlan,
         startProgressionSession,
         setPlayedVolleyballFriday,
+        metconInventory,
+        setMetconInventoryPreset,
+        updateMetconInventoryCustomization,
+        resetMetconInventory,
         storageWarning: combinedStorageWarning,
         dismissStorageWarning,
         exportUserData,

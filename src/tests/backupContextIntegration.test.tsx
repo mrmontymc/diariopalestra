@@ -6,6 +6,7 @@ import { ThemeProvider, useTheme } from '../context/ThemeContext';
 import { WorkoutProvider, useWorkout } from '../context/WorkoutContext';
 import { WorkoutHistoryView } from '../components/WorkoutHistoryView';
 import { STORAGE_KEYS } from '../utils/storagePersistence';
+import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
 
 const ContextProbe: React.FC = () => {
   const workout = useWorkout();
@@ -19,6 +20,13 @@ const ContextProbe: React.FC = () => {
       <span data-testid="weight-kg">{workout.userProfile.weightKg}</span>
       <span data-testid="ui-theme">{theme.uiTheme}</span>
       <span data-testid="volleyball">{String(workout.playedVolleyballFriday)}</span>
+      <span data-testid="metcon-inv-state">{workout.metconInventory.availabilityState}</span>
+      <span data-testid="metcon-inv-preset">{String(workout.metconInventory.presetId)}</span>
+      <span data-testid="metcon-inv-eq">
+        {workout.metconInventory.availableEquipment === null
+          ? 'null'
+          : JSON.stringify(workout.metconInventory.availableEquipment)}
+      </span>
       <span data-testid="active-session-title">{workout.activeSession?.routineTitle || 'none'}</span>
       <span data-testid="storage-warning">{workout.storageWarning || 'none'}</span>
       <span data-testid="last-result">{lastResult}</span>
@@ -28,11 +36,30 @@ const ContextProbe: React.FC = () => {
         onClick={() => {
           workout.updateUserProfile({ weightKg: 82 });
           workout.setPlayedVolleyballFriday(true);
+          workout.setMetconInventoryPreset('home_gym_essential', 1_700_000_000_000);
           theme.setUiTheme('apple3d');
           workout.startEmptyWorkout('Seduta Live');
         }}
       >
         Mutate State
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          workout.setMetconInventoryPreset('full_gym', 1_700_000_111_000);
+        }}
+      >
+        Set Full Gym
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          workout.resetMetconInventory();
+        }}
+      >
+        Reset Metcon Inv
       </button>
 
       <button
@@ -386,5 +413,131 @@ describe('Integrazione Backup/Import con WorkoutContext, ThemeContext e WorkoutH
     expect(storedSessions[0].metconLog.emomIntervalSec).toBe(45);
     expect(storedSessions[0].metconLog.instructions).toBe('Mantieni ritmo costante');
   });
+
+  it('sincronizza metconInventory su export/import/rollback, preserva su v1 precedente e alimenta analyzeMetconContext senza doppia fonte di verità', () => {
+    const ContextWithAnalyzerProbe: React.FC = () => {
+      const workout = useWorkout();
+      const analysis = analyzeMetconContext(
+        {
+          mode: 'standalone',
+          context: {
+            inventory: workout.metconInventory,
+            playedVolleyballFriday: workout.playedVolleyballFriday,
+          },
+        },
+        workout.variants
+      );
+      return (
+        <div>
+          <ContextProbe />
+          <span data-testid="analyzer-availability">{analysis.equipment.availabilityState}</span>
+          <span data-testid="analyzer-eq">
+            {analysis.equipment.declaredAvailable === null
+              ? 'null'
+              : JSON.stringify(analysis.equipment.declaredAvailable)}
+          </span>
+        </div>
+      );
+    };
+
+    render(
+      <ThemeProvider>
+        <WorkoutProvider>
+          <ContextWithAnalyzerProbe />
+        </WorkoutProvider>
+      </ThemeProvider>
+    );
+
+    // 1. Stato iniziale unspecified si riflette direttamente in analyzeMetconContext
+    expect(screen.getByTestId('metcon-inv-state')).toHaveTextContent(/^unspecified$/);
+    expect(screen.getByTestId('analyzer-availability')).toHaveTextContent(/^unspecified$/);
+    expect(screen.getByTestId('analyzer-eq')).toHaveTextContent(/^null$/);
+
+    // 2. Configurazione locale -> esportazione -> reset -> import ripristina inventario e analyzer
+    fireEvent.click(screen.getByText('Mutate State'));
+    expect(screen.getByTestId('metcon-inv-preset')).toHaveTextContent('home_gym_essential');
+    expect(screen.getByTestId('analyzer-availability')).toHaveTextContent(/^specified$/);
+    expect(screen.getByTestId('analyzer-eq')).toHaveTextContent('["manubri","kettlebell"]');
+
+    fireEvent.click(screen.getByText('Capture Export'));
+    const exportedHomeGym = window.localStorage.getItem('__captured_export__')!;
+
+    fireEvent.click(screen.getByText('Reset Metcon Inv'));
+    expect(screen.getByTestId('metcon-inv-state')).toHaveTextContent(/^unspecified$/);
+    expect(screen.getByTestId('analyzer-availability')).toHaveTextContent(/^unspecified$/);
+    expect(window.localStorage.getItem(STORAGE_KEYS.METCON_INVENTORY)).toBeNull();
+
+    window.localStorage.setItem('__captured_export__', exportedHomeGym);
+    fireEvent.click(screen.getByText('Commit Captured'));
+    expect(screen.getByTestId('last-result')).toHaveTextContent('imported');
+    expect(screen.getByTestId('metcon-inv-preset')).toHaveTextContent('home_gym_essential');
+    expect(screen.getByTestId('analyzer-eq')).toHaveTextContent('["manubri","kettlebell"]');
+
+    // 3. Import di un backup v1 pre-M.3.2.5 (senza metconInventory) preserva quello locale
+    const preM325 = JSON.parse(exportedHomeGym);
+    delete preM325.data.preferences.metconInventory;
+    preM325.data.userProfile.weightKg = 88;
+    window.localStorage.setItem('__captured_export__', JSON.stringify(preM325));
+    fireEvent.click(screen.getByText('Commit Captured'));
+    expect(screen.getByTestId('last-result')).toHaveTextContent('imported');
+    expect(screen.getByTestId('weight-kg')).toHaveTextContent('88');
+    expect(screen.getByTestId('metcon-inv-preset')).toHaveTextContent('home_gym_essential');
+
+    // 4. Import con metconInventory invalido viene rifiutato senza alterare stato né storage
+    const badInvPayload = JSON.parse(exportedHomeGym);
+    badInvPayload.data.preferences.metconInventory = {
+      availabilityState: 'specified',
+      availableEquipment: ['token_sconosciuto'],
+      availableEnvironment: [],
+      presetId: 'custom',
+      isCustomized: true,
+      updatedAt: null,
+    };
+    window.localStorage.setItem('__captured_export__', JSON.stringify(badInvPayload));
+    fireEvent.click(screen.getByText('Commit Captured'));
+    expect(screen.getByTestId('last-result')).toHaveTextContent('invalid:VALIDATION_ERROR');
+    expect(screen.getByTestId('metcon-inv-preset')).toHaveTextContent('home_gym_essential');
+
+    // 5. Rollback atomico su errore durante scrittura di METCON_INVENTORY mantiene il valore precedente in React e storage
+    const fullGymPayload = JSON.parse(exportedHomeGym);
+    fullGymPayload.data.preferences.metconInventory = {
+      availabilityState: 'specified',
+      availableEquipment: ['bilanciere'],
+      availableEnvironment: [],
+      presetId: 'custom',
+      isCustomized: true,
+      updatedAt: 1_700_000_222_000,
+    };
+    window.localStorage.setItem('__captured_export__', JSON.stringify(fullGymPayload));
+
+    const originalSetItem = Storage.prototype.setItem;
+    let failedInvOnce = false;
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string
+    ) {
+      if (key === STORAGE_KEYS.METCON_INVENTORY && !failedInvOnce) {
+        failedInvOnce = true;
+        const err = new Error('Quota exceeded');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      return originalSetItem.call(this, key, value);
+    });
+
+    try {
+      fireEvent.click(screen.getByText('Commit Captured'));
+      expect(screen.getByTestId('last-result')).toHaveTextContent('failed:true');
+      expect(screen.getByTestId('metcon-inv-preset')).toHaveTextContent('home_gym_essential');
+      expect(
+        JSON.parse(window.localStorage.getItem(STORAGE_KEYS.METCON_INVENTORY)!).presetId
+      ).toBe('home_gym_essential');
+      expect(screen.getByTestId('storage-warning')).not.toHaveTextContent('none');
+    } finally {
+      setSpy.mockRestore();
+    }
+  });
 });
+
 

@@ -12,9 +12,13 @@ import type {
   HeartRateSessionData,
   MetconConfig,
   MetconEmomMode,
+  MetconEnvironmentRequirement,
+  MetconEquipmentToken,
+  MetconInventoryPresetId,
   MetconPrescriptionUnit,
   MetconResultLog,
   MetconSeedOrigin,
+  MetconUserInventory,
   MuscleGroup,
   ProgressionApproachId,
   ProgressionLiftGoal,
@@ -39,7 +43,15 @@ import {
   isBuiltInVariantId,
   stripArchivedMetadataForBuiltIn,
 } from './exerciseSemantics';
-import { validateVariantMetconClassification } from './metconCatalog';
+import {
+  isValidMetconEnvironmentRequirement,
+  isValidMetconEquipmentToken,
+  validateVariantMetconClassification,
+} from './metconCatalog';
+import {
+  METCON_INVENTORY_PRESETS,
+  createUnspecifiedMetconInventory,
+} from './metconInventory';
 import { VALID_METCON_EMOM_MODES } from './metconTiming';
 import { validateMetconMovementSemanticSnapshot } from './metconSemanticSnapshot';
 
@@ -52,6 +64,7 @@ export interface IronTrackBackupPreferences {
   uiTheme: UiTheme;
   playedVolleyballFriday: boolean;
   prsResetAt: number | null;
+  metconInventory?: MetconUserInventory;
 }
 
 export interface IronTrackBackupProgressions {
@@ -98,7 +111,8 @@ export type LegacyPreservedField =
   | 'uiTheme'
   | 'playedVolleyballFriday'
   | 'prsResetAt'
-  | 'activeProgression';
+  | 'activeProgression'
+  | 'metconInventory';
 
 export interface ValidatedBackupPayload {
   backup: IronTrackBackupFileV1;
@@ -168,6 +182,7 @@ export interface BackupDefaultsFallback {
   uiTheme: UiTheme;
   playedVolleyballFriday: boolean;
   prsResetAt: number | null;
+  metconInventory?: MetconUserInventory;
   activeSession?: WorkoutSessionLog | null;
   activeProgression?: ActiveProgressionPlan | null;
 }
@@ -1260,6 +1275,170 @@ function validateUniqueIds(items: Array<{ id: string }>, path: string): string |
   return null;
 }
 
+const VALID_INVENTORY_PRESET_IDS = new Set<MetconInventoryPresetId>([
+  'bodyweight_only',
+  'home_gym_essential',
+  'full_gym',
+  'custom',
+]);
+
+const OFFICIAL_INVENTORY_PRESETS_BY_ID = new Map(
+  METCON_INVENTORY_PRESETS.map(preset => [preset.id, preset])
+);
+
+function setsHaveSameTokens<T>(a: readonly T[], b: readonly T[]): boolean {
+  const setA = new Set(a);
+  const setB = new Set(b);
+  if (setA.size !== setB.size) return false;
+  for (const item of setA) {
+    if (!setB.has(item)) return false;
+  }
+  return true;
+}
+
+function validateMetconUserInventoryStrict(value: unknown, path: string): string | null {
+  if (!isPlainObject(value)) {
+    return failValidation(path, 'atteso oggetto MetconUserInventory');
+  }
+
+  if (value.availabilityState !== 'unspecified' && value.availabilityState !== 'specified') {
+    return failValidation(
+      `${path}.availabilityState`,
+      'valore atteso "unspecified" o "specified"'
+    );
+  }
+
+  if (value.availabilityState === 'unspecified') {
+    if (value.availableEquipment !== null) {
+      return failValidation(
+        `${path}.availableEquipment`,
+        'atteso null quando availabilityState è "unspecified"'
+      );
+    }
+    if (value.availableEnvironment !== null) {
+      return failValidation(
+        `${path}.availableEnvironment`,
+        'atteso null quando availabilityState è "unspecified"'
+      );
+    }
+    if (value.presetId !== null) {
+      return failValidation(
+        `${path}.presetId`,
+        'atteso null quando availabilityState è "unspecified"'
+      );
+    }
+    if (value.isCustomized !== false) {
+      return failValidation(
+        `${path}.isCustomized`,
+        'atteso false quando availabilityState è "unspecified"'
+      );
+    }
+    if (value.updatedAt !== null) {
+      return failValidation(
+        `${path}.updatedAt`,
+        'atteso null quando availabilityState è "unspecified"'
+      );
+    }
+    return null;
+  }
+
+  if (!Array.isArray(value.availableEquipment)) {
+    return failValidation(
+      `${path}.availableEquipment`,
+      'atteso array di token attrezzatura quando availabilityState è "specified"'
+    );
+  }
+  const seenEquipment = new Set<MetconEquipmentToken>();
+  for (let i = 0; i < value.availableEquipment.length; i++) {
+    const token = value.availableEquipment[i];
+    if (!isValidMetconEquipmentToken(token)) {
+      return failValidation(
+        `${path}.availableEquipment[${i}]`,
+        `token attrezzatura non riconosciuto (${String(token)})`
+      );
+    }
+    if (seenEquipment.has(token)) {
+      return failValidation(
+        `${path}.availableEquipment[${i}]`,
+        `token attrezzatura duplicato "${token}"`
+      );
+    }
+    seenEquipment.add(token);
+  }
+
+  if (!Array.isArray(value.availableEnvironment)) {
+    return failValidation(
+      `${path}.availableEnvironment`,
+      'atteso array di requisiti ambientali quando availabilityState è "specified"'
+    );
+  }
+  const seenEnvironment = new Set<MetconEnvironmentRequirement>();
+  for (let i = 0; i < value.availableEnvironment.length; i++) {
+    const token = value.availableEnvironment[i];
+    if (!isValidMetconEnvironmentRequirement(token)) {
+      return failValidation(
+        `${path}.availableEnvironment[${i}]`,
+        `token requisito ambientale non riconosciuto (${String(token)})`
+      );
+    }
+    if (seenEnvironment.has(token)) {
+      return failValidation(
+        `${path}.availableEnvironment[${i}]`,
+        `token requisito ambientale duplicato "${token}"`
+      );
+    }
+    seenEnvironment.add(token);
+  }
+
+  if (
+    typeof value.presetId !== 'string' ||
+    !VALID_INVENTORY_PRESET_IDS.has(value.presetId as MetconInventoryPresetId)
+  ) {
+    return failValidation(
+      `${path}.presetId`,
+      'presetId non valido per inventario "specified"'
+    );
+  }
+
+  if (typeof value.isCustomized !== 'boolean') {
+    return failValidation(`${path}.isCustomized`, 'atteso booleano');
+  }
+
+  const presetId = value.presetId as MetconInventoryPresetId;
+  if (presetId === 'custom') {
+    if (value.isCustomized !== true) {
+      return failValidation(
+        `${path}.isCustomized`,
+        'atteso true quando presetId è "custom"'
+      );
+    }
+  } else {
+    const officialPreset = OFFICIAL_INVENTORY_PRESETS_BY_ID.get(presetId);
+    if (!officialPreset) {
+      return failValidation(`${path}.presetId`, 'preset ufficiale non riconosciuto');
+    }
+    const matchesOfficial =
+      setsHaveSameTokens(officialPreset.equipment, Array.from(seenEquipment)) &&
+      setsHaveSameTokens(officialPreset.environment, Array.from(seenEnvironment));
+    const expectedIsCustomized = !matchesOfficial;
+    if (value.isCustomized !== expectedIsCustomized) {
+      return failValidation(
+        `${path}.isCustomized`,
+        `isCustomized (${String(value.isCustomized)}) incoerente rispetto al preset "${presetId}"`
+      );
+    }
+  }
+
+  if (value.updatedAt !== null && !isNonNegativeFinite(value.updatedAt)) {
+    return failValidation(
+      `${path}.updatedAt`,
+      'atteso null o timestamp numerico non negativo finito'
+    );
+  }
+
+  return null;
+}
+
 function validateBackupDataObject(data: unknown): string | null {
   if (!isPlainObject(data)) {
     return 'La sezione "data" del backup è mancante o non è un oggetto valido.';
@@ -1311,6 +1490,13 @@ function validateBackupDataObject(data: unknown): string | null {
   }
   if (data.preferences.prsResetAt !== null && !isNonNegativeFinite(data.preferences.prsResetAt)) {
     return failValidation('data.preferences.prsResetAt', 'atteso null o timestamp numerico valido');
+  }
+  if (data.preferences.metconInventory !== undefined) {
+    const invErr = validateMetconUserInventoryStrict(
+      data.preferences.metconInventory,
+      'data.preferences.metconInventory'
+    );
+    if (invErr) return invErr;
   }
 
   if (!isPlainObject(data.progressions)) {
@@ -1385,6 +1571,11 @@ export function createBackupExport(
       return { ok: false, error: 'Timestamp di esportazione non valido.' };
     }
 
+    const clonedPreferences = cloneData(state.preferences);
+    if (clonedPreferences.metconInventory === undefined) {
+      clonedPreferences.metconInventory = createUnspecifiedMetconInventory();
+    }
+
     const clonedData: IronTrackBackupData = {
       routines: cloneData(state.routines),
       variants: sanitizeBackupVariantsBuiltIns(cloneData(state.variants)).variants,
@@ -1392,7 +1583,7 @@ export function createBackupExport(
       sessionLogs: cloneData(state.sessionLogs),
       activeSession: state.activeSession ? cloneData(state.activeSession) : null,
       userProfile: cloneData(state.userProfile),
-      preferences: cloneData(state.preferences),
+      preferences: clonedPreferences,
       progressions: cloneData(state.progressions),
     };
 
@@ -1435,6 +1626,7 @@ interface ResolvedLocalState {
   uiTheme: UiTheme;
   playedVolleyballFriday: boolean;
   prsResetAt: number | null;
+  metconInventory?: MetconUserInventory;
   activeProgression: ActiveProgressionPlan | null;
 }
 
@@ -1454,6 +1646,9 @@ function readLocalStateForLegacyPreservation(
     defaults.prsResetAt !== null && isNonNegativeFinite(defaults.prsResetAt)
       ? defaults.prsResetAt
       : null;
+  let metconInventory: MetconUserInventory | undefined = defaults.metconInventory
+    ? cloneData(defaults.metconInventory)
+    : undefined;
   let activeProgression: ActiveProgressionPlan | null = defaults.activeProgression
     ? cloneData(defaults.activeProgression)
     : null;
@@ -1465,6 +1660,7 @@ function readLocalStateForLegacyPreservation(
       uiTheme,
       playedVolleyballFriday,
       prsResetAt,
+      metconInventory,
       activeProgression,
     };
   }
@@ -1524,6 +1720,18 @@ function readLocalStateForLegacyPreservation(
     }
   }
 
+  const metconInvRes = safeGetStorageItem(STORAGE_KEYS.METCON_INVENTORY, storage);
+  if (metconInvRes.ok && metconInvRes.value !== null) {
+    try {
+      const parsedInv = JSON.parse(metconInvRes.value);
+      if (validateMetconUserInventoryStrict(parsedInv, 'local.metconInventory') === null) {
+        metconInventory = cloneData(parsedInv as MetconUserInventory);
+      }
+    } catch {
+      // Mantiene fallback corrente
+    }
+  }
+
   const activeProgRes = safeGetStorageItem(STORAGE_KEYS.ACTIVE_PROGRESSION, storage);
   if (activeProgRes.ok && activeProgRes.value !== null) {
     try {
@@ -1542,6 +1750,7 @@ function readLocalStateForLegacyPreservation(
     uiTheme,
     playedVolleyballFriday,
     prsResetAt,
+    metconInventory,
     activeProgression,
   };
 }
@@ -1626,6 +1835,10 @@ export function validateAndParseBackup(
     const hasPrsResetAt = rawPrsResetAt !== undefined;
     if (!hasPrsResetAt) preservedFields.push('prsResetAt');
 
+    const rawMetconInventory = legacyPrefs?.metconInventory ?? parsed.metconInventory;
+    const hasMetconInventory = rawMetconInventory !== undefined;
+    if (!hasMetconInventory) preservedFields.push('metconInventory');
+
     const hasActiveProgression = parsed.activeProgression !== undefined;
     if (!hasActiveProgression) preservedFields.push('activeProgression');
 
@@ -1646,6 +1859,11 @@ export function validateAndParseBackup(
           ? (rawVolleyball as boolean)
           : localState.playedVolleyballFriday,
         prsResetAt: hasPrsResetAt ? (rawPrsResetAt as number | null) : localState.prsResetAt,
+        ...(hasMetconInventory
+          ? { metconInventory: cloneData(rawMetconInventory as MetconUserInventory) }
+          : localState.metconInventory !== undefined
+            ? { metconInventory: localState.metconInventory }
+            : {}),
       },
       progressions: {
         activeProgression: hasActiveProgression
@@ -1782,12 +2000,25 @@ export function validateAndParseBackup(
     );
   }
 
+  const preservedFields: LegacyPreservedField[] = [];
+  if (clonedData.preferences.metconInventory === undefined) {
+    preservedFields.push('metconInventory');
+    const localState = readLocalStateForLegacyPreservation(defaults, explicitStorage);
+    if (localState.metconInventory !== undefined) {
+      clonedData.preferences.metconInventory = localState.metconInventory;
+    }
+    warnings.push(
+      'Backup v1 precedente privo di inventario METCON: l’inventario locale corrente verrà preservato.'
+    );
+  }
+
   return {
     ok: true,
     payload: {
       backup: validatedBackup,
       summary: buildBackupSummary(validatedBackup, 'v1'),
       warnings,
+      ...(preservedFields.length > 0 ? { legacyPreservedFields: preservedFields } : {}),
     },
   };
 }
@@ -1812,6 +2043,7 @@ export function resolveBackupDataForRestore(
         uiTheme: data.preferences.uiTheme,
         playedVolleyballFriday: data.preferences.playedVolleyballFriday,
         prsResetAt: data.preferences.prsResetAt,
+        metconInventory: data.preferences.metconInventory,
         activeSession: data.activeSession,
         activeProgression: data.progressions.activeProgression,
       },
@@ -1831,6 +2063,9 @@ export function resolveBackupDataForRestore(
     }
     if (preserved.has('prsResetAt')) {
       resolvedData.preferences.prsResetAt = currentFromTarget.prsResetAt;
+    }
+    if (preserved.has('metconInventory') && currentFromTarget.metconInventory !== undefined) {
+      resolvedData.preferences.metconInventory = currentFromTarget.metconInventory;
     }
     if (preserved.has('activeProgression')) {
       resolvedData.progressions.activeProgression = currentFromTarget.activeProgression;
@@ -1897,6 +2132,17 @@ export function executeBackupRestore(
       entries.push({
         key: STORAGE_KEYS.USER_BIOMETRICS,
         value: JSON.stringify(resolvedData.userProfile),
+      });
+    }
+
+    if (!preserved.has('metconInventory')) {
+      const inv = resolvedData.preferences.metconInventory;
+      entries.push({
+        key: STORAGE_KEYS.METCON_INVENTORY,
+        value:
+          inv && inv.availabilityState === 'specified'
+            ? JSON.stringify(inv)
+            : null,
       });
     }
 
