@@ -17,6 +17,7 @@ import {
   VALID_ENVIRONMENT_REQUIREMENT_SET,
   VALID_LOAD_MODE_SET,
   VALID_METCON_EQUIPMENT_TOKEN_SET,
+  hasCompleteMetconEquipmentMetadata,
   isValidMetconEnvironmentRequirement,
   isValidMetconEquipmentToken,
   isValidMetconLoadMode,
@@ -26,6 +27,11 @@ import {
   validateMetconExerciseMetadata,
   validateVariantMetconClassification,
 } from '../utils/metconCatalog';
+import { adaptMetconCandidates } from '../utils/metconCandidateAdapter';
+import {
+  classifyExerciseSemantics,
+  resolveVariantForSemantics,
+} from '../utils/exerciseSemantics';
 import type {
   ExerciseVariant,
   MetconEnvironmentRequirement,
@@ -579,7 +585,9 @@ describe('FASE M.3.2.1-C.2 — Modello strutturato di attrezzatura, carico e rid
       const normalized = normalizeVariantMetconMetadata(customPreC2);
       expect(normalized.source).toBe('explicit');
       expect(normalized.isComplete).toBe(true);
+      expect(normalized.isAutoEligible).toBe(false);
       expect(isVariantMetconClassified(customPreC2)).toBe(true);
+      expect(isVariantMetconAutoEligible(customPreC2)).toBe(false);
     });
 
     it('Variante custom priva di metadati M.1 / C.2: non è auto-eligible', () => {
@@ -879,4 +887,312 @@ describe('FASE M.3.2.1-C.2 — Modello strutturato di attrezzatura, carico e rid
       }
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // M.3.2.3 — Protezione auto-eligibility su metadati C.2 completi (Casi A..K)
+  // ---------------------------------------------------------------------------
+  describe('M.3.2.3 — Protezione auto-eligibility metadati C.2', () => {
+    function makeCustomVariant(
+      metadataOverrides: Partial<MetconExerciseMetadata> = {},
+      variantOverrides: Partial<ExerciseVariant> = {}
+    ): ExerciseVariant {
+      return {
+        id: 'custom_m323_variant',
+        name: 'Custom M323 Esercizio',
+        parentPattern: 'custom',
+        category: 'funzionale',
+        muscleGroup: 'gambe',
+        equipment: 'manubri',
+        defaultUnit: 'kg_lato',
+        progressionRule: 'Libera',
+        isDefaultInPdf: false,
+        primaryPattern: 'squat',
+        metconMetadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'moderate',
+          axialLoad: 'moderate',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          prescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }],
+          loadMode: 'required',
+          equipmentRequirements: [['manubri']],
+          environmentRequirements: [],
+          ...metadataOverrides,
+        },
+        ...variantOverrides,
+      };
+    }
+
+    it('Caso A — Variante completa: M.1 valido e C.2 completi superano il controllo e rispettano gli altri criteri', () => {
+      const complete = makeCustomVariant();
+      expect(hasCompleteMetconEquipmentMetadata(complete.metconMetadata)).toBe(true);
+      expect(normalizeVariantMetconMetadata(complete).isAutoEligible).toBe(true);
+      expect(isVariantMetconAutoEligible(complete)).toBe(true);
+      expect(adaptMetconCandidates([complete]).allEligibleCandidates).toHaveLength(1);
+
+      // redundancyGroup è facoltativo: assente resta valido, invalido fallisce
+      const withoutRedundancy = makeCustomVariant({ redundancyGroup: undefined });
+      expect(hasCompleteMetconEquipmentMetadata(withoutRedundancy.metconMetadata)).toBe(true);
+      expect(isVariantMetconAutoEligible(withoutRedundancy)).toBe(true);
+
+      const withInvalidRedundancy = makeCustomVariant({ redundancyGroup: '   ' });
+      expect(hasCompleteMetconEquipmentMetadata(withInvalidRedundancy.metconMetadata)).toBe(false);
+      expect(isVariantMetconAutoEligible(withInvalidRedundancy)).toBe(false);
+    });
+
+    it('Caso B — loadMode assente: esclusa dalla generazione automatica', () => {
+      const missingLoadMode = makeCustomVariant({ loadMode: undefined });
+      expect(hasCompleteMetconEquipmentMetadata(missingLoadMode.metconMetadata)).toBe(false);
+      expect(normalizeVariantMetconMetadata(missingLoadMode).isComplete).toBe(true);
+      expect(normalizeVariantMetconMetadata(missingLoadMode).isAutoEligible).toBe(false);
+      expect(isVariantMetconAutoEligible(missingLoadMode)).toBe(false);
+      expect(adaptMetconCandidates([missingLoadMode]).allEligibleCandidates).toEqual([]);
+    });
+
+    it('Caso C — equipmentRequirements assente: esclusa dalla generazione automatica', () => {
+      const missingEquip = makeCustomVariant({
+        loadMode: 'none',
+        equipmentRequirements: undefined,
+      });
+      expect(hasCompleteMetconEquipmentMetadata(missingEquip.metconMetadata)).toBe(false);
+      expect(normalizeVariantMetconMetadata(missingEquip).isComplete).toBe(true);
+      expect(normalizeVariantMetconMetadata(missingEquip).isAutoEligible).toBe(false);
+      expect(isVariantMetconAutoEligible(missingEquip)).toBe(false);
+      expect(adaptMetconCandidates([missingEquip]).allEligibleCandidates).toEqual([]);
+    });
+
+    it('Caso D — environmentRequirements assente: esclusa dalla generazione automatica', () => {
+      const missingEnv = makeCustomVariant({ environmentRequirements: undefined });
+      expect(hasCompleteMetconEquipmentMetadata(missingEnv.metconMetadata)).toBe(false);
+      expect(normalizeVariantMetconMetadata(missingEnv).isComplete).toBe(true);
+      expect(normalizeVariantMetconMetadata(missingEnv).isAutoEligible).toBe(false);
+      expect(isVariantMetconAutoEligible(missingEnv)).toBe(false);
+      expect(adaptMetconCandidates([missingEnv]).allEligibleCandidates).toEqual([]);
+    });
+
+    it('Caso E — Array vuoti espliciti ([]) per equipmentRequirements e environmentRequirements sono validi e distinti da undefined', () => {
+      const explicitEmpty = makeCustomVariant(
+        {
+          loadMode: 'none',
+          equipmentRequirements: [],
+          environmentRequirements: [],
+        },
+        { equipment: 'corpo libero', defaultUnit: 'ripetizioni' }
+      );
+      expect(hasCompleteMetconEquipmentMetadata(explicitEmpty.metconMetadata)).toBe(true);
+      expect(normalizeVariantMetconMetadata(explicitEmpty).isAutoEligible).toBe(true);
+      expect(isVariantMetconAutoEligible(explicitEmpty)).toBe(true);
+      expect(adaptMetconCandidates([explicitEmpty]).allEligibleCandidates).toHaveLength(1);
+
+      const optionalEmpty = makeCustomVariant({
+        loadMode: 'optional',
+        equipmentRequirements: [],
+        environmentRequirements: [],
+      });
+      expect(hasCompleteMetconEquipmentMetadata(optionalEmpty.metconMetadata)).toBe(true);
+      expect(isVariantMetconAutoEligible(optionalEmpty)).toBe(true);
+    });
+
+    it('Caso F — Token non valido (attrezzatura, ambiente o loadMode) escluso', () => {
+      const badEquipToken = makeCustomVariant({
+        equipmentRequirements: [['attrezzo_inesistente' as any]],
+      });
+      const badEnvToken = makeCustomVariant({
+        environmentRequirements: ['soffitto_alto' as any],
+      });
+      const badLoadMode = makeCustomVariant({
+        loadMode: 'bodyweight' as any,
+      });
+
+      for (const bad of [badEquipToken, badEnvToken, badLoadMode]) {
+        expect(hasCompleteMetconEquipmentMetadata(bad.metconMetadata)).toBe(false);
+        expect(normalizeVariantMetconMetadata(bad).isAutoEligible).toBe(false);
+        expect(isVariantMetconAutoEligible(bad)).toBe(false);
+        expect(adaptMetconCandidates([bad]).allEligibleCandidates).toEqual([]);
+      }
+    });
+
+    it('Caso G — OR-of-AND invalido (gruppo vuoto, duplicati interni, gruppi duplicati, non-array) escluso', () => {
+      const malformedOrOfAndCases: MetconExerciseMetadata['equipmentRequirements'][] = [
+        [[]] as any,
+        [['manubri', 'manubri']],
+        [['manubri'], ['manubri']],
+        [
+          ['bilanciere', 'box_plyo'],
+          ['box_plyo', 'bilanciere'],
+        ],
+        'manubri' as any,
+        ['manubri'] as any,
+      ];
+
+      for (const eqReq of malformedOrOfAndCases) {
+        const bad = makeCustomVariant({
+          loadMode: 'none',
+          equipmentRequirements: eqReq,
+        });
+        expect(hasCompleteMetconEquipmentMetadata(bad.metconMetadata)).toBe(false);
+        expect(normalizeVariantMetconMetadata(bad).isAutoEligible).toBe(false);
+        expect(isVariantMetconAutoEligible(bad)).toBe(false);
+      }
+    });
+
+    it('Caso H — Variante personalizzata M.1 completa ma C.2 assente: esclusa da generazione automatica ma disponibile manualmente', () => {
+      const m1OnlyCustom = makeCustomVariant({
+        loadMode: undefined,
+        equipmentRequirements: undefined,
+        environmentRequirements: undefined,
+      });
+
+      // M.1 rimane valido e classificato
+      expect(validateVariantMetconClassification(m1OnlyCustom).valid).toBe(true);
+      expect(isVariantMetconClassified(m1OnlyCustom)).toBe(true);
+      const norm = normalizeVariantMetconMetadata(m1OnlyCustom);
+      expect(norm.isComplete).toBe(true);
+
+      // Esclusa dalla generazione automatica
+      expect(norm.isAutoEligible).toBe(false);
+      expect(isVariantMetconAutoEligible(m1OnlyCustom)).toBe(false);
+      expect(
+        isVariantMetconAutoEligible(m1OnlyCustom, { allowConditional: true, format: 'amrap' })
+      ).toBe(false);
+      expect(adaptMetconCandidates([m1OnlyCustom]).allEligibleCandidates).toEqual([]);
+
+      // Rimane utilizzabile per selezione manuale, risoluzione semantica e calcoli 1RM
+      const resolved = resolveVariantForSemantics(m1OnlyCustom.id, m1OnlyCustom.name, [
+        ...INITIAL_EXERCISE_VARIANTS,
+        m1OnlyCustom,
+      ]);
+      expect(resolved?.id).toBe(m1OnlyCustom.id);
+      expect(classifyExerciseSemantics(m1OnlyCustom).is1RmEligible).toBe(true);
+    });
+
+    it('Caso I — Varianti legacy: caricabili e conservabili in backup senza C.2; built-in legacy idrata definizione canonica', () => {
+      const legacyCustomNoMeta: ExerciseVariant = {
+        id: 'custom_legacy_m323',
+        name: 'Alzata Legacy',
+        parentPattern: 'custom',
+        category: 'accessorio',
+        muscleGroup: 'spalle',
+        equipment: 'manubri',
+        defaultUnit: 'kg_lato',
+        progressionRule: 'Libera',
+        isDefaultInPdf: false,
+      };
+      expect(isVariantMetconAutoEligible(legacyCustomNoMeta)).toBe(false);
+
+      const legacyBackupJson = JSON.stringify({
+        format: BACKUP_FORMAT,
+        schemaVersion: BACKUP_SCHEMA_VERSION,
+        appVersion: '0.0.0',
+        exportedAt: '2026-12-17T10:00:00.000Z',
+        data: makeBaseBackupData([legacyCustomNoMeta]),
+      });
+      const parsed = validateAndParseBackup(legacyBackupJson, defaultFallbacks);
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) {
+        expect(parsed.payload.backup.data.variants).toHaveLength(1);
+        expect(parsed.payload.backup.data.variants[0].id).toBe('custom_legacy_m323');
+      }
+
+      // Built-in snapshot pre-M.1 senza campi M.1/C.2 risolve definizione canonica completa
+      const staleBuiltIn: ExerciseVariant = {
+        id: 'air_squat',
+        name: 'Air squat',
+        parentPattern: 'squat',
+        category: 'metabolico',
+        muscleGroup: 'gambe',
+        equipment: 'corpo libero',
+        defaultUnit: 'ripetizioni',
+        progressionRule: 'Libera',
+        isDefaultInPdf: false,
+      };
+      const resolved = normalizeVariantMetconMetadata(staleBuiltIn);
+      expect(resolved.source).toBe('builtin_canonical');
+      expect(hasCompleteMetconEquipmentMetadata(resolved.metadata)).toBe(true);
+      expect(resolved.isAutoEligible).toBe(true);
+      expect(isVariantMetconAutoEligible(staleBuiltIn)).toBe(true);
+    });
+
+    it('Caso J — Catalogo built-in: tutte le 73 varianti idonee (eligible e conditional) hanno metadati C.2 completi e validi', () => {
+      const builtInAutoCandidates = INITIAL_EXERCISE_VARIANTS.filter(
+        v => v.metconMetadata?.eligibility !== 'not_eligible'
+      );
+      expect(builtInAutoCandidates).toHaveLength(73);
+
+      for (const variant of builtInAutoCandidates) {
+        expect(
+          hasCompleteMetconEquipmentMetadata(variant.metconMetadata),
+          `${variant.id}: C.2 metadata incompleto o non valido`
+        ).toBe(true);
+
+        const norm = normalizeVariantMetconMetadata(variant);
+        if (variant.metconMetadata?.eligibility === 'eligible') {
+          expect(norm.isAutoEligible, `${variant.id}: atteso autoEligible=true`).toBe(true);
+          expect(
+            isVariantMetconAutoEligible(variant),
+            `${variant.id}: isVariantMetconAutoEligible atteso true`
+          ).toBe(true);
+        } else {
+          // conditional
+          expect(norm.isAutoEligible, `${variant.id}: conditional non autoEligible di default`).toBe(
+            false
+          );
+          expect(
+            isVariantMetconAutoEligible(variant),
+            `${variant.id}: conditional esclusa senza opt-in`
+          ).toBe(false);
+          const allowedFormat = variant.metconMetadata?.allowedFormats?.[0] ?? 'amrap';
+          expect(
+            isVariantMetconAutoEligible(variant, { allowConditional: true, format: allowedFormat }),
+            `${variant.id}: conditional ammessa con opt-in su formato consentito`
+          ).toBe(true);
+        }
+      }
+    });
+
+    it('Caso K — Regole M.1 preservate: not_eligible, archiviata, conditional o formato escluso non diventano eleggibili grazie a C.2 completo', () => {
+      const notEligibleWithC2 = makeCustomVariant({
+        eligibility: 'not_eligible',
+        loadMode: 'required',
+        equipmentRequirements: [['manubri']],
+        environmentRequirements: [],
+      });
+      expect(hasCompleteMetconEquipmentMetadata(notEligibleWithC2.metconMetadata)).toBe(true);
+      expect(normalizeVariantMetconMetadata(notEligibleWithC2).isAutoEligible).toBe(false);
+      expect(isVariantMetconAutoEligible(notEligibleWithC2)).toBe(false);
+      expect(
+        isVariantMetconAutoEligible(notEligibleWithC2, { allowConditional: true, format: 'amrap' })
+      ).toBe(false);
+
+      const archivedWithC2 = makeCustomVariant({}, { isArchived: true, archivedAt: 1_700_000_000_000 });
+      expect(hasCompleteMetconEquipmentMetadata(archivedWithC2.metconMetadata)).toBe(true);
+      expect(normalizeVariantMetconMetadata(archivedWithC2).isAutoEligible).toBe(false);
+      expect(isVariantMetconAutoEligible(archivedWithC2)).toBe(false);
+
+      const conditionalWithC2 = makeCustomVariant({
+        eligibility: 'conditional',
+        allowedFormats: ['emom'],
+        eligibilityNotes: 'Solo EMOM',
+      });
+      expect(hasCompleteMetconEquipmentMetadata(conditionalWithC2.metconMetadata)).toBe(true);
+      expect(normalizeVariantMetconMetadata(conditionalWithC2).isAutoEligible).toBe(false);
+      expect(isVariantMetconAutoEligible(conditionalWithC2)).toBe(false);
+      expect(
+        isVariantMetconAutoEligible(conditionalWithC2, { allowConditional: true, format: 'amrap' })
+      ).toBe(false);
+      expect(
+        isVariantMetconAutoEligible(conditionalWithC2, { allowConditional: true, format: 'emom' })
+      ).toBe(true);
+
+      const formatRestrictedEligible = makeCustomVariant({
+        eligibility: 'eligible',
+        allowedFormats: ['amrap', 'for_time'],
+      });
+      expect(isVariantMetconAutoEligible(formatRestrictedEligible, { format: 'tabata' })).toBe(
+        false
+      );
+      expect(isVariantMetconAutoEligible(formatRestrictedEligible, { format: 'amrap' })).toBe(true);
+    });
+  });
 });
+

@@ -339,6 +339,9 @@ describe('FASE M.1 — Arricchimento catalogo esercizi e modellazione dominio ME
           technicalComplexity: 'intermediate',
           eligibility: 'eligible',
           prescriptions: [{ unit: 'ripetizioni', min: 8, max: 16 }],
+          loadMode: 'required',
+          equipmentRequirements: [['kettlebell']],
+          environmentRequirements: [],
         },
       });
     });
@@ -410,6 +413,9 @@ describe('FASE M.1 — Arricchimento catalogo esercizi e modellazione dominio ME
         allowedFormats: ['emom', 'rounds_cap'],
         eligibilityNotes: 'Solo EMOM o Rounds Cap.',
         prescriptions: [{ unit: 'ripetizioni', min: 3, max: 6 }],
+        loadMode: 'required',
+        equipmentRequirements: [['bilanciere']],
+        environmentRequirements: [],
       },
     };
     expect(isVariantMetconAutoEligible(conditionalCustom)).toBe(false);

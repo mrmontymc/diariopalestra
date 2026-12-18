@@ -345,6 +345,17 @@ export function validateMetconExerciseMetadata(
     }
   }
 
+  errors.push(...validateMetconEquipmentFields(value, pathPrefix));
+
+  return errors;
+}
+
+function validateMetconEquipmentFields(
+  value: Record<string, unknown>,
+  pathPrefix = 'metconMetadata'
+): string[] {
+  const errors: string[] = [];
+
   if (value.loadMode !== undefined) {
     if (
       typeof value.loadMode !== 'string' ||
@@ -429,6 +440,24 @@ export function validateMetconExerciseMetadata(
   }
 
   return errors;
+}
+
+/**
+ * Verifica in modo puro e deterministico se i metadati C.2 (carico, attrezzatura e ambiente)
+ * sono esplicitamente dichiarati e validi per l'idoneità alla generazione automatica.
+ *
+ * Non applica fallback impliciti: campi assenti (`undefined`) restituiscono `false`,
+ * mentre array esplicitamente vuoti (`[]`) per assenza di attrezzi o requisiti ambientali sono validi.
+ * `redundancyGroup` rimane facoltativo (se presente deve comunque essere valido).
+ */
+export function hasCompleteMetconEquipmentMetadata(
+  metadata: Partial<MetconExerciseMetadata> | null | undefined
+): boolean {
+  if (!isPlainObject(metadata)) return false;
+  if (metadata.loadMode === undefined) return false;
+  if (metadata.equipmentRequirements === undefined) return false;
+  if (metadata.environmentRequirements === undefined) return false;
+  return validateMetconEquipmentFields(metadata).length === 0;
 }
 
 export function validateVariantMetconClassification(
@@ -661,7 +690,9 @@ export function normalizeVariantMetconMetadata(
 
   const metadata = effectiveCandidate.metconMetadata!;
   const isArchived = variant.isArchived === true;
-  const isStandardEligible = !isArchived && metadata.eligibility === 'eligible';
+  const hasCompleteEquipmentMeta = hasCompleteMetconEquipmentMetadata(metadata);
+  const isStandardEligible =
+    !isArchived && metadata.eligibility === 'eligible' && hasCompleteEquipmentMeta;
 
   return {
     variantId,
@@ -692,8 +723,9 @@ export interface MetconAutoEligibilityOptions {
 
 /**
  * Verifica esplicita di eleggibilità automatica per futuri generatori METCON.
- * Richiede classificazione completa valida, variante non archiviata ed
- * eleggibilità esplicita (di default esclude 'conditional' senza consenso opt-in).
+ * Richiede classificazione M.1 completa valida, metadati C.2 completi e validi
+ * (loadMode, equipmentRequirements, environmentRequirements), variante non archiviata
+ * ed eleggibilità esplicita (di default esclude 'conditional' senza consenso opt-in).
  */
 export function isVariantMetconAutoEligible(
   variant: Partial<ExerciseVariant> | null | undefined,
@@ -702,6 +734,7 @@ export function isVariantMetconAutoEligible(
   if (!variant || variant.isArchived === true) return false;
   const normalized = normalizeVariantMetconMetadata(variant);
   if (!normalized.isComplete || !normalized.metadata) return false;
+  if (!hasCompleteMetconEquipmentMetadata(normalized.metadata)) return false;
 
   const { eligibility, allowedFormats } = normalized.metadata;
   if (eligibility === 'not_eligible') return false;
