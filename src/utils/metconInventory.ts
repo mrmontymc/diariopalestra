@@ -307,24 +307,38 @@ export function customizeMetconInventory(
 ): MetconUserInventory {
   const normalizedBase = normalizeMetconUserInventory(inventory).inventory;
 
-  const baseEquipment: MetconEquipmentToken[] =
-    normalizedBase.availabilityState === 'specified' && normalizedBase.availableEquipment
-      ? normalizedBase.availableEquipment
-      : [];
-  const baseEnvironment: MetconEnvironmentRequirement[] =
-    normalizedBase.availabilityState === 'specified' && normalizedBase.availableEnvironment
-      ? normalizedBase.availableEnvironment
-      : [];
+  if (normalizedBase.availabilityState === 'unspecified') {
+    const hasBothExplicitArrays =
+      Array.isArray(next.availableEquipment) &&
+      Array.isArray(next.availableEnvironment);
 
-  const nextEquipment =
-    next.availableEquipment !== undefined
-      ? filterAndDeduplicateEquipment(next.availableEquipment).valid
-      : [...baseEquipment];
+    if (!hasBothExplicitArrays) {
+      return createUnspecifiedMetconInventory();
+    }
 
-  const nextEnvironment =
-    next.availableEnvironment !== undefined
-      ? filterAndDeduplicateEnvironment(next.availableEnvironment).valid
-      : [...baseEnvironment];
+    const nextEquipment = filterAndDeduplicateEquipment(next.availableEquipment!).valid;
+    const nextEnvironment = filterAndDeduplicateEnvironment(next.availableEnvironment!).valid;
+
+    return {
+      availabilityState: 'specified',
+      availableEquipment: nextEquipment,
+      availableEnvironment: nextEnvironment,
+      presetId: 'custom',
+      isCustomized: true,
+      updatedAt: isValidTimestampMs(nowMs) ? nowMs : null,
+    };
+  }
+
+  const baseEquipment: MetconEquipmentToken[] = normalizedBase.availableEquipment ?? [];
+  const baseEnvironment: MetconEnvironmentRequirement[] = normalizedBase.availableEnvironment ?? [];
+
+  const nextEquipment = Array.isArray(next.availableEquipment)
+    ? filterAndDeduplicateEquipment(next.availableEquipment).valid
+    : [...baseEquipment];
+
+  const nextEnvironment = Array.isArray(next.availableEnvironment)
+    ? filterAndDeduplicateEnvironment(next.availableEnvironment).valid
+    : [...baseEnvironment];
 
   const presetId: MetconInventoryPresetId =
     normalizedBase.presetId !== null ? normalizedBase.presetId : 'custom';

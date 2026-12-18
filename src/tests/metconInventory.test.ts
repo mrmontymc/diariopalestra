@@ -220,6 +220,108 @@ describe('FASE M.3.2.4 — Modello inventario METCON e preset', () => {
     });
   });
 
+  it('M.3.2.4.1 — customizeMetconInventory: preserva unspecified con dichiarazioni parziali o vuote e aggiorna parzialmente solo inventari specified', () => {
+    const unspecified = createUnspecifiedMetconInventory();
+
+    // 1. next vuoto su unspecified -> rimane unspecified (anche con nowMs valido)
+    expect(customizeMetconInventory(unspecified, {}, 1_000)).toEqual(
+      createUnspecifiedMetconInventory()
+    );
+
+    // 2. Solo availableEquipment (pieno o []) su unspecified -> rimane unspecified
+    expect(
+      customizeMetconInventory(unspecified, { availableEquipment: ['manubri'] }, 1_000)
+    ).toEqual(createUnspecifiedMetconInventory());
+    expect(
+      customizeMetconInventory(unspecified, { availableEquipment: [] }, 1_000)
+    ).toEqual(createUnspecifiedMetconInventory());
+
+    // 3. Solo availableEnvironment (pieno o []) su unspecified -> rimane unspecified
+    expect(
+      customizeMetconInventory(unspecified, { availableEnvironment: ['wall_support'] }, 1_000)
+    ).toEqual(createUnspecifiedMetconInventory());
+    expect(
+      customizeMetconInventory(unspecified, { availableEnvironment: [] }, 1_000)
+    ).toEqual(createUnspecifiedMetconInventory());
+
+    // 4. Entrambi i campi esplicitamente presenti come [] su unspecified -> diventa specified
+    const explicitEmpty = customizeMetconInventory(
+      unspecified,
+      { availableEquipment: [], availableEnvironment: [] },
+      2_000
+    );
+    expect(explicitEmpty).toEqual({
+      availabilityState: 'specified',
+      availableEquipment: [],
+      availableEnvironment: [],
+      presetId: 'custom',
+      isCustomized: true,
+      updatedAt: 2_000,
+    });
+
+    // Timestamp non valido nella transizione unspecified -> specified produce updatedAt: null
+    const invalidTsFromUnspecified = customizeMetconInventory(
+      unspecified,
+      { availableEquipment: ['corda'], availableEnvironment: ['linear_space'] },
+      Number.NaN
+    );
+    expect(invalidTsFromUnspecified).toEqual({
+      availabilityState: 'specified',
+      availableEquipment: ['corda'],
+      availableEnvironment: ['linear_space'],
+      presetId: 'custom',
+      isCustomized: true,
+      updatedAt: null,
+    });
+
+    // 5. Partendo da specified: modifica solo availableEquipment preserva availableEnvironment
+    const customSpecified = customizeMetconInventory(
+      unspecified,
+      {
+        availableEquipment: ['manubri', 'kettlebell'],
+        availableEnvironment: ['wall_support', 'elevated_surface'],
+      },
+      3_000
+    );
+    const onlyEqChanged = customizeMetconInventory(
+      customSpecified,
+      { availableEquipment: ['bilanciere'] },
+      4_000
+    );
+    expect(onlyEqChanged).toEqual({
+      availabilityState: 'specified',
+      availableEquipment: ['bilanciere'],
+      availableEnvironment: ['wall_support', 'elevated_surface'],
+      presetId: 'custom',
+      isCustomized: true,
+      updatedAt: 4_000,
+    });
+
+    // 6. Partendo da specified: modifica solo availableEnvironment preserva availableEquipment
+    const onlyEnvChanged = customizeMetconInventory(
+      onlyEqChanged,
+      { availableEnvironment: [] },
+      5_000
+    );
+    expect(onlyEnvChanged).toEqual({
+      availabilityState: 'specified',
+      availableEquipment: ['bilanciere'],
+      availableEnvironment: [],
+      presetId: 'custom',
+      isCustomized: true,
+      updatedAt: 5_000,
+    });
+
+    // 7. Partendo da specified: modifica vuota preserva entrambi i campi (e timestamp precedente se nowMs omesso o invalido)
+    const noopSpecified = customizeMetconInventory(onlyEnvChanged, {});
+    expect(noopSpecified).toEqual(onlyEnvChanged);
+    expect(noopSpecified.availableEquipment).not.toBe(onlyEnvChanged.availableEquipment);
+    expect(noopSpecified.availableEnvironment).not.toBe(onlyEnvChanged.availableEnvironment);
+
+    const noopInvalidTs = customizeMetconInventory(onlyEnvChanged, {}, -50);
+    expect(noopInvalidTs).toEqual(onlyEnvChanged);
+  });
+
   it('Normalizzazione difensiva: null, undefined, primitive, oggetti incompleti, duplicati, legacy e corrotti', () => {
     // null / undefined
     expect(normalizeMetconUserInventory(null)).toEqual({
