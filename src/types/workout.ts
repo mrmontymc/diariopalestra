@@ -150,6 +150,25 @@ export type MetconEnvironmentRequirement =
   | 'elevated_surface'
   | 'linear_space';
 
+export type MetconInventoryAvailabilityState =
+  | 'unspecified'
+  | 'specified';
+
+export type MetconInventoryPresetId =
+  | 'bodyweight_only'
+  | 'home_gym_essential'
+  | 'full_gym'
+  | 'custom';
+
+export interface MetconUserInventory {
+  availabilityState: MetconInventoryAvailabilityState;
+  availableEquipment: MetconEquipmentToken[] | null;
+  availableEnvironment: MetconEnvironmentRequirement[] | null;
+  presetId: MetconInventoryPresetId | null;
+  isCustomized: boolean;
+  updatedAt: number | null;
+}
+
 export interface MetconExerciseMetadata {
   jointImpact: JointImpactLevel;
   lumbarLoad: StressLoadLevel;

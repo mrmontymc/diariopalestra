@@ -3,13 +3,22 @@ import { DEFAULT_WEEKLY_ROUTINES } from '../data/defaultProgram';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
 import {
+  METCON_ENVIRONMENT_REQUIREMENTS,
+  METCON_EQUIPMENT_TOKENS,
   isVariantMetconAutoEligible,
   isVariantMetconClassified,
   normalizeVariantMetconMetadata,
 } from '../utils/metconCatalog';
+import {
+  createMetconInventoryFromPreset,
+  createUnspecifiedMetconInventory,
+  customizeMetconInventory,
+} from '../utils/metconInventory';
 import { generateRandomMetcon } from '../utils/metconGenerator';
 import type {
   ExerciseVariant,
+  MetconEnvironmentRequirement,
+  MetconEquipmentToken,
   MetconMovementItem,
   ResolvedMetconMovementSemanticSnapshot,
   WorkoutRoutine,
@@ -59,8 +68,14 @@ describe('FASE M.2 — Analizzatore deterministico di contesto METCON', () => {
     expect(unspecified.observableVolume.loadByUnit.kgTonnage).toBeNull();
     expect(unspecified.equipment.availabilityState).toBe('unspecified');
     expect(unspecified.equipment.declaredAvailable).toBeNull();
+    expect(unspecified.equipment.environmentAvailable).toBeNull();
+    expect(unspecified.equipment.presetId).toBeNull();
+    expect(unspecified.equipment.isCustomized).toBe(false);
     expect(unspecified.contextualConditions.playedVolleyballFriday).toBeNull();
     expect(unspecified.dataQuality.isSourceComplete).toBe(true);
+    expect(unspecified.explanation).toBe(
+      'Contesto standalone: nessuna seduta o scheda precedente fornita.'
+    );
 
     const emptyEquipment = analyzeMetconContext(
       {
@@ -68,6 +83,7 @@ describe('FASE M.2 — Analizzatore deterministico di contesto METCON', () => {
         context: {
           playedVolleyballFriday: true,
           availableEquipment: [],
+          availableEnvironment: [],
           declaredLimitations: ['evitare salti'],
           notes: ['seduta breve'],
         },
@@ -76,6 +92,9 @@ describe('FASE M.2 — Analizzatore deterministico di contesto METCON', () => {
     );
     expect(emptyEquipment.equipment.availabilityState).toBe('specified');
     expect(emptyEquipment.equipment.declaredAvailable).toEqual([]);
+    expect(emptyEquipment.equipment.environmentAvailable).toEqual([]);
+    expect(emptyEquipment.equipment.presetId).toBeNull();
+    expect(emptyEquipment.equipment.isCustomized).toBe(false);
     expect(emptyEquipment.contextualConditions.playedVolleyballFriday).toBe(true);
     expect(emptyEquipment.contextualConditions.declaredLimitations).toEqual(['evitare salti']);
     expect(emptyEquipment.contextualConditions.notes).toEqual(['seduta breve']);
@@ -87,6 +106,7 @@ describe('FASE M.2 — Analizzatore deterministico di contesto METCON', () => {
         context: {
           playedVolleyballFriday: true,
           availableEquipment: [],
+          availableEnvironment: [],
           declaredLimitations: ['evitare salti'],
           notes: ['seduta breve'],
         },
@@ -503,7 +523,8 @@ describe('FASE M.2 — Analizzatore deterministico di contesto METCON', () => {
     );
     const frozenContext = deepFreeze({
       playedVolleyballFriday: true,
-      availableEquipment: ['kettlebell', 'sbarra'] as ExerciseVariant['equipment'][],
+      availableEquipment: ['kettlebell', 'sbarra'] as MetconEquipmentToken[],
+      availableEnvironment: [] as MetconEnvironmentRequirement[],
     });
 
     // Chiamate con oggetti completamente congelati -> nessuna mutazione possibile
@@ -1333,5 +1354,226 @@ describe('FASE M.2 — Analizzatore deterministico di contesto METCON', () => {
       ])
     );
   });
+
+  it('S — M.3.2.4: Conserva tutti i 15 token attrezzatura C.2 e i 4 token ambientali', () => {
+    const res = analyzeMetconContext(
+      {
+        mode: 'standalone',
+        context: {
+          availableEquipment: [...METCON_EQUIPMENT_TOKENS],
+          availableEnvironment: [...METCON_ENVIRONMENT_REQUIREMENTS],
+        },
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+
+    expect(res.equipment.availabilityState).toBe('specified');
+    expect(res.equipment.declaredAvailable).toEqual([...METCON_EQUIPMENT_TOKENS]);
+    expect(res.equipment.environmentAvailable).toEqual([...METCON_ENVIRONMENT_REQUIREMENTS]);
+    expect(res.dataQuality.warnings).toEqual([]);
+    expect(res.dataQuality.isSourceComplete).toBe(true);
+    expect(res.explanation).toContain('Attrezzatura dichiarata disponibile:');
+    expect(res.explanation).toContain('curved_treadmill');
+    expect(res.explanation).toContain('Requisiti ambientali dichiarati disponibili:');
+    expect(res.explanation).toContain('linear_space');
+  });
+
+  it('T — M.3.2.4: Esclude e segnala valori legacy non METCON e token sconosciuti senza rendere incompleta l’analisi', () => {
+    const session = makeSession({
+      exerciseLogs: [
+        {
+          variantId: 'back_squat',
+          variantName: 'Back squat',
+          isFondamentale: true,
+          sets: [
+            { setNumber: 1, targetWeight: 100, actualWeight: 100, targetReps: 5, actualReps: 5, completed: true },
+          ],
+        },
+      ],
+      cardioLog: {
+        equipment: 'corda',
+        durationMin: 10,
+        sensations: '',
+        executionStatus: 'completed',
+      },
+    });
+
+    const res = analyzeMetconContext(
+      {
+        mode: 'executed',
+        session,
+        context: {
+          availableEquipment: [
+            'corda',
+            'corpo libero',
+            'cavi',
+            'panca',
+            'attrezzo_fantasma',
+          ] as unknown as MetconEquipmentToken[],
+          availableEnvironment: [
+            'wall_support',
+            'soffitto_basso',
+          ] as unknown as MetconEnvironmentRequirement[],
+        },
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+
+    expect(res.equipment.availabilityState).toBe('specified');
+    expect(res.equipment.declaredAvailable).toEqual(['corda']);
+    expect(res.equipment.environmentAvailable).toEqual(['wall_support']);
+    // usedInContext resta EquipmentType[] (cardio 'corda' escluso in quanto non presente in EquipmentType)
+    expect(res.equipment.usedInContext).toEqual(['bilanciere']);
+    expect(res.dataQuality.isSourceComplete).toBe(true);
+    expect(res.identity.completeness).toBe('complete');
+    expect(res.dataQuality.warnings.map(w => w.code)).toEqual(
+      expect.arrayContaining([
+        'invalid_inventory_equipment_token',
+        'invalid_inventory_environment_token',
+      ])
+    );
+  });
+
+  it('U — M.3.2.4: Input diretto incompleto resta unspecified senza convertire il campo omesso in []', () => {
+    const onlyEquipment = analyzeMetconContext(
+      {
+        mode: 'standalone',
+        context: {
+          availableEquipment: ['manubri'],
+        },
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(onlyEquipment.equipment.availabilityState).toBe('unspecified');
+    expect(onlyEquipment.equipment.declaredAvailable).toBeNull();
+    expect(onlyEquipment.equipment.environmentAvailable).toBeNull();
+    expect(onlyEquipment.equipment.presetId).toBeNull();
+    expect(onlyEquipment.equipment.isCustomized).toBe(false);
+    expect(onlyEquipment.dataQuality.isSourceComplete).toBe(true);
+    expect(
+      onlyEquipment.dataQuality.warnings.some(
+        w => w.code === 'incomplete_direct_inventory_declaration'
+      )
+    ).toBe(true);
+
+    const onlyEnvironment = analyzeMetconContext(
+      {
+        mode: 'standalone',
+        context: {
+          availableEnvironment: [],
+        },
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(onlyEnvironment.equipment.availabilityState).toBe('unspecified');
+    expect(onlyEnvironment.equipment.declaredAvailable).toBeNull();
+    expect(onlyEnvironment.equipment.environmentAvailable).toBeNull();
+    expect(
+      onlyEnvironment.dataQuality.warnings.some(
+        w => w.code === 'incomplete_direct_inventory_declaration'
+      )
+    ).toBe(true);
+  });
+
+  it('V — M.3.2.4: Precedenza di inventory strutturato, propagazione preset/isCustomized, conflitto e determinismo spiegazione', () => {
+    // 1. Preset personalizzato con campi diretti discordanti -> prevale inventory + warning conflitto
+    const baseHome = createMetconInventoryFromPreset('home_gym_essential', 1000);
+    const customizedHome = customizeMetconInventory(
+      baseHome,
+      { availableEquipment: ['manubri', 'kettlebell', 'anelli'] },
+      2000
+    );
+
+    const conflictRes = analyzeMetconContext(
+      {
+        mode: 'standalone',
+        context: {
+          inventory: customizedHome,
+          availableEquipment: ['bilanciere'],
+          availableEnvironment: ['linear_space'],
+        },
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+
+    expect(conflictRes.equipment.availabilityState).toBe('specified');
+    expect(conflictRes.equipment.declaredAvailable).toEqual([
+      'manubri',
+      'kettlebell',
+      'anelli',
+    ]);
+    expect(conflictRes.equipment.environmentAvailable).toEqual([]);
+    expect(conflictRes.equipment.presetId).toBe('home_gym_essential');
+    expect(conflictRes.equipment.isCustomized).toBe(true);
+    expect(conflictRes.dataQuality.isSourceComplete).toBe(true);
+    expect(
+      conflictRes.dataQuality.warnings.some(
+        w => w.code === 'inventory_direct_input_conflict'
+      )
+    ).toBe(true);
+    expect(conflictRes.explanation).toContain(
+      'Requisiti ambientali dichiarati: nessun requisito speciale dichiarato.'
+    );
+    expect(conflictRes.explanation).toContain(
+      'Profilo inventario: preset home_gym_essential personalizzato.'
+    );
+
+    // 2. Inventory unspecified + campi diretti discordanti -> resta unspecified + warning conflitto
+    const unspecifiedConflict = analyzeMetconContext(
+      {
+        mode: 'standalone',
+        context: {
+          inventory: createUnspecifiedMetconInventory(),
+          availableEquipment: [],
+          availableEnvironment: [],
+        },
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(unspecifiedConflict.equipment.availabilityState).toBe('unspecified');
+    expect(unspecifiedConflict.equipment.declaredAvailable).toBeNull();
+    expect(unspecifiedConflict.equipment.environmentAvailable).toBeNull();
+    expect(unspecifiedConflict.equipment.presetId).toBeNull();
+    expect(unspecifiedConflict.equipment.isCustomized).toBe(false);
+    expect(
+      unspecifiedConflict.dataQuality.warnings.some(
+        w => w.code === 'inventory_direct_input_conflict'
+      )
+    ).toBe(true);
+    expect(unspecifiedConflict.explanation).toBe(
+      'Contesto standalone: nessuna seduta o scheda precedente fornita.'
+    );
+
+    // 3. Preset ufficiale non personalizzato -> spiegazione deterministica coerente e ripetibile
+    const presetRes1 = analyzeMetconContext(
+      {
+        mode: 'standalone',
+        context: {
+          inventory: createMetconInventoryFromPreset('bodyweight_only', 3000),
+        },
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const presetRes2 = analyzeMetconContext(
+      {
+        mode: 'standalone',
+        context: {
+          inventory: createMetconInventoryFromPreset('bodyweight_only', 3000),
+        },
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(presetRes1).toEqual(presetRes2);
+    expect(presetRes1.equipment.presetId).toBe('bodyweight_only');
+    expect(presetRes1.equipment.isCustomized).toBe(false);
+    expect(presetRes1.explanation).toContain(
+      'Attrezzatura dichiarata disponibile: nessun attrezzo selezionato.'
+    );
+    expect(presetRes1.explanation).toContain(
+      'Requisiti ambientali dichiarati: nessun requisito speciale dichiarato.'
+    );
+    expect(presetRes1.explanation).toContain('Profilo inventario: preset bodyweight_only.');
+  });
 });
+
 

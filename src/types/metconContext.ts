@@ -4,9 +4,14 @@ import type {
   EquipmentType,
   ExerciseVariant,
   MetconConfig,
+  MetconEnvironmentRequirement,
+  MetconEquipmentToken,
   MetconExerciseMetadata,
+  MetconInventoryAvailabilityState,
+  MetconInventoryPresetId,
   MetconSnapshotCategory,
   MetconSnapshotClassificationStatus,
+  MetconUserInventory,
   MovementPattern,
   MuscleGroup,
   ResolvedMetconMovementSemanticSnapshot,
@@ -18,7 +23,9 @@ export type MetconContextMode = 'standalone' | 'executed' | 'planned';
 
 export interface MetconObservableContext {
   playedVolleyballFriday?: boolean;
-  availableEquipment?: EquipmentType[];
+  inventory?: MetconUserInventory;
+  availableEquipment?: MetconEquipmentToken[];
+  availableEnvironment?: MetconEnvironmentRequirement[];
   declaredLimitations?: string[];
   notes?: string[];
 }
@@ -207,7 +214,12 @@ export type MetconContextWarningCode =
   | 'metcon_legacy_missing_snapshot'
   | 'metcon_invalid_snapshot'
   | 'legacy_cardio_without_execution_status'
-  | 'incomplete_cardio_metrics';
+  | 'incomplete_cardio_metrics'
+  | 'invalid_inventory_equipment_token'
+  | 'invalid_inventory_environment_token'
+  | 'incomplete_direct_inventory_declaration'
+  | 'inventory_direct_input_conflict'
+  | 'invalid_inventory_structure';
 
 export interface MetconContextWarning {
   code: MetconContextWarningCode;
@@ -266,8 +278,11 @@ export interface MetconContextAnalysis {
   };
   metcon: AnalyzedMetconActivity;
   equipment: {
-    availabilityState: 'specified' | 'unspecified';
-    declaredAvailable: EquipmentType[] | null;
+    availabilityState: MetconInventoryAvailabilityState;
+    declaredAvailable: MetconEquipmentToken[] | null;
+    environmentAvailable: MetconEnvironmentRequirement[] | null;
+    presetId: MetconInventoryPresetId | null;
+    isCustomized: boolean;
     usedInContext: EquipmentType[];
     unknownEquipmentExerciseCount: number;
   };

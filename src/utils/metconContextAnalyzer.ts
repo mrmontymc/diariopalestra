@@ -4,6 +4,10 @@ import type {
   EquipmentType,
   ExerciseLogItem,
   ExerciseVariant,
+  MetconEnvironmentRequirement,
+  MetconEquipmentToken,
+  MetconInventoryAvailabilityState,
+  MetconInventoryPresetId,
   MetconResultLog,
   MovementPattern,
   MuscleGroup,
@@ -31,9 +35,12 @@ import type {
 } from '../types/metconContext';
 import {
   MOVEMENT_PATTERNS,
+  isValidMetconEnvironmentRequirement,
+  isValidMetconEquipmentToken,
   isVariantMetconAutoEligible,
   normalizeVariantMetconMetadata,
 } from './metconCatalog';
+import { normalizeMetconUserInventory } from './metconInventory';
 import { classifyMetconMovementSemanticSnapshot } from './metconSemanticSnapshot';
 import {
   ORDERED_MUSCLE_GROUPS,
@@ -1244,21 +1251,214 @@ function normalizeContextualConditions(
   };
 }
 
+function formatInvalidInventoryToken(value: unknown): string {
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function setsEqual<T>(a: readonly T[], b: readonly T[]): boolean {
+  const setA = new Set(a);
+  const setB = new Set(b);
+  if (setA.size !== setB.size) return false;
+  for (const item of setA) {
+    if (!setB.has(item)) return false;
+  }
+  return true;
+}
+
+function filterDirectEquipmentTokens(raw: readonly unknown[]): {
+  valid: MetconEquipmentToken[];
+  invalid: string[];
+} {
+  const validSet = new Set<MetconEquipmentToken>();
+  const invalid: string[] = [];
+  for (const item of raw) {
+    if (isValidMetconEquipmentToken(item)) {
+      validSet.add(item);
+    } else {
+      invalid.push(formatInvalidInventoryToken(item));
+    }
+  }
+  return { valid: Array.from(validSet), invalid };
+}
+
+function filterDirectEnvironmentTokens(raw: readonly unknown[]): {
+  valid: MetconEnvironmentRequirement[];
+  invalid: string[];
+} {
+  const validSet = new Set<MetconEnvironmentRequirement>();
+  const invalid: string[] = [];
+  for (const item of raw) {
+    if (isValidMetconEnvironmentRequirement(item)) {
+      validSet.add(item);
+    } else {
+      invalid.push(formatInvalidInventoryToken(item));
+    }
+  }
+  return { valid: Array.from(validSet), invalid };
+}
+
 function buildEquipmentSummary(
   observable: MetconObservableContext | undefined,
   exercises: AnalyzedContextExercise[],
   cardioActivities: AnalyzedCardioActivity[]
-): MetconContextAnalysis['equipment'] {
-  const hasExplicitAvailability = Array.isArray(observable?.availableEquipment);
-  const declaredAvailable = hasExplicitAvailability
-    ? Array.from(
-        new Set(
-          observable!.availableEquipment!.filter((eq): eq is EquipmentType =>
-            VALID_EQUIPMENT_SET.has(eq)
-          )
-        )
-      )
-    : null;
+): {
+  equipment: MetconContextAnalysis['equipment'];
+  inventoryWarnings: MetconContextWarning[];
+} {
+  const inventoryWarnings: MetconContextWarning[] = [];
+
+  let availabilityState: MetconInventoryAvailabilityState = 'unspecified';
+  let declaredAvailable: MetconEquipmentToken[] | null = null;
+  let environmentAvailable: MetconEnvironmentRequirement[] | null = null;
+  let presetId: MetconInventoryPresetId | null = null;
+  let isCustomized = false;
+
+  if (observable?.inventory !== undefined) {
+    const norm = normalizeMetconUserInventory(observable.inventory);
+
+    if (norm.invalidEquipmentTokens.length > 0) {
+      inventoryWarnings.push({
+        code: 'invalid_inventory_equipment_token',
+        message: `Token attrezzatura non validi esclusi dall'inventario: ${norm.invalidEquipmentTokens.join(', ')}.`,
+      });
+    }
+    if (norm.invalidEnvironmentTokens.length > 0) {
+      inventoryWarnings.push({
+        code: 'invalid_inventory_environment_token',
+        message: `Token ambiente non validi esclusi dall'inventario: ${norm.invalidEnvironmentTokens.join(', ')}.`,
+      });
+    }
+    if (
+      norm.hadInvalidFields &&
+      ((norm.invalidEquipmentTokens.length === 0 && norm.invalidEnvironmentTokens.length === 0) ||
+        (isPlainObject(observable.inventory) &&
+          observable.inventory.availabilityState === 'specified' &&
+          norm.inventory.availabilityState === 'unspecified'))
+    ) {
+      inventoryWarnings.push({
+        code: 'invalid_inventory_structure',
+        message:
+          'Inventario METCON strutturalmente non valido o con metadati incoerenti: applicata normalizzazione difensiva.',
+      });
+    }
+
+    const hasDirectEquipment = observable.availableEquipment !== undefined;
+    const hasDirectEnvironment = observable.availableEnvironment !== undefined;
+
+    if (hasDirectEquipment || hasDirectEnvironment) {
+      let conflictsWithInventory = false;
+
+      if (norm.inventory.availabilityState === 'unspecified') {
+        conflictsWithInventory = true;
+      } else {
+        if (hasDirectEquipment) {
+          if (!Array.isArray(observable.availableEquipment)) {
+            conflictsWithInventory = true;
+          } else {
+            const directEq = filterDirectEquipmentTokens(observable.availableEquipment);
+            if (
+              directEq.invalid.length > 0 ||
+              !setsEqual(directEq.valid, norm.inventory.availableEquipment ?? [])
+            ) {
+              conflictsWithInventory = true;
+            }
+          }
+        }
+        if (hasDirectEnvironment) {
+          if (!Array.isArray(observable.availableEnvironment)) {
+            conflictsWithInventory = true;
+          } else {
+            const directEnv = filterDirectEnvironmentTokens(observable.availableEnvironment);
+            if (
+              directEnv.invalid.length > 0 ||
+              !setsEqual(directEnv.valid, norm.inventory.availableEnvironment ?? [])
+            ) {
+              conflictsWithInventory = true;
+            }
+          }
+        }
+      }
+
+      if (conflictsWithInventory) {
+        inventoryWarnings.push({
+          code: 'inventory_direct_input_conflict',
+          message:
+            'Conflitto tra inventory strutturato e campi diretti availableEquipment/availableEnvironment: inventory mantiene precedenza.',
+        });
+      }
+    }
+
+    availabilityState = norm.inventory.availabilityState;
+    declaredAvailable = norm.inventory.availableEquipment
+      ? [...norm.inventory.availableEquipment]
+      : null;
+    environmentAvailable = norm.inventory.availableEnvironment
+      ? [...norm.inventory.availableEnvironment]
+      : null;
+    presetId = norm.inventory.presetId;
+    isCustomized = norm.inventory.isCustomized;
+  } else if (
+    observable?.availableEquipment !== undefined ||
+    observable?.availableEnvironment !== undefined
+  ) {
+    const hasBothArrays =
+      Array.isArray(observable.availableEquipment) &&
+      Array.isArray(observable.availableEnvironment);
+
+    if (hasBothArrays) {
+      const eqRes = filterDirectEquipmentTokens(observable.availableEquipment!);
+      const envRes = filterDirectEnvironmentTokens(observable.availableEnvironment!);
+
+      if (eqRes.invalid.length > 0) {
+        inventoryWarnings.push({
+          code: 'invalid_inventory_equipment_token',
+          message: `Token attrezzatura non validi esclusi dalla dichiarazione diretta: ${eqRes.invalid.join(', ')}.`,
+        });
+      }
+      if (envRes.invalid.length > 0) {
+        inventoryWarnings.push({
+          code: 'invalid_inventory_environment_token',
+          message: `Token ambiente non validi esclusi dalla dichiarazione diretta: ${envRes.invalid.join(', ')}.`,
+        });
+      }
+
+      availabilityState = 'specified';
+      declaredAvailable = eqRes.valid;
+      environmentAvailable = envRes.valid;
+      presetId = null;
+      isCustomized = false;
+    } else {
+      inventoryWarnings.push({
+        code: 'incomplete_direct_inventory_declaration',
+        message:
+          'Dichiarazione diretta inventario incompleta: sono richiesti entrambi gli array availableEquipment e availableEnvironment.',
+      });
+
+      if (Array.isArray(observable.availableEquipment)) {
+        const eqRes = filterDirectEquipmentTokens(observable.availableEquipment);
+        if (eqRes.invalid.length > 0) {
+          inventoryWarnings.push({
+            code: 'invalid_inventory_equipment_token',
+            message: `Token attrezzatura non validi nella dichiarazione diretta incompleta: ${eqRes.invalid.join(', ')}.`,
+          });
+        }
+      }
+      if (Array.isArray(observable.availableEnvironment)) {
+        const envRes = filterDirectEnvironmentTokens(observable.availableEnvironment);
+        if (envRes.invalid.length > 0) {
+          inventoryWarnings.push({
+            code: 'invalid_inventory_environment_token',
+            message: `Token ambiente non validi nella dichiarazione diretta incompleta: ${envRes.invalid.join(', ')}.`,
+          });
+        }
+      }
+    }
+  }
 
   const usedSet = new Set<EquipmentType>();
   let unknownEquipmentExerciseCount = 0;
@@ -1271,6 +1471,8 @@ function buildEquipmentSummary(
     }
   }
 
+  // Nota M.3.2.4: usedInContext mantiene il tipo legacy EquipmentType[];
+  // eventuali attrezzature cardio non presenti in EquipmentType (es. 'corda') restano escluse fino a evoluzione dedicata.
   for (const cardio of cardioActivities) {
     if (cardio.equipment && VALID_EQUIPMENT_SET.has(cardio.equipment as EquipmentType)) {
       usedSet.add(cardio.equipment as EquipmentType);
@@ -1278,10 +1480,16 @@ function buildEquipmentSummary(
   }
 
   return {
-    availabilityState: hasExplicitAvailability ? 'specified' : 'unspecified',
-    declaredAvailable,
-    usedInContext: Array.from(usedSet),
-    unknownEquipmentExerciseCount,
+    equipment: {
+      availabilityState,
+      declaredAvailable,
+      environmentAvailable,
+      presetId,
+      isCustomized,
+      usedInContext: Array.from(usedSet),
+      unknownEquipmentExerciseCount,
+    },
+    inventoryWarnings,
   };
 }
 
@@ -1311,6 +1519,26 @@ function buildDeterministicExplanation(analysis: Omit<MetconContextAnalysis, 'ex
           ? `Attrezzatura dichiarata disponibile: ${equipment.declaredAvailable.join(', ')}.`
           : 'Attrezzatura dichiarata disponibile: nessun attrezzo selezionato.'
       );
+      if (equipment.environmentAvailable === null) {
+        parts.push('Ambiente disponibile: non specificato.');
+      } else if (equipment.environmentAvailable.length > 0) {
+        parts.push(
+          `Requisiti ambientali dichiarati disponibili: ${equipment.environmentAvailable.join(', ')}.`
+        );
+      } else {
+        parts.push(
+          'Requisiti ambientali dichiarati: nessun requisito speciale dichiarato.'
+        );
+      }
+      if (equipment.presetId === 'custom') {
+        parts.push('Profilo inventario: personalizzato (custom).');
+      } else if (equipment.presetId !== null) {
+        parts.push(
+          equipment.isCustomized
+            ? `Profilo inventario: preset ${equipment.presetId} personalizzato.`
+            : `Profilo inventario: preset ${equipment.presetId}.`
+        );
+      }
     }
     if (contextualConditions.playedVolleyballFriday === true) {
       parts.push('Condizione esplicita segnalata: pallavolo del venerdì attiva.');
@@ -1435,11 +1663,15 @@ function buildWarningsAndQuality(params: {
   legacyCardioWithoutStatus: boolean;
   hasIncompleteCardioMetrics: boolean;
   sourceWarnings: MetconContextWarning[];
+  inventoryWarnings: MetconContextWarning[];
 }): {
   dataQuality: MetconContextAnalysis['dataQuality'];
   limitations: string[];
 } {
-  const warnings: MetconContextWarning[] = [...params.sourceWarnings];
+  const warnings: MetconContextWarning[] = [
+    ...params.sourceWarnings,
+    ...params.inventoryWarnings,
+  ];
   let missingVariantCount = 0;
   let unclassifiedVariantCount = 0;
   let invalidVariantCount = 0;
@@ -1575,6 +1807,7 @@ export function analyzeMetconContext(
   }
 
   if (!input || !isPlainObject(input)) {
+    const emptyEquipment = buildEquipmentSummary(undefined, [], []).equipment;
     const base: Omit<MetconContextAnalysis, 'explanation'> = {
       identity: {
         mode: 'standalone',
@@ -1590,7 +1823,7 @@ export function analyzeMetconContext(
       observableVolume: buildObservableVolume('standalone', []),
       cardio: { activities: [], excludedPlannedOrSkippedCount: 0, sessionHeartRate: null },
       metcon: createEmptyMetconActivity(),
-      equipment: buildEquipmentSummary(undefined, [], []),
+      equipment: emptyEquipment,
       contextualConditions: normalizeContextualConditions(undefined),
       dataQuality: {
         isSourceComplete: false,
@@ -1614,7 +1847,7 @@ export function analyzeMetconContext(
   }
 
   if (input.mode === 'standalone') {
-    const equipment = buildEquipmentSummary(input.context, [], []);
+    const { equipment, inventoryWarnings } = buildEquipmentSummary(input.context, [], []);
     const contextualConditions = normalizeContextualConditions(input.context);
     const base: Omit<MetconContextAnalysis, 'explanation'> = {
       identity: {
@@ -1623,7 +1856,7 @@ export function analyzeMetconContext(
         sourceId: null,
         sourceTitle: null,
         completeness: 'empty',
-        limitations: [],
+        limitations: Array.from(new Set(inventoryWarnings.map(w => w.message))),
       },
       exercises: [],
       movementPatterns: { items: [], unclassifiedExerciseCount: 0 },
@@ -1643,7 +1876,7 @@ export function analyzeMetconContext(
         missingQuantitativeDataCount: 0,
         unclassifiedMetconPresent: false,
         legacyCardioWithoutStatus: false,
-        warnings: [],
+        warnings: inventoryWarnings,
       },
     };
     return { ...base, explanation: buildDeterministicExplanation(base) };
@@ -1664,6 +1897,8 @@ export function analyzeMetconContext(
             'Fonte executed assente o non valida: atteso WorkoutSessionLog con exerciseLogs.',
         },
       ];
+      const { equipment, inventoryWarnings } = buildEquipmentSummary(input.context, [], []);
+      const combinedWarnings = [...sourceWarnings, ...inventoryWarnings];
       const base: Omit<MetconContextAnalysis, 'explanation'> = {
         identity: {
           mode: 'executed',
@@ -1671,7 +1906,7 @@ export function analyzeMetconContext(
           sourceId: null,
           sourceTitle: null,
           completeness: 'incomplete',
-          limitations: sourceWarnings.map(w => w.message),
+          limitations: Array.from(new Set(combinedWarnings.map(w => w.message))),
         },
         exercises: [],
         movementPatterns: { items: [], unclassifiedExerciseCount: 0 },
@@ -1679,7 +1914,7 @@ export function analyzeMetconContext(
         observableVolume: buildObservableVolume('executed', []),
         cardio: { activities: [], excludedPlannedOrSkippedCount: 0, sessionHeartRate: null },
         metcon: createEmptyMetconActivity(),
-        equipment: buildEquipmentSummary(input.context, [], []),
+        equipment,
         contextualConditions: normalizeContextualConditions(input.context),
         dataQuality: {
           isSourceComplete: false,
@@ -1691,7 +1926,7 @@ export function analyzeMetconContext(
           missingQuantitativeDataCount: 0,
           unclassifiedMetconPresent: false,
           legacyCardioWithoutStatus: false,
-          warnings: sourceWarnings,
+          warnings: combinedWarnings,
         },
       };
       return { ...base, explanation: buildDeterministicExplanation(base) };
@@ -1704,7 +1939,11 @@ export function analyzeMetconContext(
     const observableVolume = buildObservableVolume('executed', exercises);
     const cardioInfo = extractExecutedCardio(session);
     const metcon = extractExecutedMetcon(session);
-    const equipment = buildEquipmentSummary(input.context, exercises, cardioInfo.activities);
+    const { equipment, inventoryWarnings } = buildEquipmentSummary(
+      input.context,
+      exercises,
+      cardioInfo.activities
+    );
     const contextualConditions = normalizeContextualConditions(input.context, session);
 
     const { dataQuality, limitations } = buildWarningsAndQuality({
@@ -1715,6 +1954,7 @@ export function analyzeMetconContext(
       legacyCardioWithoutStatus: cardioInfo.legacyCardioWithoutStatus,
       hasIncompleteCardioMetrics: cardioInfo.hasIncompleteCardioMetrics,
       sourceWarnings: [],
+      inventoryWarnings,
     });
 
     const hasAnyObservedActivity =
@@ -1770,6 +2010,8 @@ export function analyzeMetconContext(
         message: 'Fonte planned assente o non valida: atteso WorkoutRoutine con superSets.',
       },
     ];
+    const { equipment, inventoryWarnings } = buildEquipmentSummary(input.context, [], []);
+    const combinedWarnings = [...sourceWarnings, ...inventoryWarnings];
     const base: Omit<MetconContextAnalysis, 'explanation'> = {
       identity: {
         mode: 'planned',
@@ -1777,7 +2019,7 @@ export function analyzeMetconContext(
         sourceId: null,
         sourceTitle: null,
         completeness: 'incomplete',
-        limitations: sourceWarnings.map(w => w.message),
+        limitations: Array.from(new Set(combinedWarnings.map(w => w.message))),
       },
       exercises: [],
       movementPatterns: { items: [], unclassifiedExerciseCount: 0 },
@@ -1785,7 +2027,7 @@ export function analyzeMetconContext(
       observableVolume: buildObservableVolume('planned', []),
       cardio: { activities: [], excludedPlannedOrSkippedCount: 0, sessionHeartRate: null },
       metcon: createEmptyMetconActivity(),
-      equipment: buildEquipmentSummary(input.context, [], []),
+      equipment,
       contextualConditions: normalizeContextualConditions(input.context),
       dataQuality: {
         isSourceComplete: false,
@@ -1797,7 +2039,7 @@ export function analyzeMetconContext(
         missingQuantitativeDataCount: 0,
         unclassifiedMetconPresent: false,
         legacyCardioWithoutStatus: false,
-        warnings: sourceWarnings,
+        warnings: combinedWarnings,
       },
     };
     return { ...base, explanation: buildDeterministicExplanation(base) };
@@ -1810,7 +2052,11 @@ export function analyzeMetconContext(
   const observableVolume = buildObservableVolume('planned', exercises);
   const plannedCardio = extractPlannedCardio(routine);
   const metcon = extractPlannedMetcon(routine);
-  const equipment = buildEquipmentSummary(input.context, exercises, plannedCardio);
+  const { equipment, inventoryWarnings } = buildEquipmentSummary(
+    input.context,
+    exercises,
+    plannedCardio
+  );
   const contextualConditions = normalizeContextualConditions(input.context);
 
   const { dataQuality, limitations } = buildWarningsAndQuality({
@@ -1821,6 +2067,7 @@ export function analyzeMetconContext(
     legacyCardioWithoutStatus: false,
     hasIncompleteCardioMetrics: plannedCardio.some(c => c.hasIncompleteMetrics),
     sourceWarnings: [],
+    inventoryWarnings,
   });
 
   const hasAnyPlannedItem =
