@@ -45,6 +45,8 @@ import {
   syncMovementWeightInRepsText
 } from '../utils/metconTiming';
 import { STORAGE_KEYS } from '../utils/storagePersistence';
+import { createMetconInventoryFromPreset } from '../utils/metconInventory';
+import { writePersistedMetconInventory } from '../utils/metconInventoryStorage';
 
 const BASE_TIME = 1_730_300_000_000;
 
@@ -102,6 +104,7 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
 
   describe('A. Punto di accesso unico Metcon/WOD, hub 3 strumenti, LIFO e chiusura coordinata', () => {
     it('espone un solo ingresso Metcon & WOD in Allenati, nessun duplicato in Schede, e tutti e 3 gli strumenti nell hub', () => {
+      writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
       renderWithProviders(<App />);
 
       // In Allenati è presente il punto d'ingresso unificato Metcon & WOD
@@ -312,7 +315,8 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
       // 1. Generatore -> Config & ResultLog (e preserva undefined se non valorizzato)
       const generated = generateRandomMetcon({
         preferredType: 'emom',
-        durationMin: 12
+        durationMin: 12,
+        inventory: createMetconInventoryFromPreset('full_gym')
       });
       const genWithInterval = { ...generated, emomIntervalSec: 45 };
       expect(toMetconConfig(genWithInterval).emomIntervalSec).toBe(45);
@@ -588,7 +592,10 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
 
   describe('C3. Isolamento delle sensazioni dell atleta dalle note del template', () => {
     it('mantiene sensations vuoto su nuove sedute, non le sovrascrive a fine For Time e non le copia in instructions al salvataggio scheda', () => {
-      const gen = generateRandomMetcon({ durationMin: 10 });
+      const gen = generateRandomMetcon({
+        durationMin: 10,
+        inventory: createMetconInventoryFromPreset('full_gym')
+      });
       const fromGen = toMetconResultLog(gen);
       expect(fromGen.sensations).toBe('');
       expect(fromGen.instructions).toBe(gen.instructions);

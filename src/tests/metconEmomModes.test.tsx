@@ -37,6 +37,7 @@ import {
   resolveEmomTimingForRuntime,
   tryComputeEmomTiming
 } from '../utils/metconTiming';
+import { createMetconInventoryFromPreset } from '../utils/metconInventory';
 import {
   calculateSessionCalories,
   getEffectiveMetconTimeCapSec,
@@ -525,6 +526,7 @@ describe('FASE M.1.1b.3 — EMOM: doppia modalità, coerenza temporale e compati
         for (const functionalCount of [2, 3] as const) {
           const gen = generateRandomMetcon({
             variants: INITIAL_EXERCISE_VARIANTS,
+            inventory: createMetconInventoryFromPreset('full_gym'),
             preferredType: 'emom',
             durationMin: requestedDurationMin,
             functionalCount,
@@ -564,8 +566,10 @@ describe('FASE M.1.1b.3 — EMOM: doppia modalità, coerenza temporale e compati
 
     it('verifica che con 1 rotazione più vicina (es. 4 stazioni su durata minima 9 min) non venga forzato il minimo 2 se 1 rotazione fosse più vicina, e mantiene pieno determinismo', () => {
       const variants = INITIAL_EXERCISE_VARIANTS;
+      const fullGym = createMetconInventoryFromPreset('full_gym');
       const g1 = generateRandomMetcon({
         variants,
+        inventory: fullGym,
         preferredType: 'emom',
         durationMin: 10,
         functionalCount: 3,
@@ -573,6 +577,7 @@ describe('FASE M.1.1b.3 — EMOM: doppia modalità, coerenza temporale e compati
       });
       const g2 = generateRandomMetcon({
         variants,
+        inventory: fullGym,
         preferredType: 'emom',
         durationMin: 10,
         functionalCount: 3,

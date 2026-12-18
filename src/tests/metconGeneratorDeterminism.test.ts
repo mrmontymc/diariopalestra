@@ -26,6 +26,9 @@ import { ToastProvider } from '../context/ToastContext';
 import { TabUiStateProvider } from '../context/TabUiStateContext';
 import { WorkoutProvider } from '../context/WorkoutContext';
 import { HeartRateProvider } from '../context/HeartRateContext';
+import { createMetconInventoryFromPreset } from '../utils/metconInventory';
+
+const fullGymInventory = createMetconInventoryFromPreset('full_gym');
 
 function semanticProjection(gen: GeneratedMetcon) {
   return {
@@ -252,7 +255,8 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
 
         const gen = generateRandomMetcon({
           seed: badSeed,
-          variants: INITIAL_EXERCISE_VARIANTS
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGymInventory
         });
         expect(gen.status).toBe('invalid_options');
         expect(gen.allMovements).toEqual([]);
@@ -269,11 +273,13 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
     it('stesso seed + stessi input + stesso catalogo = stesso risultato semantico ma ID distinti', () => {
       const gen1 = generateRandomMetcon({
         seed: 'repro-seed-2026',
-        variants: INITIAL_EXERCISE_VARIANTS
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory
       });
       const gen2 = generateRandomMetcon({
         seed: 'repro-seed-2026',
-        variants: INITIAL_EXERCISE_VARIANTS
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory
       });
 
       expect(gen1.status).toBe('complete');
@@ -288,7 +294,8 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
 
     it('ripassare il seed restituito da una generazione automatica riproduce esattamente la proposta', () => {
       const autoGen = generateRandomMetcon({
-        variants: INITIAL_EXERCISE_VARIANTS
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory
       });
 
       expect(autoGen.status).toBe('complete');
@@ -297,7 +304,8 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
 
       const replayed = generateRandomMetcon({
         seed: autoGen.seed,
-        variants: INITIAL_EXERCISE_VARIANTS
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory
       });
 
       expect(replayed.status).toBe('complete');
@@ -314,7 +322,8 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
 
       const gen = generateRandomMetcon({
         seed: 'no-math-random',
-        variants: INITIAL_EXERCISE_VARIANTS
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory
       });
 
       expect(gen.status).toBe('complete');
@@ -343,10 +352,26 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
       );
 
       for (const seed of ['order-test-1', 'order-test-2', 98765]) {
-        const gOrig = generateRandomMetcon({ seed, variants: INITIAL_EXERCISE_VARIANTS });
-        const gRev = generateRandomMetcon({ seed, variants: reversedVariants });
-        const gShufA = generateRandomMetcon({ seed, variants: shuffledA });
-        const gShufB = generateRandomMetcon({ seed, variants: shuffledB });
+        const gOrig = generateRandomMetcon({
+          seed,
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGymInventory
+        });
+        const gRev = generateRandomMetcon({
+          seed,
+          variants: reversedVariants,
+          inventory: fullGymInventory
+        });
+        const gShufA = generateRandomMetcon({
+          seed,
+          variants: shuffledA,
+          inventory: fullGymInventory
+        });
+        const gShufB = generateRandomMetcon({
+          seed,
+          variants: shuffledB,
+          inventory: fullGymInventory
+        });
 
         expect(semanticProjection(gRev)).toEqual(semanticProjection(gOrig));
         expect(semanticProjection(gShufA)).toEqual(semanticProjection(gOrig));
@@ -414,7 +439,8 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
         const gen = generateRandomMetcon({
           seed: `dur-${durationMin}`,
           durationMin,
-          variants: INITIAL_EXERCISE_VARIANTS
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGymInventory
         });
         expect(gen.status).toBe('complete');
         expect(gen.durationMin).toBe(durationMin);
@@ -429,7 +455,8 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
         const gen = generateRandomMetcon({
           seed: 'duration-invalid-seed',
           durationMin: badDuration,
-          variants: INITIAL_EXERCISE_VARIANTS
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGymInventory
         });
         expect(gen.status).toBe('invalid_options');
         expect(gen.allMovements).toEqual([]);
@@ -448,7 +475,9 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
       );
       const missingCardio = generateRandomMetcon({
         seed: 'incomplete-cardio',
-        variants: noCardioCatalog
+        variants: noCardioCatalog,
+        inventory: fullGymInventory,
+        cardioPolicy: 'required'
       });
       expect(missingCardio.status).toBe('missing_cardio');
       expect(missingCardio.cardioMovement).toBeUndefined();
@@ -462,7 +491,8 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
       );
       const insufficient = generateRandomMetcon({
         seed: 'incomplete-func',
-        variants: oneCardioOneFunctional
+        variants: oneCardioOneFunctional,
+        inventory: fullGymInventory
       });
       expect(insufficient.status).toBe('insufficient_candidates');
       expect(insufficient.cardioMovement).toBeUndefined();

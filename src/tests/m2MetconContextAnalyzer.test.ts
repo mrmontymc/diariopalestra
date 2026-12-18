@@ -613,7 +613,12 @@ describe('FASE M.2 — Analizzatore deterministico di contesto METCON', () => {
     expect(isVariantMetconAutoEligible(squat)).toBe(false);
     expect(normalizeVariantMetconMetadata(squat).primaryPattern).toBe('squat');
 
-    const generated = generateRandomMetcon({ durationMin: 10, preferredType: 'amrap', functionalCount: 2 });
+    const generated = generateRandomMetcon({
+      durationMin: 10,
+      preferredType: 'amrap',
+      functionalCount: 2,
+      inventory: createMetconInventoryFromPreset('full_gym')
+    });
     expect(generated.type).toBe('amrap');
     expect(generated.allMovements).toHaveLength(3);
   });

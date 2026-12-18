@@ -10,6 +10,7 @@ import { isVariantArchived } from '../utils/exerciseSemantics';
 import { useWorkout } from '../context/WorkoutContext';
 import { useToast } from '../context/ToastContext';
 import { generateRandomMetcon, toMetconConfig } from '../utils/metconGenerator';
+import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
 import {
   buildMetconMovementSemanticSnapshot,
   buildUnresolvedMetconMovementSnapshot,
@@ -83,7 +84,8 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     prsResetAt,
     addVariant,
     restoreVariant,
-    routines
+    routines,
+    metconInventory
   } = useWorkout();
   const { showToast } = useToast();
   const [editedRoutine, setEditedRoutine] = useState<WorkoutRoutine>(() => ({ ...routine }));
@@ -578,6 +580,12 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
 
   // --- Metcon Editing Helpers ---
   const getIncompleteMetconFeedback = (gen: ReturnType<typeof generateRandomMetcon>): string => {
+    if (gen.status === 'inventory_unspecified') {
+      return (
+        gen.reasons?.[0] ||
+        'Impossibile generare Metcon: configura prima l’inventario attrezzatura e ambiente.'
+      );
+    }
     if (gen.status === 'missing_cardio') {
       return 'Impossibile generare Metcon: nessun esercizio cardio eleggibile.';
     }
@@ -587,9 +595,25 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     return 'Impossibile generare Metcon: candidati insufficienti nel catalogo.';
   };
 
+  const generateRoutineMetcon = () => {
+    const contextAnalysis = analyzeMetconContext(
+      {
+        mode: 'planned',
+        routine: editedRoutine,
+        context: { inventory: metconInventory }
+      },
+      variants
+    );
+    return generateRandomMetcon({
+      variants,
+      inventory: metconInventory,
+      contextAnalysis
+    });
+  };
+
   const handleToggleMetcon = (enabled: boolean) => {
     if (enabled && !editedRoutine.metcon) {
-      const gen = generateRandomMetcon({ variants });
+      const gen = generateRoutineMetcon();
       if (gen.status === 'complete') {
         setEditedRoutine(prev => ({ ...prev, isRestDay: false, metcon: toMetconConfig(gen, variants) }));
       } else {
@@ -1444,7 +1468,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const gen = generateRandomMetcon({ variants });
+                      const gen = generateRoutineMetcon();
                       if (gen.status !== 'complete') {
                         const feedback = getIncompleteMetconFeedback(gen);
                         showToast({ tone: 'warning', message: feedback });

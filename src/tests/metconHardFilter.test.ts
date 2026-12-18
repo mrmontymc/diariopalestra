@@ -1,0 +1,969 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
+import { DEFAULT_WEEKLY_ROUTINES } from '../data/defaultProgram';
+import {
+  ExerciseVariant,
+  MetconUserInventory,
+  WorkoutRoutine
+} from '../types/workout';
+import {
+  createMetconInventoryFromPreset,
+  createUnspecifiedMetconInventory,
+  customizeMetconInventory
+} from '../utils/metconInventory';
+import { writePersistedMetconInventory } from '../utils/metconInventoryStorage';
+import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
+import {
+  adaptMetconCandidates,
+  computeMetconCatalogFingerprint
+} from '../utils/metconCandidateAdapter';
+import {
+  evaluateCandidateHardConstraints,
+  filterMetconCandidatesWithDiagnostics,
+  isEnvironmentRequirementSatisfied,
+  isEquipmentRequirementSatisfied,
+  isLoadModeCompatible,
+  resolveHardFilterInventory
+} from '../utils/metconHardFilter';
+import {
+  generateRandomMetcon,
+  toMetconConfig,
+  toMetconResultLog
+} from '../utils/metconGenerator';
+import { MetconGeneratorModal } from '../components/MetconGeneratorModal';
+import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { RoutineEditorModal } from '../components/RoutineEditorModal';
+import { ThemeProvider } from '../context/ThemeContext';
+import { ToastProvider } from '../context/ToastContext';
+import { TabUiStateProvider } from '../context/TabUiStateContext';
+import { WorkoutProvider, useWorkout } from '../context/WorkoutContext';
+import { HeartRateProvider } from '../context/HeartRateContext';
+
+function renderWithProviders(ui: React.ReactElement) {
+  return render(
+    React.createElement(
+      ThemeProvider,
+      null,
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(
+          TabUiStateProvider,
+          null,
+          React.createElement(
+            WorkoutProvider,
+            null,
+            React.createElement(HeartRateProvider, null, ui)
+          )
+        )
+      )
+    )
+  );
+}
+
+function getVariant(id: string): ExerciseVariant {
+  const found = INITIAL_EXERCISE_VARIANTS.find(v => v.id === id);
+  if (!found) throw new Error(`Missing variant fixture: ${id}`);
+  return found;
+}
+
+describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fallback Controllato', () => {
+  beforeEach(() => {
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn()
+      }))
+    });
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  describe('9.1 Hard Filter Core, Predicati Puri & Invarianti di Sicurezza', () => {
+    it('1. blocca la generazione con inventario unspecified o assente senza alcun fallback permissivo', () => {
+      const unspecified = createUnspecifiedMetconInventory();
+
+      const hfUnspecified = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
+        inventory: unspecified
+      });
+      expect(hfUnspecified.inventoryResolution.status).toBe('unspecified');
+      expect(hfUnspecified.admittedVariants).toEqual([]);
+      expect(hfUnspecified.report.excludedVariantsCount).toBe(INITIAL_EXERCISE_VARIANTS.length);
+
+      const genMissing = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        seed: 'no-inv-seed'
+      });
+      expect(genMissing.status).toBe('inventory_unspecified');
+      expect(genMissing.allMovements).toEqual([]);
+      expect(genMissing.functionalMovements).toEqual([]);
+      expect(genMissing.cardioMovement).toBeUndefined();
+      expect(genMissing.reasons?.length).toBeGreaterThan(0);
+      expect(() => toMetconConfig(genMissing)).toThrow();
+      expect(() => toMetconResultLog(genMissing)).toThrow();
+
+      const genUnspecified = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: unspecified,
+        seed: 'unspec-seed'
+      });
+      expect(genUnspecified.status).toBe('inventory_unspecified');
+      expect(genUnspecified.allMovements).toEqual([]);
+    });
+
+    it('2. specified con array vuoti ([], []) autorizza solo varianti con loadMode=none e requisiti []/[]', () => {
+      const bwInventory = createMetconInventoryFromPreset('bodyweight_only');
+      const res = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
+        inventory: bwInventory
+      });
+
+      expect(res.inventoryResolution.status).toBe('specified');
+      expect(res.admittedVariants.length).toBeGreaterThan(0);
+      for (const v of res.admittedVariants) {
+        expect(v.metconMetadata?.loadMode).toBe('none');
+        expect(v.metconMetadata?.equipmentRequirements).toEqual([]);
+        expect(v.metconMetadata?.environmentRequirements).toEqual([]);
+      }
+
+      const admittedIds = new Set(res.admittedVariants.map(v => v.id));
+      expect(admittedIds.has('air_squat')).toBe(true);
+      expect(admittedIds.has('push_up')).toBe(true);
+      expect(admittedIds.has('trazioni_sbarra')).toBe(false);
+      expect(admittedIds.has('push_up_piedi_rialzati')).toBe(false);
+      expect(admittedIds.has('shuttle_run_metcon')).toBe(false);
+      expect(admittedIds.has('burpees_over_bar')).toBe(false);
+      expect(admittedIds.has('jump_rope_du')).toBe(false);
+      expect(admittedIds.has('dip_parallele')).toBe(false);
+    });
+
+    it('3. equipmentRequirements OR-of-AND: [[bilanciere, box_plyo], [manubri]]', () => {
+      const reqs = [['bilanciere', 'box_plyo'], ['manubri']] as ExerciseVariant['metconMetadata'] extends infer M
+        ? M extends { equipmentRequirements?: infer E }
+          ? NonNullable<E>
+          : never
+        : never;
+
+      expect(isEquipmentRequirementSatisfied(reqs, ['bilanciere'])).toBe(false);
+      expect(isEquipmentRequirementSatisfied(reqs, ['box_plyo'])).toBe(false);
+      expect(isEquipmentRequirementSatisfied(reqs, ['bilanciere', 'box_plyo'])).toBe(true);
+      expect(isEquipmentRequirementSatisfied(reqs, ['manubri'])).toBe(true);
+      expect(isEquipmentRequirementSatisfied([], [])).toBe(true);
+      expect(isEquipmentRequirementSatisfied(undefined, ['bilanciere'])).toBe(false);
+    });
+
+    it('4. environmentRequirements AND: richiede tutti i token ambientali dichiarati', () => {
+      expect(isEnvironmentRequirementSatisfied(['wall_support'], [])).toBe(false);
+      expect(isEnvironmentRequirementSatisfied(['wall_support'], ['wall_support'])).toBe(true);
+      expect(
+        isEnvironmentRequirementSatisfied(['linear_space', 'elevated_surface'], ['linear_space'])
+      ).toBe(false);
+      expect(
+        isEnvironmentRequirementSatisfied(
+          ['linear_space', 'elevated_surface'],
+          ['linear_space', 'elevated_surface']
+        )
+      ).toBe(true);
+      expect(isEnvironmentRequirementSatisfied([], [])).toBe(true);
+      expect(isEnvironmentRequirementSatisfied(undefined, ['wall_support'])).toBe(false);
+    });
+
+    it('5 & 6. assenza metadati C.2 e loadMode=required con [] vengono esclusi senza fallback', () => {
+      const fullGym = createMetconInventoryFromPreset('full_gym');
+
+      const missingC2Variant: ExerciseVariant = {
+        ...getVariant('air_squat'),
+        id: 'missing_c2_variant',
+        metconMetadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          prescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }]
+        }
+      };
+
+      const invalidRequiredLoadVariant: ExerciseVariant = {
+        ...getVariant('air_squat'),
+        id: 'invalid_required_load',
+        metconMetadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          prescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }],
+          loadMode: 'required',
+          equipmentRequirements: [],
+          environmentRequirements: []
+        }
+      };
+
+      const evalMissing = evaluateCandidateHardConstraints(missingC2Variant, { inventory: fullGym });
+      expect(evalMissing.admitted).toBe(false);
+      expect(evalMissing.reasons).toContain('incomplete_metadata');
+
+      const evalInvalidLoad = evaluateCandidateHardConstraints(invalidRequiredLoadVariant, {
+        inventory: fullGym
+      });
+      expect(evalInvalidLoad.admitted).toBe(false);
+      expect(evalInvalidLoad.reasons).toContain('invalid_metadata');
+
+      expect(isLoadModeCompatible('required', [], ['bilanciere'])).toBe(false);
+      expect(isLoadModeCompatible('required', [['bilanciere']], [])).toBe(false);
+      expect(isLoadModeCompatible('required', [['bilanciere']], ['bilanciere'])).toBe(true);
+    });
+
+    it('7, 8 & 9. rispetta allowedFormats, conditional (solo se compatibile), not_eligible e archived', () => {
+      const fullGym = createMetconInventoryFromPreset('full_gym');
+
+      // not_eligible & archived always excluded
+      const archivedSquat: ExerciseVariant = {
+        ...getVariant('air_squat'),
+        isArchived: true
+      };
+      const evalArchived = evaluateCandidateHardConstraints(archivedSquat, {
+        inventory: fullGym,
+        allowConditional: true
+      });
+      expect(evalArchived.admitted).toBe(false);
+      expect(evalArchived.reasons).toContain('archived');
+
+      const evalNotEligible = evaluateCandidateHardConstraints(getVariant('leg_extension'), {
+        inventory: fullGym,
+        allowConditional: true
+      });
+      expect(evalNotEligible.admitted).toBe(false);
+      expect(evalNotEligible.reasons).toContain('not_eligible');
+
+      // conditional excluded by default
+      const powerClean = getVariant('power_clean_bilanciere');
+      const evalCondDefault = evaluateCandidateHardConstraints(powerClean, {
+        inventory: fullGym,
+        format: 'for_time'
+      });
+      expect(evalCondDefault.admitted).toBe(false);
+      expect(evalCondDefault.reasons).toContain('conditional_not_admitted');
+
+      // conditional admitted for compatible format & inventory, excluded for incompatible format
+      const evalCondForTime = evaluateCandidateHardConstraints(powerClean, {
+        inventory: fullGym,
+        format: 'for_time',
+        allowConditional: true
+      });
+      expect(evalCondForTime.admitted).toBe(true);
+
+      const evalCondTabata = evaluateCandidateHardConstraints(powerClean, {
+        inventory: fullGym,
+        format: 'tabata',
+        allowConditional: true
+      });
+      expect(evalCondTabata.admitted).toBe(false);
+      expect(evalCondTabata.reasons).toContain('format_incompatible');
+
+      const evalFrontSquatAmrap = evaluateCandidateHardConstraints(getVariant('front_squat'), {
+        inventory: fullGym,
+        format: 'amrap',
+        allowConditional: true
+      });
+      expect(evalFrontSquatAmrap.admitted).toBe(false);
+      expect(evalFrontSquatAmrap.reasons).toContain('format_incompatible');
+
+      // conditional with missing equipment still excluded even when allowConditional=true
+      const bwOnly = createMetconInventoryFromPreset('bodyweight_only');
+      const evalCondNoEquip = evaluateCandidateHardConstraints(powerClean, {
+        inventory: bwOnly,
+        format: 'for_time',
+        allowConditional: true
+      });
+      expect(evalCondNoEquip.admitted).toBe(false);
+      expect(evalCondNoEquip.reasons).toContain('equipment_incompatible');
+    });
+
+    it('10. high_impact_excluded_post_fatigue escluso solo con contesto esplicito (es. playedVolleyballFriday), mai per semplice jointImpact=high', () => {
+      const fullGym = createMetconInventoryFromPreset('full_gym');
+      const contextFriday = analyzeMetconContext(
+        {
+          mode: 'standalone',
+          context: {
+            inventory: fullGym,
+            playedVolleyballFriday: true
+          }
+        },
+        INITIAL_EXERCISE_VARIANTS
+      );
+      const contextNormal = analyzeMetconContext(
+        {
+          mode: 'standalone',
+          context: {
+            inventory: fullGym,
+            playedVolleyballFriday: false
+          }
+        },
+        INITIAL_EXERCISE_VARIANTS
+      );
+
+      // box_jump has high_impact_excluded_post_fatigue
+      const boxJump = getVariant('box_jump');
+      expect(
+        evaluateCandidateHardConstraints(boxJump, { contextAnalysis: contextNormal }).admitted
+      ).toBe(true);
+
+      const evalBoxJumpFriday = evaluateCandidateHardConstraints(boxJump, {
+        contextAnalysis: contextFriday
+      });
+      expect(evalBoxJumpFriday.admitted).toBe(false);
+      expect(evalBoxJumpFriday.reasons).toContain('explicit_context_restriction');
+
+      // Synthetic high jointImpact variant WITHOUT high_impact_excluded_post_fatigue must NOT be excluded
+      const highImpactNoRestriction: ExerciseVariant = {
+        ...getVariant('air_squat'),
+        id: 'high_impact_no_restriction',
+        metconMetadata: {
+          ...getVariant('air_squat').metconMetadata!,
+          jointImpact: 'high',
+          eligibilityRestrictions: []
+        }
+      };
+      expect(
+        evaluateCandidateHardConstraints(highImpactNoRestriction, {
+          contextAnalysis: contextFriday
+        }).admitted
+      ).toBe(true);
+    });
+
+    it('11. bodyweightOnly richiede loadMode === none oltre a tutti i vincoli Hard Filter e non usa variant.equipment', () => {
+      const fullGym = createMetconInventoryFromPreset('full_gym');
+      const bwInv = createMetconInventoryFromPreset('bodyweight_only');
+
+      // trazioni_sbarra has loadMode: 'optional', equipmentRequirements: [['sbarra']]
+      const evalPullupFull = evaluateCandidateHardConstraints(getVariant('trazioni_sbarra'), {
+        inventory: fullGym,
+        bodyweightOnly: true
+      });
+      expect(evalPullupFull.admitted).toBe(false);
+      expect(evalPullupFull.reasons).toContain('bodyweight_filter_mismatch');
+
+      // push_up_piedi_rialzati has equipment: 'corpo libero' & loadMode: 'none' BUT requires elevated_surface
+      const evalElevatedBw = evaluateCandidateHardConstraints(
+        getVariant('push_up_piedi_rialzati'),
+        {
+          inventory: bwInv,
+          bodyweightOnly: true
+        }
+      );
+      expect(evalElevatedBw.admitted).toBe(false);
+      expect(evalElevatedBw.reasons).toContain('environment_incompatible');
+
+      // burpees_over_bar has equipment: 'corpo libero' & loadMode: 'none' BUT requires bilanciere or manubri
+      const evalBurpeesOverBarBw = evaluateCandidateHardConstraints(
+        getVariant('burpees_over_bar'),
+        {
+          inventory: bwInv,
+          bodyweightOnly: true
+        }
+      );
+      expect(evalBurpeesOverBarBw.admitted).toBe(false);
+      expect(evalBurpeesOverBarBw.reasons).toContain('equipment_incompatible');
+
+      // Fake variant with equipment='corpo libero' but loadMode='required' is NEVER authorized as bodyweight
+      const fakeBwWithLoad: ExerciseVariant = {
+        ...getVariant('air_squat'),
+        id: 'fake_bw_required_load',
+        equipment: 'corpo libero',
+        metconMetadata: {
+          ...getVariant('air_squat').metconMetadata!,
+          loadMode: 'required',
+          equipmentRequirements: [['manubri']],
+          environmentRequirements: []
+        }
+      };
+      const evalFakeBw = evaluateCandidateHardConstraints(fakeBwWithLoad, {
+        inventory: fullGym,
+        bodyweightOnly: true
+      });
+      expect(evalFakeBw.admitted).toBe(false);
+      expect(evalFakeBw.reasons).toContain('bodyweight_filter_mismatch');
+    });
+
+    it('12. technicalComplexity=advanced escluso solo se userLevel è esplicitamente dichiarato inferiormente', () => {
+      const fullGym = createMetconInventoryFromPreset('full_gym');
+      const hspu = getVariant('handstand_pushup'); // conditional + advanced
+
+      // No userLevel -> admitted when allowConditional=true
+      expect(
+        evaluateCandidateHardConstraints(hspu, {
+          inventory: fullGym,
+          allowConditional: true
+        }).admitted
+      ).toBe(true);
+
+      // userLevel = beginner or intermediate -> excluded
+      const evalBeg = evaluateCandidateHardConstraints(hspu, {
+        inventory: fullGym,
+        allowConditional: true,
+        userLevel: 'beginner'
+      });
+      expect(evalBeg.admitted).toBe(false);
+      expect(evalBeg.reasons).toContain('technical_level_excluded');
+
+      const evalInt = evaluateCandidateHardConstraints(hspu, {
+        inventory: fullGym,
+        allowConditional: true,
+        userLevel: 'intermediate'
+      });
+      expect(evalInt.admitted).toBe(false);
+      expect(evalInt.reasons).toContain('technical_level_excluded');
+
+      // userLevel = advanced -> admitted
+      expect(
+        evaluateCandidateHardConstraints(hspu, {
+          inventory: fullGym,
+          allowConditional: true,
+          userLevel: 'advanced'
+        }).admitted
+      ).toBe(true);
+    });
+
+    it('13. garantisce unicità per redundancyGroup e variantId in tutta la seduta generata', () => {
+      // Catalog with duplicate redundancyGroups across push-up, pull-up, swing
+      const fullGym = createMetconInventoryFromPreset('full_gym');
+      for (let i = 0; i < 25; i++) {
+        const gen = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGym,
+          seed: `rg-check-${i}`
+        });
+        expect(gen.status).toBe('complete');
+
+        const variantIds = gen.allMovements.map(m => m.variantId);
+        expect(new Set(variantIds).size).toBe(variantIds.length);
+
+        const rgs = gen.allMovements
+          .map(m => getVariant(m.variantId!).metconMetadata?.redundancyGroup)
+          .filter((x): x is string => Boolean(x));
+        expect(new Set(rgs).size).toBe(rgs.length);
+      }
+    });
+
+    it('14 & 15. indipendenza ordine catalogo, diagnostica accurata e fail-safe su conflitti inventario', () => {
+      const fullGym = createMetconInventoryFromPreset('full_gym');
+      const bwOnly = createMetconInventoryFromPreset('bodyweight_only');
+      const ctxBw = analyzeMetconContext(
+        { mode: 'standalone', context: { inventory: bwOnly } },
+        INITIAL_EXERCISE_VARIANTS
+      );
+
+      // Conflict between explicit inventory (full_gym) and contextAnalysis (bodyweight_only)
+      const conflictRes = resolveHardFilterInventory(fullGym, ctxBw);
+      expect(conflictRes.status).toBe('conflicting');
+      expect(conflictRes.availableEquipment).toBeNull();
+      expect(conflictRes.availableEnvironment).toBeNull();
+
+      const blockedConflict = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        contextAnalysis: ctxBw,
+        seed: 'conflict-seed'
+      });
+      expect(blockedConflict.status).toBe('inventory_unspecified');
+      expect(blockedConflict.allMovements).toEqual([]);
+      expect(blockedConflict.hardFilterReport?.inventoryStatus).toBe('conflicting');
+
+      // Malformed inventory
+      const malformedInv = {
+        availabilityState: 'specified',
+        availableEquipment: null,
+        availableEnvironment: []
+      } as unknown as MetconUserInventory;
+      const badInvRes = resolveHardFilterInventory(malformedInv);
+      expect(badInvRes.status).toBe('invalid');
+
+      // Order independence of hardFilterReport & generation
+      const reversed = [...INITIAL_EXERCISE_VARIANTS].reverse();
+      const repA = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
+        inventory: bwOnly
+      }).report;
+      const repB = filterMetconCandidatesWithDiagnostics(reversed, {
+        inventory: bwOnly
+      }).report;
+      expect(repA).toEqual(repB);
+      expect(repA.excludedVariantsCount).toBe(repA.excludedVariants.length);
+      expect(repA.totalEvaluated).toBe(repA.admittedCount + repA.excludedVariantsCount);
+    });
+
+    it('16. computeMetconCatalogFingerprint è sensibile ai campi C.2 e indipendente dall ordine', () => {
+      const baseVariant: ExerciseVariant = {
+        ...getVariant('goblet_squat_pesante'),
+        id: 'fp_c2_test',
+        metconMetadata: {
+          ...getVariant('goblet_squat_pesante').metconMetadata!,
+          loadMode: 'required',
+          equipmentRequirements: [['manubri'], ['kettlebell', 'box_plyo']],
+          environmentRequirements: ['elevated_surface', 'linear_space'],
+          redundancyGroup: 'goblet_squat'
+        }
+      };
+
+      const reorderedReqVariant: ExerciseVariant = {
+        ...baseVariant,
+        metconMetadata: {
+          ...baseVariant.metconMetadata!,
+          equipmentRequirements: [['box_plyo', 'kettlebell'], ['manubri']],
+          environmentRequirements: ['linear_space', 'elevated_surface']
+        }
+      };
+
+      const changedLoadModeVariant: ExerciseVariant = {
+        ...baseVariant,
+        metconMetadata: {
+          ...baseVariant.metconMetadata!,
+          loadMode: 'optional'
+        }
+      };
+
+      const changedRedundancyVariant: ExerciseVariant = {
+        ...baseVariant,
+        metconMetadata: {
+          ...baseVariant.metconMetadata!,
+          redundancyGroup: 'other_group'
+        }
+      };
+
+      const fpBase = computeMetconCatalogFingerprint(
+        adaptMetconCandidates([baseVariant]).allEligibleCandidates
+      );
+      const fpReordered = computeMetconCatalogFingerprint(
+        adaptMetconCandidates([reorderedReqVariant]).allEligibleCandidates
+      );
+      const fpLoadMode = computeMetconCatalogFingerprint(
+        adaptMetconCandidates([changedLoadModeVariant]).allEligibleCandidates
+      );
+      const fpRedundancy = computeMetconCatalogFingerprint(
+        adaptMetconCandidates([changedRedundancyVariant]).allEligibleCandidates
+      );
+
+      expect(fpReordered).toBe(fpBase);
+      expect(fpLoadMode).not.toBe(fpBase);
+      expect(fpRedundancy).not.toBe(fpBase);
+    });
+
+    it('17. non sostituisce silenziosamente preferredType esplicito incompatibile; con random sceglie solo formati fattibili', () => {
+      const fullGym = createMetconInventoryFromPreset('full_gym');
+      // Only EMOM-forbidden functional movements (allowedFormats: ['amrap', 'for_time']) + cardio (amrap, for_time)
+      const amrapForTimeOnlyVariants: ExerciseVariant[] = [
+        {
+          ...getVariant('air_bike'),
+          metconMetadata: {
+            ...getVariant('air_bike').metconMetadata!,
+            allowedFormats: ['amrap', 'for_time']
+          }
+        },
+        {
+          ...getVariant('air_squat'),
+          metconMetadata: {
+            ...getVariant('air_squat').metconMetadata!,
+            allowedFormats: ['amrap', 'for_time']
+          }
+        },
+        {
+          ...getVariant('push_up'),
+          metconMetadata: {
+            ...getVariant('push_up').metconMetadata!,
+            allowedFormats: ['amrap', 'for_time']
+          }
+        }
+      ];
+
+      // Explicit emom must fail, NEVER silently swap to amrap
+      const explicitEmom = generateRandomMetcon({
+        variants: amrapForTimeOnlyVariants,
+        inventory: fullGym,
+        preferredType: 'emom',
+        seed: 'no-swap-emom'
+      });
+      expect(explicitEmom.status).toBe('insufficient_candidates');
+      expect(explicitEmom.type).toBe('emom');
+      expect(explicitEmom.allMovements).toEqual([]);
+
+      // Random must choose only feasible formats ('amrap' or 'for_time', never 'emom')
+      for (let i = 0; i < 15; i++) {
+        const randomGen = generateRandomMetcon({
+          variants: amrapForTimeOnlyVariants,
+          inventory: fullGym,
+          preferredType: 'random',
+          seed: `feasible-rand-${i}`
+        });
+        expect(randomGen.status).toBe('complete');
+        expect(['amrap', 'for_time']).toContain(randomGen.type);
+      }
+    });
+  });
+
+  describe('9.2 Sequenza Fallback Ordinata a 3 Livelli (Livelli 0, 1, 2, 3 e Stop)', () => {
+    const fullGym = createMetconInventoryFromPreset('full_gym');
+
+    it('Livello 0: composizione nominale con soli candidati eligible e preferenze soft rispettate', () => {
+      const gen = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        functionalCount: 3,
+        seed: 'fallback-l0'
+      });
+      expect(gen.status).toBe('complete');
+      expect(gen.fallbackLevel).toBe(0);
+      expect(gen.functionalMovements).toHaveLength(3);
+    });
+
+    it('Livello 1: riduce i movimenti funzionali da 3 a 2 quando solo 2 bucket/movimenti eligible sono disponibili', () => {
+      const l1Catalog = [
+        getVariant('air_bike'),
+        getVariant('air_squat'), // hipsLegs
+        getVariant('push_up') // powerOverhead
+      ];
+
+      const gen = generateRandomMetcon({
+        variants: l1Catalog,
+        inventory: fullGym,
+        functionalCount: 3,
+        seed: 'fallback-l1'
+      });
+
+      expect(gen.status).toBe('complete');
+      expect(gen.fallbackLevel).toBe(1);
+      expect(gen.functionalMovements).toHaveLength(2);
+      expect(gen.reasons?.some(r => r.includes('Livello 1'))).toBe(true);
+    });
+
+    it('Livello 2: ammette candidati conditional solo se compatibili con tutti i vincoli rigidi dell inventario', () => {
+      // 1 cardio + 1 eligible functional + 1 conditional compatible + 1 conditional incompatible (requires wall_support)
+      const invWithoutWall = customizeMetconInventory(fullGym, {
+        availableEquipment: fullGym.availableEquipment ?? [],
+        availableEnvironment: [] // no wall_support -> excludes handstand_pushup!
+      });
+
+      const l2Catalog = [
+        getVariant('air_bike'),
+        getVariant('air_squat'), // eligible
+        getVariant('power_clean_bilanciere'), // conditional + requires bilanciere (present!)
+        getVariant('handstand_pushup') // conditional + requires wall_support (missing!)
+      ];
+
+      const gen = generateRandomMetcon({
+        variants: l2Catalog,
+        inventory: invWithoutWall,
+        preferredType: 'for_time',
+        functionalCount: 2,
+        seed: 'fallback-l2'
+      });
+
+      expect(gen.status).toBe('complete');
+      expect(gen.fallbackLevel).toBe(2);
+      const ids = gen.allMovements.map(m => m.variantId);
+      expect(ids).toContain('power_clean_bilanciere');
+      expect(ids).not.toContain('handstand_pushup');
+      expect(gen.reasons?.some(r => r.includes('Livello 2'))).toBe(true);
+    });
+
+    it('Livello 3: rilassa preferenze soft (diversità bucket) senza violare vincoli rigidi né redundancyGroup', () => {
+      // 1 cardio + 2 eligible functional both in hipsLegs bucket with distinct redundancyGroups
+      const l3Catalog = [
+        getVariant('air_bike'),
+        getVariant('air_squat'), // hipsLegs (squat)
+        getVariant('kb_swing') // hipsLegs (hinge)
+      ];
+
+      const gen = generateRandomMetcon({
+        variants: l3Catalog,
+        inventory: fullGym,
+        functionalCount: 2,
+        seed: 'fallback-l3'
+      });
+
+      expect(gen.status).toBe('complete');
+      expect(gen.fallbackLevel).toBe(3);
+      expect(gen.functionalMovements).toHaveLength(2);
+      expect(gen.reasons?.some(r => r.includes('Livello 3'))).toBe(true);
+    });
+
+    it('Stop controllato: se dopo Livello 3 non ci sono almeno 2 movimenti unici non duplicati né ridondanti, rifiuta senza placeholder', () => {
+      // Only 2 functional movements sharing the SAME redundancyGroup ('kettlebell_swing') -> cannot make 2 unique!
+      const stopCatalog = [
+        getVariant('air_bike'),
+        getVariant('kb_swing'), // redundancyGroup: 'kettlebell_swing'
+        getVariant('kb_swing_usa') // redundancyGroup: 'kettlebell_swing'
+      ];
+
+      const gen = generateRandomMetcon({
+        variants: stopCatalog,
+        inventory: fullGym,
+        functionalCount: 2,
+        seed: 'fallback-stop'
+      });
+
+      expect(gen.status).toBe('insufficient_candidates');
+      expect(gen.allMovements).toEqual([]);
+      expect(gen.fallbackLevel).toBeUndefined();
+    });
+  });
+
+  describe('9.3 Preset Ufficiali, WOD Calistenici Senza Cardio & Verifiche Negative Specifiche', () => {
+    it('bodyweight_only genera WOD puramente funzionale senza cardio ed esclude rigorosamente attrezzature e requisiti ambientali assenti', () => {
+      const bwInv = createMetconInventoryFromPreset('bodyweight_only');
+      const forbiddenForPureBodyweight = new Set([
+        'burpees_over_bar',
+        'jump_rope_du',
+        'shuttle_run_metcon',
+        'push_up_piedi_rialzati',
+        'dip_parallele',
+        'handstand_pushup',
+        'trazioni_sbarra',
+        'trazioni_chinup',
+        'air_bike',
+        'vogatore_metcon',
+        'skierg'
+      ]);
+
+      for (const fmt of ['amrap', 'for_time', 'emom'] as const) {
+        for (let i = 0; i < 6; i++) {
+          const gen = generateRandomMetcon({
+            variants: INITIAL_EXERCISE_VARIANTS,
+            inventory: bwInv,
+            preferredType: fmt,
+            seed: `bw-preset-${fmt}-${i}`
+          });
+
+          expect(gen.status).toBe('complete');
+          expect(gen.cardioMovement).toBeUndefined();
+          expect(gen.functionalMovements.length).toBeGreaterThanOrEqual(2);
+          expect(gen.allMovements.length).toBe(gen.functionalMovements.length);
+          expect(gen.instructions.length).toBeGreaterThan(10);
+
+          for (const mov of gen.allMovements) {
+            expect(forbiddenForPureBodyweight.has(mov.variantId ?? '')).toBe(false);
+          }
+        }
+      }
+
+      // When caller explicitly sets cardioPolicy: 'required', must fail with missing_cardio
+      const reqCardio = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: bwInv,
+        cardioPolicy: 'required',
+        seed: 'bw-req-cardio'
+      });
+      expect(reqCardio.status).toBe('missing_cardio');
+      expect(reqCardio.allMovements).toEqual([]);
+    });
+
+    it('home_gym_essential usa solo manubri/kettlebell + corpo libero puro; con aggiunta corda abilita cardio', () => {
+      const homeGym = createMetconInventoryFromPreset('home_gym_essential');
+
+      for (let i = 0; i < 10; i++) {
+        const gen = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: homeGym,
+          seed: `home-gym-${i}`
+        });
+        expect(gen.status).toBe('complete');
+        expect(gen.cardioMovement).toBeUndefined();
+        for (const mov of gen.allMovements) {
+          const v = getVariant(mov.variantId!);
+          expect(
+            isEquipmentRequirementSatisfied(
+              v.metconMetadata?.equipmentRequirements,
+              homeGym.availableEquipment ?? []
+            )
+          ).toBe(true);
+          expect(
+            isEnvironmentRequirementSatisfied(
+              v.metconMetadata?.environmentRequirements,
+              homeGym.availableEnvironment ?? []
+            )
+          ).toBe(true);
+        }
+      }
+
+      // Adding corda enables jump_rope_du cardio station!
+      const homeGymWithRope = customizeMetconInventory(homeGym, {
+        availableEquipment: ['manubri', 'kettlebell', 'corda'],
+        availableEnvironment: []
+      });
+      const withRope = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: homeGymWithRope,
+        seed: 'home-gym-rope'
+      });
+      expect(withRope.status).toBe('complete');
+      expect(withRope.cardioMovement?.variantId).toBe('jump_rope_du');
+    });
+
+    it('full_gym genera 1 cardio + 2/3 funzionali su tutti i formati supportati', () => {
+      const fullGym = createMetconInventoryFromPreset('full_gym');
+      for (const fmt of ['amrap', 'for_time', 'emom'] as const) {
+        const gen = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGym,
+          preferredType: fmt,
+          seed: `full-gym-${fmt}`
+        });
+        expect(gen.status).toBe('complete');
+        expect(gen.type).toBe(fmt);
+        expect(gen.cardioMovement).toBeDefined();
+        expect(gen.functionalMovements.length).toBeGreaterThanOrEqual(2);
+      }
+    });
+  });
+
+  describe('9.4 UI Callers (MetconGeneratorModal, RoutineEditorModal, MetconCustomizerModal)', () => {
+    it('MetconGeneratorModal con inventario unspecified blocca la generazione, mostra avviso esplicito e disabilita Salva/Personalizza/Avvia', () => {
+      // localStorage is clean -> metconInventory starts as 'unspecified'
+      const onCustomize = vi.fn();
+      renderWithProviders(
+        React.createElement(MetconGeneratorModal, {
+          isOpen: true,
+          onClose: vi.fn(),
+          onCustomize
+        })
+      );
+
+      expect(screen.getByText('Inventario Non Configurato')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Salva' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Personalizza' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /Generazione Non Disponibile/i })).toBeDisabled();
+    });
+
+    it('MetconGeneratorModal con inventario bodyweight_only genera un WOD senza cardio e compatibile', () => {
+      writePersistedMetconInventory(createMetconInventoryFromPreset('bodyweight_only'));
+
+      renderWithProviders(
+        React.createElement(MetconGeneratorModal, {
+          isOpen: true,
+          onClose: vi.fn()
+        })
+      );
+
+      expect(screen.queryByText('Inventario Non Configurato')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Salva' })).not.toBeDisabled();
+      expect(screen.getByText(/^\d+ Funzionali$/i)).toBeInTheDocument();
+      expect(screen.queryByText(/1 Cardio \+/i)).not.toBeInTheDocument();
+    });
+
+    it('RoutineEditorModal passa metconInventory e contextAnalysis planned al generatore e preserva il Metcon esistente se unspecified', () => {
+      const existingMetcon = {
+        id: 'existing_mc_ui',
+        title: 'AMRAP Protetto',
+        type: 'amrap' as const,
+        durationSec: 600,
+        timeCapSec: 600,
+        movements: [{ name: 'Air squat', repsOrDist: '15 rip', repsNum: 15 }],
+        instructions: 'Original'
+      };
+      const routineFixture: WorkoutRoutine = {
+        ...DEFAULT_WEEKLY_ROUTINES[0],
+        id: 'routine_editor_hf',
+        metcon: existingMetcon
+      };
+
+      // Unspecified -> blocks and preserves existingMetcon
+      renderWithProviders(
+        React.createElement(RoutineEditorModal, {
+          routine: routineFixture,
+          isOpen: true,
+          onClose: vi.fn()
+        })
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      expect(screen.getByDisplayValue('AMRAP Protetto')).toBeInTheDocument();
+      expect(screen.getAllByText(/Inventario attrezzatura e ambiente non configurato/i).length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('RoutineEditorModal con home_gym_essential genera usando contesto planned senza attrezzi mancanti', () => {
+      writePersistedMetconInventory(createMetconInventoryFromPreset('home_gym_essential'));
+      let ctxApi!: ReturnType<typeof useWorkout>;
+      const routineFixture: WorkoutRoutine = {
+        ...DEFAULT_WEEKLY_ROUTINES[0],
+        id: 'routine_editor_home_gym',
+        metcon: undefined
+      };
+
+      const onClose = vi.fn();
+      const Harness = () => {
+        ctxApi = useWorkout();
+        return React.createElement(RoutineEditorModal, {
+          routine: ctxApi.routines.find(r => r.id === routineFixture.id) || routineFixture,
+          isOpen: true,
+          onClose
+        });
+      };
+
+      renderWithProviders(React.createElement(Harness));
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      const toggle = screen.getByRole('checkbox');
+      fireEvent.click(toggle);
+
+      fireEvent.click(screen.getByRole('button', { name: /Salva Modifiche/i }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('MetconCustomizerModal passa metconInventory, mostra warning su unspecified senza sovrascrivere i movimenti, e genera compatibile con bodyweight_only', () => {
+      // 1. Unspecified inventory: preserves initial movements & displays warning
+      renderWithProviders(
+        React.createElement(MetconCustomizerModal, {
+          isOpen: true,
+          onClose: vi.fn(),
+          onApply: vi.fn()
+        })
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Genera Casuale/i }));
+      const statusAlert = screen.getByRole('status');
+      expect(within(statusAlert).getByText(/Inventario/i)).toBeInTheDocument();
+      expect(screen.getByDisplayValue("AMRAP 10' Funzionale")).toBeInTheDocument();
+
+      cleanup();
+
+      // 2. Specified bodyweight_only inventory: generates valid bodyweight WOD
+      writePersistedMetconInventory(createMetconInventoryFromPreset('bodyweight_only'));
+      const onApply = vi.fn();
+      renderWithProviders(
+        React.createElement(MetconCustomizerModal, {
+          isOpen: true,
+          onClose: vi.fn(),
+          onApply
+        })
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Genera Casuale/i }));
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Applica alla Seduta' }));
+      expect(onApply).toHaveBeenCalledTimes(1);
+      const applied = onApply.mock.calls[0][0];
+      expect(applied.movements.length).toBeGreaterThanOrEqual(2);
+      for (const m of applied.movements) {
+        const v = getVariant(m.variantId!);
+        expect(v.metconMetadata?.loadMode).toBe('none');
+        expect(v.metconMetadata?.equipmentRequirements).toEqual([]);
+        expect(v.metconMetadata?.environmentRequirements).toEqual([]);
+      }
+    });
+  });
+});

@@ -39,7 +39,8 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   onStartSession,
   onCustomize
 }) => {
-  const { routines, applyMetconToRoutine, startMetconWorkout, variants } = useWorkout();
+  const { routines, applyMetconToRoutine, startMetconWorkout, variants, metconInventory } =
+    useWorkout();
   const titleId = useId();
 
   // Generator filter settings
@@ -51,8 +52,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
 
   // Currently generated Metcon
   const [currentMetcon, setCurrentMetcon] = useState<GeneratedMetcon>(() =>
-    generateRandomMetcon({ variants })
+    generateRandomMetcon({ variants, inventory: metconInventory })
   );
+  const prevInventoryRef = useRef(metconInventory);
   const [isRolling, setIsRolling] = useState(false);
   const [selectedRoutineId, setSelectedRoutineId] = useState<string>(
     () => routines.find(r => !r.isRestDay)?.id || routines[0]?.id || ''
@@ -87,6 +89,23 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (prevInventoryRef.current !== metconInventory) {
+      prevInventoryRef.current = metconInventory;
+      setCurrentMetcon(
+        generateRandomMetcon({
+          variants,
+          inventory: metconInventory,
+          durationMin: durationFilter === 'random' ? undefined : durationFilter,
+          functionalCount: functionalCountFilter === 'random' ? undefined : functionalCountFilter,
+          preferredType: typeFilter,
+          bodyweightOnly: bodyweightOnlyFilter
+        })
+      );
+      setAppliedSuccess(null);
+    }
+  }, [metconInventory, variants, durationFilter, functionalCountFilter, typeFilter, bodyweightOnlyFilter]);
+
   const effectiveSelectedRoutineId = routines.some(r => r.id === selectedRoutineId)
     ? selectedRoutineId
     : routines.find(r => !r.isRestDay)?.id || routines[0]?.id || '';
@@ -102,6 +121,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
       rollTimerRef.current = null;
       const generated = generateRandomMetcon({
         variants,
+        inventory: metconInventory,
         durationMin: durationFilter === 'random' ? undefined : durationFilter,
         functionalCount: functionalCountFilter === 'random' ? undefined : functionalCountFilter,
         preferredType: typeFilter,
@@ -408,7 +428,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                 <div className="flex items-center justify-center gap-1.5 text-amber-400 font-bold text-xs uppercase tracking-wider">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span>
-                    {currentMetcon.status === 'missing_cardio'
+                    {currentMetcon.status === 'inventory_unspecified'
+                      ? 'Inventario Non Configurato'
+                      : currentMetcon.status === 'missing_cardio'
                       ? 'Cardio Non Disponibile'
                       : currentMetcon.status === 'invalid_options'
                       ? 'Parametri Non Validi'
@@ -416,10 +438,12 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                   </span>
                 </div>
                 <p className="text-xs text-zinc-300 leading-relaxed">
-                  {currentMetcon.instructions}
+                  {currentMetcon.reasons?.[0] || currentMetcon.instructions}
                 </p>
                 <p className="text-[11px] text-zinc-400">
-                  Modifica i filtri (es. disattiva corpo libero o varia la durata) oppure arricchisci il catalogo con varianti eleggibili.
+                  {currentMetcon.status === 'inventory_unspecified'
+                    ? 'Configura prima l’attrezzatura e l’ambiente disponibili (preset o personalizzato) nelle impostazioni dell’inventario METCON prima di generare un WOD.'
+                    : 'Modifica i filtri (es. disattiva corpo libero o varia la durata) oppure arricchisci il catalogo con varianti eleggibili.'}
                 </p>
               </div>
             ) : (

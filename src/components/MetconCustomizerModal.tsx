@@ -46,7 +46,8 @@ import {
   Zap,
   RotateCcw,
   Dices,
-  Shield
+  Shield,
+  AlertTriangle
 } from 'lucide-react';
 
 interface MetconCustomizerModalProps {
@@ -62,9 +63,10 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   currentMetcon,
   onApply
 }) => {
-  const { variants } = useWorkout();
+  const { variants, metconInventory } = useWorkout();
   const titleId = useId();
   const wasOpenRef = useRef(false);
+  const [generatorFeedback, setGeneratorFeedback] = useState<string | null>(null);
 
   const DEFAULT_CUSTOMIZER_INSTRUCTIONS =
     'Lavoro metabolico costante a RPE 8. Gestisci il ritmo senza andare a cedimento nei primi giri.';
@@ -162,7 +164,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   );
 
   useEffect(() => {
+    if (!isOpen) {
+      setGeneratorFeedback(null);
+    }
     if (isOpen && !wasOpenRef.current) {
+      setGeneratorFeedback(null);
       if (currentMetcon) {
         setTitle(currentMetcon.title || "AMRAP 10' Funzionale");
         setType(currentMetcon.type || 'amrap');
@@ -455,6 +461,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
 
   // Preset templates
   const applyPreset = (presetKey: 'pdf_amrap8' | 'thruster_airbike' | 'core_cardio' | 'tabata_speed') => {
+    setGeneratorFeedback(null);
     setGenerationMetadata(undefined);
     setEmomMode(presetKey === 'tabata_speed' ? 'alternating_station' : undefined);
     setHasForTimeCap(false);
@@ -519,10 +526,16 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   };
 
   const handleGenerateRandom = () => {
-    const gen = generateRandomMetcon({ variants });
+    const gen = generateRandomMetcon({ variants, inventory: metconInventory });
     if (gen.status !== 'complete' || gen.allMovements.length === 0) {
+      setGeneratorFeedback(
+        gen.reasons?.[0] ||
+          gen.instructions ||
+          'Impossibile generare Metcon con l’inventario e i filtri correnti.'
+      );
       return;
     }
+    setGeneratorFeedback(null);
     setTitle(gen.title);
     setType(gen.type);
     setTimeCapMin(gen.durationMin);
@@ -542,6 +555,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   const handleApplyNavySeal = (wodId: string) => {
     const wod = ALL_CROSSFIT_WODS.find(w => w.id === wodId);
     if (!wod) return;
+    setGeneratorFeedback(null);
     const log = toNavySealMetconResultLog(wod);
     setGenerationMetadata(undefined);
     setEmomMode(log.emomMode);
@@ -641,6 +655,16 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 ⏱️ EMOM 10 Min
               </button>
             </div>
+
+            {generatorFeedback && (
+              <div
+                role="status"
+                className="mt-2 p-2.5 bg-amber-500/10 border border-amber-500/35 rounded-xl flex items-start gap-2 text-xs text-amber-200"
+              >
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>{generatorFeedback}</span>
+              </div>
+            )}
 
             {/* CrossFit & Navy SEAL WOD Loader */}
             <div className="mt-2 p-2 bg-sky-950/25 border border-sky-500/30 rounded-xl space-y-1.5">

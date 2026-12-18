@@ -11,6 +11,9 @@ import {
 } from '../utils/metconGenerator';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { ExerciseVariant } from '../types/workout';
+import { createMetconInventoryFromPreset } from '../utils/metconInventory';
+
+const fullGymInventory = createMetconInventoryFromPreset('full_gym');
 
 describe('FASE M.1.1a.2 — Metcon Invariants, Strict Scaling & Cardio Presentation', () => {
   // 1. Built-in valid and eligible variant
@@ -160,33 +163,50 @@ describe('FASE M.1.1a.2 — Metcon Invariants, Strict Scaling & Cardio Presentat
 
   // 10. no automatic loads assigned
   it('10. ensures generated movement items have no automatic default weights (weightKg is undefined)', () => {
-    const generated = generateRandomMetcon({ variants: INITIAL_EXERCISE_VARIANTS });
-    if (generated.status === 'complete') {
-      for (const m of generated.allMovements) {
-        expect(m.weightKg).toBeUndefined();
-      }
+    const generated = generateRandomMetcon({
+      variants: INITIAL_EXERCISE_VARIANTS,
+      inventory: fullGymInventory
+    });
+    expect(generated.status).toBe('complete');
+    for (const m of generated.allMovements) {
+      expect(m.weightKg).toBeUndefined();
     }
   });
 
   // 11. cardio separation & missing_cardio status
-  it('11. returns status "missing_cardio" without functional substitution when cardio pool is empty', () => {
+  it('11. returns status "missing_cardio" when cardioPolicy is required and cardio pool is empty, and supports functional-only under prefer_if_available', () => {
     const functionalOnly = INITIAL_EXERCISE_VARIANTS.filter(
       v => v.category !== 'cardio' && v.primaryPattern !== 'cyclic_cardio'
     );
-    const generated = generateRandomMetcon({ variants: functionalOnly });
+    const generatedRequired = generateRandomMetcon({
+      variants: functionalOnly,
+      inventory: fullGymInventory,
+      cardioPolicy: 'required'
+    });
 
-    expect(generated.status).toBe('missing_cardio');
-    expect(generated.cardioMovement).toBeUndefined();
-    expect(generated.allMovements).toEqual([]);
+    expect(generatedRequired.status).toBe('missing_cardio');
+    expect(generatedRequired.cardioMovement).toBeUndefined();
+    expect(generatedRequired.allMovements).toEqual([]);
 
-    expect(() => toMetconResultLog(generated)).toThrowError(/incompleto/);
-    expect(() => toMetconConfig(generated)).toThrowError(/incompleto/);
+    expect(() => toMetconResultLog(generatedRequired)).toThrowError(/incompleto/);
+    expect(() => toMetconConfig(generatedRequired)).toThrowError(/incompleto/);
+
+    const generatedPrefer = generateRandomMetcon({
+      variants: functionalOnly,
+      inventory: fullGymInventory
+    });
+    expect(generatedPrefer.status).toBe('complete');
+    expect(generatedPrefer.cardioMovement).toBeUndefined();
+    expect(generatedPrefer.functionalMovements.length).toBeGreaterThanOrEqual(2);
   });
 
   // 12. global unicity of variants in allMovements
   it('12. guarantees absolute global unicity (0 duplicate variantIds) in generated metcon allMovements', () => {
     for (let i = 0; i < 30; i++) {
-      const generated = generateRandomMetcon({ variants: INITIAL_EXERCISE_VARIANTS });
+      const generated = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory
+      });
       if (generated.status === 'complete') {
         const ids = generated.allMovements.map(m => m.variantId).filter(Boolean);
         const uniqueIds = new Set(ids);
@@ -196,11 +216,11 @@ describe('FASE M.1.1a.2 — Metcon Invariants, Strict Scaling & Cardio Presentat
   });
 
   // 13. bodyweight-only filter integrity
-  it('13. strictly uses equipment === "corpo libero" for bodyweight filter', () => {
+  it('13. strictly uses metconMetadata.loadMode === "none" for bodyweight filter instead of equipment string', () => {
     const poolsBw = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS, { bodyweightOnly: true });
     expect(poolsBw.allEligibleCandidates.length).toBeGreaterThan(0);
     for (const cand of poolsBw.allEligibleCandidates) {
-      expect(cand.equipment).toBe('corpo libero');
+      expect(cand.metadata.loadMode).toBe('none');
       expect(cand.isBodyweight).toBe(true);
       expect(isCandidateBodyweight(cand.variant)).toBe(true);
     }
@@ -263,7 +283,8 @@ describe('FASE M.1.1a.3 — prescriptionUnit in MetconMovementItem, Generator, C
       const generated = generateRandomMetcon({
         durationMin: 12,
         functionalCount: 2,
-        variants: [cardioVariant, baseFunctionalA, baseFunctionalB]
+        variants: [cardioVariant, baseFunctionalA, baseFunctionalB],
+        inventory: fullGymInventory
       });
 
       expect(generated.status).toBe('complete');
@@ -299,7 +320,8 @@ describe('FASE M.1.1a.3 — prescriptionUnit in MetconMovementItem, Generator, C
     const generated = generateRandomMetcon({
       durationMin: 12,
       functionalCount: 2,
-      variants: [cardioVariant, baseFunctionalA, baseFunctionalB]
+      variants: [cardioVariant, baseFunctionalA, baseFunctionalB],
+      inventory: fullGymInventory
     });
 
     expect(generated.status).toBe('complete');

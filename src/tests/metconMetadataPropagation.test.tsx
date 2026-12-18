@@ -38,6 +38,10 @@ import type {
   MetconResultLog,
   WorkoutSessionLog
 } from '../types/workout';
+import { createMetconInventoryFromPreset } from '../utils/metconInventory';
+import { writePersistedMetconInventory } from '../utils/metconInventoryStorage';
+
+const fullGymInventory = createMetconInventoryFromPreset('full_gym');
 
 function renderWithProviders(ui: React.ReactElement) {
   return render(
@@ -119,6 +123,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
     it('popola generationMetadata su generazione valida con seed esplicito e seedOrigin="explicit"', () => {
       const gen = generateRandomMetcon({
         variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
         seed: 'm11b2-explicit-seed',
         durationMin: 12,
         preferredType: 'amrap'
@@ -141,6 +146,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
     it('imposta seedOrigin="auto" quando il seed non è fornito', () => {
       const gen = generateRandomMetcon({
         variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
         durationMin: 10,
         preferredType: 'for_time'
       });
@@ -157,6 +163,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
     it('non inventa generationMetadata su generazioni incomplete (invalid_options, missing_cardio, insufficient_candidates)', () => {
       const invalidOpts = generateRandomMetcon({
         variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
         durationMin: 5
       });
       expect(invalidOpts.status).toBe('invalid_options');
@@ -165,6 +172,8 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
       const functionalOnly = INITIAL_EXERCISE_VARIANTS.filter(v => v.category !== 'cardio');
       const missingCardio = generateRandomMetcon({
         variants: functionalOnly,
+        inventory: fullGymInventory,
+        cardioPolicy: 'required',
         seed: 'no-cardio'
       });
       expect(missingCardio.status).toBe('missing_cardio');
@@ -173,6 +182,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
       const cardioOnly = INITIAL_EXERCISE_VARIANTS.filter(v => v.category === 'cardio');
       const insufficient = generateRandomMetcon({
         variants: cardioOnly,
+        inventory: fullGymInventory,
         seed: 'no-func'
       });
       expect(insufficient.status).toBe('insufficient_candidates');
@@ -184,6 +194,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
     it('propaga generationMetadata clonato senza mutare la sorgente GeneratedMetcon', () => {
       const gen = generateRandomMetcon({
         variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
         seed: 'conv-seed-1',
         durationMin: 11,
         preferredType: 'emom'
@@ -226,6 +237,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
 
       const incomplete = generateRandomMetcon({
         variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
         durationMin: 40
       });
       expect(() => toMetconConfig(incomplete)).toThrow();
@@ -245,6 +257,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
 
       const gen = generateRandomMetcon({
         variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
         seed: 'flow-e2e-seed',
         durationMin: 12,
         preferredType: 'amrap'
@@ -319,6 +332,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
 
       const gen = generateRandomMetcon({
         variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
         seed: 'standalone-start-seed',
         durationMin: 10
       });
@@ -333,8 +347,10 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
     });
 
     it('in MetconCustomizerModal mantiene generationMetadata modificando titolo/note, lo aggiorna su Genera Casuale e lo azzera su preset o WOD storico', () => {
+      writePersistedMetconInventory(fullGymInventory);
       const gen = generateRandomMetcon({
         variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
         seed: 'customizer-flow-seed',
         durationMin: 12,
         preferredType: 'amrap'
@@ -505,6 +521,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
     it('mantiene schemaVersion=1 e fa roundtrip di generationMetadata su routine, sessionLogs e activeSession', () => {
       const gen = generateRandomMetcon({
         variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
         seed: 'backup-roundtrip-seed',
         durationMin: 11,
         preferredType: 'amrap'

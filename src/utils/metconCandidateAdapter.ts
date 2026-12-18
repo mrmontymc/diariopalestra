@@ -124,12 +124,12 @@ export const DEFAULT_METCON_NOTES: Readonly<Record<string, string>> = Object.fre
 });
 
 /**
- * Checks whether an exercise variant is pure bodyweight based strictly on equipment.
- * In M.1, only `equipment === 'corpo libero'` is considered pure bodyweight.
- * Exercises requiring bars, boxes, or external loads are excluded.
+ * Checks whether an exercise variant has no external load based strictly on C.2 `loadMode === 'none'`.
+ * Never infers bodyweight eligibility from `variant.equipment === 'corpo libero'`.
  */
 export function isCandidateBodyweight(variant: Partial<ExerciseVariant>): boolean {
-  return variant.equipment === 'corpo libero';
+  const normalized = normalizeVariantMetconMetadata(variant);
+  return normalized.metadata?.loadMode === 'none';
 }
 
 /**
@@ -234,31 +234,44 @@ export function computeMetconCatalogFingerprint(
 ): string {
   const canonicalPayload = [...candidates]
     .sort(compareMetconCandidates)
-    .map(c => ({
-      id: c.variantId,
-      cat: c.category,
-      eq: c.equipment,
-      bw: c.isBodyweight,
-      cardio: c.isCardio,
-      pp: c.primaryPattern,
-      sp: [...c.secondaryPatterns].sort(compareAsciiStrings),
-      pm: c.primaryMuscleGroup,
-      sm: [...c.secondaryMuscles].sort(compareAsciiStrings),
-      el: c.metadata.eligibility,
-      ji: c.metadata.jointImpact,
-      ll: c.metadata.lumbarLoad,
-      al: c.metadata.axialLoad,
-      tc: c.metadata.technicalComplexity,
-      er: c.metadata.eligibilityRestrictions
-        ? [...c.metadata.eligibilityRestrictions].sort(compareAsciiStrings)
-        : [],
-      af: c.metadata.allowedFormats
-        ? [...c.metadata.allowedFormats].sort(compareAsciiStrings)
-        : [],
-      rx: [...c.prescriptions]
-        .map(p => ({ u: p.unit, min: p.min, max: p.max }))
-        .sort((a, b) => compareAsciiStrings(a.u, b.u))
-    }));
+    .map(c => {
+      const canonicalEqReq = (c.metadata.equipmentRequirements ?? [])
+        .map(group => [...group].sort(compareAsciiStrings))
+        .sort((a, b) => compareAsciiStrings(a.join(','), b.join(',')));
+      const canonicalEnvReq = [...(c.metadata.environmentRequirements ?? [])].sort(
+        compareAsciiStrings
+      );
+
+      return {
+        id: c.variantId,
+        cat: c.category,
+        eq: c.equipment,
+        bw: c.isBodyweight,
+        cardio: c.isCardio,
+        pp: c.primaryPattern,
+        sp: [...c.secondaryPatterns].sort(compareAsciiStrings),
+        pm: c.primaryMuscleGroup,
+        sm: [...c.secondaryMuscles].sort(compareAsciiStrings),
+        el: c.metadata.eligibility,
+        ji: c.metadata.jointImpact,
+        ll: c.metadata.lumbarLoad,
+        al: c.metadata.axialLoad,
+        tc: c.metadata.technicalComplexity,
+        lm: c.metadata.loadMode ?? null,
+        eqr: canonicalEqReq,
+        enr: canonicalEnvReq,
+        rg: c.metadata.redundancyGroup ?? null,
+        er: c.metadata.eligibilityRestrictions
+          ? [...c.metadata.eligibilityRestrictions].sort(compareAsciiStrings)
+          : [],
+        af: c.metadata.allowedFormats
+          ? [...c.metadata.allowedFormats].sort(compareAsciiStrings)
+          : [],
+        rx: [...c.prescriptions]
+          .map(p => ({ u: p.unit, min: p.min, max: p.max }))
+          .sort((a, b) => compareAsciiStrings(a.u, b.u))
+      };
+    });
 
   const hash = hashSeedToUint32(JSON.stringify(canonicalPayload));
   return `fnv1a_${hash.toString(16).padStart(8, '0')}`;
@@ -299,7 +312,7 @@ export function adaptMetconCandidates(
       continue;
     }
 
-    const isBw = isCandidateBodyweight(variant);
+    const isBw = normalized.metadata.loadMode === 'none';
     if (options?.bodyweightOnly && !isBw) {
       continue;
     }
