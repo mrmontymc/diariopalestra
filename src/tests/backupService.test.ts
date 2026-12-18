@@ -1066,4 +1066,173 @@ describe('backupService M.3.2.5.1 — inventario METCON (export, validazione rig
   });
 });
 
+describe('backupService M.3.2.5.1.1 — rilevamento esplicito metconInventory nei backup legacy v0', () => {
+  const baseLegacyObj = {
+    routines: DEFAULT_WEEKLY_ROUTINES,
+    variants: INITIAL_EXERCISE_VARIANTS,
+    variantWeights: sampleBackupInput.variantWeights,
+    sessionLogs: [sampleSession],
+    activeProgression: null,
+    exportedAt: '2026-11-25T12:00:00.000Z',
+  };
+
+  function createTrackedStorageWithLocalInventory(localInvJson: string) {
+    const backing = new Map<string, string>([
+      [STORAGE_KEYS.ROUTINES, '[{"id":"local-r"}]'],
+      [STORAGE_KEYS.METCON_INVENTORY, localInvJson],
+    ]);
+    let writesCount = 0;
+    let removesCount = 0;
+    const storage: StorageLike & { dump: () => Record<string, string> } = {
+      getItem: k => (backing.has(k) ? backing.get(k)! : null),
+      setItem: (k, v) => {
+        writesCount++;
+        backing.set(k, v);
+      },
+      removeItem: k => {
+        removesCount++;
+        backing.delete(k);
+      },
+      dump: () => Object.fromEntries(backing.entries()),
+    };
+    return {
+      storage,
+      getWriteOps: () => writesCount + removesCount,
+    };
+  }
+
+  it('rifiuta con VALIDATION_ERROR legacy v0 con preferences.metconInventory: null senza alterare lo storage', () => {
+    const localInv = createMetconInventoryFromPreset('home_gym_essential', 1_700_000_000_000);
+    const { storage, getWriteOps } = createTrackedStorageWithLocalInventory(
+      JSON.stringify(localInv)
+    );
+    const beforeDump = storage.dump();
+
+    const payload = JSON.stringify({
+      ...baseLegacyObj,
+      preferences: {
+        metconInventory: null,
+      },
+    });
+
+    const res = validateAndParseBackup(payload, defaultFallbacks, storage);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.code).toBe('VALIDATION_ERROR');
+    }
+    expect(getWriteOps()).toBe(0);
+    expect(storage.dump()).toEqual(beforeDump);
+    expect(JSON.parse(storage.getItem(STORAGE_KEYS.METCON_INVENTORY)!)).toEqual(localInv);
+  });
+
+  it('rifiuta con VALIDATION_ERROR legacy v0 con metconInventory: null top-level senza alterare lo storage', () => {
+    const localInv = createMetconInventoryFromPreset('full_gym', 1_700_000_000_000);
+    const { storage, getWriteOps } = createTrackedStorageWithLocalInventory(
+      JSON.stringify(localInv)
+    );
+    const beforeDump = storage.dump();
+
+    const payload = JSON.stringify({
+      ...baseLegacyObj,
+      metconInventory: null,
+    });
+
+    const res = validateAndParseBackup(payload, defaultFallbacks, storage);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.code).toBe('VALIDATION_ERROR');
+    }
+    expect(getWriteOps()).toBe(0);
+    expect(storage.dump()).toEqual(beforeDump);
+    expect(JSON.parse(storage.getItem(STORAGE_KEYS.METCON_INVENTORY)!)).toEqual(localInv);
+  });
+
+  it('rifiuta con VALIDATION_ERROR legacy v0 con preferences.metconInventory: null anche se top-level è valido (nessun fallback)', () => {
+    const localInv = createMetconInventoryFromPreset('bodyweight_only', 1_700_000_000_000);
+    const validTopLevelInv = createMetconInventoryFromPreset('full_gym', 1_700_000_111_000);
+    const { storage, getWriteOps } = createTrackedStorageWithLocalInventory(
+      JSON.stringify(localInv)
+    );
+    const beforeDump = storage.dump();
+
+    const payload = JSON.stringify({
+      ...baseLegacyObj,
+      preferences: {
+        metconInventory: null,
+      },
+      metconInventory: validTopLevelInv,
+    });
+
+    const res = validateAndParseBackup(payload, defaultFallbacks, storage);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.code).toBe('VALIDATION_ERROR');
+    }
+    expect(getWriteOps()).toBe(0);
+    expect(storage.dump()).toEqual(beforeDump);
+    expect(JSON.parse(storage.getItem(STORAGE_KEYS.METCON_INVENTORY)!)).toEqual(localInv);
+  });
+
+  it('preserva l’inventario locale quando il campo metconInventory è assente in entrambe le posizioni del legacy v0', () => {
+    const localInv = createMetconInventoryFromPreset('home_gym_essential', 1_700_000_000_000);
+    const { storage } = createTrackedStorageWithLocalInventory(JSON.stringify(localInv));
+
+    const payload = JSON.stringify({
+      ...baseLegacyObj,
+      preferences: {
+        uiTheme: 'dark',
+      },
+    });
+
+    const parsed = validateAndParseBackup(payload, defaultFallbacks, storage);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    expect(parsed.payload.legacyPreservedFields).toContain('metconInventory');
+    const restoreRes = executeBackupRestore(parsed.payload, storage);
+    expect(restoreRes.ok).toBe(true);
+    expect(JSON.parse(storage.getItem(STORAGE_KEYS.METCON_INVENTORY)!)).toEqual(localInv);
+  });
+
+  it('importa correttamente un legacy v0 con metconInventory valido (e mantiene precedenza di preferences su top-level)', () => {
+    const localInv = createMetconInventoryFromPreset('bodyweight_only', 1_600_000_000_000);
+    const prefsInv = createMetconInventoryFromPreset('home_gym_essential', 1_700_000_222_000);
+    const topInv = createMetconInventoryFromPreset('full_gym', 1_700_000_333_000);
+
+    // Caso 1: presente in preferences e top-level -> prevale preferences
+    const storage1 = createMemStorage({
+      [STORAGE_KEYS.METCON_INVENTORY]: JSON.stringify(localInv),
+    });
+    const payloadBoth = JSON.stringify({
+      ...baseLegacyObj,
+      preferences: {
+        metconInventory: prefsInv,
+      },
+      metconInventory: topInv,
+    });
+    const resBoth = validateAndParseBackup(payloadBoth, defaultFallbacks, storage1);
+    expect(resBoth.ok).toBe(true);
+    if (!resBoth.ok) return;
+    expect(resBoth.payload.legacyPreservedFields).not.toContain('metconInventory');
+    expect(executeBackupRestore(resBoth.payload, storage1).ok).toBe(true);
+    expect(JSON.parse(storage1.dump()[STORAGE_KEYS.METCON_INVENTORY])).toEqual(prefsInv);
+
+    // Caso 2: presente solo top-level -> importato
+    const storage2 = createMemStorage({
+      [STORAGE_KEYS.METCON_INVENTORY]: JSON.stringify(localInv),
+    });
+    const payloadTopOnly = JSON.stringify({
+      ...baseLegacyObj,
+      metconInventory: topInv,
+    });
+    const resTop = validateAndParseBackup(payloadTopOnly, defaultFallbacks, storage2);
+    expect(resTop.ok).toBe(true);
+    if (!resTop.ok) return;
+    expect(resTop.payload.legacyPreservedFields).not.toContain('metconInventory');
+    expect(executeBackupRestore(resTop.payload, storage2).ok).toBe(true);
+    expect(JSON.parse(storage2.dump()[STORAGE_KEYS.METCON_INVENTORY])).toEqual(topInv);
+  });
+});
+
+
 

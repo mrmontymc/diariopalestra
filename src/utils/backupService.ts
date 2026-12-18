@@ -1835,8 +1835,19 @@ export function validateAndParseBackup(
     const hasPrsResetAt = rawPrsResetAt !== undefined;
     if (!hasPrsResetAt) preservedFields.push('prsResetAt');
 
-    const rawMetconInventory = legacyPrefs?.metconInventory ?? parsed.metconInventory;
-    const hasMetconInventory = rawMetconInventory !== undefined;
+    const hasPrefsMetconInventory =
+      legacyPrefs !== undefined &&
+      Object.prototype.hasOwnProperty.call(legacyPrefs, 'metconInventory');
+    const hasTopLevelMetconInventory = Object.prototype.hasOwnProperty.call(
+      parsed,
+      'metconInventory'
+    );
+    const hasMetconInventory = hasPrefsMetconInventory || hasTopLevelMetconInventory;
+    const rawMetconInventory = hasPrefsMetconInventory
+      ? legacyPrefs.metconInventory
+      : hasTopLevelMetconInventory
+        ? parsed.metconInventory
+        : undefined;
     if (!hasMetconInventory) preservedFields.push('metconInventory');
 
     const hasActiveProgression = parsed.activeProgression !== undefined;
