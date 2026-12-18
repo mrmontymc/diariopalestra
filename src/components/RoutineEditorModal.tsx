@@ -580,7 +580,11 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
 
   // --- Metcon Editing Helpers ---
   const getIncompleteMetconFeedback = (gen: ReturnType<typeof generateRandomMetcon>): string => {
-    if (gen.status === 'inventory_unspecified') {
+    if (
+      gen.status === 'inventory_unspecified' ||
+      gen.status === 'inventory_invalid' ||
+      gen.status === 'inventory_conflicting'
+    ) {
       return (
         gen.reasons?.[0] ||
         'Impossibile generare Metcon: configura prima l’inventario attrezzatura e ambiente.'

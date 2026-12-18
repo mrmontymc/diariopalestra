@@ -6,7 +6,7 @@ import {
   toMetconConfig,
   toMetconResultLog
 } from '../utils/metconGenerator';
-import { MetconResultLog } from '../types/workout';
+import { MetconResultLog, MetconUserInventory } from '../types/workout';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import {
   Flame,
@@ -33,6 +33,36 @@ interface MetconGeneratorModalProps {
   onCustomize?: (metcon: MetconResultLog) => void;
 }
 
+function createInitialUnconfiguredMetcon(inventory?: MetconUserInventory): GeneratedMetcon {
+  const isInvalid =
+    inventory !== undefined &&
+    inventory !== null &&
+    inventory.availabilityState !== 'unspecified' &&
+    inventory.availabilityState !== 'specified';
+
+  return {
+    id: 'unconfigured_metcon_initial',
+    title: isInvalid
+      ? 'Metcon non generabile (inventario non valido)'
+      : 'Metcon non generabile (inventario non configurato)',
+    type: 'amrap',
+    durationMin: 0,
+    timeCapSec: 0,
+    cardioMovement: undefined,
+    functionalMovements: [],
+    allMovements: [],
+    instructions: isInvalid
+      ? 'I dati dell’inventario METCON risultano non validi o corrotti: verifica la configurazione dell’attrezzatura.'
+      : 'Inventario attrezzatura e ambiente non configurato: configura prima la tua disponibilità.',
+    status: isInvalid ? 'inventory_invalid' : 'inventory_unspecified',
+    reasons: [
+      isInvalid
+        ? 'I dati dell’inventario METCON risultano non validi o corrotti.'
+        : 'Inventario attrezzatura e ambiente non configurato (unspecified).'
+    ]
+  };
+}
+
 export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   isOpen,
   onClose,
@@ -50,10 +80,18 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   const [bodyweightOnlyFilter, setBodyweightOnlyFilter] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
 
-  // Currently generated Metcon
-  const [currentMetcon, setCurrentMetcon] = useState<GeneratedMetcon>(() =>
-    generateRandomMetcon({ variants, inventory: metconInventory })
-  );
+  const isInventorySpecified =
+    metconInventory !== undefined &&
+    metconInventory !== null &&
+    metconInventory.availabilityState === 'specified';
+
+  // Currently generated Metcon (R4: no automatic generation on mount when inventory is not specified)
+  const [currentMetcon, setCurrentMetcon] = useState<GeneratedMetcon>(() => {
+    if (isInventorySpecified) {
+      return generateRandomMetcon({ variants, inventory: metconInventory });
+    }
+    return createInitialUnconfiguredMetcon(metconInventory);
+  });
   const prevInventoryRef = useRef(metconInventory);
   const [isRolling, setIsRolling] = useState(false);
   const [selectedRoutineId, setSelectedRoutineId] = useState<string>(
@@ -92,16 +130,20 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   useEffect(() => {
     if (prevInventoryRef.current !== metconInventory) {
       prevInventoryRef.current = metconInventory;
-      setCurrentMetcon(
-        generateRandomMetcon({
-          variants,
-          inventory: metconInventory,
-          durationMin: durationFilter === 'random' ? undefined : durationFilter,
-          functionalCount: functionalCountFilter === 'random' ? undefined : functionalCountFilter,
-          preferredType: typeFilter,
-          bodyweightOnly: bodyweightOnlyFilter
-        })
-      );
+      if (metconInventory?.availabilityState === 'specified') {
+        setCurrentMetcon(
+          generateRandomMetcon({
+            variants,
+            inventory: metconInventory,
+            durationMin: durationFilter === 'random' ? undefined : durationFilter,
+            functionalCount: functionalCountFilter === 'random' ? undefined : functionalCountFilter,
+            preferredType: typeFilter,
+            bodyweightOnly: bodyweightOnlyFilter
+          })
+        );
+      } else {
+        setCurrentMetcon(createInitialUnconfiguredMetcon(metconInventory));
+      }
       setAppliedSuccess(null);
     }
   }, [metconInventory, variants, durationFilter, functionalCountFilter, typeFilter, bodyweightOnlyFilter]);
@@ -430,6 +472,10 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                   <span>
                     {currentMetcon.status === 'inventory_unspecified'
                       ? 'Inventario Non Configurato'
+                      : currentMetcon.status === 'inventory_invalid'
+                      ? 'Inventario Non Valido'
+                      : currentMetcon.status === 'inventory_conflicting'
+                      ? 'Conflitto Inventario / Contesto'
                       : currentMetcon.status === 'missing_cardio'
                       ? 'Cardio Non Disponibile'
                       : currentMetcon.status === 'invalid_options'
@@ -443,6 +489,10 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                 <p className="text-[11px] text-zinc-400">
                   {currentMetcon.status === 'inventory_unspecified'
                     ? 'Configura prima l’attrezzatura e l’ambiente disponibili (preset o personalizzato) nelle impostazioni dell’inventario METCON prima di generare un WOD.'
+                    : currentMetcon.status === 'inventory_invalid'
+                    ? 'I dati dell’inventario METCON risultano non validi o corrotti: reimposta un preset o correggi le opzioni personalizzate.'
+                    : currentMetcon.status === 'inventory_conflicting'
+                    ? 'Le disponibilità dichiarate nell’inventario risultano in conflitto con il contesto della seduta corrente.'
                     : 'Modifica i filtri (es. disattiva corpo libero o varia la durata) oppure arricchisci il catalogo con varianti eleggibili.'}
                 </p>
               </div>

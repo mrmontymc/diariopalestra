@@ -372,37 +372,34 @@ export function resolveHardFilterInventory(
   const hasInventoryArg = inventory !== undefined;
   const hasContextArg = contextAnalysis !== undefined;
 
-  if (!hasInventoryArg && !hasContextArg) {
+  // R1: options.inventory is the sole authoritative source for the generator's inventory.
+  // If options.inventory is undefined, it is strictly unspecified.
+  // The Context Analyzer must NOT serve as an implicit fallback or alternative source.
+  if (!hasInventoryArg) {
     return {
       status: 'unspecified',
       availableEquipment: null,
       availableEnvironment: null,
-      reasons: ['Inventario attrezzatura e ambiente non configurato (unspecified).'],
-    };
-  }
-
-  if (hasInventoryArg && !hasContextArg) {
-    const res = validateSpecifiedInventoryInput(inventory);
-    return {
-      status: res.status,
-      availableEquipment: res.equipment,
-      availableEnvironment: res.environment,
-      reasons: res.reasons,
-    };
-  }
-
-  if (!hasInventoryArg && hasContextArg) {
-    const res = validateContextAnalysisEquipment(contextAnalysis);
-    return {
-      status: res.status,
-      availableEquipment: res.equipment,
-      availableEnvironment: res.environment,
-      reasons: res.reasons,
+      reasons: [
+        hasContextArg && contextAnalysis?.equipment?.availabilityState === 'specified'
+          ? 'Inventario esplicito non fornito: il generatore richiede che options.inventory sia configurato esplicitamente e non accetta sostituzioni implicite dal contesto.'
+          : 'Inventario attrezzatura e ambiente non configurato (unspecified).',
+      ],
     };
   }
 
   const invRes = validateSpecifiedInventoryInput(inventory);
-  const ctxRes = validateContextAnalysisEquipment(contextAnalysis!);
+
+  if (!hasContextArg) {
+    return {
+      status: invRes.status,
+      availableEquipment: invRes.equipment,
+      availableEnvironment: invRes.environment,
+      reasons: invRes.reasons,
+    };
+  }
+
+  const ctxRes = validateContextAnalysisEquipment(contextAnalysis);
 
   if (invRes.status === 'invalid' || ctxRes.status === 'invalid') {
     return {

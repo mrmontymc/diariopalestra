@@ -24,6 +24,8 @@ import type {
   MetconResultLog,
   WorkoutRoutine
 } from '../types/workout';
+import { createMetconInventoryFromPreset } from '../utils/metconInventory';
+import { writePersistedMetconInventory } from '../utils/metconInventoryStorage';
 
 function renderWithProviders(ui: React.ReactElement) {
   return render(
@@ -87,6 +89,7 @@ describe('FASE M.1.1a.3 — UI MetconGeneratorModal & Customizer prescriptionUni
     });
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
     localStorage.clear();
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
   });
 
   afterEach(() => {
@@ -758,6 +761,68 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
       equipment: 'kettlebell'
     });
     expect(saved?.metcon?.generationMetadata).toEqual(customGen.generationMetadata);
+  });
+
+  describe('R4 — Nessuna generazione automatica con inventory non configurato', () => {
+    it('1. Mount senza inventory: nessuna generazione automatica', () => {
+      localStorage.clear();
+      const generateSpy = vi.spyOn(metconGenerator, 'generateRandomMetcon');
+
+      renderWithProviders(
+        <MetconGeneratorModal isOpen={true} onClose={vi.fn()} onCustomize={vi.fn()} />
+      );
+
+      expect(generateSpy).not.toHaveBeenCalled();
+      expect(screen.getByText('Inventario Non Configurato')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Salva' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Personalizza' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /Generazione Non Disponibile/i })).toBeDisabled();
+    });
+
+    it('2. Mount con inventory valido: genera automaticamente all avvio', () => {
+      writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+      const generateSpy = vi.spyOn(metconGenerator, 'generateRandomMetcon');
+
+      renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+
+      expect(generateSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('3. Configurazione successiva dell inventory: generazione scattata senza duplicazioni', () => {
+      localStorage.clear();
+      let ctxApi!: ReturnType<typeof useWorkout>;
+      const Harness = () => {
+        ctxApi = useWorkout();
+        return <MetconGeneratorModal isOpen={true} onClose={vi.fn()} />;
+      };
+
+      const generateSpy = vi.spyOn(metconGenerator, 'generateRandomMetcon');
+      renderWithProviders(<Harness />);
+
+      expect(generateSpy).not.toHaveBeenCalled();
+
+      act(() => {
+        ctxApi.setMetconInventoryPreset('full_gym');
+      });
+
+      expect(generateSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('4. Rigenerazione manuale: chiama il generatore e aggiorna lo stato', () => {
+      writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+      vi.useFakeTimers();
+
+      renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+      const generateSpy = vi.spyOn(metconGenerator, 'generateRandomMetcon');
+
+      fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+
+      expect(generateSpy).toHaveBeenCalled();
+      vi.useRealTimers();
+    });
   });
 });
 

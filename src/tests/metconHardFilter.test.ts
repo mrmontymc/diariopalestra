@@ -322,10 +322,14 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       // box_jump has high_impact_excluded_post_fatigue
       const boxJump = getVariant('box_jump');
       expect(
-        evaluateCandidateHardConstraints(boxJump, { contextAnalysis: contextNormal }).admitted
+        evaluateCandidateHardConstraints(boxJump, {
+          inventory: fullGym,
+          contextAnalysis: contextNormal
+        }).admitted
       ).toBe(true);
 
       const evalBoxJumpFriday = evaluateCandidateHardConstraints(boxJump, {
+        inventory: fullGym,
         contextAnalysis: contextFriday
       });
       expect(evalBoxJumpFriday.admitted).toBe(false);
@@ -343,6 +347,7 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       };
       expect(
         evaluateCandidateHardConstraints(highImpactNoRestriction, {
+          inventory: fullGym,
           contextAnalysis: contextFriday
         }).admitted
       ).toBe(true);
@@ -482,7 +487,7 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
         contextAnalysis: ctxBw,
         seed: 'conflict-seed'
       });
-      expect(blockedConflict.status).toBe('inventory_unspecified');
+      expect(blockedConflict.status).toBe('inventory_conflicting');
       expect(blockedConflict.allMovements).toEqual([]);
       expect(blockedConflict.hardFilterReport?.inventoryStatus).toBe('conflicting');
 
@@ -964,6 +969,308 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
         expect(v.metconMetadata?.equipmentRequirements).toEqual([]);
         expect(v.metconMetadata?.environmentRequirements).toEqual([]);
       }
+    });
+  });
+
+  describe('9.5 M.3.2.6.1.1 — Correzioni Controllate R1, R2, R3', () => {
+    describe('R1: Sole Authoritative Inventory', () => {
+      it('1. inventory: undefined con contextAnalysis fornito blocca con status inventory_unspecified', () => {
+        const fullGym = createMetconInventoryFromPreset('full_gym');
+        const ctx = analyzeMetconContext(
+          { mode: 'standalone', context: { inventory: fullGym } },
+          INITIAL_EXERCISE_VARIANTS
+        );
+        const res = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: undefined,
+          contextAnalysis: ctx,
+          seed: 'r1-test-1'
+        });
+        expect(res.status).toBe('inventory_unspecified');
+        expect(res.allMovements).toEqual([]);
+        expect(res.reasons?.[0]).toMatch(/options\.inventory|non configurato/i);
+      });
+
+      it('2. inventory: undefined senza contextAnalysis blocca con status inventory_unspecified', () => {
+        const res = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: undefined,
+          seed: 'r1-test-2'
+        });
+        expect(res.status).toBe('inventory_unspecified');
+        expect(res.allMovements).toEqual([]);
+        expect(res.reasons?.[0]).toMatch(/non configurato/i);
+      });
+
+      it('3. inventory specified con [], [] autorizza solo movimenti a carico zero e requisiti vuoti', () => {
+        const emptyInv = createMetconInventoryFromPreset('bodyweight_only');
+        const res = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: emptyInv,
+          seed: 'r1-test-3'
+        });
+        expect(res.status).toBe('complete');
+        expect(res.allMovements.length).toBeGreaterThanOrEqual(2);
+        for (const m of res.allMovements) {
+          const v = getVariant(m.variantId!);
+          expect(v.metconMetadata?.loadMode).toBe('none');
+          expect(v.metconMetadata?.equipmentRequirements).toEqual([]);
+          expect(v.metconMetadata?.environmentRequirements).toEqual([]);
+        }
+      });
+
+      it('4. inventory specified con attrezzatura specifica usa rigorosamente l inventario dichiarato', () => {
+        const specificInv = customizeMetconInventory(
+          createMetconInventoryFromPreset('bodyweight_only'),
+          {
+            availableEquipment: ['manubri', 'corda'],
+            availableEnvironment: []
+          }
+        );
+        const res = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: specificInv,
+          seed: 'r1-test-4'
+        });
+        expect(res.status).toBe('complete');
+        for (const m of res.allMovements) {
+          const v = getVariant(m.variantId!);
+          expect(
+            isEquipmentRequirementSatisfied(v.metconMetadata?.equipmentRequirements, ['manubri', 'corda'])
+          ).toBe(true);
+        }
+      });
+
+      it('5. inventory specified e contextAnalysis in conflitto bloccano con status inventory_conflicting', () => {
+        const fullGym = createMetconInventoryFromPreset('full_gym');
+        const bwInv = createMetconInventoryFromPreset('bodyweight_only');
+        const ctxBw = analyzeMetconContext(
+          { mode: 'standalone', context: { inventory: bwInv } },
+          INITIAL_EXERCISE_VARIANTS
+        );
+        const res = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGym,
+          contextAnalysis: ctxBw,
+          seed: 'r1-test-5'
+        });
+        expect(res.status).toBe('inventory_conflicting');
+        expect(res.allMovements).toEqual([]);
+        expect(res.reasons?.[0]).toMatch(/conflitto/i);
+      });
+    });
+
+    describe('R2: Canonical Catalog Fingerprint', () => {
+      it('1. stesso catalogo con inventory differenti produce lo stesso identico catalogFingerprint', () => {
+        const fullGym = createMetconInventoryFromPreset('full_gym');
+        const bwInv = createMetconInventoryFromPreset('bodyweight_only');
+        const resFull = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGym,
+          seed: 'r2-test-1a'
+        });
+        const resBw = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: bwInv,
+          seed: 'r2-test-1b'
+        });
+        expect(resFull.catalogFingerprint).toBeDefined();
+        expect(resFull.catalogFingerprint).toBe(resBw.catalogFingerprint);
+      });
+
+      it('2. stesso catalogo con contextAnalysis differenti produce lo stesso identico catalogFingerprint', () => {
+        const fullGym = createMetconInventoryFromPreset('full_gym');
+        const ctxNormal = analyzeMetconContext(
+          { mode: 'standalone', context: { inventory: fullGym } },
+          INITIAL_EXERCISE_VARIANTS
+        );
+        const ctxFatigue = analyzeMetconContext(
+          { mode: 'standalone', context: { inventory: fullGym, playedVolleyballFriday: true } },
+          INITIAL_EXERCISE_VARIANTS
+        );
+        const resNoCtx = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGym,
+          seed: 'r2-test-2a'
+        });
+        const resNormal = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGym,
+          contextAnalysis: ctxNormal,
+          seed: 'r2-test-2b'
+        });
+        const resFatigue = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGym,
+          contextAnalysis: ctxFatigue,
+          seed: 'r2-test-2c'
+        });
+        expect(resNoCtx.catalogFingerprint).toBe(resNormal.catalogFingerprint);
+        expect(resNoCtx.catalogFingerprint).toBe(resFatigue.catalogFingerprint);
+      });
+
+      it('3. catalogo con variante modificata in loadMode produce fingerprint differente', () => {
+        const modifiedVariants = INITIAL_EXERCISE_VARIANTS.map(v =>
+          v.id === 'air_squat'
+            ? { ...v, metconMetadata: { ...v.metconMetadata!, loadMode: 'optional' as const } }
+            : v
+        );
+        const fpBase = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS).catalogFingerprint;
+        const fpMod = adaptMetconCandidates(modifiedVariants).catalogFingerprint;
+        expect(fpMod).not.toBe(fpBase);
+      });
+
+      it('4. catalogo con variante modificata in equipmentRequirements produce fingerprint differente', () => {
+        const modifiedVariants = INITIAL_EXERCISE_VARIANTS.map(v =>
+          v.id === 'air_squat'
+            ? {
+                ...v,
+                metconMetadata: {
+                  ...v.metconMetadata!,
+                  equipmentRequirements: [['sbarra' as const]]
+                }
+              }
+            : v
+        );
+        const fpBase = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS).catalogFingerprint;
+        const fpMod = adaptMetconCandidates(modifiedVariants).catalogFingerprint;
+        expect(fpMod).not.toBe(fpBase);
+      });
+
+      it('5. catalogo con variante modificata in environmentRequirements produce fingerprint differente', () => {
+        const modifiedVariants = INITIAL_EXERCISE_VARIANTS.map(v =>
+          v.id === 'air_squat'
+            ? {
+                ...v,
+                metconMetadata: {
+                  ...v.metconMetadata!,
+                  environmentRequirements: ['wall_support' as const]
+                }
+              }
+            : v
+        );
+        const fpBase = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS).catalogFingerprint;
+        const fpMod = adaptMetconCandidates(modifiedVariants).catalogFingerprint;
+        expect(fpMod).not.toBe(fpBase);
+      });
+
+      it('6. catalogo con variante modificata in redundancyGroup produce fingerprint differente', () => {
+        const modifiedVariants = INITIAL_EXERCISE_VARIANTS.map(v =>
+          v.id === 'air_squat'
+            ? {
+                ...v,
+                metconMetadata: {
+                  ...v.metconMetadata!,
+                  redundancyGroup: 'custom_rg_squat'
+                }
+              }
+            : v
+        );
+        const fpBase = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS).catalogFingerprint;
+        const fpMod = adaptMetconCandidates(modifiedVariants).catalogFingerprint;
+        expect(fpMod).not.toBe(fpBase);
+      });
+
+      it('7. shuffling dell ordine del catalogo produce lo stesso identico catalogFingerprint', () => {
+        const shuffled = [...INITIAL_EXERCISE_VARIANTS].reverse();
+        const fpBase = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS).catalogFingerprint;
+        const fpShuffled = adaptMetconCandidates(shuffled).catalogFingerprint;
+        expect(fpShuffled).toBe(fpBase);
+      });
+    });
+
+    describe('R3: Distinct Inventory Statuses in Generator', () => {
+      it('1. inventario mancante o non fornito genera status inventory_unspecified', () => {
+        const resUnspec = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: createUnspecifiedMetconInventory(),
+          seed: 'r3-test-1'
+        });
+        expect(resUnspec.status).toBe('inventory_unspecified');
+        expect(resUnspec.title).toMatch(/inventario non configurato/i);
+      });
+
+      it('2. inventario con token non validi o struttura malformata genera status inventory_invalid', () => {
+        const badInv = {
+          availabilityState: 'specified',
+          availableEquipment: ['invalid_equipment_token_xyz'],
+          availableEnvironment: []
+        } as unknown as MetconUserInventory;
+        const resInvalid = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: badInv,
+          seed: 'r3-test-2'
+        });
+        expect(resInvalid.status).toBe('inventory_invalid');
+        expect(resInvalid.title).toMatch(/inventario non valido/i);
+      });
+
+      it('3. conflitto tra inventario dichiarato e contesto genera status inventory_conflicting', () => {
+        const fullGym = createMetconInventoryFromPreset('full_gym');
+        const bwInv = createMetconInventoryFromPreset('bodyweight_only');
+        const ctxBw = analyzeMetconContext(
+          { mode: 'standalone', context: { inventory: bwInv } },
+          INITIAL_EXERCISE_VARIANTS
+        );
+        const resConflicting = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGym,
+          contextAnalysis: ctxBw,
+          seed: 'r3-test-3'
+        });
+        expect(resConflicting.status).toBe('inventory_conflicting');
+        expect(resConflicting.title).toMatch(/conflitto/i);
+      });
+
+      it('4. inventario specified vuoto [], [] non viene classificato come unspecified', () => {
+        const emptyInv = createMetconInventoryFromPreset('bodyweight_only');
+        const resEmpty = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: emptyInv,
+          seed: 'r3-test-4'
+        });
+        expect(resEmpty.status).toBe('complete');
+        expect(resEmpty.status).not.toBe('inventory_unspecified');
+      });
+
+      it('5. gli status preesistenti rimangono rigorosamente preservati', () => {
+        const fullGym = createMetconInventoryFromPreset('full_gym');
+        // complete
+        const resComplete = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGym,
+          seed: 'r3-complete'
+        });
+        expect(resComplete.status).toBe('complete');
+
+        // missing_cardio
+        const bwInv = createMetconInventoryFromPreset('bodyweight_only');
+        const resMissingCardio = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: bwInv,
+          cardioPolicy: 'required',
+          seed: 'r3-cardio'
+        });
+        expect(resMissingCardio.status).toBe('missing_cardio');
+
+        // insufficient_candidates
+        const smallCatalog = [getVariant('air_squat')];
+        const resInsufficient = generateRandomMetcon({
+          variants: smallCatalog,
+          inventory: fullGym,
+          seed: 'r3-insufficient'
+        });
+        expect(resInsufficient.status).toBe('insufficient_candidates');
+
+        // invalid_options
+        const resInvalidOptions = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGym,
+          durationMin: 5,
+          seed: 'r3-invalid-opts'
+        });
+        expect(resInvalidOptions.status).toBe('invalid_options');
+      });
     });
   });
 });

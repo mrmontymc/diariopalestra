@@ -129,9 +129,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
         preferredType: 'amrap'
       });
 
-      const expectedFingerprint = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS, {
-        format: 'amrap'
-      }).catalogFingerprint;
+      const expectedFingerprint = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS).catalogFingerprint;
 
       expect(gen.status).toBe('complete');
       expect(gen.generationMetadata).toEqual({
