@@ -1273,4 +1273,203 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       });
     });
   });
+
+  describe('9.6 M.3.2.6.1.2 — Indipendenza del Catalog Fingerprint dal contesto di generazione e fallback', () => {
+    it('6.5.14-16 stesso catalogo con inventory, contextAnalysis e seed differenti produce identico catalogFingerprint', () => {
+      const fullGym = createMetconInventoryFromPreset('full_gym');
+      const homeGym = createMetconInventoryFromPreset('home_gym_essential');
+      const bwOnly = createMetconInventoryFromPreset('bodyweight_only');
+      const unspec = createUnspecifiedMetconInventory();
+
+      const ctxFullNormal = analyzeMetconContext(
+        { mode: 'standalone', context: { inventory: fullGym } },
+        INITIAL_EXERCISE_VARIANTS
+      );
+      const ctxFullFriday = analyzeMetconContext(
+        { mode: 'standalone', context: { inventory: fullGym, playedVolleyballFriday: true } },
+        INITIAL_EXERCISE_VARIANTS
+      );
+      const ctxPlanned = analyzeMetconContext(
+        {
+          mode: 'planned',
+          routine: DEFAULT_WEEKLY_ROUTINES[0],
+          context: { inventory: fullGym }
+        },
+        INITIAL_EXERCISE_VARIANTS
+      );
+
+      const genFullA = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        contextAnalysis: ctxFullNormal,
+        seed: 'seed-alpha'
+      });
+      const genFullB = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        contextAnalysis: ctxFullFriday,
+        seed: 'seed-beta'
+      });
+      const genPlanned = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        contextAnalysis: ctxPlanned,
+        seed: 'seed-gamma'
+      });
+      const genHome = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: homeGym,
+        seed: 'seed-delta'
+      });
+      const genBw = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: bwOnly,
+        seed: 'seed-epsilon'
+      });
+      const genUnspec = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: unspec,
+        seed: 'seed-zeta'
+      });
+
+      const expected = genFullA.catalogFingerprint;
+      expect(expected).toMatch(/^fnv1a_[0-9a-f]{8}$/);
+      expect(genFullB.catalogFingerprint).toBe(expected);
+      expect(genPlanned.catalogFingerprint).toBe(expected);
+      expect(genHome.catalogFingerprint).toBe(expected);
+      expect(genBw.catalogFingerprint).toBe(expected);
+      expect(genUnspec.catalogFingerprint).toBe(expected);
+    });
+
+    it('6.5.17 differenti livelli di fallback (0, 1, 2, 3) sullo stesso catalogo mantengono identico catalogFingerprint', () => {
+      const fullGym = createMetconInventoryFromPreset('full_gym');
+
+      const sharedCatalogL0L1L2: ExerciseVariant[] = [
+        {
+          ...getVariant('air_bike'),
+          metconMetadata: {
+            ...getVariant('air_bike').metconMetadata!,
+            allowedFormats: ['amrap', 'for_time']
+          }
+        },
+        {
+          ...getVariant('air_squat'),
+          metconMetadata: {
+            ...getVariant('air_squat').metconMetadata!,
+            allowedFormats: ['amrap']
+          }
+        }, // hipsLegs, eligible solo in amrap
+        {
+          ...getVariant('push_up'),
+          metconMetadata: {
+            ...getVariant('push_up').metconMetadata!,
+            allowedFormats: ['amrap']
+          }
+        }, // powerOverhead, eligible solo in amrap
+        {
+          ...getVariant('thruster_manubri'),
+          metconMetadata: {
+            ...getVariant('thruster_manubri').metconMetadata!,
+            allowedFormats: ['for_time']
+          }
+        }, // eligible solo in for_time (1 solo eligible -> forza Livello 2!)
+        {
+          ...getVariant('power_clean_bilanciere'),
+          metconMetadata: {
+            ...getVariant('power_clean_bilanciere').metconMetadata!,
+            allowedFormats: ['for_time']
+          }
+        }, // conditional ammesso solo in for_time
+        getVariant('leg_extension') // not_eligible presente nel catalogo
+      ];
+
+      const genL0 = generateRandomMetcon({
+        variants: sharedCatalogL0L1L2,
+        inventory: fullGym,
+        preferredType: 'amrap',
+        functionalCount: 2,
+        seed: 'fb-l0'
+      });
+      const genL1 = generateRandomMetcon({
+        variants: sharedCatalogL0L1L2,
+        inventory: fullGym,
+        preferredType: 'amrap',
+        functionalCount: 3,
+        seed: 'fb-l1'
+      });
+      const genL2 = generateRandomMetcon({
+        variants: sharedCatalogL0L1L2,
+        inventory: fullGym,
+        preferredType: 'for_time',
+        functionalCount: 2,
+        seed: 'fb-l2'
+      });
+
+      expect(genL0.status).toBe('complete');
+      expect(genL0.fallbackLevel).toBe(0);
+      expect(genL1.status).toBe('complete');
+      expect(genL1.fallbackLevel).toBe(1);
+      expect(genL2.status).toBe('complete');
+      expect(genL2.fallbackLevel).toBe(2);
+
+      expect(genL1.catalogFingerprint).toBe(genL0.catalogFingerprint);
+      expect(genL2.catalogFingerprint).toBe(genL0.catalogFingerprint);
+
+      // Catalogo per confronto Livello 0 vs Livello 3 sullo stesso insieme di varianti:
+      // - amrap, functionalCount=2: kb_swing (hipsLegs) + push_up (powerOverhead) -> Livello 0
+      // - for_time, functionalCount=2: air_squat (hipsLegs) + kb_swing (hipsLegs) -> Livello 3 (stesso bucket)
+      const sharedCatalogL0L3: ExerciseVariant[] = [
+        {
+          ...getVariant('air_bike'),
+          metconMetadata: {
+            ...getVariant('air_bike').metconMetadata!,
+            allowedFormats: ['amrap', 'for_time']
+          }
+        },
+        {
+          ...getVariant('air_squat'),
+          metconMetadata: {
+            ...getVariant('air_squat').metconMetadata!,
+            allowedFormats: ['for_time']
+          }
+        }, // hipsLegs
+        {
+          ...getVariant('kb_swing'),
+          metconMetadata: {
+            ...getVariant('kb_swing').metconMetadata!,
+            allowedFormats: ['amrap', 'for_time']
+          }
+        }, // hipsLegs
+        {
+          ...getVariant('push_up'),
+          metconMetadata: {
+            ...getVariant('push_up').metconMetadata!,
+            allowedFormats: ['amrap']
+          }
+        }, // powerOverhead
+        getVariant('leg_extension') // not_eligible
+      ];
+
+      const genBase0 = generateRandomMetcon({
+        variants: sharedCatalogL0L3,
+        inventory: fullGym,
+        preferredType: 'amrap',
+        functionalCount: 2,
+        seed: 'fb-l0-ref'
+      });
+      const genL3 = generateRandomMetcon({
+        variants: sharedCatalogL0L3,
+        inventory: fullGym,
+        preferredType: 'for_time',
+        functionalCount: 2,
+        seed: 'fb-l3'
+      });
+
+      expect(genBase0.status).toBe('complete');
+      expect(genBase0.fallbackLevel).toBe(0);
+      expect(genL3.status).toBe('complete');
+      expect(genL3.fallbackLevel).toBe(3);
+      expect(genL3.catalogFingerprint).toBe(genBase0.catalogFingerprint);
+    });
+  });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   adaptMetconCandidates,
+  computeMetconReferenceCatalogFingerprint,
   isCandidateBodyweight,
   scalePrescriptionForDuration
 } from '../utils/metconCandidateAdapter';
@@ -506,5 +507,333 @@ describe('FASE M.1.1a.3 — prescriptionUnit in MetconMovementItem, Generator, C
     if (!invalidRes.ok) {
       expect(invalidRes.code).toBe('VALIDATION_ERROR');
     }
+  });
+});
+
+describe('FASE M.3.2.6.1.2 — Catalog Fingerprint indipendente dall auto-eleggibilità', () => {
+  const getVar = (id: string): ExerciseVariant => {
+    const found = INITIAL_EXERCISE_VARIANTS.find(v => v.id === id);
+    if (!found) throw new Error(`Missing variant: ${id}`);
+    return found;
+  };
+
+  it('6.1 include varianti eligible, conditional e not_eligible valide ed esclude archiviate e invalide', () => {
+    const eligibleVar = getVar('air_squat');
+    const conditionalVar = getVar('power_clean_bilanciere');
+    const notEligibleVar = getVar('leg_extension');
+    const base = [eligibleVar];
+    const fpEmpty = computeMetconReferenceCatalogFingerprint([]);
+    const fpEligible = computeMetconReferenceCatalogFingerprint(base);
+    expect(fpEligible).not.toBe(fpEmpty);
+
+    // 1 & 2. conditional contribuisce al fingerprint
+    const fpWithConditional = computeMetconReferenceCatalogFingerprint([
+      eligibleVar,
+      conditionalVar
+    ]);
+    expect(fpWithConditional).not.toBe(fpEligible);
+
+    // 3. not_eligible contribuisce al fingerprint
+    const fpWithNotEligible = computeMetconReferenceCatalogFingerprint([
+      eligibleVar,
+      notEligibleVar
+    ]);
+    expect(fpWithNotEligible).not.toBe(fpEligible);
+
+    // 4. archiviata (eligible, conditional o not_eligible) NON contribuisce al fingerprint
+    const archivedEligible: ExerciseVariant = {
+      ...getVar('push_up'),
+      isArchived: true,
+      archivedAt: 1_700_000_000_000
+    };
+    const archivedConditional: ExerciseVariant = {
+      ...conditionalVar,
+      isArchived: true
+    };
+    const archivedNotEligible: ExerciseVariant = {
+      ...notEligibleVar,
+      isArchived: true
+    };
+    expect(
+      computeMetconReferenceCatalogFingerprint([
+        eligibleVar,
+        archivedEligible,
+        archivedConditional,
+        archivedNotEligible
+      ])
+    ).toBe(fpEligible);
+
+    // 5. variante con metadati strutturalmente invalidi o incompleti NON contribuisce al fingerprint
+    const invalidM1: ExerciseVariant = {
+      ...getVar('push_up'),
+      id: 'invalid_m1_fp',
+      primaryPattern: 'pattern_inesistente' as any
+    };
+    const invalidC2: ExerciseVariant = {
+      ...getVar('push_up'),
+      id: 'invalid_c2_fp',
+      metconMetadata: {
+        ...getVar('push_up').metconMetadata!,
+        loadMode: 'required',
+        equipmentRequirements: [] // invalido: required non può avere []
+      }
+    };
+    const unclassifiedCustom: ExerciseVariant = {
+      id: 'custom_unclassified_fp',
+      name: 'Custom Unclassified',
+      parentPattern: 'squat',
+      category: 'funzionale',
+      muscleGroup: 'gambe',
+      equipment: 'corpo libero',
+      defaultUnit: 'ripetizioni',
+      progressionRule: 'linear',
+      isDefaultInPdf: false
+    };
+    expect(
+      computeMetconReferenceCatalogFingerprint([
+        eligibleVar,
+        invalidM1,
+        invalidC2,
+        unclassifiedCustom
+      ])
+    ).toBe(fpEligible);
+  });
+
+  it('6.2 rileva modifiche a loadMode, equipmentRequirements, environmentRequirements e redundancyGroup su varianti conditional e not_eligible', () => {
+    const baseConditional: ExerciseVariant = {
+      ...getVar('power_clean_bilanciere'),
+      metconMetadata: {
+        ...getVar('power_clean_bilanciere').metconMetadata!,
+        loadMode: 'required',
+        equipmentRequirements: [['bilanciere']],
+        environmentRequirements: [],
+        redundancyGroup: 'clean_group'
+      }
+    };
+    const fpCondBase = adaptMetconCandidates([getVar('air_squat'), baseConditional]).catalogFingerprint;
+
+    expect(
+      adaptMetconCandidates([
+        getVar('air_squat'),
+        {
+          ...baseConditional,
+          metconMetadata: { ...baseConditional.metconMetadata!, loadMode: 'optional' }
+        }
+      ]).catalogFingerprint
+    ).not.toBe(fpCondBase);
+
+    expect(
+      adaptMetconCandidates([
+        getVar('air_squat'),
+        {
+          ...baseConditional,
+          metconMetadata: {
+            ...baseConditional.metconMetadata!,
+            equipmentRequirements: [['manubri']]
+          }
+        }
+      ]).catalogFingerprint
+    ).not.toBe(fpCondBase);
+
+    expect(
+      adaptMetconCandidates([
+        getVar('air_squat'),
+        {
+          ...baseConditional,
+          metconMetadata: {
+            ...baseConditional.metconMetadata!,
+            environmentRequirements: ['linear_space']
+          }
+        }
+      ]).catalogFingerprint
+    ).not.toBe(fpCondBase);
+
+    expect(
+      adaptMetconCandidates([
+        getVar('air_squat'),
+        {
+          ...baseConditional,
+          metconMetadata: {
+            ...baseConditional.metconMetadata!,
+            redundancyGroup: 'alt_clean_group'
+          }
+        }
+      ]).catalogFingerprint
+    ).not.toBe(fpCondBase);
+
+    // Controlli equivalenti su una variante not_eligible (esclusa dai pool ma presente nel fingerprint)
+    const baseNotEligible: ExerciseVariant = {
+      ...getVar('leg_extension'),
+      metconMetadata: {
+        ...getVar('leg_extension').metconMetadata!,
+        loadMode: 'required',
+        equipmentRequirements: [['manubri']],
+        environmentRequirements: [],
+        redundancyGroup: 'not_elig_rg'
+      }
+    };
+    const poolsNotEligBase = adaptMetconCandidates([getVar('air_squat'), baseNotEligible]);
+    expect(poolsNotEligBase.allEligibleCandidates.map(c => c.variantId)).toEqual(['air_squat']);
+
+    expect(
+      adaptMetconCandidates([
+        getVar('air_squat'),
+        {
+          ...baseNotEligible,
+          metconMetadata: { ...baseNotEligible.metconMetadata!, loadMode: 'optional' }
+        }
+      ]).catalogFingerprint
+    ).not.toBe(poolsNotEligBase.catalogFingerprint);
+
+    expect(
+      adaptMetconCandidates([
+        getVar('air_squat'),
+        {
+          ...baseNotEligible,
+          metconMetadata: {
+            ...baseNotEligible.metconMetadata!,
+            equipmentRequirements: [['kettlebell']]
+          }
+        }
+      ]).catalogFingerprint
+    ).not.toBe(poolsNotEligBase.catalogFingerprint);
+
+    expect(
+      adaptMetconCandidates([
+        getVar('air_squat'),
+        {
+          ...baseNotEligible,
+          metconMetadata: {
+            ...baseNotEligible.metconMetadata!,
+            environmentRequirements: ['wall_support']
+          }
+        }
+      ]).catalogFingerprint
+    ).not.toBe(poolsNotEligBase.catalogFingerprint);
+
+    expect(
+      adaptMetconCandidates([
+        getVar('air_squat'),
+        {
+          ...baseNotEligible,
+          metconMetadata: {
+            ...baseNotEligible.metconMetadata!,
+            redundancyGroup: 'not_elig_rg_alt'
+          }
+        }
+      ]).catalogFingerprint
+    ).not.toBe(poolsNotEligBase.catalogFingerprint);
+
+    // Distinzione tra campo assente (undefined) e campo esplicitamente vuoto ([])
+    const fpNotEligUndefined = adaptMetconCandidates([
+      getVar('air_squat'),
+      getVar('leg_extension')
+    ]).catalogFingerprint;
+    const fpNotEligEmptyArrays = adaptMetconCandidates([
+      getVar('air_squat'),
+      {
+        ...getVar('leg_extension'),
+        metconMetadata: {
+          ...getVar('leg_extension').metconMetadata!,
+          loadMode: 'none',
+          equipmentRequirements: [],
+          environmentRequirements: []
+        }
+      }
+    ]).catalogFingerprint;
+    expect(fpNotEligEmptyArrays).not.toBe(fpNotEligUndefined);
+  });
+
+  it('6.3 mantiene separati fingerprint e pool di selezione, senza alterare candidati ammessi né risultati del generatore', () => {
+    const baseSubset = [
+      getVar('air_bike'),
+      getVar('air_squat'),
+      getVar('push_up'),
+      getVar('kb_swing')
+    ];
+    const withConditionalAndNotEligible = [
+      ...baseSubset,
+      getVar('power_clean_bilanciere'),
+      getVar('leg_extension'),
+      getVar('dip_panche')
+    ];
+
+    const poolsBase = adaptMetconCandidates(baseSubset);
+    const poolsExtended = adaptMetconCandidates(withConditionalAndNotEligible);
+
+    // Il fingerprint cambia, ma i pool ammessi restano identici (conditional e not_eligible restano esclusi)
+    expect(poolsExtended.catalogFingerprint).not.toBe(poolsBase.catalogFingerprint);
+    expect(poolsExtended.allEligibleCandidates.map(c => c.variantId)).toEqual(
+      poolsBase.allEligibleCandidates.map(c => c.variantId)
+    );
+    expect(poolsExtended.allEligibleCandidates.some(c => c.variantId === 'power_clean_bilanciere')).toBe(false);
+    expect(poolsExtended.allEligibleCandidates.some(c => c.variantId === 'leg_extension')).toBe(false);
+    expect(poolsExtended.allEligibleCandidates.some(c => c.variantId === 'dip_panche')).toBe(false);
+
+    // Anche il generatore produce esattamente gli stessi movimenti a parità di input e seed
+    const genBase = generateRandomMetcon({
+      variants: baseSubset,
+      inventory: fullGymInventory,
+      seed: 'sep-check-seed',
+      durationMin: 12,
+      preferredType: 'amrap'
+    });
+    const genExtended = generateRandomMetcon({
+      variants: withConditionalAndNotEligible,
+      inventory: fullGymInventory,
+      seed: 'sep-check-seed',
+      durationMin: 12,
+      preferredType: 'amrap'
+    });
+
+    expect(genBase.status).toBe('complete');
+    expect(genExtended.status).toBe('complete');
+    expect(genExtended.catalogFingerprint).not.toBe(genBase.catalogFingerprint);
+    expect(genExtended.allMovements).toEqual(genBase.allMovements);
+    expect(genExtended.title).toBe(genBase.title);
+    expect(genExtended.instructions).toBe(genBase.instructions);
+  });
+
+  it('6.4 determinismo: indipendente dall ordine varianti, ordine insiemi semantici, note descrittive e ripetizioni', () => {
+    const complexVariant: ExerciseVariant = {
+      ...getVar('power_clean_bilanciere'),
+      secondaryPatterns: ['squat', 'hinge'],
+      secondaryMuscles: ['glutei', 'dorso'],
+      metconMetadata: {
+        ...getVar('power_clean_bilanciere').metconMetadata!,
+        allowedFormats: ['for_time', 'emom', 'rounds_cap'],
+        eligibilityRestrictions: ['heavy_barbell_cycling', 'machine_or_rack_setup'],
+        equipmentRequirements: [
+          ['bilanciere', 'box_plyo'],
+          ['manubri', 'kettlebell']
+        ],
+        environmentRequirements: ['linear_space', 'elevated_surface']
+      }
+    };
+    const reorderedSetsVariant: ExerciseVariant = {
+      ...complexVariant,
+      secondaryPatterns: ['hinge', 'squat'],
+      secondaryMuscles: ['dorso', 'glutei'],
+      metconMetadata: {
+        ...complexVariant.metconMetadata!,
+        allowedFormats: ['rounds_cap', 'emom', 'for_time'],
+        eligibilityRestrictions: ['machine_or_rack_setup', 'heavy_barbell_cycling'],
+        equipmentRequirements: [
+          ['kettlebell', 'manubri'],
+          ['box_plyo', 'bilanciere']
+        ],
+        environmentRequirements: ['elevated_surface', 'linear_space']
+      }
+    };
+
+    const catalogA = [getVar('air_squat'), complexVariant, getVar('leg_extension')];
+    const catalogB = [getVar('leg_extension'), reorderedSetsVariant, getVar('air_squat')];
+
+    const fpA1 = computeMetconReferenceCatalogFingerprint(catalogA);
+    const fpA2 = computeMetconReferenceCatalogFingerprint(catalogA);
+    const fpB = computeMetconReferenceCatalogFingerprint(catalogB);
+
+    expect(fpA1).toBe(fpA2);
+    expect(fpA1).toBe(fpB);
   });
 });

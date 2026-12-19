@@ -2,17 +2,26 @@ import {
   EquipmentType,
   ExerciseCategory,
   ExerciseVariant,
+  JointImpactLevel,
   MetconConfig,
+  MetconEligibilityRestriction,
+  MetconEligibilityStatus,
+  MetconEnvironmentRequirement,
+  MetconEquipmentRequirementGroup,
   MetconExerciseMetadata,
+  MetconLoadMode,
   MetconPrescriptionRange,
   MetconPrescriptionUnit,
   MovementPattern,
-  MuscleGroup
+  MuscleGroup,
+  StressLoadLevel,
+  TechnicalComplexityLevel
 } from '../types/workout';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import {
   isVariantMetconAutoEligible,
-  normalizeVariantMetconMetadata
+  normalizeVariantMetconMetadata,
+  type NormalizedVariantMetconProfile
 } from './metconCatalog';
 import { hashSeedToUint32 } from './metconSeed';
 
@@ -213,6 +222,30 @@ export function formatPrescriptionLabel(
   return label;
 }
 
+interface CanonicalCatalogFingerprintEntry {
+  id: string;
+  cat: ExerciseCategory;
+  eq: EquipmentType;
+  bw: boolean;
+  cardio: boolean;
+  pp: MovementPattern;
+  sp: MovementPattern[];
+  pm: MuscleGroup;
+  sm: MuscleGroup[];
+  el: MetconEligibilityStatus;
+  ji: JointImpactLevel;
+  ll: StressLoadLevel;
+  al: StressLoadLevel;
+  tc: TechnicalComplexityLevel;
+  lm: MetconLoadMode | null;
+  eqr: MetconEquipmentRequirementGroup[] | null;
+  enr: MetconEnvironmentRequirement[] | null;
+  rg: string | null;
+  er: MetconEligibilityRestriction[] | null;
+  af: MetconConfig['type'][] | null;
+  rx: Array<{ u: MetconPrescriptionUnit; min: number; max: number }> | null;
+}
+
 function compareAsciiStrings(a: string, b: string): number {
   if (a === b) return 0;
   return a < b ? -1 : 1;
@@ -224,9 +257,153 @@ function compareMetconCandidates(a: MetconCandidate, b: MetconCandidate): number
   return compareAsciiStrings(a.name, b.name);
 }
 
+function buildCanonicalFingerprintEntry(params: {
+  variantId: string;
+  category: ExerciseCategory;
+  equipment: EquipmentType;
+  isBodyweight: boolean;
+  isCardio: boolean;
+  primaryPattern: MovementPattern;
+  secondaryPatterns: readonly MovementPattern[];
+  primaryMuscleGroup: MuscleGroup;
+  secondaryMuscles: readonly MuscleGroup[];
+  metadata: MetconExerciseMetadata;
+  prescriptions?: readonly MetconPrescriptionRange[];
+}): CanonicalCatalogFingerprintEntry {
+  const { metadata } = params;
+  const canonicalEqReq =
+    metadata.equipmentRequirements !== undefined
+      ? metadata.equipmentRequirements
+          .map(group => [...group].sort(compareAsciiStrings))
+          .sort((a, b) => compareAsciiStrings(a.join(','), b.join(',')))
+      : null;
+  const canonicalEnvReq =
+    metadata.environmentRequirements !== undefined
+      ? [...metadata.environmentRequirements].sort(compareAsciiStrings)
+      : null;
+  const canonicalRestrictions =
+    metadata.eligibilityRestrictions !== undefined
+      ? [...metadata.eligibilityRestrictions].sort(compareAsciiStrings)
+      : null;
+  const canonicalAllowedFormats =
+    metadata.allowedFormats !== undefined
+      ? [...metadata.allowedFormats].sort(compareAsciiStrings)
+      : null;
+  const rawPrescriptions = params.prescriptions ?? metadata.prescriptions;
+  const canonicalPrescriptions =
+    rawPrescriptions !== undefined
+      ? [...rawPrescriptions]
+          .map(p => ({ u: p.unit, min: p.min, max: p.max }))
+          .sort(
+            (a, b) =>
+              compareAsciiStrings(a.u, b.u) || a.min - b.min || a.max - b.max
+          )
+      : null;
+
+  return {
+    id: params.variantId,
+    cat: params.category,
+    eq: params.equipment,
+    bw: params.isBodyweight,
+    cardio: params.isCardio,
+    pp: params.primaryPattern,
+    sp: [...params.secondaryPatterns].sort(compareAsciiStrings),
+    pm: params.primaryMuscleGroup,
+    sm: [...params.secondaryMuscles].sort(compareAsciiStrings),
+    el: metadata.eligibility,
+    ji: metadata.jointImpact,
+    ll: metadata.lumbarLoad,
+    al: metadata.axialLoad,
+    tc: metadata.technicalComplexity,
+    lm: metadata.loadMode ?? null,
+    eqr: canonicalEqReq,
+    enr: canonicalEnvReq,
+    rg: metadata.redundancyGroup !== undefined ? metadata.redundancyGroup.trim() : null,
+    er: canonicalRestrictions,
+    af: canonicalAllowedFormats,
+    rx: canonicalPrescriptions
+  };
+}
+
+function compareCanonicalFingerprintEntries(
+  a: CanonicalCatalogFingerprintEntry,
+  b: CanonicalCatalogFingerprintEntry
+): number {
+  const byId = compareAsciiStrings(a.id, b.id);
+  if (byId !== 0) return byId;
+  return compareAsciiStrings(JSON.stringify(a), JSON.stringify(b));
+}
+
+function projectVariantForCatalogFingerprint(
+  variant: ExerciseVariant,
+  normalized: NormalizedVariantMetconProfile
+): CanonicalCatalogFingerprintEntry | null {
+  if (
+    !normalized.variantId ||
+    !normalized.isComplete ||
+    !normalized.metadata ||
+    !normalized.primaryPattern ||
+    normalized.errors.length > 0
+  ) {
+    return null;
+  }
+
+  const isBodyweight = normalized.metadata.loadMode === 'none';
+  const isCardio =
+    variant.category === 'cardio' || normalized.primaryPattern === 'cyclic_cardio';
+
+  return buildCanonicalFingerprintEntry({
+    variantId: normalized.variantId,
+    category: variant.category,
+    equipment: variant.equipment,
+    isBodyweight,
+    isCardio,
+    primaryPattern: normalized.primaryPattern,
+    secondaryPatterns: normalized.secondaryPatterns,
+    primaryMuscleGroup: normalized.primaryMuscleGroup || variant.muscleGroup,
+    secondaryMuscles: normalized.secondaryMuscles,
+    metadata: normalized.metadata
+  });
+}
+
 /**
  * Computes a compact, deterministic, order-independent FNV-1a 32-bit diagnostic
- * fingerprint over the canonical representation of eligible METCON candidates.
+ * fingerprint over the canonical representation of all active, structurally valid
+ * catalog variants (regardless of eligibility: `eligible`, `conditional`, or `not_eligible`).
+ * Excludes archived variants, structurally invalid/incomplete variants,
+ * presentation/descriptive fields (name, notes, eligibilityNotes, UI flags),
+ * and runtime generation context (inventory, Context Analyzer, seed, format, fallback).
+ */
+export function computeMetconReferenceCatalogFingerprint(
+  variants?: readonly ExerciseVariant[]
+): string {
+  const sourceVariants = variants ?? INITIAL_EXERCISE_VARIANTS;
+  const entries: CanonicalCatalogFingerprintEntry[] = [];
+
+  for (const variant of sourceVariants) {
+    if (!variant || variant.isArchived === true) {
+      continue;
+    }
+    const normalized = normalizeVariantMetconMetadata(variant);
+    const entry = projectVariantForCatalogFingerprint(variant, normalized);
+    if (entry) {
+      entries.push(entry);
+    }
+  }
+
+  entries.sort(compareCanonicalFingerprintEntries);
+  const hash = hashSeedToUint32(
+    JSON.stringify({
+      fingerprintFormatVersion: 2,
+      entries
+    })
+  );
+  return `fnv1a_${hash.toString(16).padStart(8, '0')}`;
+}
+
+/**
+ * Computes a compact, deterministic, order-independent FNV-1a 32-bit diagnostic
+ * fingerprint over the canonical representation of an adapted MetconCandidate subset.
  * Excludes presentation/descriptive fields (notes, eligibilityNotes, UI flags).
  */
 export function computeMetconCatalogFingerprint(
@@ -234,57 +411,37 @@ export function computeMetconCatalogFingerprint(
 ): string {
   const canonicalPayload = [...candidates]
     .sort(compareMetconCandidates)
-    .map(c => {
-      const canonicalEqReq = (c.metadata.equipmentRequirements ?? [])
-        .map(group => [...group].sort(compareAsciiStrings))
-        .sort((a, b) => compareAsciiStrings(a.join(','), b.join(',')));
-      const canonicalEnvReq = [...(c.metadata.environmentRequirements ?? [])].sort(
-        compareAsciiStrings
-      );
-
-      return {
-        id: c.variantId,
-        cat: c.category,
-        eq: c.equipment,
-        bw: c.isBodyweight,
-        cardio: c.isCardio,
-        pp: c.primaryPattern,
-        sp: [...c.secondaryPatterns].sort(compareAsciiStrings),
-        pm: c.primaryMuscleGroup,
-        sm: [...c.secondaryMuscles].sort(compareAsciiStrings),
-        el: c.metadata.eligibility,
-        ji: c.metadata.jointImpact,
-        ll: c.metadata.lumbarLoad,
-        al: c.metadata.axialLoad,
-        tc: c.metadata.technicalComplexity,
-        lm: c.metadata.loadMode ?? null,
-        eqr: canonicalEqReq,
-        enr: canonicalEnvReq,
-        rg: c.metadata.redundancyGroup ?? null,
-        er: c.metadata.eligibilityRestrictions
-          ? [...c.metadata.eligibilityRestrictions].sort(compareAsciiStrings)
-          : [],
-        af: c.metadata.allowedFormats
-          ? [...c.metadata.allowedFormats].sort(compareAsciiStrings)
-          : [],
-        rx: [...c.prescriptions]
-          .map(p => ({ u: p.unit, min: p.min, max: p.max }))
-          .sort((a, b) => compareAsciiStrings(a.u, b.u))
-      };
-    });
+    .map(c =>
+      buildCanonicalFingerprintEntry({
+        variantId: c.variantId,
+        category: c.category,
+        equipment: c.equipment,
+        isBodyweight: c.isBodyweight,
+        isCardio: c.isCardio,
+        primaryPattern: c.primaryPattern,
+        secondaryPatterns: c.secondaryPatterns,
+        primaryMuscleGroup: c.primaryMuscleGroup,
+        secondaryMuscles: c.secondaryMuscles,
+        metadata: c.metadata,
+        prescriptions: c.prescriptions
+      })
+    );
 
   const hash = hashSeedToUint32(JSON.stringify(canonicalPayload));
   return `fnv1a_${hash.toString(16).padStart(8, '0')}`;
 }
 
+export type AdaptedMetconCandidatePools = Omit<AdaptedMetconPools, 'catalogFingerprint'>;
+
 /**
  * Pure and deterministic adapter converting an ExerciseVariant catalog into
- * canonically sorted pools of eligible Metcon candidates.
+ * canonically sorted pools of eligible Metcon candidates without recomputing
+ * the reference catalog fingerprint.
  */
-export function adaptMetconCandidates(
+export function adaptMetconCandidatePools(
   variants?: readonly ExerciseVariant[],
   options?: MetconCandidateFilterOptions
-): AdaptedMetconPools {
+): AdaptedMetconCandidatePools {
   const sourceVariants = variants ?? INITIAL_EXERCISE_VARIANTS;
 
   const cardioCandidates: MetconCandidate[] = [];
@@ -389,7 +546,6 @@ export function adaptMetconCandidates(
   }
 
   const excludedVariantsCount = sourceVariants.length - allEligibleCandidates.length;
-  const catalogFingerprint = computeMetconCatalogFingerprint(allEligibleCandidates);
 
   return {
     cardioCandidates,
@@ -398,7 +554,25 @@ export function adaptMetconCandidates(
     hipsLegsCandidates,
     gymnasticsCoreCandidates,
     allEligibleCandidates,
-    excludedVariantsCount,
+    excludedVariantsCount
+  };
+}
+
+/**
+ * Pure and deterministic adapter converting an ExerciseVariant catalog into
+ * canonically sorted pools of eligible Metcon candidates together with the
+ * canonical reference catalog fingerprint.
+ */
+export function adaptMetconCandidates(
+  variants?: readonly ExerciseVariant[],
+  options?: MetconCandidateFilterOptions
+): AdaptedMetconPools {
+  const sourceVariants = variants ?? INITIAL_EXERCISE_VARIANTS;
+  const pools = adaptMetconCandidatePools(sourceVariants, options);
+  const catalogFingerprint = computeMetconReferenceCatalogFingerprint(sourceVariants);
+
+  return {
+    ...pools,
     catalogFingerprint
   };
 }

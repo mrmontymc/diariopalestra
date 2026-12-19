@@ -10,9 +10,11 @@ import {
 } from '../types/workout';
 import type { MetconContextAnalysis } from '../types/metconContext';
 import {
-  adaptMetconCandidates,
+  adaptMetconCandidatePools,
+  computeMetconReferenceCatalogFingerprint,
   formatPrescriptionLabel,
   scalePrescriptionForDuration,
+  type AdaptedMetconCandidatePools,
   MetconCandidate
 } from './metconCandidateAdapter';
 import {
@@ -134,7 +136,7 @@ function getCandidateRedundancyKey(candidate: MetconCandidate): string | null {
 
 function getCandidateBucket(
   candidate: MetconCandidate,
-  pools: ReturnType<typeof adaptMetconCandidates>
+  pools: AdaptedMetconCandidatePools
 ): FunctionalBucket {
   if (pools.hipsLegsCandidates.some(c => c.variantId === candidate.variantId)) {
     return 'hipsLegs';
@@ -243,7 +245,7 @@ interface FunctionalComboSelection {
 }
 
 function selectFunctionalCombo(params: {
-  pools: ReturnType<typeof adaptMetconCandidates>;
+  pools: AdaptedMetconCandidatePools;
   targetCount: 2 | 3;
   strictSoftPrefs: boolean;
   hasCardioMovement: boolean;
@@ -510,7 +512,7 @@ function tryGenerateAtFallbackSpec(params: {
     hardFilterContext
   );
 
-  const pools = adaptMetconCandidates(hardFilterRes.admittedVariants, {
+  const pools = adaptMetconCandidatePools(hardFilterRes.admittedVariants, {
     bodyweightOnly: options.bodyweightOnly,
     format,
     allowConditional,
@@ -766,10 +768,9 @@ function runOrderedFallbackForFormat(params: {
 export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedMetcon {
   const sourceVariants = options.variants ?? INITIAL_EXERCISE_VARIANTS;
 
-  // R2: Catalog fingerprint is canonical and represents the source variants catalog,
-  // completely independent of inventory, context analysis, seed, or fallback attempts.
-  const baseCatalogPools = adaptMetconCandidates(sourceVariants);
-  const catalogFingerprint = baseCatalogPools.catalogFingerprint;
+  // R2 / M.3.2.6.1.2: Reference catalog fingerprint is computed once over sourceVariants,
+  // independent of eligibility, inventory, context analysis, seed, format, or fallback.
+  const catalogFingerprint = computeMetconReferenceCatalogFingerprint(sourceVariants);
 
   // 0a. Normalize and validate seed (no silent fallback on explicitly invalid seed)
   const seedResolution = normalizeGeneratorSeed(options.seed);

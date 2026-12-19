@@ -9,7 +9,8 @@ import {
 } from '../utils/metconSeed';
 import {
   adaptMetconCandidates,
-  computeMetconCatalogFingerprint
+  computeMetconCatalogFingerprint,
+  computeMetconReferenceCatalogFingerprint
 } from '../utils/metconCandidateAdapter';
 import * as metconGenerator from '../utils/metconGenerator';
 import {
@@ -381,22 +382,28 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
   });
 
   describe('9.5 Catalog fingerprint canonico', () => {
-    it('è stabile, indipendente dall ordine e sensibile solo alle proprietà rilevanti per la generazione', () => {
+    it('è stabile, indipendente dall ordine e sensibile solo alle proprietà semantiche del catalogo di riferimento', () => {
       const basePools = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS);
-      const fpBase = computeMetconCatalogFingerprint(basePools.allEligibleCandidates);
+      const fpBase = computeMetconReferenceCatalogFingerprint(INITIAL_EXERCISE_VARIANTS);
       expect(fpBase).toMatch(/^fnv1a_[0-9a-f]{8}$/);
       expect(basePools.catalogFingerprint).toBe(fpBase);
+      // M.3.2.6.1.2: il fingerprint del catalogo di riferimento non coincide con il sottoinsieme dei soli eligible
+      expect(basePools.catalogFingerprint).not.toBe(
+        computeMetconCatalogFingerprint(basePools.allEligibleCandidates)
+      );
 
       // Permutazione -> stesso fingerprint
       const shuffled = deterministicShuffle(INITIAL_EXERCISE_VARIANTS, 'fp-shuffle');
       const shuffledPools = adaptMetconCandidates(shuffled);
       expect(shuffledPools.catalogFingerprint).toBe(fpBase);
 
-      // Modifica proprietà irrilevante (notes, eligibilityNotes, progressionRule, isDefaultInPdf) -> invariato
+      // Modifica proprietà irrilevante (name, notes, eligibilityNotes, progressionRule, isDefaultInPdf)
+      // su varianti eligible, conditional e not_eligible -> invariato
       const cosmeticallyEdited: ExerciseVariant[] = INITIAL_EXERCISE_VARIANTS.map(v =>
-        v.id === 'air_squat'
+        v.id === 'air_squat' || v.id === 'power_clean_bilanciere' || v.id === 'leg_extension'
           ? {
               ...v,
+              name: `${v.name} (Alias UI)`,
               notes: 'Nota descrittiva aggiornata per il test',
               progressionRule: 'custom-note-only',
               isDefaultInPdf: !v.isDefaultInPdf,
