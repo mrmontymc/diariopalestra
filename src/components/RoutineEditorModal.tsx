@@ -12,6 +12,12 @@ import { useToast } from '../context/ToastContext';
 import { generateRandomMetcon, toMetconConfig } from '../utils/metconGenerator';
 import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
 import {
+  getMetconInventoryBlockMessage,
+  isMetconInventoryBlockStatus,
+  type MetconInventoryBlockStatus
+} from '../utils/metconInventoryLabels';
+import { normalizeMetconUserInventory } from '../utils/metconInventory';
+import {
   buildMetconMovementSemanticSnapshot,
   buildUnresolvedMetconMovementSnapshot,
   classifyMetconMovementSemanticSnapshot
@@ -28,6 +34,7 @@ import { ExercisePickerModal, StandaloneSetsPreset } from './ExercisePickerModal
 import { ExerciseFormModal, ExerciseFormPayload } from './ExerciseFormModal';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+import { MetconInventoryModal } from './MetconInventoryModal';
 import { METRIC_LIMITS } from '../utils/numericInputRules';
 import {
   TABATA_CYCLE_SEC,
@@ -94,6 +101,9 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [wodFilter, setWodFilter] = useState<'all' | 'corpo_libero'>('all');
   const [selectedSealWodId, setSelectedSealWodId] = useState<string>(ALL_CROSSFIT_WODS[0].id);
+  const [showInventoryModal, setShowInventoryModal] = useState(false);
+  const [inventoryBlockStatus, setInventoryBlockStatus] =
+    useState<MetconInventoryBlockStatus | null>(null);
   const [exercisePickerTarget, setExercisePickerTarget] = useState<{
     isOpen: boolean;
     targetType: 'add_standalone' | 'replace_standalone' | 'pair_primary' | 'pair_secondary';
@@ -114,7 +124,19 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     setEditorTab('structure');
     setShowDeleteConfirm(false);
     setShowTemplateReplacePicker(false);
+    setShowInventoryModal(false);
+    setInventoryBlockStatus(null);
   }, [routine, isOpen]);
+
+  useEffect(() => {
+    if (
+      inventoryBlockStatus !== null &&
+      metconInventory?.availabilityState === 'specified' &&
+      !normalizeMetconUserInventory(metconInventory).hadInvalidFields
+    ) {
+      setInventoryBlockStatus(null);
+    }
+  }, [metconInventory, inventoryBlockStatus]);
 
   // Shared ExerciseFormModal creation state
   const [createFormState, setCreateFormState] = useState<{
@@ -580,21 +602,14 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
 
   // --- Metcon Editing Helpers ---
   const getIncompleteMetconFeedback = (gen: ReturnType<typeof generateRandomMetcon>): string => {
-    if (
-      gen.status === 'inventory_unspecified' ||
-      gen.status === 'inventory_invalid' ||
-      gen.status === 'inventory_conflicting'
-    ) {
-      return (
-        gen.reasons?.[0] ||
-        'Impossibile generare Metcon: configura prima l’inventario attrezzatura e ambiente.'
-      );
+    if (isMetconInventoryBlockStatus(gen.status)) {
+      return getMetconInventoryBlockMessage(gen.status);
     }
     if (gen.status === 'missing_cardio') {
       return 'Impossibile generare Metcon: nessun esercizio cardio eleggibile.';
     }
     if (gen.status === 'invalid_options') {
-      return gen.error || gen.instructions;
+      return 'Impossibile generare Metcon con i parametri selezionati.';
     }
     return 'Impossibile generare Metcon: candidati insufficienti nel catalogo.';
   };
@@ -619,13 +634,18 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     if (enabled && !editedRoutine.metcon) {
       const gen = generateRoutineMetcon();
       if (gen.status === 'complete') {
+        setInventoryBlockStatus(null);
         setEditedRoutine(prev => ({ ...prev, isRestDay: false, metcon: toMetconConfig(gen, variants) }));
       } else {
+        setInventoryBlockStatus(
+          isMetconInventoryBlockStatus(gen.status) ? gen.status : null
+        );
         const feedback = getIncompleteMetconFeedback(gen);
         showToast({ tone: 'warning', message: feedback });
         notifyBanner(feedback);
       }
     } else if (!enabled) {
+      setInventoryBlockStatus(null);
       setEditedRoutine(prev => ({ ...prev, metcon: undefined }));
     }
   };
@@ -1474,11 +1494,15 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                     onClick={() => {
                       const gen = generateRoutineMetcon();
                       if (gen.status !== 'complete') {
+                        setInventoryBlockStatus(
+                          isMetconInventoryBlockStatus(gen.status) ? gen.status : null
+                        );
                         const feedback = getIncompleteMetconFeedback(gen);
                         showToast({ tone: 'warning', message: feedback });
                         notifyBanner(feedback);
                         return;
                       }
+                      setInventoryBlockStatus(null);
                       setEditedRoutine(prev => ({
                         ...prev,
                         isRestDay: false,
@@ -1492,6 +1516,25 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                     <span>Genera Metcon (9-15')</span>
                   </button>
                 </div>
+
+                {inventoryBlockStatus && (
+                  <div
+                    role="status"
+                    className="p-2.5 bg-amber-500/10 border border-amber-500/35 rounded-xl space-y-2"
+                  >
+                    <div className="flex items-start gap-2 text-xs text-amber-200">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <span>{getMetconInventoryBlockMessage(inventoryBlockStatus)}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowInventoryModal(true)}
+                      className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-zinc-950 font-bold text-xs uppercase tracking-wider flex items-center justify-center transition-colors"
+                    >
+                      Configura inventario
+                    </button>
+                  </div>
+                )}
 
                 {/* CrossFit & Navy SEAL quick loader */}
                 <div className="pt-2 border-t border-zinc-800 space-y-1.5">
@@ -2305,6 +2348,10 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
           setCreateFormState({ isOpen: false, prefillName: '', target: null })
         }
         onSubmit={handleCreateCustomExerciseSubmit}
+      />
+      <MetconInventoryModal
+        isOpen={isOpen && showInventoryModal}
+        onClose={() => setShowInventoryModal(false)}
       />
     </>
   );

@@ -6,6 +6,7 @@ import {
   Info,
   Layers,
   Moon,
+  PackageCheck,
   Settings,
   Smartphone,
   Sparkles,
@@ -17,6 +18,8 @@ import { useToast } from '../context/ToastContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { calculateBmrPerMin } from '../utils/calorieCalculator';
 import { IRONTRACK_APP_VERSION } from '../utils/backupService';
+import { formatMetconInventorySummary } from '../utils/metconInventoryLabels';
+import { MetconInventoryModal } from './MetconInventoryModal';
 import { BottomSheet } from './ui/BottomSheet';
 
 export interface SettingsModalProps {
@@ -35,11 +38,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onNavigateToRoutines
 }) => {
   const { uiTheme, setUiTheme } = useTheme();
-  const { userProfile, playedVolleyballFriday } = useWorkout();
+  const { userProfile, playedVolleyballFriday, metconInventory } = useWorkout();
   const { showToast } = useToast();
   const { isInstalled, isIOS, hasDeferredPrompt, install } = usePWAInstall();
+  const [showInventoryModal, setShowInventoryModal] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!isOpen) {
+      setShowInventoryModal(false);
+    }
+  }, [isOpen]);
 
   const dailyBmrKcal = Math.round(calculateBmrPerMin(userProfile) * 1440);
+  const inventorySummary = formatMetconInventorySummary(metconInventory);
 
   const handleSelectTheme = (nextTheme: 'dark' | 'apple3d') => {
     if (uiTheme === nextTheme) return;
@@ -259,6 +270,52 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </section>
 
+        {/* Section 3b: METCON Equipment & Environment Inventory */}
+        <section aria-labelledby="settings-metcon-inventory-heading" className="space-y-2.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3
+              id="settings-metcon-inventory-heading"
+              className="text-xs font-semibold uppercase tracking-wider text-zinc-400"
+            >
+              Attrezzatura & Ambiente METCON
+            </h3>
+            <span className="text-[11px] font-medium text-zinc-400">
+              {inventorySummary.badgeLabel}
+            </span>
+          </div>
+
+          <div className="bg-zinc-950/75 border border-zinc-800/90 rounded-2xl p-3.5 space-y-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                  inventorySummary.stateKind === 'unspecified' ||
+                  inventorySummary.stateKind === 'invalid'
+                    ? 'bg-amber-500/15 text-amber-400'
+                    : 'bg-orange-500/15 text-orange-400'
+                }`}
+              >
+                <PackageCheck className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-white">
+                  {inventorySummary.badgeLabel}
+                </div>
+                <p className="text-[11px] text-zinc-400 leading-snug mt-0.5">
+                  {inventorySummary.detailLabel}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowInventoryModal(true)}
+              className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-orange-300 text-xs font-semibold flex items-center justify-center gap-2 border border-zinc-700/70 transition-colors"
+            >
+              <span>Configura inventario</span>
+            </button>
+          </div>
+        </section>
+
         {/* Section 4: App Status, Data & Backup Pointer */}
         <section aria-labelledby="settings-app-heading" className="space-y-2.5">
           <h3
@@ -325,6 +382,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </section>
       </div>
+
+      <MetconInventoryModal
+        isOpen={isOpen && showInventoryModal}
+        onClose={() => setShowInventoryModal(false)}
+      />
     </BottomSheet>
   );
 };

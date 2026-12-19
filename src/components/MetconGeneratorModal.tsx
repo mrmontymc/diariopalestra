@@ -7,6 +7,11 @@ import {
   toMetconResultLog
 } from '../utils/metconGenerator';
 import { MetconResultLog, MetconUserInventory } from '../types/workout';
+import {
+  getMetconInventoryBlockMessage,
+  isMetconInventoryBlockStatus
+} from '../utils/metconInventoryLabels';
+import { MetconInventoryModal } from './MetconInventoryModal';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import {
   Flame,
@@ -52,13 +57,13 @@ function createInitialUnconfiguredMetcon(inventory?: MetconUserInventory): Gener
     functionalMovements: [],
     allMovements: [],
     instructions: isInvalid
-      ? 'I dati dell’inventario METCON risultano non validi o corrotti: verifica la configurazione dell’attrezzatura.'
+      ? 'I dati dell’inventario METCON risultano non validi o incompleti: verifica la configurazione dell’attrezzatura.'
       : 'Inventario attrezzatura e ambiente non configurato: configura prima la tua disponibilità.',
     status: isInvalid ? 'inventory_invalid' : 'inventory_unspecified',
     reasons: [
       isInvalid
-        ? 'I dati dell’inventario METCON risultano non validi o corrotti.'
-        : 'Inventario attrezzatura e ambiente non configurato (unspecified).'
+        ? 'I dati dell’inventario METCON risultano non validi o incompleti.'
+        : 'Inventario attrezzatura e ambiente non configurato.'
     ]
   };
 }
@@ -98,6 +103,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
     () => routines.find(r => !r.isRestDay)?.id || routines[0]?.id || ''
   );
   const [appliedSuccess, setAppliedSuccess] = useState<string | null>(null);
+  const [showInventoryModal, setShowInventoryModal] = useState(false);
 
   const rollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -118,6 +124,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
       clearTimers();
       setIsRolling(false);
       setAppliedSuccess(null);
+      setShowInventoryModal(false);
     }
   }, [isOpen]);
 
@@ -466,7 +473,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
             </div>
 
             {!isComplete ? (
-              <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-xl space-y-2 text-center my-2">
+              <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-xl space-y-2.5 text-center my-2">
                 <div className="flex items-center justify-center gap-1.5 text-amber-400 font-bold text-xs uppercase tracking-wider">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span>
@@ -483,18 +490,29 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                       : 'Candidati Insufficienti'}
                   </span>
                 </div>
-                <p className="text-xs text-zinc-300 leading-relaxed">
-                  {currentMetcon.reasons?.[0] || currentMetcon.instructions}
-                </p>
-                <p className="text-[11px] text-zinc-400">
-                  {currentMetcon.status === 'inventory_unspecified'
-                    ? 'Configura prima l’attrezzatura e l’ambiente disponibili (preset o personalizzato) nelle impostazioni dell’inventario METCON prima di generare un WOD.'
-                    : currentMetcon.status === 'inventory_invalid'
-                    ? 'I dati dell’inventario METCON risultano non validi o corrotti: reimposta un preset o correggi le opzioni personalizzate.'
-                    : currentMetcon.status === 'inventory_conflicting'
-                    ? 'Le disponibilità dichiarate nell’inventario risultano in conflitto con il contesto della seduta corrente.'
-                    : 'Modifica i filtri (es. disattiva corpo libero o varia la durata) oppure arricchisci il catalogo con varianti eleggibili.'}
-                </p>
+                {isMetconInventoryBlockStatus(currentMetcon.status) ? (
+                  <>
+                    <p className="text-xs text-zinc-300 leading-relaxed">
+                      {getMetconInventoryBlockMessage(currentMetcon.status)}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowInventoryModal(true)}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-zinc-950 font-bold text-xs uppercase tracking-wider inline-flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <span>Configura inventario</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-xs text-zinc-300 leading-relaxed">
+                      {currentMetcon.instructions}
+                    </p>
+                    <p className="text-[11px] text-zinc-400">
+                      Modifica i filtri (es. disattiva corpo libero o varia la durata) oppure arricchisci il catalogo con varianti eleggibili.
+                    </p>
+                  </>
+                )}
               </div>
             ) : (
               <>
@@ -684,6 +702,11 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
             </span>
           </button>
         </div>
+
+        <MetconInventoryModal
+          isOpen={isOpen && showInventoryModal}
+          onClose={() => setShowInventoryModal(false)}
+        />
     </ModalShell>
   );
 };
