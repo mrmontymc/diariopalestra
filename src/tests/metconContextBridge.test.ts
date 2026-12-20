@@ -1,0 +1,458 @@
+import { describe, expect, it } from 'vitest';
+import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
+import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
+import { bridgeMetconContextAnalysis } from '../utils/metconContextBridge';
+import {
+  buildMetconMovementSemanticSnapshot,
+  buildUnresolvedMetconMovementSnapshot,
+} from '../utils/metconSemanticSnapshot';
+import type { MetconContextAnalysis } from '../types/metconContext';
+import type { WorkoutRoutine, WorkoutSessionLog } from '../types/workout';
+
+function makeExecutedSession(
+  overrides?: Partial<WorkoutSessionLog>
+): WorkoutSessionLog {
+  return {
+    id: 'session_exec_1',
+    routineId: 'routine_1',
+    routineTitle: 'Full Body A',
+    date: '2026-12-20',
+    startTime: 1700000000000,
+    durationSec: 2700,
+    completed: false,
+    exerciseLogs: [
+      {
+        variantId: 'back_squat',
+        variantName: 'Back Squat',
+        isFondamentale: true,
+        sets: [
+          {
+            setNumber: 1,
+            targetWeight: 100,
+            actualWeight: 100,
+            targetReps: 5,
+            actualReps: 5,
+            completed: true,
+          },
+          {
+            setNumber: 2,
+            targetWeight: 100,
+            actualWeight: 100,
+            targetReps: 5,
+            actualReps: 5,
+            completed: true,
+          },
+        ],
+      },
+      {
+        variantId: 'panca_manubri',
+        variantName: 'Panca piana con manubri',
+        isFondamentale: true,
+        sets: [
+          {
+            setNumber: 1,
+            targetWeight: 20,
+            actualWeight: 20,
+            targetReps: 10,
+            actualReps: 10,
+            completed: true,
+          },
+        ],
+      },
+    ],
+    totalActualRestSec: 180,
+    averageRestSec: 90,
+    restPeriods: [],
+    ...overrides,
+  };
+}
+
+function makePlannedRoutine(overrides?: Partial<WorkoutRoutine>): WorkoutRoutine {
+  return {
+    id: 'routine_plan_1',
+    title: 'Scheda Forza',
+    dayLabel: 'Lunedì',
+    dayKey: 'lun',
+    orderCode: 'A - B',
+    subtitle: 'Squat e spinte',
+    description: 'Seduta pianificata',
+    superSets: [
+      {
+        id: 'ss_1',
+        code: 'A',
+        title: 'A',
+        targetRounds: 3,
+        restBetweenRoundsSec: 90,
+        primary: {
+          variantId: 'back_squat',
+          label: 'Back Squat',
+          targetSets: 3,
+          targetReps: '5',
+          targetRepsNum: 5,
+          type: 'fondamentale',
+        },
+        secondary: {
+          variantId: 'push_up',
+          label: 'Push-up',
+          targetSets: 3,
+          targetReps: '12',
+          targetRepsNum: 12,
+          type: 'metabolico',
+        },
+      },
+    ],
+    ...overrides,
+  };
+}
+
+describe('M.3.2.9.2 — ContextBridge', () => {
+  it('gestisce contextAnalysis assente in standalone come missing_analysis senza lavoro pregresso', () => {
+    const bridged = bridgeMetconContextAnalysis({
+      requestedMode: 'standalone',
+      contextAnalysis: null,
+    });
+    expect(bridged.status).toBe('missing_analysis');
+    expect(bridged.requestedMode).toBe('standalone');
+    expect(bridged.sourceMode).toBeNull();
+    expect(bridged.completeness).toBe('missing');
+    expect(bridged.hasObservablePriorWork).toBe(false);
+    expect(bridged.patternExposures).toEqual([]);
+    expect(bridged.muscleExposures).toEqual([]);
+    expect(bridged.observableVolume).toBeNull();
+    expect(bridged.cardio).toBeNull();
+    expect(bridged.metcon).toBeNull();
+    expect(bridged.equipmentContext).toBeNull();
+    expect(bridged.diagnostics.some(d => d.code === 'context_analysis_missing')).toBe(
+      true
+    );
+  });
+
+  it('gestisce contextAnalysis assente in executed/planned con hasObservablePriorWork null e warning', () => {
+    for (const mode of ['executed', 'planned'] as const) {
+      const bridged = bridgeMetconContextAnalysis({
+        requestedMode: mode,
+      });
+      expect(bridged.status).toBe('missing_analysis');
+      expect(bridged.hasObservablePriorWork).toBeNull();
+      expect(
+        bridged.diagnostics.some(
+          d => d.code === 'context_analysis_missing' && d.severity === 'warning'
+        )
+      ).toBe(true);
+    }
+  });
+
+  it('blocca disallineamento di modalità senza esporre alcuna esposizione incompatibile', () => {
+    const plannedAnalysis = analyzeMetconContext(
+      { mode: 'planned', routine: makePlannedRoutine() },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const mismatchExec = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: plannedAnalysis,
+    });
+    expect(mismatchExec.status).toBe('mode_mismatch');
+    expect(mismatchExec.requestedMode).toBe('executed');
+    expect(mismatchExec.sourceMode).toBe('planned');
+    expect(mismatchExec.hasObservablePriorWork).toBeNull();
+    expect(mismatchExec.patternExposures).toEqual([]);
+    expect(mismatchExec.muscleExposures).toEqual([]);
+    expect(mismatchExec.observableVolume).toBeNull();
+    expect(mismatchExec.cardio).toBeNull();
+    expect(mismatchExec.metcon).toBeNull();
+    expect(mismatchExec.equipmentContext).toBeNull();
+    expect(mismatchExec.contextualConditions.declaredLimitations).toEqual([]);
+    expect(
+      mismatchExec.diagnostics.some(d => d.code === 'context_mode_mismatch')
+    ).toBe(true);
+
+    const execAnalysis = analyzeMetconContext(
+      { mode: 'executed', session: makeExecutedSession() },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const mismatchStandalone = bridgeMetconContextAnalysis({
+      requestedMode: 'standalone',
+      contextAnalysis: execAnalysis,
+    });
+    expect(mismatchStandalone.status).toBe('mode_mismatch');
+    expect(mismatchStandalone.patternExposures).toEqual([]);
+  });
+
+  it('rifiuta strutture invalide o sourceKind invalid_source senza esporre dati', () => {
+    const malformed = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: {} as MetconContextAnalysis,
+    });
+    expect(malformed.status).toBe('invalid_analysis');
+    expect(malformed.hasObservablePriorWork).toBeNull();
+    expect(malformed.patternExposures).toEqual([]);
+
+    const invalidSourceAnalysis = analyzeMetconContext(
+      { mode: 'executed', session: null as unknown as WorkoutSessionLog },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const invalidBridged = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: invalidSourceAnalysis,
+    });
+    expect(invalidBridged.status).toBe('invalid_analysis');
+    expect(invalidBridged.patternExposures).toEqual([]);
+    expect(invalidBridged.observableVolume).toBeNull();
+  });
+
+  it('mantiene separati executed e planned e preserva distinzione kg vs kg_lato', () => {
+    const execAnalysis = analyzeMetconContext(
+      { mode: 'executed', session: makeExecutedSession() },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const execBridged = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: execAnalysis,
+    });
+    expect(execBridged.status).toBe('ready');
+    expect(execBridged.hasObservablePriorWork).toBe(true);
+    expect(execBridged.observableVolume?.setsCompleted).toBe(3);
+    expect(execBridged.observableVolume?.setsPlanned).toBeNull();
+    expect(execBridged.observableVolume?.loadByUnit.kgTonnage).toBe(1000);
+    expect(execBridged.observableVolume?.loadByUnit.kgPerSideTonnage).toBe(200);
+    expect(execBridged.observableVolume?.repsByUnitExecuted.kg).toBe(10);
+    expect(execBridged.observableVolume?.repsByUnitExecuted.kg_lato).toBe(10);
+    expect(execBridged.observableVolume?.repsByUnitPlanned.kg).toBeNull();
+    for (const p of execBridged.patternExposures) {
+      expect(p.plannedSets).toBeNull();
+      expect(p.primaryPlannedSets).toBeNull();
+      expect(p.secondaryPlannedSets).toBeNull();
+    }
+
+    const planAnalysis = analyzeMetconContext(
+      { mode: 'planned', routine: makePlannedRoutine() },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const planBridged = bridgeMetconContextAnalysis({
+      requestedMode: 'planned',
+      contextAnalysis: planAnalysis,
+    });
+    expect(planBridged.status).toBe('ready');
+    expect(planBridged.hasObservablePriorWork).toBe(true);
+    expect(planBridged.observableVolume?.setsCompleted).toBeNull();
+    expect(planBridged.observableVolume?.setsPlanned).toBe(6);
+    expect(planBridged.observableVolume?.loadByUnit.kgTonnage).toBeNull();
+    expect(planBridged.observableVolume?.loadByUnit.kgPerSideTonnage).toBeNull();
+    for (const p of planBridged.patternExposures) {
+      expect(p.completedSets).toBeNull();
+      expect(p.primaryCompletedSets).toBeNull();
+      expect(p.secondaryCompletedSets).toBeNull();
+    }
+  });
+
+  it('preserva esplicitamente la differenza tra 0 e null', () => {
+    const session = makeExecutedSession({
+      exerciseLogs: [
+        {
+          variantId: 'back_squat',
+          variantName: 'Back Squat',
+          isFondamentale: true,
+          sets: [
+            {
+              setNumber: 1,
+              targetWeight: 0,
+              actualWeight: 0,
+              targetReps: 5,
+              actualReps: 0,
+              completed: true,
+            },
+          ],
+        },
+      ],
+      metconLog: {
+        title: 'Test 0',
+        type: 'amrap',
+        movements: [],
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 0,
+        sensations: '',
+        executionStatus: 'completed',
+      },
+    });
+    const analysis = analyzeMetconContext(
+      { mode: 'executed', session },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const bridged = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: analysis,
+    });
+    expect(bridged.metcon?.roundsCompleted).toBe(0);
+    expect(bridged.metcon?.partialReps).toBe(0);
+    expect(bridged.metcon?.elapsedTimeSec).toBe(0);
+    expect(bridged.observableVolume?.secondsExecuted).toBeNull();
+    expect(bridged.observableVolume?.metersExecuted).toBeNull();
+    expect(bridged.observableVolume?.caloriesExecuted).toBeNull();
+    expect(bridged.observableVolume?.setsPlanned).toBeNull();
+  });
+
+  it('preserva integralmente gli snapshot S1-R, S1-U, S2 e S3 senza consultare il catalogo vivo', () => {
+    const s1rSnapshot = buildMetconMovementSemanticSnapshot({
+      variantId: 'kb_swing',
+      name: 'KB Swing',
+      variants: INITIAL_EXERCISE_VARIANTS,
+    });
+    const s1uSnapshot = buildUnresolvedMetconMovementSnapshot({
+      originalVariantId: 'back_squat',
+      originalName: 'Back Squat Custom',
+    });
+
+    const session = makeExecutedSession({
+      exerciseLogs: [],
+      metconLog: {
+        title: 'Mixed Snapshot WOD',
+        type: 'amrap',
+        roundsCompleted: 3,
+        partialReps: 4,
+        elapsedTimeSec: 600,
+        sensations: 'intenso',
+        executionStatus: 'completed',
+        movements: [
+          {
+            variantId: 'kb_swing',
+            name: 'KB Swing',
+            repsOrDist: '15 rip',
+            semanticSnapshot: s1rSnapshot,
+          },
+          {
+            variantId: 'back_squat',
+            name: 'Back Squat Custom',
+            repsOrDist: '10 rip',
+            semanticSnapshot: s1uSnapshot,
+          },
+          {
+            variantId: 'air_squat',
+            name: 'Air Squat Legacy',
+            repsOrDist: '20 rip',
+            // S2: missing snapshot
+          },
+          {
+            variantId: 'row_cardio',
+            name: 'Vogatore Corrotto',
+            repsOrDist: '250 m',
+            // S3: invalid snapshot
+            semanticSnapshot: { formulaVersion: 99 } as never,
+          },
+        ],
+      },
+    });
+
+    const analysis = analyzeMetconContext(
+      { mode: 'executed', session },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const bridged = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: analysis,
+    });
+
+    expect(bridged.metcon?.snapshotDistribution).toEqual({
+      total: 4,
+      resolvedCount: 1,
+      unresolvedCount: 1,
+      legacyMissingCount: 1,
+      invalidCount: 1,
+    });
+    expect(bridged.dataQuality.hasIncompleteOrUnresolvedSnapshots).toBe(true);
+
+    const byName = new Map(bridged.metcon!.movements.map(m => [m.name, m]));
+
+    const s1r = byName.get('KB Swing')!;
+    expect(s1r.snapshotCategory).toBe('S1-R');
+    expect(s1r.primaryPattern).not.toBeNull();
+    expect(s1r.primaryMuscleGroup).not.toBeNull();
+
+    const s1u = byName.get('Back Squat Custom')!;
+    expect(s1u.snapshotCategory).toBe('S1-U');
+    expect(s1u.primaryPattern).toBeNull();
+    expect(s1u.primaryMuscleGroup).toBeNull();
+    expect(s1u.jointImpact).toBeNull();
+
+    const s2 = byName.get('Air Squat Legacy')!;
+    expect(s2.snapshotCategory).toBe('S2');
+    expect(s2.primaryPattern).toBeNull();
+    expect(s2.primaryMuscleGroup).toBeNull();
+
+    const s3 = byName.get('Vogatore Corrotto')!;
+    expect(s3.snapshotCategory).toBe('S3');
+    expect(s3.primaryPattern).toBeNull();
+    expect(s3.snapshotError).not.toBeNull();
+  });
+
+  it('non legge explanation e non fa parsing delle note libere', () => {
+    const analysisA = analyzeMetconContext(
+      {
+        mode: 'executed',
+        session: makeExecutedSession(),
+        context: {
+          notes: ['no_high_impact playedVolleyballFriday evitare squat'],
+          declaredLimitations: [],
+        },
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const analysisB: MetconContextAnalysis = {
+      ...analysisA,
+      explanation: 'TESTO COMPLETAMENTE DIVERSO CON NO_HIGH_IMPACT',
+    };
+
+    const bridgedA = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: analysisA,
+    });
+    const bridgedB = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: analysisB,
+    });
+
+    expect(bridgedA).toEqual(bridgedB);
+    expect(bridgedA.contextualConditions.declaredLimitations).toEqual([]);
+    expect(bridgedA.contextualConditions.hasFreeTextNotes).toBe(true);
+    expect(bridgedA.contextualConditions.playedVolleyballFriday).toBeNull();
+  });
+
+  it('mantiene ordinamento canonico, congela output e non muta input', () => {
+    const analysis = analyzeMetconContext(
+      {
+        mode: 'executed',
+        session: makeExecutedSession(),
+        context: {
+          declaredLimitations: ['Z_limit', 'a_limit', 'A_limit'],
+          availableEquipment: ['vogatore', 'air_bike'],
+          availableEnvironment: ['wall_target', 'linear_space'],
+        },
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+
+    const bridged = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: analysis,
+    });
+
+    expect(Object.isFrozen(analysis)).toBe(false);
+    expect(Object.isFrozen(bridged)).toBe(true);
+    expect(Object.isFrozen(bridged.patternExposures)).toBe(true);
+    expect(bridged.contextualConditions.declaredLimitations).toEqual([
+      'a_limit',
+      'z_limit',
+    ]);
+    expect(bridged.equipmentContext?.declaredAvailable).toEqual([
+      'air_bike',
+      'vogatore',
+    ]);
+    expect(bridged.equipmentContext?.environmentAvailable).toEqual([
+      'linear_space',
+      'wall_target',
+    ]);
+
+    const patternOrder = bridged.patternExposures.map(p => p.pattern);
+    expect(patternOrder).toEqual([...patternOrder].sort());
+  });
+});
