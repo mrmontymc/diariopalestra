@@ -6,6 +6,7 @@ import {
   MetconConfig,
   MetconEligibilityRestriction,
   MetconEligibilityStatus,
+  MetconEmomMode,
   MetconEnvironmentRequirement,
   MetconEquipmentRequirementGroup,
   MetconExerciseMetadata,
@@ -24,6 +25,7 @@ import {
   type NormalizedVariantMetconProfile
 } from './metconCatalog';
 import { hashSeedToUint32 } from './metconSeed';
+import { EMOM_DEFAULT_INTERVAL_SEC } from './metconTiming';
 
 export interface MetconCandidate {
   variantId: string;
@@ -141,16 +143,81 @@ export function isCandidateBodyweight(variant: Partial<ExerciseVariant>): boolea
   return normalized.metadata?.loadMode === 'none';
 }
 
+export interface PrescriptionScalingContext {
+  emomMode?: MetconEmomMode;
+  emomIntervalSec?: number;
+  movementsCount?: number;
+  availableWindowSec?: number;
+}
+
+const EMOM_SCALING_MIN_WINDOW_SEC = 15;
+const EMOM_SCALING_MAX_WINDOW_SEC = 120;
+
 /**
- * Scales a prescription range based on target duration (in minutes).
- * Typically calibrated for Metcons between 9 and 15 minutes.
+ * Resolves the effective available time window (in seconds) per movement for EMOM scaling.
+ * - `alternating_station`: full `emomIntervalSec`
+ * - `all_movements`: `emomIntervalSec / movementsCount`
+ * - When called without explicit EMOM context: values `< 3` min are treated as an explicit
+ *   per-movement window in minutes; total WOD durations `>= 3` min default to the standard
+ *   60s station interval rather than scaling a single interval across 9-15 minutes.
+ */
+export function computeEffectiveEmomMovementWindowSec(
+  durationMin: number,
+  context?: PrescriptionScalingContext
+): number | null {
+  if (typeof durationMin !== 'number' || !Number.isFinite(durationMin) || durationMin <= 0) {
+    return null;
+  }
+
+  if (context?.availableWindowSec !== undefined) {
+    if (
+      typeof context.availableWindowSec !== 'number' ||
+      !Number.isFinite(context.availableWindowSec) ||
+      context.availableWindowSec <= 0
+    ) {
+      return null;
+    }
+    return context.availableWindowSec;
+  }
+
+  if (context?.emomIntervalSec !== undefined) {
+    if (
+      typeof context.emomIntervalSec !== 'number' ||
+      !Number.isFinite(context.emomIntervalSec) ||
+      context.emomIntervalSec <= 0
+    ) {
+      return null;
+    }
+    if (context.emomMode === 'all_movements') {
+      const count = context.movementsCount;
+      if (typeof count !== 'number' || !Number.isInteger(count) || count < 1) {
+        return null;
+      }
+      return context.emomIntervalSec / count;
+    }
+    return context.emomIntervalSec;
+  }
+
+  if (durationMin < 3) {
+    return durationMin * 60;
+  }
+
+  return EMOM_DEFAULT_INTERVAL_SEC;
+}
+
+/**
+ * Scales a prescription range based on format and target/available duration (in minutes).
+ * - Non-EMOM formats (`amrap`, `for_time`, or omitted): calibrated for 9..15 minute sessions.
+ * - `emom`: scales strictly by the effective time available per movement/station (`15s..120s`)
+ *   and enforces temporal consistency for `secondi` prescriptions (`value <= availableSec`).
  * Guarantees result is strictly bounded between range.min and range.max,
- * rejecting non-finite, negative, or zero inputs and producing no NaN/Infinity.
+ * rejecting non-finite, negative, zero, or temporally impossible inputs.
  */
 export function scalePrescriptionForDuration(
   range: MetconPrescriptionRange,
   durationMin: number,
-  _format?: MetconConfig['type']
+  format?: MetconConfig['type'],
+  scalingContext?: PrescriptionScalingContext
 ): number | null {
   if (
     !range ||
@@ -171,6 +238,55 @@ export function scalePrescriptionForDuration(
     durationMin <= 0
   ) {
     return null;
+  }
+
+  if (format === 'emom') {
+    const availableSec = computeEffectiveEmomMovementWindowSec(durationMin, scalingContext);
+    if (availableSec === null || !Number.isFinite(availableSec) || availableSec <= 0) {
+      return null;
+    }
+
+    const ratio = Math.max(
+      0,
+      Math.min(
+        1,
+        (availableSec - EMOM_SCALING_MIN_WINDOW_SEC) /
+          (EMOM_SCALING_MAX_WINDOW_SEC - EMOM_SCALING_MIN_WINDOW_SEC)
+      )
+    );
+
+    if (range.unit === 'secondi') {
+      if (range.min > availableSec) {
+        return null;
+      }
+      const maxAllowedSec = Math.min(range.max, Math.floor(availableSec));
+      if (!Number.isFinite(maxAllowedSec) || maxAllowedSec < range.min) {
+        return null;
+      }
+      if (range.min === maxAllowedSec) {
+        return Math.round(range.min);
+      }
+      const rawSec = range.min + (maxAllowedSec - range.min) * ratio;
+      const scaledSec = Math.round(rawSec);
+      const clampedSec = Math.max(range.min, Math.min(maxAllowedSec, scaledSec));
+      return Number.isFinite(clampedSec) && clampedSec > 0 ? clampedSec : null;
+    }
+
+    if (range.min === range.max) {
+      return Math.round(range.min);
+    }
+
+    const raw = range.min + (range.max - range.min) * ratio;
+    let scaled = Math.round(raw);
+    if (range.unit === 'metri' && range.max - range.min >= 100) {
+      scaled = Math.round(raw / 25) * 25;
+    }
+
+    const clamped = Math.max(range.min, Math.min(range.max, scaled));
+    if (!Number.isFinite(clamped) || clamped <= 0) {
+      return null;
+    }
+    return clamped;
   }
 
   if (range.min === range.max) {

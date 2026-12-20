@@ -177,6 +177,129 @@ export function resolveEmomRotationsForRequestedDuration(
   return diffCeil < diffFloor ? ceilRot : floorRot;
 }
 
+export interface EmomExactPlan {
+  emomMode: MetconEmomMode;
+  intervalSec: number;
+  targetRounds: number;
+  totalIntervals: number;
+  totalDurationSec: number;
+  totalDurationMin: number;
+  availableSecPerMovement: number;
+}
+
+const DEFAULT_ALTERNATING_INTERVAL_PRIORITY: readonly number[] = [60, 45, 90, 30, 120];
+const DEFAULT_ALL_MOVEMENTS_INTERVAL_PRIORITY: readonly number[] = [60, 90, 45, 120, 30];
+
+/**
+ * Resolves all exact EMOM timing plans for a requested duration (in minutes) and movement count
+ * where totalDurationSec matches requestedDurationMin * 60 without silent rounding or shrinking.
+ */
+export function resolveExactEmomPlansForDuration(params: {
+  requestedDurationMin: number;
+  movementsCount: number;
+  preferredMode?: MetconEmomMode;
+  preferredIntervalSec?: number;
+}): EmomExactPlan[] {
+  const {
+    requestedDurationMin,
+    movementsCount,
+    preferredMode,
+    preferredIntervalSec
+  } = params;
+
+  if (
+    typeof requestedDurationMin !== 'number' ||
+    !Number.isFinite(requestedDurationMin) ||
+    requestedDurationMin <= 0
+  ) {
+    return [];
+  }
+  if (
+    typeof movementsCount !== 'number' ||
+    !Number.isInteger(movementsCount) ||
+    movementsCount < 1
+  ) {
+    return [];
+  }
+  if (preferredMode !== undefined && !VALID_METCON_EMOM_MODES.has(preferredMode)) {
+    return [];
+  }
+  if (
+    preferredIntervalSec !== undefined &&
+    (typeof preferredIntervalSec !== 'number' ||
+      !Number.isInteger(preferredIntervalSec) ||
+      preferredIntervalSec <= 0)
+  ) {
+    return [];
+  }
+
+  const requestedDurationSec = Math.round(requestedDurationMin * 60);
+  if (Math.abs(requestedDurationSec - requestedDurationMin * 60) > 1e-6 || requestedDurationSec <= 0) {
+    return [];
+  }
+
+  const modesToTry: readonly MetconEmomMode[] =
+    preferredMode !== undefined
+      ? [preferredMode]
+      : ['alternating_station', 'all_movements'];
+
+  const plans: EmomExactPlan[] = [];
+
+  for (const mode of modesToTry) {
+    const intervalsToTry: readonly number[] =
+      preferredIntervalSec !== undefined
+        ? [preferredIntervalSec]
+        : mode === 'alternating_station'
+        ? DEFAULT_ALTERNATING_INTERVAL_PRIORITY
+        : DEFAULT_ALL_MOVEMENTS_INTERVAL_PRIORITY;
+
+    for (const intervalSec of intervalsToTry) {
+      let targetRounds: number;
+      if (mode === 'alternating_station') {
+        const rotationSec = movementsCount * intervalSec;
+        if (rotationSec <= 0 || requestedDurationSec % rotationSec !== 0) {
+          continue;
+        }
+        targetRounds = requestedDurationSec / rotationSec;
+      } else {
+        if (requestedDurationSec % intervalSec !== 0) {
+          continue;
+        }
+        targetRounds = requestedDurationSec / intervalSec;
+      }
+
+      if (!Number.isInteger(targetRounds) || targetRounds < 1) {
+        continue;
+      }
+
+      const timing = tryComputeEmomTiming({
+        movementsCount,
+        targetRounds,
+        emomIntervalSec: intervalSec,
+        emomMode: mode
+      });
+      if (!timing.ok || timing.value.totalDurationSec !== requestedDurationSec) {
+        continue;
+      }
+
+      plans.push({
+        emomMode: timing.value.effectiveMode,
+        intervalSec: timing.value.intervalSec,
+        targetRounds: timing.value.targetRounds,
+        totalIntervals: timing.value.totalIntervals,
+        totalDurationSec: timing.value.totalDurationSec,
+        totalDurationMin: timing.value.totalDurationMin,
+        availableSecPerMovement:
+          timing.value.effectiveMode === 'alternating_station'
+            ? timing.value.intervalSec
+            : timing.value.intervalSec / movementsCount
+      });
+    }
+  }
+
+  return plans;
+}
+
 export function formatEmomDurationLabel(totalDurationSec: number): string {
   if (typeof totalDurationSec !== 'number' || !Number.isFinite(totalDurationSec) || totalDurationSec < 0) {
     return '—';

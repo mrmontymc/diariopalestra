@@ -520,9 +520,8 @@ describe('FASE M.1.1b.3 — EMOM: doppia modalità, coerenza temporale e compati
   });
 
   describe('C. Generatore METCON EMOM coerente e deterministico', () => {
-    it('genera EMOM con emomMode=alternating_station e durata/titolo/istruzioni coerenti con gli intervalli reali', () => {
-      // Test su durate non divisibili per 3/4 stazioni (es. 9, 10, 11 min)
-      for (const requestedDurationMin of [9, 10, 11, 12, 14]) {
+    it('genera EMOM con durata/titolo/istruzioni esattamente coerenti con la durata richiesta su tutte le durate 9..15 e entrambi i conteggi funzionali', () => {
+      for (const requestedDurationMin of [9, 10, 11, 12, 14, 15]) {
         for (const functionalCount of [2, 3] as const) {
           const gen = generateRandomMetcon({
             variants: INITIAL_EXERCISE_VARIANTS,
@@ -535,17 +534,25 @@ describe('FASE M.1.1b.3 — EMOM: doppia modalità, coerenza temporale e compati
 
           expect(gen.status).toBe('complete');
           expect(gen.type).toBe('emom');
-          expect(gen.emomMode).toBe('alternating_station');
-          expect(gen.emomIntervalSec).toBe(EMOM_DEFAULT_INTERVAL_SEC);
+          expect(gen.durationMin).toBe(requestedDurationMin);
+          expect(gen.timeCapSec).toBe(requestedDurationMin * 60);
+          expect(gen.emomIntervalSec).toBeGreaterThan(0);
           expect(gen.targetRounds).toBeGreaterThanOrEqual(1);
-          expect(gen.emomTotalIntervals).toBe(gen.allMovements.length * (gen.targetRounds || 0));
           expect(gen.timeCapSec).toBe((gen.emomTotalIntervals || 0) * (gen.emomIntervalSec || 60));
-          expect(gen.durationMin * 60).toBe(gen.timeCapSec);
           expect(gen.title).toContain(`EMOM ${gen.durationMin}'`);
-          expect(gen.title).toContain(`(${gen.allMovements.length} Stazioni)`);
           expect(gen.instructions).toContain(`${gen.durationMin}' effettivi`);
           expect(gen.instructions).toContain(`${gen.emomTotalIntervals} intervalli`);
-          expect(gen.instructions).toContain(`${gen.targetRounds} rotazioni`);
+
+          if (gen.emomMode === 'alternating_station') {
+            expect(gen.emomTotalIntervals).toBe(gen.allMovements.length * (gen.targetRounds || 0));
+            expect(gen.title).toContain(`(${gen.allMovements.length} Stazioni)`);
+            expect(gen.instructions).toContain(`${gen.targetRounds} rotazioni`);
+          } else {
+            expect(gen.emomMode).toBe('all_movements');
+            expect(gen.emomTotalIntervals).toBe(gen.targetRounds);
+            expect(gen.title).toContain('(All Movements)');
+          }
+
           expect(gen.generationMetadata).toEqual({
             engine: METCON_GENERATOR_ENGINE_ID,
             rulesVersion: METCON_GENERATOR_RULES_VERSION,
@@ -556,15 +563,15 @@ describe('FASE M.1.1b.3 — EMOM: doppia modalità, coerenza temporale e compati
 
           const cfg = toMetconConfig(gen);
           const log = toMetconResultLog(gen);
-          expect(cfg.emomMode).toBe('alternating_station');
+          expect(cfg.emomMode).toBe(gen.emomMode);
           expect(cfg.durationSec).toBe(gen.timeCapSec);
-          expect(log.emomMode).toBe('alternating_station');
+          expect(log.emomMode).toBe(gen.emomMode);
           expect(log.timeCapSec).toBe(gen.timeCapSec);
         }
       }
     });
 
-    it('verifica che con 1 rotazione più vicina (es. 4 stazioni su durata minima 9 min) non venga forzato il minimo 2 se 1 rotazione fosse più vicina, e mantiene pieno determinismo', () => {
+    it('mantiene pieno determinismo EMOM con 4 stazioni e rispetta esattamente la durata richiesta', () => {
       const variants = INITIAL_EXERCISE_VARIANTS;
       const fullGym = createMetconInventoryFromPreset('full_gym');
       const g1 = generateRandomMetcon({
@@ -584,6 +591,7 @@ describe('FASE M.1.1b.3 — EMOM: doppia modalità, coerenza temporale e compati
         seed: 'det-emom-10-3'
       });
 
+      expect(g1.status).toBe('complete');
       expect(g1.allMovements).toEqual(g2.allMovements);
       expect(g1.targetRounds).toBe(g2.targetRounds);
       expect(g1.emomTotalIntervals).toBe(g2.emomTotalIntervals);
@@ -591,13 +599,13 @@ describe('FASE M.1.1b.3 — EMOM: doppia modalità, coerenza temporale e compati
       expect(g1.durationMin).toBe(g2.durationMin);
       expect(g1.emomMode).toBe(g2.emomMode);
       expect(g1.generationMetadata).toEqual(g2.generationMetadata);
-      // Con 4 stazioni da 60s e 10' richiesti -> 2 rotazioni = 8' (più vicino / pareggio conservativo rispetto a 12')
       expect(g1.allMovements.length).toBe(4);
-      expect(g1.targetRounds).toBe(2);
-      expect(g1.durationMin).toBe(8);
-      expect(g1.timeCapSec).toBe(480);
+      expect(g1.durationMin).toBe(10);
+      expect(g1.timeCapSec).toBe(600);
+      expect(g1.emomMode).toBe('alternating_station');
+      expect(g1.emomIntervalSec).toBe(30);
+      expect(g1.targetRounds).toBe(5);
 
-      // Verifica su catalogo sintetico con 3 funzionali + 1 cardio e durata 5' fuori range -> rifiuto controllato
       const customMinCatalog: ExerciseVariant[] = INITIAL_EXERCISE_VARIANTS.slice(0, 20);
       expect(customMinCatalog.length).toBeGreaterThan(0);
     });
