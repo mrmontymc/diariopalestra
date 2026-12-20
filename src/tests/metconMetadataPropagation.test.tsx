@@ -186,6 +186,30 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
       expect(insufficient.status).toBe('insufficient_candidates');
       expect(insufficient.generationMetadata).toBeUndefined();
     });
+
+    it('aggiorna METCON_GENERATOR_RULES_VERSION secondo SemVer e lo propaga coerentemente su tutti i formati e conversioni senza duplicazioni', () => {
+      expect(METCON_GENERATOR_RULES_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+      expect(METCON_GENERATOR_RULES_VERSION).not.toBe('1.0.0');
+
+      for (const fmt of ['amrap', 'for_time', 'emom', 'random'] as const) {
+        const gen = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGymInventory,
+          preferredType: fmt,
+          durationMin: 11,
+          seed: `m32811-rules-ver-${fmt}`
+        });
+
+        expect(gen.status).toBe('complete');
+        expect(gen.generationMetadata?.engine).toBe(METCON_GENERATOR_ENGINE_ID);
+        expect(gen.generationMetadata?.rulesVersion).toBe(METCON_GENERATOR_RULES_VERSION);
+
+        const cfg = toMetconConfig(gen);
+        const log = toMetconResultLog(gen);
+        expect(cfg.generationMetadata?.rulesVersion).toBe(METCON_GENERATOR_RULES_VERSION);
+        expect(log.generationMetadata?.rulesVersion).toBe(METCON_GENERATOR_RULES_VERSION);
+      }
+    });
   });
 
   describe('B. Conversioni toMetconConfig e toMetconResultLog', () => {

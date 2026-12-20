@@ -2,14 +2,21 @@ import { describe, expect, it, vi } from 'vitest';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { ExerciseVariant } from '../types/workout';
 import { createMetconInventoryFromPreset, customizeMetconInventory } from '../utils/metconInventory';
-import { scalePrescriptionForDuration } from '../utils/metconCandidateAdapter';
+import {
+  computeEffectiveEmomMovementWindowSec,
+  scalePrescriptionForDuration
+} from '../utils/metconCandidateAdapter';
 import { evaluateCandidateHardConstraints } from '../utils/metconHardFilter';
 import {
   generateRandomMetcon,
   METCON_GENERATOR_RULES_VERSION,
   validateGeneratedMetcon
 } from '../utils/metconGenerator';
-import { resolveMetconTimeCapSec, tryComputeEmomTiming } from '../utils/metconTiming';
+import {
+  resolveExactEmomPlansForDuration,
+  resolveMetconTimeCapSec,
+  tryComputeEmomTiming
+} from '../utils/metconTiming';
 import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
 
 const fullGym = createMetconInventoryFromPreset('full_gym');
@@ -140,6 +147,79 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
         expect(timingCheck.value.totalIntervals).toBe(allMov.emomTotalIntervals);
       }
     });
+
+    it('seleziona automaticamente all_movements su durata incompatibile con alternating_station e non sostituisce mai una modalità esplicita', () => {
+      // 11 min (660s) con 3 movimenti non è divisibile da nessun intervallo supportato in alternating_station (30,45,60,90,120 * 3)
+      const autoPlans = resolveExactEmomPlansForDuration({
+        requestedDurationMin: 11,
+        movementsCount: 3
+      });
+      expect(autoPlans.length).toBeGreaterThan(0);
+      expect(autoPlans.every(p => p.emomMode === 'all_movements')).toBe(true);
+      expect(autoPlans[0].emomMode).toBe('all_movements');
+      expect(autoPlans[0].intervalSec).toBe(60);
+      expect(autoPlans[0].targetRounds).toBe(11);
+      expect(autoPlans[0].totalIntervals).toBe(11);
+      expect(autoPlans[0].totalDurationMin).toBe(11);
+      expect(autoPlans[0].totalDurationSec).toBe(660);
+
+      // Generatore senza emomMode esplicito su 11' con 3 movimenti (1 cardio + 2 funzionali):
+      // deve selezionare all_movements mantenendo durata 11' esatta
+      const autoGen = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        durationMin: 11,
+        functionalCount: 2,
+        seed: 'm32811-auto-all-movements-11'
+      });
+      expect(autoGen.status).toBe('complete');
+      expect(autoGen.type).toBe('emom');
+      expect(autoGen.emomMode).toBe('all_movements');
+      expect(autoGen.durationMin).toBe(11);
+      expect(autoGen.timeCapSec).toBe(660);
+      expect(autoGen.emomIntervalSec).toBe(60);
+      expect(autoGen.targetRounds).toBe(11);
+      expect(autoGen.emomTotalIntervals).toBe(11);
+      expect(autoGen.allMovements).toHaveLength(3);
+      expect(autoGen.generationMetadata?.rulesVersion).toBe(METCON_GENERATOR_RULES_VERSION);
+
+      // Vincolo fondamentale: se il chiamante impone emomMode: 'alternating_station' su 11' e 3 movimenti
+      // (anche senza fissare emomIntervalSec, con cardioPolicy: 'required'), NON deve ripiegare su all_movements
+      const explicitAltPlans = resolveExactEmomPlansForDuration({
+        requestedDurationMin: 11,
+        movementsCount: 3,
+        preferredMode: 'alternating_station'
+      });
+      expect(explicitAltPlans).toEqual([]);
+
+      const explicitAltReqCardio = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        cardioPolicy: 'required',
+        durationMin: 11,
+        functionalCount: 2,
+        seed: 'm32811-explicit-alt-11-invalid-req'
+      });
+      expect(explicitAltReqCardio.status).toBe('invalid_options');
+      expect(explicitAltReqCardio.allMovements).toEqual([]);
+
+      // E con intervallo esplicito incompatibile (60s su 11'), neppure prefer_if_available può sostituire alternating_station con all_movements
+      const explicitAlt60 = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        durationMin: 11,
+        functionalCount: 2,
+        seed: 'm32811-explicit-alt-11-60s'
+      });
+      expect(explicitAlt60.status).toBe('invalid_options');
+      expect(explicitAlt60.allMovements).toEqual([]);
+    });
   });
 
   describe('T3 — Prescrizioni EMOM coerenti con il tempo disponibile e unità preservate', () => {
@@ -206,6 +286,176 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
       expect(genEmom15.cardioMovement?.caloriesKcal).toBeLessThan(25);
       expect(genEmom15.cardioMovement?.distanceMeters).toBeUndefined();
       expect(genEmom15.allMovements.every(m => m.weightKg === undefined)).toBe(true);
+    });
+
+    it('Caso C1 — finestre EMOM < 15s (unità diverse dai secondi): usa la finestra reale e non supera il minimo di catalogo', () => {
+      // 30s / 3 movimenti = 10s effettivi; 30s / 4 movimenti = 7.5s effettivi (nessun clamp artificiale a 15s)
+      const win10 = computeEffectiveEmomMovementWindowSec(11, {
+        emomMode: 'all_movements',
+        emomIntervalSec: 30,
+        movementsCount: 3
+      });
+      const win75 = computeEffectiveEmomMovementWindowSec(10, {
+        emomMode: 'all_movements',
+        emomIntervalSec: 30,
+        movementsCount: 4
+      });
+      expect(win10).toBe(10);
+      expect(win75).toBe(7.5);
+
+      const repRange = { unit: 'ripetizioni' as const, min: 10, max: 30 };
+      const calRange = { unit: 'calorie' as const, min: 8, max: 25 };
+      const meterRange = { unit: 'metri' as const, min: 150, max: 600 };
+
+      expect(
+        scalePrescriptionForDuration(repRange, 11, 'emom', {
+          emomMode: 'all_movements',
+          emomIntervalSec: 30,
+          movementsCount: 3
+        })
+      ).toBe(10);
+      expect(
+        scalePrescriptionForDuration(calRange, 10, 'emom', {
+          emomMode: 'all_movements',
+          emomIntervalSec: 30,
+          movementsCount: 4
+        })
+      ).toBe(8);
+      expect(
+        scalePrescriptionForDuration(meterRange, 11, 'emom', {
+          emomMode: 'all_movements',
+          emomIntervalSec: 30,
+          movementsCount: 3
+        })
+      ).toBe(150);
+
+      // End-to-end con EMOM all_movements 30s x 3 movimenti (10s/mov < 15s)
+      const sub15Gen = generateRandomMetcon({
+        variants: [
+          getVariant('air_bike'), // calorie: min 8
+          getVariant('air_squat'), // ripetizioni: min 10
+          getVariant('push_up') // ripetizioni: min 8
+        ],
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'all_movements',
+        emomIntervalSec: 30,
+        durationMin: 11,
+        functionalCount: 2,
+        seed: 'm32811-c1-sub15'
+      });
+
+      expect(sub15Gen.status).toBe('complete');
+      expect(sub15Gen.emomMode).toBe('all_movements');
+      expect(sub15Gen.emomIntervalSec).toBe(30);
+      expect(sub15Gen.durationMin).toBe(11);
+      expect(sub15Gen.cardioMovement?.prescriptionUnit).toBe('calorie');
+      expect(sub15Gen.cardioMovement?.caloriesKcal).toBe(8);
+      const funcById = new Map(sub15Gen.functionalMovements.map(m => [m.variantId, m]));
+      expect(funcById.get('air_squat')?.repsNum).toBe(10);
+      expect(funcById.get('push_up')?.repsNum).toBe(8);
+      expect(sub15Gen.generationMetadata?.rulesVersion).toBe(METCON_GENERATOR_RULES_VERSION);
+    });
+
+    it('Caso C2 — finestre EMOM < 15s (unità secondi): rifiuta prescrizioni > finestra reale e il validatore finale blocca anomalie', () => {
+      // min = 12s <= 15s, ma finestra reale = 10s (30s / 3 movimenti): DEVE essere rifiutata (prova assenza finestra fittizia 15s)
+      const secMin12 = { unit: 'secondi' as const, min: 12, max: 40 };
+      expect(
+        scalePrescriptionForDuration(secMin12, 11, 'emom', {
+          emomMode: 'all_movements',
+          emomIntervalSec: 30,
+          movementsCount: 3
+        })
+      ).toBeNull();
+
+      // min = 8s <= 10s è invece ammissibile e resta <= 10s
+      const secMin8 = { unit: 'secondi' as const, min: 8, max: 30 };
+      const scaled8 = scalePrescriptionForDuration(secMin8, 11, 'emom', {
+        emomMode: 'all_movements',
+        emomIntervalSec: 30,
+        movementsCount: 3
+      });
+      expect(scaled8).toBe(8);
+
+      // End-to-end: movimento con soli secondi (min 12s) in EMOM 30s / 3 movimenti (10s/mov) viene rifiutato
+      const holdMin12Variant: ExerciseVariant = {
+        ...getVariant('plank_isometrico'),
+        id: 'hold_min_12_test',
+        name: 'Hold 12s Test',
+        metconMetadata: {
+          ...getVariant('plank_isometrico').metconMetadata!,
+          prescriptions: [{ unit: 'secondi', min: 12, max: 40 }]
+        }
+      };
+
+      const rejectedWithCardio = generateRandomMetcon({
+        variants: [getVariant('air_bike'), getVariant('air_squat'), holdMin12Variant],
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'all_movements',
+        emomIntervalSec: 30,
+        cardioPolicy: 'required',
+        durationMin: 11,
+        functionalCount: 2,
+        seed: 'm32811-c2-reject-sec-cardio'
+      });
+      expect(rejectedWithCardio.status).not.toBe('complete');
+      expect(rejectedWithCardio.allMovements).toEqual([]);
+
+      // Anche con prefer_if_available, plank_isometrico (min 20s) supera sia 10s (3 mov) sia 15s (2 mov) e non entra mai in un EMOM complete
+      const rejectedPlank = generateRandomMetcon({
+        variants: [getVariant('air_bike'), getVariant('air_squat'), getVariant('plank_isometrico')],
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'all_movements',
+        emomIntervalSec: 30,
+        durationMin: 11,
+        functionalCount: 2,
+        seed: 'm32811-c2-reject-plank20'
+      });
+      expect(rejectedPlank.status).not.toBe('complete');
+      expect(rejectedPlank.allMovements).toEqual([]);
+
+      // Coerenza del validatore finale: se si tenta di far passare un movimento in secondi > 10s in EMOM all_movements 30s x 3, rifiuta
+      const baseValid = generateRandomMetcon({
+        variants: [getVariant('air_bike'), getVariant('air_squat'), getVariant('push_up')],
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'all_movements',
+        emomIntervalSec: 30,
+        durationMin: 11,
+        functionalCount: 2,
+        seed: 'm32811-c2-validator'
+      });
+      expect(baseValid.status).toBe('complete');
+
+      const invalidSecCandidate = {
+        ...baseValid,
+        functionalMovements: [
+          baseValid.functionalMovements[0],
+          {
+            variantId: holdMin12Variant.id,
+            name: holdMin12Variant.name,
+            repsOrDist: '12 sec',
+            prescriptionUnit: 'secondi' as const
+          }
+        ]
+      };
+      invalidSecCandidate.allMovements = [
+        invalidSecCandidate.cardioMovement!,
+        ...invalidSecCandidate.functionalMovements
+      ];
+
+      const validationRes = validateGeneratedMetcon(invalidSecCandidate, {
+        requestedDurationMin: 11,
+        expectedFormat: 'emom',
+        expectedEmomMode: 'all_movements',
+        expectedEmomIntervalSec: 30,
+        hardFilterContext: { inventory: fullGym, format: 'emom' },
+        sourceVariants: [getVariant('air_bike'), getVariant('air_squat'), holdMin12Variant]
+      });
+      expect(validationRes.ok).toBe(false);
+      expect(validationRes.errors.some(e => e.includes('superiore al tempo disponibile'))).toBe(true);
     });
   });
 

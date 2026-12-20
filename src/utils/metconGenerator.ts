@@ -45,7 +45,7 @@ import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 export { validateGeneratedMetcon } from './metconValidation';
 
 export const METCON_GENERATOR_ENGINE_ID = 'irontrack_metcon_generator' as const;
-export const METCON_GENERATOR_RULES_VERSION = '1.0.0' as const;
+export const METCON_GENERATOR_RULES_VERSION = '1.0.1' as const;
 
 export type MetconSupportedGeneratorFormat = 'amrap' | 'for_time' | 'emom';
 export type MetconCardioPolicy = 'prefer_if_available' | 'required';
