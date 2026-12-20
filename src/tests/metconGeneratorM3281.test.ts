@@ -334,8 +334,42 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
         })
       ).toBe(150);
 
-      // M.3.2.8.1.2: metri con minimo non multiplo di 25 (shuttle_run_metcon 40..200)
-      // con ratio === 0 (finestra 10s e 15s) deve restituire esattamente 40, non 50
+      // M.3.2.8.1.2.1: prescrizioni a valore fisso (min === max) con decimale conservano Math.round(range.min)
+      // sia in finestre <= 15s che > 15s, coerentemente con lo scaling non-EMOM
+      const fixedDecimalReps = { unit: 'ripetizioni' as const, min: 10.6, max: 10.6 };
+      const fixedDecimalMeters = { unit: 'metri' as const, min: 40.4, max: 40.4 };
+      expect(
+        scalePrescriptionForDuration(fixedDecimalReps, 11, 'emom', {
+          emomMode: 'all_movements',
+          emomIntervalSec: 30,
+          movementsCount: 3 // 10s/mov
+        })
+      ).toBe(11);
+      expect(
+        scalePrescriptionForDuration(fixedDecimalReps, 12, 'emom', {
+          emomMode: 'alternating_station',
+          emomIntervalSec: 60,
+          movementsCount: 3 // 60s/mov
+        })
+      ).toBe(11);
+      expect(scalePrescriptionForDuration(fixedDecimalReps, 12, 'amrap')).toBe(11);
+      expect(
+        scalePrescriptionForDuration(fixedDecimalMeters, 11, 'emom', {
+          emomMode: 'all_movements',
+          emomIntervalSec: 30,
+          movementsCount: 3 // 10s/mov
+        })
+      ).toBe(40);
+
+      // M.3.2.8.1.2: metri non fissi con minimo non multiplo di 25 (42..200 e shuttle_run_metcon 40..200)
+      // con ratio === 0 (finestra 10s e 15s) devono restituire esattamente il minimo (42 e 40, non 50)
+      expect(
+        scalePrescriptionForDuration({ unit: 'metri', min: 42, max: 200 }, 11, 'emom', {
+          emomMode: 'all_movements',
+          emomIntervalSec: 30,
+          movementsCount: 3 // 10s/mov
+        })
+      ).toBe(42);
       expect(
         scalePrescriptionForDuration(shuttleMeterRange, 11, 'emom', {
           emomMode: 'all_movements',

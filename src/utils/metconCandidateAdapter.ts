@@ -272,11 +272,11 @@ export function scalePrescriptionForDuration(
       return Number.isFinite(clampedSec) && clampedSec > 0 ? clampedSec : null;
     }
 
-    if (
-      range.min === range.max ||
-      availableSec <= EMOM_SCALING_MIN_WINDOW_SEC ||
-      ratio === 0
-    ) {
+    if (range.min === range.max) {
+      return Math.round(range.min);
+    }
+
+    if (availableSec <= EMOM_SCALING_MIN_WINDOW_SEC || ratio === 0) {
       return range.min;
     }
 
