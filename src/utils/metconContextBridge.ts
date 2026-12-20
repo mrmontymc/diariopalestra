@@ -19,14 +19,11 @@ import type {
   MetconEngineDiagnostic,
 } from '../types/metconEngine';
 import {
-  VALID_JOINT_IMPACT_SET,
   VALID_METCON_FORMAT_SET,
-  VALID_METCON_RESTRICTION_SET,
   VALID_MOVEMENT_PATTERN_SET,
   VALID_MUSCLE_GROUP_SET,
-  VALID_STRESS_LOAD_SET,
-  VALID_TECHNICAL_COMPLEXITY_SET,
 } from './metconCatalog';
+import { validateMetconMovementSemanticSnapshot } from './metconSemanticSnapshot';
 
 const VALID_MODES = new Set<MetconContextMode>(['standalone', 'executed', 'planned']);
 const VALID_SOURCE_KINDS = new Set<string>([
@@ -436,82 +433,7 @@ function isValidSessionHeartRate(value: unknown): boolean {
 function isValidMetconSemantics(value: unknown): boolean {
   if (!isPlainObject(value)) return false;
   if (value.variantResolved !== true) return false;
-  if (
-    value.primaryPattern !== undefined &&
-    (typeof value.primaryPattern !== 'string' ||
-      !VALID_MOVEMENT_PATTERN_SET.has(value.primaryPattern as never))
-  ) {
-    return false;
-  }
-  if (
-    value.secondaryPatterns !== undefined &&
-    (!Array.isArray(value.secondaryPatterns) ||
-      !value.secondaryPatterns.every(
-        p => typeof p === 'string' && VALID_MOVEMENT_PATTERN_SET.has(p as never)
-      ))
-  ) {
-    return false;
-  }
-  if (
-    value.primaryMuscleGroup !== undefined &&
-    (typeof value.primaryMuscleGroup !== 'string' ||
-      !VALID_MUSCLE_GROUP_SET.has(value.primaryMuscleGroup as never))
-  ) {
-    return false;
-  }
-  if (
-    value.secondaryMuscles !== undefined &&
-    (!Array.isArray(value.secondaryMuscles) ||
-      !value.secondaryMuscles.every(
-        m => typeof m === 'string' && VALID_MUSCLE_GROUP_SET.has(m as never)
-      ))
-  ) {
-    return false;
-  }
-  if (
-    value.jointImpact !== undefined &&
-    (typeof value.jointImpact !== 'string' ||
-      !VALID_JOINT_IMPACT_SET.has(value.jointImpact as never))
-  ) {
-    return false;
-  }
-  if (
-    value.lumbarLoad !== undefined &&
-    (typeof value.lumbarLoad !== 'string' ||
-      !VALID_STRESS_LOAD_SET.has(value.lumbarLoad as never))
-  ) {
-    return false;
-  }
-  if (
-    value.axialLoad !== undefined &&
-    (typeof value.axialLoad !== 'string' ||
-      !VALID_STRESS_LOAD_SET.has(value.axialLoad as never))
-  ) {
-    return false;
-  }
-  if (
-    value.technicalComplexity !== undefined &&
-    (typeof value.technicalComplexity !== 'string' ||
-      !VALID_TECHNICAL_COMPLEXITY_SET.has(value.technicalComplexity as never))
-  ) {
-    return false;
-  }
-  if (
-    value.eligibilityRestrictions !== undefined &&
-    (!Array.isArray(value.eligibilityRestrictions) ||
-      !value.eligibilityRestrictions.every(
-        r => typeof r === 'string' && VALID_METCON_RESTRICTION_SET.has(r as never)
-      ))
-  ) {
-    return false;
-  }
-  if (value.isBodyweight !== undefined && typeof value.isBodyweight !== 'boolean') {
-    return false;
-  }
-  if (value.isCardio !== undefined && typeof value.isCardio !== 'boolean') {
-    return false;
-  }
-  return true;
+  return validateMetconMovementSemanticSnapshot(value, 'semantics') === null;
 }
 
 function isValidMetconMovement(value: unknown): boolean {
@@ -532,10 +454,23 @@ function isValidMetconMovement(value: unknown): boolean {
     return false;
   }
   if (!isOptionalString(value.snapshotError)) return false;
-  if (value.semantics === null) {
-    return true;
+
+  if (value.snapshotCategory === 'S1-R') {
+    return (
+      value.snapshotStatus === 'resolved' &&
+      isValidMetconSemantics(value.semantics)
+    );
   }
-  return isValidMetconSemantics(value.semantics);
+  if (value.snapshotCategory === 'S1-U') {
+    return value.snapshotStatus === 'unresolved' && value.semantics === null;
+  }
+  if (value.snapshotCategory === 'S2') {
+    return value.snapshotStatus === 'legacy_missing' && value.semantics === null;
+  }
+  if (value.snapshotCategory === 'S3') {
+    return value.snapshotStatus === 'invalid' && value.semantics === null;
+  }
+  return false;
 }
 
 function isValidMetconSection(value: unknown): boolean {

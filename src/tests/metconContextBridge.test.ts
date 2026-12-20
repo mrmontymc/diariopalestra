@@ -660,4 +660,294 @@ describe('M.3.2.9.2 — ContextBridge', () => {
     expect(bridged.cardio?.sessionHeartRate).toBeNull();
     expect(bridged.equipmentContext?.declaredAvailable).toBeNull();
   });
+
+  it('M.3.2.9.2.1.1 — valida integralmente i campi obbligatori S1-R e la corrispondenza snapshotCategory/snapshotStatus/semantics', () => {
+    const validS1RSnapshot = buildMetconMovementSemanticSnapshot({
+      variantId: 'kb_swing',
+      name: 'KB Swing',
+      variants: INITIAL_EXERCISE_VARIANTS,
+    });
+    expect(validS1RSnapshot.variantResolved).toBe(true);
+
+    const buildAnalysisWithMovement = (
+      movement: Record<string, unknown>
+    ): MetconContextAnalysis => {
+      const base = analyzeMetconContext(
+        {
+          mode: 'executed',
+          session: makeExecutedSession({
+            exerciseLogs: [],
+            metconLog: {
+              title: 'Snapshot Validation WOD',
+              type: 'amrap',
+              roundsCompleted: 2,
+              partialReps: 0,
+              elapsedTimeSec: 300,
+              sensations: '',
+              executionStatus: 'completed',
+              movements: [],
+            },
+          }),
+        },
+        INITIAL_EXERCISE_VARIANTS
+      );
+      const clone = JSON.parse(JSON.stringify(base)) as Record<string, unknown>;
+      const metcon = clone.metcon as Record<string, unknown>;
+      metcon.movements = [movement];
+      metcon.movementsCount = 1;
+      metcon.classificationSummary = {
+        total: 1,
+        resolvedCount: movement.snapshotCategory === 'S1-R' ? 1 : 0,
+        unresolvedCount: movement.snapshotCategory === 'S1-U' ? 1 : 0,
+        legacyMissingCount: movement.snapshotCategory === 'S2' ? 1 : 0,
+        invalidCount: movement.snapshotCategory === 'S3' ? 1 : 0,
+      };
+      return clone as unknown as MetconContextAnalysis;
+    };
+
+    const invalidMovements: Array<{
+      label: string;
+      movement: Record<string, unknown>;
+    }> = [
+      {
+        label: '1. S1-R con formulaVersion mancante',
+        movement: {
+          name: 'KB Swing',
+          repsOrDist: '15 rip',
+          variantId: 'kb_swing',
+          snapshotStatus: 'resolved',
+          snapshotCategory: 'S1-R',
+          semantics: (() => {
+            const s = { ...(validS1RSnapshot as unknown as Record<string, unknown>) };
+            delete s.formulaVersion;
+            return s;
+          })(),
+        },
+      },
+      {
+        label: '2. S1-R con resolvedVariantId mancante',
+        movement: {
+          name: 'KB Swing',
+          repsOrDist: '15 rip',
+          variantId: 'kb_swing',
+          snapshotStatus: 'resolved',
+          snapshotCategory: 'S1-R',
+          semantics: (() => {
+            const s = { ...(validS1RSnapshot as unknown as Record<string, unknown>) };
+            delete s.resolvedVariantId;
+            return s;
+          })(),
+        },
+      },
+      {
+        label: '3. S1-R con originalName mancante',
+        movement: {
+          name: 'KB Swing',
+          repsOrDist: '15 rip',
+          variantId: 'kb_swing',
+          snapshotStatus: 'resolved',
+          snapshotCategory: 'S1-R',
+          semantics: (() => {
+            const s = { ...(validS1RSnapshot as unknown as Record<string, unknown>) };
+            delete s.originalName;
+            return s;
+          })(),
+        },
+      },
+      {
+        label: '4. S1-R con category non riconosciuta',
+        movement: {
+          name: 'KB Swing',
+          repsOrDist: '15 rip',
+          variantId: 'kb_swing',
+          snapshotStatus: 'resolved',
+          snapshotCategory: 'S1-R',
+          semantics: {
+            ...(validS1RSnapshot as unknown as Record<string, unknown>),
+            category: 'categoria_inesistente',
+          },
+        },
+      },
+      {
+        label: '5. S1-R con equipment non riconosciuto',
+        movement: {
+          name: 'KB Swing',
+          repsOrDist: '15 rip',
+          variantId: 'kb_swing',
+          snapshotStatus: 'resolved',
+          snapshotCategory: 'S1-R',
+          semantics: {
+            ...(validS1RSnapshot as unknown as Record<string, unknown>),
+            equipment: 'attrezzo_inesistente',
+          },
+        },
+      },
+      {
+        label: '6. S1-R con primaryMuscleGroup mancante',
+        movement: {
+          name: 'KB Swing',
+          repsOrDist: '15 rip',
+          variantId: 'kb_swing',
+          snapshotStatus: 'resolved',
+          snapshotCategory: 'S1-R',
+          semantics: (() => {
+            const s = { ...(validS1RSnapshot as unknown as Record<string, unknown>) };
+            delete s.primaryMuscleGroup;
+            return s;
+          })(),
+        },
+      },
+      {
+        label: '7. S1-R con semantics null',
+        movement: {
+          name: 'KB Swing',
+          repsOrDist: '15 rip',
+          variantId: 'kb_swing',
+          snapshotStatus: 'resolved',
+          snapshotCategory: 'S1-R',
+          semantics: null,
+        },
+      },
+      {
+        label: 'S1-R con solo variantResolved: true',
+        movement: {
+          name: 'KB Swing',
+          repsOrDist: '15 rip',
+          variantId: 'kb_swing',
+          snapshotStatus: 'resolved',
+          snapshotCategory: 'S1-R',
+          semantics: { variantResolved: true },
+        },
+      },
+      {
+        label: '8. S1-U con semantics valorizzato',
+        movement: {
+          name: 'Custom Move',
+          repsOrDist: '10 rip',
+          variantId: null,
+          snapshotStatus: 'unresolved',
+          snapshotCategory: 'S1-U',
+          semantics: validS1RSnapshot,
+        },
+      },
+      {
+        label: '9. S2 con semantics valorizzato',
+        movement: {
+          name: 'Legacy Move',
+          repsOrDist: '10 rip',
+          variantId: 'air_squat',
+          snapshotStatus: 'legacy_missing',
+          snapshotCategory: 'S2',
+          semantics: validS1RSnapshot,
+        },
+      },
+      {
+        label: '10. S3 con semantics valorizzato',
+        movement: {
+          name: 'Corrupt Move',
+          repsOrDist: '10 rip',
+          variantId: null,
+          snapshotStatus: 'invalid',
+          snapshotCategory: 'S3',
+          semantics: validS1RSnapshot,
+          snapshotError: 'Snapshot corrotto.',
+        },
+      },
+      {
+        label: 'Combinazione categoria/stato discordante (S1-R + unresolved)',
+        movement: {
+          name: 'Mismatch Move',
+          repsOrDist: '10 rip',
+          variantId: 'kb_swing',
+          snapshotStatus: 'unresolved',
+          snapshotCategory: 'S1-R',
+          semantics: validS1RSnapshot,
+        },
+      },
+    ];
+
+    for (const tc of invalidMovements) {
+      const candidate = buildAnalysisWithMovement(tc.movement);
+      expect(() =>
+        bridgeMetconContextAnalysis({
+          requestedMode: 'executed',
+          contextAnalysis: candidate,
+        })
+      ).not.toThrow();
+
+      const bridged = bridgeMetconContextAnalysis({
+        requestedMode: 'executed',
+        contextAnalysis: candidate,
+      });
+      expect(bridged.status, tc.label).toBe('invalid_analysis');
+      expect(bridged.metcon, tc.label).toBeNull();
+      expect(bridged.patternExposures, tc.label).toEqual([]);
+      expect(bridged.muscleExposures, tc.label).toEqual([]);
+      expect(bridged.observableVolume, tc.label).toBeNull();
+      expect(bridged.cardio, tc.label).toBeNull();
+      expect(bridged.equipmentContext, tc.label).toBeNull();
+    }
+
+    // 11. S1-R valido accettato
+    const validS1R = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: buildAnalysisWithMovement({
+        name: 'KB Swing',
+        repsOrDist: '15 rip',
+        variantId: 'kb_swing',
+        snapshotStatus: 'resolved',
+        snapshotCategory: 'S1-R',
+        semantics: validS1RSnapshot,
+      }),
+    });
+    expect(validS1R.status).toBe('ready');
+    expect(validS1R.metcon?.movements).toHaveLength(1);
+    expect(validS1R.metcon?.movements[0].snapshotCategory).toBe('S1-R');
+    expect(validS1R.metcon?.movements[0].primaryMuscleGroup).not.toBeNull();
+
+    // 12. Combinazioni canoniche S1-U, S2 e S3 valide accettate
+    const validNonResolvedCases: Array<Record<string, unknown>> = [
+      {
+        name: 'Custom Move',
+        repsOrDist: '10 rip',
+        variantId: null,
+        snapshotStatus: 'unresolved',
+        snapshotCategory: 'S1-U',
+        semantics: null,
+      },
+      {
+        name: 'Legacy Move',
+        repsOrDist: '10 rip',
+        variantId: 'air_squat',
+        snapshotStatus: 'legacy_missing',
+        snapshotCategory: 'S2',
+        semantics: null,
+      },
+      {
+        name: 'Corrupt Move',
+        repsOrDist: '10 rip',
+        variantId: null,
+        snapshotStatus: 'invalid',
+        snapshotCategory: 'S3',
+        semantics: null,
+        snapshotError: 'Snapshot non valido.',
+      },
+    ];
+
+    for (const movement of validNonResolvedCases) {
+      const bridged = bridgeMetconContextAnalysis({
+        requestedMode: 'executed',
+        contextAnalysis: buildAnalysisWithMovement(movement),
+      });
+      expect(bridged.status).not.toBe('invalid_analysis');
+      expect(bridged.metcon?.movements).toHaveLength(1);
+      expect(bridged.metcon?.movements[0].primaryPattern).toBeNull();
+      expect(bridged.metcon?.movements[0].primaryMuscleGroup).toBeNull();
+      if (movement.snapshotCategory === 'S3') {
+        expect(bridged.metcon?.movements[0].snapshotError).toBe(
+          'Snapshot non valido.'
+        );
+      }
+    }
+  });
 });
