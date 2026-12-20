@@ -7,10 +7,7 @@ import {
   toMetconResultLog
 } from '../utils/metconGenerator';
 import { MetconResultLog, MetconUserInventory } from '../types/workout';
-import {
-  getMetconInventoryBlockMessage,
-  isMetconInventoryBlockStatus
-} from '../utils/metconInventoryLabels';
+import { formatMetconGenerationFeedback } from '../utils/metconFeedback';
 import { MetconInventoryModal } from './MetconInventoryModal';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import {
@@ -45,26 +42,21 @@ function createInitialUnconfiguredMetcon(inventory?: MetconUserInventory): Gener
     inventory.availabilityState !== 'unspecified' &&
     inventory.availabilityState !== 'specified';
 
+  const status: GeneratedMetcon['status'] = isInvalid
+    ? 'inventory_invalid'
+    : 'inventory_unspecified';
+
   return {
     id: 'unconfigured_metcon_initial',
-    title: isInvalid
-      ? 'Metcon non generabile (inventario non valido)'
-      : 'Metcon non generabile (inventario non configurato)',
+    title: isInvalid ? 'Inventario non valido' : 'Inventario non configurato',
     type: 'amrap',
     durationMin: 0,
     timeCapSec: 0,
     cardioMovement: undefined,
     functionalMovements: [],
     allMovements: [],
-    instructions: isInvalid
-      ? 'I dati dell’inventario METCON risultano non validi o incompleti: verifica la configurazione dell’attrezzatura.'
-      : 'Inventario attrezzatura e ambiente non configurato: configura prima la tua disponibilità.',
-    status: isInvalid ? 'inventory_invalid' : 'inventory_unspecified',
-    reasons: [
-      isInvalid
-        ? 'I dati dell’inventario METCON risultano non validi o incompleti.'
-        : 'Inventario attrezzatura e ambiente non configurato.'
-    ]
+    instructions: '',
+    status
   };
 }
 
@@ -183,6 +175,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   };
 
   const isComplete = currentMetcon.status === 'complete';
+  const generationFeedback = !isComplete
+    ? formatMetconGenerationFeedback(currentMetcon.status)
+    : null;
 
   const handleApplyToRoutine = () => {
     if (!isComplete || !effectiveSelectedRoutineId) return;
@@ -455,7 +450,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                 </div>
 
                 <h3 className="text-base font-black text-white leading-tight">
-                  {currentMetcon.title}
+                  {isComplete ? currentMetcon.title : 'Circuito non generabile'}
                 </h3>
               </div>
 
@@ -472,46 +467,43 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
               </button>
             </div>
 
-            {!isComplete ? (
-              <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-xl space-y-2.5 text-center my-2">
-                <div className="flex items-center justify-center gap-1.5 text-amber-400 font-bold text-xs uppercase tracking-wider">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>
-                    {currentMetcon.status === 'inventory_unspecified'
-                      ? 'Inventario Non Configurato'
-                      : currentMetcon.status === 'inventory_invalid'
-                      ? 'Inventario Non Valido'
-                      : currentMetcon.status === 'inventory_conflicting'
-                      ? 'Conflitto Inventario / Contesto'
-                      : currentMetcon.status === 'missing_cardio'
-                      ? 'Cardio Non Disponibile'
-                      : currentMetcon.status === 'invalid_options'
-                      ? 'Parametri Non Validi'
-                      : 'Candidati Insufficienti'}
-                  </span>
+            {!isComplete && generationFeedback ? (
+              <div
+                data-feedback-tone={generationFeedback.tone}
+                className={`p-4 rounded-xl space-y-2.5 text-center my-2 border ${
+                  generationFeedback.tone === 'error'
+                    ? 'bg-red-500/10 border-red-500/35'
+                    : 'bg-amber-500/10 border-amber-500/30'
+                }`}
+              >
+                <div
+                  role={generationFeedback.tone === 'error' ? 'alert' : 'status'}
+                  className="space-y-2"
+                >
+                  <div
+                    className={`flex items-center justify-center gap-1.5 font-bold text-xs uppercase tracking-wider ${
+                      generationFeedback.tone === 'error' ? 'text-red-400' : 'text-amber-400'
+                    }`}
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{generationFeedback.title}</span>
+                  </div>
+                  <p className="text-xs text-zinc-200 leading-relaxed">
+                    {generationFeedback.message}
+                  </p>
                 </div>
-                {isMetconInventoryBlockStatus(currentMetcon.status) ? (
-                  <>
-                    <p className="text-xs text-zinc-300 leading-relaxed">
-                      {getMetconInventoryBlockMessage(currentMetcon.status)}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setShowInventoryModal(true)}
-                      className="min-h-[44px] px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-zinc-950 font-bold text-xs uppercase tracking-wider inline-flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                      <span>Configura inventario</span>
-                    </button>
-                  </>
+                {generationFeedback.requiresInventoryConfiguration ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowInventoryModal(true)}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-zinc-950 font-bold text-xs uppercase tracking-wider inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <span>Configura inventario</span>
+                  </button>
                 ) : (
-                  <>
-                    <p className="text-xs text-zinc-300 leading-relaxed">
-                      {currentMetcon.instructions}
-                    </p>
-                    <p className="text-[11px] text-zinc-400">
-                      Modifica i filtri (es. disattiva corpo libero o varia la durata) oppure arricchisci il catalogo con varianti eleggibili.
-                    </p>
-                  </>
+                  <p className="text-[11px] text-zinc-400">
+                    Modifica i parametri nei filtri oppure verifica gli esercizi disponibili nel catalogo.
+                  </p>
                 )}
               </div>
             ) : (

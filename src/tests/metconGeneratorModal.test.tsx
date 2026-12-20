@@ -773,7 +773,7 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
       );
 
       expect(generateSpy).not.toHaveBeenCalled();
-      expect(screen.getByText('Inventario Non Configurato')).toBeInTheDocument();
+      expect(screen.getByText('Inventario non configurato')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Salva' })).toBeDisabled();
       expect(screen.getByRole('button', { name: 'Personalizza' })).toBeDisabled();
       expect(screen.getByRole('button', { name: /Generazione Non Disponibile/i })).toBeDisabled();

@@ -560,7 +560,9 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
       expect(toConfigSpy).not.toHaveBeenCalled();
       expect(screen.getByDisplayValue('AMRAP Esistente Intatto')).toBeInTheDocument();
       expect(
-        screen.getAllByText('Impossibile generare Metcon: nessun esercizio cardio eleggibile.').length
+        screen.getAllByText(
+          'Non è stato trovato un movimento cardio compatibile con i requisiti della generazione.'
+        ).length
       ).toBeGreaterThanOrEqual(1);
     });
   });

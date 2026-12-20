@@ -12,10 +12,9 @@ import { useToast } from '../context/ToastContext';
 import { generateRandomMetcon, toMetconConfig } from '../utils/metconGenerator';
 import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
 import {
-  getMetconInventoryBlockMessage,
-  isMetconInventoryBlockStatus,
-  type MetconInventoryBlockStatus
-} from '../utils/metconInventoryLabels';
+  formatMetconGenerationFeedback,
+  type MetconGeneratorStatus
+} from '../utils/metconFeedback';
 import { normalizeMetconUserInventory } from '../utils/metconInventory';
 import {
   buildMetconMovementSemanticSnapshot,
@@ -59,6 +58,7 @@ import {
   Coffee,
   Trophy,
   AlertTriangle,
+  AlertCircle,
   Archive,
   RotateCcw
 } from 'lucide-react';
@@ -102,8 +102,9 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   const [wodFilter, setWodFilter] = useState<'all' | 'corpo_libero'>('all');
   const [selectedSealWodId, setSelectedSealWodId] = useState<string>(ALL_CROSSFIT_WODS[0].id);
   const [showInventoryModal, setShowInventoryModal] = useState(false);
-  const [inventoryBlockStatus, setInventoryBlockStatus] =
-    useState<MetconInventoryBlockStatus | null>(null);
+  const [metconFeedbackStatus, setMetconFeedbackStatus] =
+    useState<MetconGeneratorStatus | null>(null);
+  const prevMetconInventoryRef = useRef(metconInventory);
   const [exercisePickerTarget, setExercisePickerTarget] = useState<{
     isOpen: boolean;
     targetType: 'add_standalone' | 'replace_standalone' | 'pair_primary' | 'pair_secondary';
@@ -125,18 +126,23 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     setShowDeleteConfirm(false);
     setShowTemplateReplacePicker(false);
     setShowInventoryModal(false);
-    setInventoryBlockStatus(null);
+    setMetconFeedbackStatus(null);
   }, [routine, isOpen]);
 
   useEffect(() => {
-    if (
-      inventoryBlockStatus !== null &&
-      metconInventory?.availabilityState === 'specified' &&
-      !normalizeMetconUserInventory(metconInventory).hadInvalidFields
-    ) {
-      setInventoryBlockStatus(null);
+    if (prevMetconInventoryRef.current !== metconInventory) {
+      prevMetconInventoryRef.current = metconInventory;
+      if (
+        metconFeedbackStatus !== null &&
+        formatMetconGenerationFeedback(metconFeedbackStatus).requiresInventoryConfiguration &&
+        metconInventory?.availabilityState === 'specified' &&
+        !normalizeMetconUserInventory(metconInventory).hadInvalidFields
+      ) {
+        setMetconFeedbackStatus(null);
+        setBannerState(prev => (prev && prev.tone !== 'success' ? null : prev));
+      }
     }
-  }, [metconInventory, inventoryBlockStatus]);
+  }, [metconInventory, metconFeedbackStatus]);
 
   // Shared ExerciseFormModal creation state
   const [createFormState, setCreateFormState] = useState<{
@@ -148,7 +154,11 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     prefillName: '',
     target: null
   });
-  const [successBanner, setSuccessBanner] = useState<string | null>(null);
+  type EditorBannerTone = 'success' | 'warning' | 'error';
+  const [bannerState, setBannerState] = useState<{
+    message: string;
+    tone: EditorBannerTone;
+  } | null>(null);
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearBannerTimer = () => {
@@ -161,7 +171,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       clearBannerTimer();
-      setSuccessBanner(null);
+      setBannerState(null);
     }
   }, [isOpen]);
 
@@ -171,12 +181,12 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     };
   }, []);
 
-  const notifyBanner = (msg: string) => {
+  const notifyBanner = (msg: string, tone: EditorBannerTone = 'success') => {
     clearBannerTimer();
-    setSuccessBanner(msg);
+    setBannerState({ message: msg, tone });
     bannerTimerRef.current = setTimeout(() => {
       bannerTimerRef.current = null;
-      setSuccessBanner(null);
+      setBannerState(null);
     }, 3500);
   };
 
@@ -601,19 +611,6 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   };
 
   // --- Metcon Editing Helpers ---
-  const getIncompleteMetconFeedback = (gen: ReturnType<typeof generateRandomMetcon>): string => {
-    if (isMetconInventoryBlockStatus(gen.status)) {
-      return getMetconInventoryBlockMessage(gen.status);
-    }
-    if (gen.status === 'missing_cardio') {
-      return 'Impossibile generare Metcon: nessun esercizio cardio eleggibile.';
-    }
-    if (gen.status === 'invalid_options') {
-      return 'Impossibile generare Metcon con i parametri selezionati.';
-    }
-    return 'Impossibile generare Metcon: candidati insufficienti nel catalogo.';
-  };
-
   const generateRoutineMetcon = () => {
     const contextAnalysis = analyzeMetconContext(
       {
@@ -630,22 +627,27 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     });
   };
 
+  const handleMetconGenerationFailure = (status: MetconGeneratorStatus) => {
+    const feedback = formatMetconGenerationFeedback(status);
+    const uiTone: 'warning' | 'error' = feedback.tone === 'warning' ? 'warning' : 'error';
+    setMetconFeedbackStatus(status);
+    showToast({ tone: uiTone, message: feedback.message });
+    notifyBanner(feedback.message, uiTone);
+  };
+
   const handleToggleMetcon = (enabled: boolean) => {
     if (enabled && !editedRoutine.metcon) {
       const gen = generateRoutineMetcon();
       if (gen.status === 'complete') {
-        setInventoryBlockStatus(null);
+        setMetconFeedbackStatus(null);
+        setBannerState(prev => (prev && prev.tone !== 'success' ? null : prev));
         setEditedRoutine(prev => ({ ...prev, isRestDay: false, metcon: toMetconConfig(gen, variants) }));
       } else {
-        setInventoryBlockStatus(
-          isMetconInventoryBlockStatus(gen.status) ? gen.status : null
-        );
-        const feedback = getIncompleteMetconFeedback(gen);
-        showToast({ tone: 'warning', message: feedback });
-        notifyBanner(feedback);
+        handleMetconGenerationFailure(gen.status);
       }
     } else if (!enabled) {
-      setInventoryBlockStatus(null);
+      setMetconFeedbackStatus(null);
+      setBannerState(prev => (prev && prev.tone !== 'success' ? null : prev));
       setEditedRoutine(prev => ({ ...prev, metcon: undefined }));
     }
   };
@@ -661,6 +663,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   const handleLoadNavySealPreset = () => {
     const wod = ALL_CROSSFIT_WODS.find(w => w.id === activeEditorWodId);
     if (!wod) return;
+    setMetconFeedbackStatus(null);
     setEditedRoutine(prev => ({
       ...prev,
       isRestDay: false,
@@ -880,10 +883,27 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
 
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          {successBanner && (
-            <div className="p-2.5 bg-emerald-500/15 border border-emerald-500/40 rounded-2xl flex items-center gap-2 text-xs font-bold text-emerald-300">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>{successBanner}</span>
+          {bannerState && (
+            <div
+              data-testid="routine-editor-banner"
+              data-banner-tone={bannerState.tone}
+              role={bannerState.tone === 'error' ? 'alert' : 'status'}
+              className={`p-2.5 border rounded-2xl flex items-center gap-2 text-xs font-bold ${
+                bannerState.tone === 'success'
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : bannerState.tone === 'warning'
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                  : 'bg-red-500/15 border-red-500/40 text-red-200'
+              }`}
+            >
+              {bannerState.tone === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : bannerState.tone === 'warning' ? (
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+              )}
+              <span>{bannerState.message}</span>
             </div>
           )}
 
@@ -1494,15 +1514,10 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                     onClick={() => {
                       const gen = generateRoutineMetcon();
                       if (gen.status !== 'complete') {
-                        setInventoryBlockStatus(
-                          isMetconInventoryBlockStatus(gen.status) ? gen.status : null
-                        );
-                        const feedback = getIncompleteMetconFeedback(gen);
-                        showToast({ tone: 'warning', message: feedback });
-                        notifyBanner(feedback);
+                        handleMetconGenerationFailure(gen.status);
                         return;
                       }
-                      setInventoryBlockStatus(null);
+                      setMetconFeedbackStatus(null);
                       setEditedRoutine(prev => ({
                         ...prev,
                         isRestDay: false,
@@ -1517,24 +1532,55 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                   </button>
                 </div>
 
-                {inventoryBlockStatus && (
-                  <div
-                    role="status"
-                    className="p-2.5 bg-amber-500/10 border border-amber-500/35 rounded-xl space-y-2"
-                  >
-                    <div className="flex items-start gap-2 text-xs text-amber-200">
-                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                      <span>{getMetconInventoryBlockMessage(inventoryBlockStatus)}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowInventoryModal(true)}
-                      className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-zinc-950 font-bold text-xs uppercase tracking-wider flex items-center justify-center transition-colors"
+                {(() => {
+                  const metconFeedback = metconFeedbackStatus
+                    ? formatMetconGenerationFeedback(metconFeedbackStatus)
+                    : null;
+                  if (!metconFeedback || !metconFeedback.isError) return null;
+                  const isErrorTone = metconFeedback.tone === 'error';
+                  return (
+                    <div
+                      data-testid="routine-metcon-feedback"
+                      data-feedback-tone={metconFeedback.tone}
+                      className={`p-2.5 border rounded-xl space-y-2 ${
+                        isErrorTone
+                          ? 'bg-red-500/10 border-red-500/35'
+                          : 'bg-amber-500/10 border-amber-500/35'
+                      }`}
                     >
-                      Configura inventario
-                    </button>
-                  </div>
-                )}
+                      <div
+                        className={`flex items-start gap-2 text-xs ${
+                          isErrorTone ? 'text-red-200' : 'text-amber-200'
+                        }`}
+                      >
+                        {isErrorTone ? (
+                          <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                        )}
+                        <div className="space-y-0.5 min-w-0">
+                          <div
+                            className={`font-bold uppercase tracking-wider text-[11px] ${
+                              isErrorTone ? 'text-red-300' : 'text-amber-300'
+                            }`}
+                          >
+                            {metconFeedback.title}
+                          </div>
+                          <p>{metconFeedback.message}</p>
+                        </div>
+                      </div>
+                      {metconFeedback.requiresInventoryConfiguration && (
+                        <button
+                          type="button"
+                          onClick={() => setShowInventoryModal(true)}
+                          className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-zinc-950 font-bold text-xs uppercase tracking-wider flex items-center justify-center transition-colors"
+                        >
+                          Configura inventario
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* CrossFit & Navy SEAL quick loader */}
                 <div className="pt-2 border-t border-zinc-800 space-y-1.5">

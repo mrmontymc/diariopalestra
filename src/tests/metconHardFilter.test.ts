@@ -848,7 +848,7 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
         })
       );
 
-      expect(screen.getByText('Inventario Non Configurato')).toBeInTheDocument();
+      expect(screen.getByText('Inventario non configurato')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Salva' })).toBeDisabled();
       expect(screen.getByRole('button', { name: 'Personalizza' })).toBeDisabled();
       expect(screen.getByRole('button', { name: /Generazione Non Disponibile/i })).toBeDisabled();
@@ -864,7 +864,7 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
         })
       );
 
-      expect(screen.queryByText('Inventario Non Configurato')).not.toBeInTheDocument();
+      expect(screen.queryByText('Inventario non configurato')).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Salva' })).not.toBeDisabled();
       expect(screen.getByText(/^\d+ Funzionali$/i)).toBeInTheDocument();
       expect(screen.queryByText(/1 Cardio \+/i)).not.toBeInTheDocument();

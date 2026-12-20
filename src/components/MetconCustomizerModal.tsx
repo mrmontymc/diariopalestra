@@ -8,10 +8,9 @@ import {
 } from '../types/workout';
 import { generateRandomMetcon } from '../utils/metconGenerator';
 import {
-  getMetconInventoryBlockMessage,
-  isMetconInventoryBlockStatus,
-  type MetconInventoryBlockStatus
-} from '../utils/metconInventoryLabels';
+  formatMetconGenerationFeedback,
+  type MetconGeneratorStatus
+} from '../utils/metconFeedback';
 import { normalizeMetconUserInventory } from '../utils/metconInventory';
 import { MetconInventoryModal } from './MetconInventoryModal';
 import { classifyExerciseSemantics, isVariantArchived } from '../utils/exerciseSemantics';
@@ -54,7 +53,8 @@ import {
   RotateCcw,
   Dices,
   Shield,
-  AlertTriangle
+  AlertTriangle,
+  AlertCircle
 } from 'lucide-react';
 
 interface MetconCustomizerModalProps {
@@ -73,10 +73,14 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   const { variants, metconInventory } = useWorkout();
   const titleId = useId();
   const wasOpenRef = useRef(false);
-  const [generatorFeedback, setGeneratorFeedback] = useState<string | null>(null);
-  const [inventoryBlockStatus, setInventoryBlockStatus] =
-    useState<MetconInventoryBlockStatus | null>(null);
+  const [generatorFeedbackStatus, setGeneratorFeedbackStatus] =
+    useState<MetconGeneratorStatus | null>(null);
+  const prevMetconInventoryRef = useRef(metconInventory);
   const [showInventoryModal, setShowInventoryModal] = useState(false);
+
+  const generatorFeedback = generatorFeedbackStatus
+    ? formatMetconGenerationFeedback(generatorFeedbackStatus)
+    : null;
 
   const DEFAULT_CUSTOMIZER_INSTRUCTIONS =
     'Lavoro metabolico costante a RPE 8. Gestisci il ritmo senza andare a cedimento nei primi giri.';
@@ -175,13 +179,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) {
-      setGeneratorFeedback(null);
-      setInventoryBlockStatus(null);
+      setGeneratorFeedbackStatus(null);
       setShowInventoryModal(false);
     }
     if (isOpen && !wasOpenRef.current) {
-      setGeneratorFeedback(null);
-      setInventoryBlockStatus(null);
+      setGeneratorFeedbackStatus(null);
       if (currentMetcon) {
         setTitle(currentMetcon.title || "AMRAP 10' Funzionale");
         setType(currentMetcon.type || 'amrap');
@@ -238,15 +240,18 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   }, [isOpen, currentMetcon]);
 
   useEffect(() => {
-    if (
-      inventoryBlockStatus !== null &&
-      metconInventory?.availabilityState === 'specified' &&
-      !normalizeMetconUserInventory(metconInventory).hadInvalidFields
-    ) {
-      setInventoryBlockStatus(null);
-      setGeneratorFeedback(null);
+    if (prevMetconInventoryRef.current !== metconInventory) {
+      prevMetconInventoryRef.current = metconInventory;
+      if (
+        generatorFeedbackStatus !== null &&
+        formatMetconGenerationFeedback(generatorFeedbackStatus).requiresInventoryConfiguration &&
+        metconInventory?.availabilityState === 'specified' &&
+        !normalizeMetconUserInventory(metconInventory).hadInvalidFields
+      ) {
+        setGeneratorFeedbackStatus(null);
+      }
     }
-  }, [metconInventory, inventoryBlockStatus]);
+  }, [metconInventory, generatorFeedbackStatus]);
 
   // Adding single movement state & filters
   const [wodFilter, setWodFilter] = useState<'all' | 'corpo_libero'>('all');
@@ -485,7 +490,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
 
   // Preset templates
   const applyPreset = (presetKey: 'pdf_amrap8' | 'thruster_airbike' | 'core_cardio' | 'tabata_speed') => {
-    setGeneratorFeedback(null);
+    setGeneratorFeedbackStatus(null);
     setGenerationMetadata(undefined);
     setEmomMode(presetKey === 'tabata_speed' ? 'alternating_station' : undefined);
     setHasForTimeCap(false);
@@ -552,21 +557,12 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   const handleGenerateRandom = () => {
     const gen = generateRandomMetcon({ variants, inventory: metconInventory });
     if (gen.status !== 'complete' || gen.allMovements.length === 0) {
-      if (isMetconInventoryBlockStatus(gen.status)) {
-        setInventoryBlockStatus(gen.status);
-        setGeneratorFeedback(getMetconInventoryBlockMessage(gen.status));
-      } else {
-        setInventoryBlockStatus(null);
-        setGeneratorFeedback(
-          gen.status === 'missing_cardio'
-            ? 'Impossibile generare Metcon: nessun esercizio cardio disponibile con i criteri correnti.'
-            : 'Impossibile generare Metcon con l’inventario e i filtri correnti.'
-        );
-      }
+      setGeneratorFeedbackStatus(
+        gen.status === 'complete' ? 'insufficient_candidates' : gen.status
+      );
       return;
     }
-    setInventoryBlockStatus(null);
-    setGeneratorFeedback(null);
+    setGeneratorFeedbackStatus(null);
     setTitle(gen.title);
     setType(gen.type);
     setTimeCapMin(gen.durationMin);
@@ -586,7 +582,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   const handleApplyNavySeal = (wodId: string) => {
     const wod = ALL_CROSSFIT_WODS.find(w => w.id === wodId);
     if (!wod) return;
-    setGeneratorFeedback(null);
+    setGeneratorFeedbackStatus(null);
     const log = toNavySealMetconResultLog(wod);
     setGenerationMetadata(undefined);
     setEmomMode(log.emomMode);
@@ -687,13 +683,36 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
               </button>
             </div>
 
-            {generatorFeedback && (
-              <div className="mt-2 p-2.5 bg-amber-500/10 border border-amber-500/35 rounded-xl space-y-2 text-xs text-amber-200">
-                <div role="status" className="flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                  <span>{generatorFeedback}</span>
+            {generatorFeedback && generatorFeedback.isError && (
+              <div
+                data-testid="customizer-metcon-feedback"
+                data-feedback-tone={generatorFeedback.tone}
+                className={`mt-2 p-2.5 border rounded-xl space-y-2 text-xs ${
+                  generatorFeedback.tone === 'error'
+                    ? 'bg-red-500/10 border-red-500/35 text-red-200'
+                    : 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  {generatorFeedback.tone === 'error' ? (
+                    <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  )}
+                  <div className="space-y-0.5 min-w-0">
+                    <div
+                      className={`font-bold uppercase tracking-wider text-[11px] ${
+                        generatorFeedback.tone === 'error' ? 'text-red-300' : 'text-amber-300'
+                      }`}
+                    >
+                      {generatorFeedback.title}
+                    </div>
+                    <p role={generatorFeedback.tone === 'error' ? 'alert' : 'status'}>
+                      {generatorFeedback.message}
+                    </p>
+                  </div>
                 </div>
-                {inventoryBlockStatus && (
+                {generatorFeedback.requiresInventoryConfiguration && (
                   <button
                     type="button"
                     onClick={() => setShowInventoryModal(true)}

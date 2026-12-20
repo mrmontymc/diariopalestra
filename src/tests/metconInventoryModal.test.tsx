@@ -558,7 +558,7 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
       fireEvent.click(within(invDialog).getByRole('button', { name: 'Salva inventario' }));
 
       expect(getActiveModalStack()).toHaveLength(1);
-      expect(within(genDialog).queryByText('Inventario Non Configurato')).not.toBeInTheDocument();
+      expect(within(genDialog).queryByText('Inventario non configurato')).not.toBeInTheDocument();
       expect(
         within(genDialog).queryByRole('button', { name: 'Configura inventario' })
       ).not.toBeInTheDocument();
@@ -584,7 +584,7 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
 
       renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
       const noCardioDialog = screen.getByRole('dialog', { name: /Cardio & Funzionale/i });
-      expect(within(noCardioDialog).getByText('Cardio Non Disponibile')).toBeInTheDocument();
+      expect(within(noCardioDialog).getByText('Cardio non disponibile')).toBeInTheDocument();
       expect(
         within(noCardioDialog).queryByRole('button', { name: 'Configura inventario' })
       ).not.toBeInTheDocument();
@@ -657,7 +657,15 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
       const routineDialog = screen.getByRole('dialog', { name: /Scheda Test M\.3\.2\.7\.1/i });
       fireEvent.click(within(routineDialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
       fireEvent.click(within(routineDialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
-      expect(within(routineDialog).getByText(/nessun esercizio cardio eleggibile/i)).toBeInTheDocument();
+      expect(
+        within(within(routineDialog).getByTestId('routine-metcon-feedback')).getByText(
+          /Non è stato trovato un movimento cardio compatibile/i
+        )
+      ).toBeInTheDocument();
+      expect(within(routineDialog).getByTestId('routine-editor-banner')).toHaveAttribute(
+        'data-banner-tone',
+        'error'
+      );
       expect(
         within(routineDialog).queryByRole('button', { name: 'Configura inventario' })
       ).not.toBeInTheDocument();
@@ -713,8 +721,10 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
       );
       const nonInvDialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
       fireEvent.click(within(nonInvDialog).getByRole('button', { name: /Genera Casuale/i }));
-      const nonInvStatus = within(nonInvDialog).getByRole('status');
-      expect(within(nonInvStatus).getByText(/nessun esercizio cardio/i)).toBeInTheDocument();
+      const nonInvAlert = within(nonInvDialog).getByRole('alert');
+      expect(
+        within(nonInvAlert).getByText(/Non è stato trovato un movimento cardio compatibile/i)
+      ).toBeInTheDocument();
       expect(
         within(nonInvDialog).queryByRole('button', { name: 'Configura inventario' })
       ).not.toBeInTheDocument();
