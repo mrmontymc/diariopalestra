@@ -628,11 +628,8 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   };
 
   const handleMetconGenerationFailure = (status: MetconGeneratorStatus) => {
-    const feedback = formatMetconGenerationFeedback(status);
-    const uiTone: 'warning' | 'error' = feedback.tone === 'warning' ? 'warning' : 'error';
     setMetconFeedbackStatus(status);
-    showToast({ tone: uiTone, message: feedback.message });
-    notifyBanner(feedback.message, uiTone);
+    setBannerState(null);
   };
 
   const handleToggleMetcon = (enabled: boolean) => {
@@ -844,40 +841,40 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
           <button
             type="button"
             onClick={() => setEditorTab('structure')}
-            className={`py-1.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
+            className={`min-h-[44px] py-2 px-1.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 min-w-0 transition-all ${
               editorTab === 'structure'
                 ? 'bg-emerald-500 text-zinc-950 shadow-sm'
                 : 'bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800'
             }`}
           >
-            <Layers className="w-3.5 h-3.5" />
-            <span>Struttura</span>
+            <Layers className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Struttura</span>
           </button>
 
           <button
             type="button"
             onClick={() => setEditorTab('metcon')}
-            className={`py-1.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
+            className={`min-h-[44px] py-2 px-1.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 min-w-0 transition-all ${
               editorTab === 'metcon'
                 ? 'bg-orange-500 text-zinc-950 shadow-sm'
                 : 'bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800'
             }`}
           >
-            <Flame className="w-3.5 h-3.5" />
-            <span>Metcon / SEAL</span>
+            <Flame className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Metcon / SEAL</span>
           </button>
 
           <button
             type="button"
             onClick={() => setEditorTab('cardio')}
-            className={`py-1.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
+            className={`min-h-[44px] py-2 px-1.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 min-w-0 transition-all ${
               editorTab === 'cardio'
                 ? 'bg-cyan-500 text-zinc-950 shadow-sm'
                 : 'bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800'
             }`}
           >
-            <Activity className="w-3.5 h-3.5" />
-            <span>Cardio & Info</span>
+            <Activity className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Cardio & Info</span>
           </button>
         </div>
 
@@ -1495,16 +1492,16 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
             <div className="space-y-3">
               {/* Enable/Disable Metcon + Quick Generators */}
               <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-3 space-y-2.5">
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span className="text-xs font-bold text-orange-400 uppercase tracking-wider flex items-center gap-1.5">
-                    <Flame className="w-4 h-4 fill-current" />
-                    Circuito Metcon / Conditioning
+                <label className="min-h-[44px] flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="text-xs font-bold text-orange-400 uppercase tracking-wider flex items-center gap-1.5 min-w-0">
+                    <Flame className="w-4 h-4 fill-current shrink-0" />
+                    <span className="truncate">Circuito Metcon / Conditioning</span>
                   </span>
                   <input
                     type="checkbox"
                     checked={!!editedRoutine.metcon}
                     onChange={e => handleToggleMetcon(e.target.checked)}
-                    className="w-4 h-4 rounded text-orange-500 bg-zinc-800 border-zinc-700"
+                    className="w-5 h-5 rounded text-orange-500 bg-zinc-800 border-zinc-700 shrink-0"
                   />
                 </label>
 
@@ -1525,9 +1522,9 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                       }));
                       notifyBanner(`Nuovo Metcon casuale: ${gen.title}!`);
                     }}
-                    className="flex-1 py-2 px-3 bg-orange-500/20 hover:bg-orange-500/30 text-orange-300 border border-orange-500/40 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5"
+                    className="flex-1 min-h-[44px] py-2.5 px-3 bg-orange-500/20 hover:bg-orange-500/30 text-orange-300 border border-orange-500/40 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5"
                   >
-                    <Dices className="w-3.5 h-3.5" />
+                    <Dices className="w-3.5 h-3.5 shrink-0" />
                     <span>Genera Metcon (9-15')</span>
                   </button>
                 </div>
@@ -1566,7 +1563,9 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                           >
                             {metconFeedback.title}
                           </div>
-                          <p>{metconFeedback.message}</p>
+                          <p role={isErrorTone ? 'alert' : 'status'}>
+                            {metconFeedback.message}
+                          </p>
                         </div>
                       </div>
                       {metconFeedback.requiresInventoryConfiguration && (
@@ -1583,17 +1582,17 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                 })()}
 
                 {/* CrossFit & Navy SEAL quick loader */}
-                <div className="pt-2 border-t border-zinc-800 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
+                <div className="pt-2 border-t border-zinc-800 space-y-2">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
                     <label className="text-[10px] font-bold text-amber-400 uppercase flex items-center gap-1">
-                      <Shield className="w-3.5 h-3.5" />
+                      <Shield className="w-3.5 h-3.5 shrink-0" />
                       <span>WOD CrossFit / SEAL ({filteredEditorWods.length})</span>
                     </label>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => setWodFilter('all')}
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors ${
+                        className={`min-h-[36px] px-2.5 py-1 rounded-md text-[10px] font-bold border transition-colors ${
                           wodFilter === 'all'
                             ? 'bg-amber-500 text-zinc-950 border-amber-400'
                             : 'bg-zinc-900 text-zinc-400 border-zinc-700/80 hover:text-white'
@@ -1604,7 +1603,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setWodFilter('corpo_libero')}
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors ${
+                        className={`min-h-[36px] px-2.5 py-1 rounded-md text-[10px] font-bold border transition-colors ${
                           wodFilter === 'corpo_libero'
                             ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
                             : 'bg-zinc-900 text-zinc-400 border-zinc-700/80 hover:text-white'
@@ -1618,7 +1617,8 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                     <select
                       value={activeEditorWodId}
                       onChange={e => setSelectedSealWodId(e.target.value)}
-                      className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white truncate"
+                      aria-label="Seleziona WOD CrossFit o Navy SEAL"
+                      className="flex-1 min-w-0 min-h-[44px] bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white truncate"
                     >
                       <optgroup label="The Girls (CrossFit Benchmark)">
                         {filteredEditorWods.filter(w => w.category === 'the_girls').map(w => (
@@ -1644,7 +1644,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                     <button
                       type="button"
                       onClick={handleLoadNavySealPreset}
-                      className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black text-xs rounded-xl shrink-0"
+                      className="min-h-[44px] px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black text-xs rounded-xl shrink-0"
                     >
                       Carica
                     </button>
@@ -1670,7 +1670,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                     />
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <div>
                       <label className="block text-[10px] text-zinc-400 mb-0.5">Tipo</label>
                       <select
@@ -1966,7 +1966,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                         </div>
                       </>
                     ) : editedRoutine.metcon.type === 'amrap' ? (
-                      <div className="col-span-2">
+                      <div className="sm:col-span-2">
                         <label className="block text-[10px] text-zinc-400 mb-0.5">Durata AMRAP (min)</label>
                         <EditableNumberInput
                           min={1}
@@ -2040,7 +2040,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                         </div>
                       </>
                     ) : (
-                      <div className="col-span-2 flex items-end pb-1">
+                      <div className="sm:col-span-2 flex items-end pb-1">
                         <span className="text-[11px] text-zinc-400 italic">
                           Timer libero ascendente · Nessun Cap o target
                         </span>
@@ -2050,14 +2050,14 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
 
                   {/* Editable Movements */}
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-[10px] font-bold text-zinc-300 uppercase">
                         Movimenti ({editedRoutine.metcon.movements.length})
                       </span>
                       <button
                         type="button"
                         onClick={handleAddMetconMovement}
-                        className="px-2 py-1 rounded-lg bg-orange-500/20 text-orange-300 text-[10px] font-bold flex items-center gap-1"
+                        className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-orange-500/20 text-orange-300 text-[10px] font-bold flex items-center gap-1"
                       >
                         <Plus className="w-3 h-3" />
                         <span>Aggiungi</span>
@@ -2078,9 +2078,10 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                           <button
                             type="button"
                             onClick={() => handleRemoveMetconMovement(mIdx)}
-                            className="p-1 text-zinc-500 hover:text-red-400 shrink-0"
+                            aria-label={`Rimuovi movimento ${mIdx + 1}`}
+                            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-zinc-500 hover:text-red-400 hover:bg-zinc-800 shrink-0"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
 
@@ -2158,22 +2159,22 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
             <div className="space-y-3">
               {/* Cardio Finisher Config */}
               <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-3 space-y-2.5">
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span className="text-xs font-bold text-cyan-400 uppercase tracking-wider flex items-center gap-1.5">
-                    <Activity className="w-4 h-4" />
-                    Cardio Finale in Scheda
+                <label className="min-h-[44px] flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="text-xs font-bold text-cyan-400 uppercase tracking-wider flex items-center gap-1.5 min-w-0">
+                    <Activity className="w-4 h-4 shrink-0" />
+                    <span className="truncate">Cardio Finale in Scheda</span>
                   </span>
                   <input
                     type="checkbox"
                     checked={!!editedRoutine.cardio}
                     onChange={e => handleToggleCardio(e.target.checked)}
-                    className="w-4 h-4 rounded text-cyan-500 bg-zinc-800 border-zinc-700"
+                    className="w-5 h-5 rounded text-cyan-500 bg-zinc-800 border-zinc-700 shrink-0"
                   />
                 </label>
 
                 {editedRoutine.cardio && (
                   <div className="space-y-2.5 pt-2 border-t border-zinc-800">
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div>
                         <label className="block text-[10px] text-zinc-400 mb-0.5">Titolo Cardio</label>
                         <input

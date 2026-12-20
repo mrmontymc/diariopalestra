@@ -662,10 +662,10 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
           /Non è stato trovato un movimento cardio compatibile/i
         )
       ).toBeInTheDocument();
-      expect(within(routineDialog).getByTestId('routine-editor-banner')).toHaveAttribute(
-        'data-banner-tone',
-        'error'
-      );
+      expect(within(routineDialog).queryByTestId('routine-editor-banner')).not.toBeInTheDocument();
+      expect(
+        within(routineDialog).getAllByText(/Non è stato trovato un movimento cardio compatibile/i)
+      ).toHaveLength(1);
       expect(
         within(routineDialog).queryByRole('button', { name: 'Configura inventario' })
       ).not.toBeInTheDocument();

@@ -3325,7 +3325,7 @@ export const ActiveWorkoutView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowMetconModal(true)}
-                className="py-2.5 px-4 bg-orange-500 hover:bg-orange-400 text-zinc-950 font-black text-xs rounded-xl inline-flex items-center gap-1.5 shadow-lg shadow-orange-500/20"
+                className="min-h-[44px] py-2.5 px-4 bg-orange-500 hover:bg-orange-400 text-zinc-950 font-black text-xs rounded-xl inline-flex items-center justify-center gap-1.5 shadow-lg shadow-orange-500/20"
               >
                 <Plus className="w-4 h-4" />
                 Crea o Configura Metcon
@@ -3334,12 +3334,12 @@ export const ActiveWorkoutView: React.FC = () => {
           )}
 
           {/* Quick jump to pairs or standalone */}
-          <div className="flex justify-between items-center pt-2">
+          <div className="flex flex-wrap justify-between items-center gap-2 pt-2">
             {pairGroups.length > 0 ? (
               <button
                 type="button"
                 onClick={() => setActiveTab(`pair-${pairGroups.length - 1}`)}
-                className="py-2 px-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-xs font-bold text-zinc-300 flex items-center gap-1"
+                className="min-h-[44px] py-2 px-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-xs font-bold text-zinc-300 flex items-center gap-1"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
                 <span>Torna alle Super Serie</span>
@@ -3348,7 +3348,7 @@ export const ActiveWorkoutView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveTab(`single-${standaloneItems[0].logIndex}`)}
-                className="py-2 px-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-xs font-bold text-violet-300 flex items-center gap-1"
+                className="min-h-[44px] py-2 px-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-xs font-bold text-violet-300 flex items-center gap-1"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
                 <span>Esercizi Singoli</span>
@@ -3357,7 +3357,7 @@ export const ActiveWorkoutView: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab('cardio')}
-              className="py-2 px-3 bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 rounded-xl text-xs font-bold text-cyan-300 flex items-center gap-1"
+              className="min-h-[44px] py-2 px-3 bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 rounded-xl text-xs font-bold text-cyan-300 flex items-center gap-1"
             >
               <Activity className="w-3.5 h-3.5" />
               <span>Cardio</span>
@@ -3749,6 +3749,7 @@ export const ActiveWorkoutView: React.FC = () => {
       <MetconCustomizerModal
         isOpen={showMetconModal}
         currentMetcon={activeSession.metconLog}
+        session={activeSession}
         onClose={() => setShowMetconModal(false)}
         onApply={handleApplyCustomMetcon}
       />

@@ -314,12 +314,12 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   return (
     <div className="bg-gradient-to-b from-orange-950/40 via-zinc-900 to-zinc-900 border border-orange-500/40 rounded-3xl p-4 shadow-xl">
       {/* Header bar */}
-      <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-orange-500/20">
-        <div className="flex items-center gap-2">
-          <div className="p-2 rounded-xl bg-orange-500/20 text-orange-400">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3 pb-2.5 border-b border-orange-500/20">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <div className="p-2 rounded-xl bg-orange-500/20 text-orange-400 shrink-0">
             <Flame className="w-5 h-5" />
           </div>
-          <div>
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-[10px] font-black uppercase tracking-wider text-orange-300 bg-orange-500/20 px-2 py-0.5 rounded-md border border-orange-500/30">
                 {metconLog.type.replace('_', ' ').toUpperCase()}
@@ -348,39 +348,40 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                   : ''}
               </span>
             </div>
-            <h3 className="text-sm font-bold text-white mt-0.5 truncate max-w-[180px] sm:max-w-xs">
+            <h3 className="text-sm font-bold text-white mt-0.5 truncate">
               {metconLog.title}
             </h3>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={onOpenCustomizer}
-            className="px-2.5 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-orange-300 flex items-center gap-1 border border-orange-500/30"
+            className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-orange-300 flex items-center gap-1.5 border border-orange-500/30"
             title="Personalizza o crea metcon al momento"
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Modifica</span>
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+            <span>Modifica</span>
           </button>
 
           <button
             type="button"
             onClick={resetTimer}
-            className="p-1.5 text-zinc-500 hover:text-white rounded-lg hover:bg-zinc-800"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center text-zinc-500 hover:text-white rounded-xl hover:bg-zinc-800"
             title="Azzera timer"
+            aria-label="Azzera timer Metcon"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RotateCcw className="w-4 h-4" />
           </button>
         </div>
       </div>
 
       {confirmReset && (
-        <div className="mb-3 p-2.5 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-between gap-2">
+        <div className="mb-3 p-2.5 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-            <span className="text-[11px] font-semibold text-amber-200 truncate">
+            <span className="text-[11px] font-semibold text-amber-200">
               Azzerare il Metcon e i dati registrati?
             </span>
           </div>
@@ -388,14 +389,14 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             <button
               type="button"
               onClick={() => setConfirmReset(false)}
-              className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-zinc-300"
+              className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-zinc-300"
             >
               Annulla
             </button>
             <button
               type="button"
               onClick={executeReset}
-              className="px-2 py-1 rounded-lg bg-red-500 hover:bg-red-400 text-[11px] font-bold text-white"
+              className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-red-500 hover:bg-red-400 text-[11px] font-bold text-white"
             >
               Conferma azzeramento
             </button>
@@ -409,7 +410,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       {metconLog.type === 'amrap' && (
         <div className="space-y-3">
           {/* Main Countdown Display */}
-          <div className="bg-zinc-950/80 rounded-2xl p-3 border border-orange-500/30 flex items-center justify-between">
+          <div className="bg-zinc-950/80 rounded-2xl p-3 border border-orange-500/30 flex flex-wrap items-center justify-between gap-3">
             <div>
               <span className="text-[10px] uppercase font-bold text-orange-400 tracking-wider block">
                 Tempo Rimanente (Countdown)
@@ -426,7 +427,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               type="button"
               onClick={toggleTimer}
               disabled={isAmrapDone}
-              className={`px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 ${
+              className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 shrink-0 ${
                 isRunning
                   ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-amber-500/20'
                   : 'bg-orange-500 hover:bg-orange-400 text-zinc-950 shadow-orange-500/20'
@@ -483,7 +484,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                   playShortBeep(880, 0.08);
                   onUpdate(prev => ({ ...prev, roundsCompleted: prev.roundsCompleted + 1 }));
                 }}
-                className="py-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-md shadow-orange-500/20"
+                className="min-h-[44px] py-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-md shadow-orange-500/20"
               >
                 <Plus className="w-4 h-4 stroke-[3]" />
                 +1 Giro Completo
@@ -493,7 +494,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <button
                 type="button"
                 onClick={() => onUpdate(prev => ({ ...prev, roundsCompleted: Math.max(0, prev.roundsCompleted - 1) }))}
-                className="py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1 border border-zinc-700"
+                className="min-h-[44px] py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1 border border-zinc-700"
               >
                 <Minus className="w-3.5 h-3.5" />
                 Correggi Giro (-1)
@@ -501,7 +502,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             </div>
 
             {/* Partial reps counter */}
-            <div className="mt-2.5 pt-2 border-t border-zinc-800 flex items-center justify-between">
+            <div className="mt-2.5 pt-2 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-zinc-400">
                 Ripetizioni parziali ultimo giro:
               </span>
@@ -509,7 +510,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => onUpdate(prev => ({ ...prev, partialReps: Math.max(0, prev.partialReps - 1) }))}
-                  className="w-7 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-xs"
+                  aria-label="Diminuisci ripetizioni parziali"
+                  className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm"
                 >
                   -
                 </button>
@@ -519,7 +521,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => onUpdate(prev => ({ ...prev, partialReps: prev.partialReps + 1 }))}
-                  className="w-7 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-xs"
+                  aria-label="Aumenta ripetizioni parziali"
+                  className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm"
                 >
                   +
                 </button>
@@ -535,7 +538,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       {metconLog.type === 'for_time' && (
         <div className="space-y-3">
           {/* Main Stopwatch Display */}
-          <div className="bg-zinc-950/80 rounded-2xl p-3 border border-orange-500/30 flex items-center justify-between">
+          <div className="bg-zinc-950/80 rounded-2xl p-3 border border-orange-500/30 flex flex-wrap items-center justify-between gap-3">
             <div>
               <span className="text-[10px] uppercase font-bold text-orange-400 tracking-wider block">
                 Cronometro For Time
@@ -552,7 +555,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               type="button"
               onClick={toggleTimer}
               disabled={isForTimeDone || isForTimeCapReached}
-              className={`px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 ${
+              className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 shrink-0 ${
                 isRunning
                   ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-amber-500/20'
                   : 'bg-orange-500 hover:bg-orange-400 text-zinc-950 shadow-orange-500/20'
@@ -565,7 +568,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
 
           {/* For Time Contagiri Speciale */}
           <div className="bg-zinc-900/90 rounded-2xl p-3 border border-zinc-800">
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <div className="flex items-center gap-1.5">
                 <span className="text-xs font-bold text-zinc-300 uppercase tracking-wide">
                   Contagiri For Time
@@ -580,8 +583,9 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => adjustForTimeRounds(-1)}
-                  className="w-5 h-5 rounded bg-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center text-xs"
+                  className="min-w-[36px] min-h-[36px] rounded-lg bg-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center text-xs font-bold"
                   title="Diminuisci giri"
+                  aria-label="Diminuisci giri target For Time"
                 >
                   -
                 </button>
@@ -591,8 +595,9 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => adjustForTimeRounds(1)}
-                  className="w-5 h-5 rounded bg-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center text-xs"
+                  className="min-w-[36px] min-h-[36px] rounded-lg bg-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center text-xs font-bold"
                   title="Aumenta giri"
+                  aria-label="Aumenta giri target For Time"
                 >
                   +
                 </button>
@@ -664,7 +669,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       {metconLog.type === 'rounds_cap' && (
         <div className="space-y-3">
           {/* Main Countdown Window Display */}
-          <div className="bg-zinc-950/80 rounded-2xl p-3 border border-orange-500/30 flex items-center justify-between">
+          <div className="bg-zinc-950/80 rounded-2xl p-3 border border-orange-500/30 flex flex-wrap items-center justify-between gap-3">
             <div>
               <span className="text-[10px] uppercase font-bold text-orange-400 tracking-wider block">
                 Finestra a Tempo (Rounds Cap)
@@ -681,7 +686,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               type="button"
               onClick={toggleTimer}
               disabled={isRoundsCapDone}
-              className={`px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 ${
+              className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 shrink-0 ${
                 isRunning
                   ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-amber-500/20'
                   : 'bg-orange-500 hover:bg-orange-400 text-zinc-950 shadow-orange-500/20'
@@ -728,7 +733,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                     finishedBeforeCap: false
                   }));
                 }}
-                className="py-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-md shadow-orange-500/20"
+                className="min-h-[44px] py-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-md shadow-orange-500/20"
               >
                 <Plus className="w-4 h-4 stroke-[3]" />
                 +1 Giro Completo
@@ -743,14 +748,14 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                     finishedBeforeCap: false
                   }))
                 }
-                className="py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1 border border-zinc-700"
+                className="min-h-[44px] py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1 border border-zinc-700"
               >
                 <Minus className="w-3.5 h-3.5" />
                 Correggi Giro (-1)
               </button>
             </div>
 
-            <div className="mt-2.5 pt-2 border-t border-zinc-800 flex items-center justify-between">
+            <div className="mt-2.5 pt-2 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-zinc-400">
                 Ripetizioni parziali ultimo giro:
               </span>
@@ -758,7 +763,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => onUpdate(prev => ({ ...prev, partialReps: Math.max(0, prev.partialReps - 1) }))}
-                  className="w-7 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-xs"
+                  aria-label="Diminuisci ripetizioni parziali"
+                  className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm"
                 >
                   -
                 </button>
@@ -768,7 +774,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => onUpdate(prev => ({ ...prev, partialReps: prev.partialReps + 1 }))}
-                  className="w-7 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-xs"
+                  aria-label="Aumenta ripetizioni parziali"
+                  className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm"
                 >
                   +
                 </button>
@@ -798,11 +805,11 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onOpenCustomizer}
-              className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center gap-1.5"
+              className="min-h-[44px] px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center gap-1.5"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
               Correggi configurazione
@@ -811,7 +818,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <button
                 type="button"
                 onClick={toggleTimer}
-                className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold"
+                className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold"
               >
                 Ferma timer
               </button>
@@ -827,7 +834,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             <span className="text-[10px] font-bold uppercase text-zinc-400 tracking-wider">
               Frazione EMOM:
             </span>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               {[
                 { label: '30s', val: 30 },
                 { label: '45s', val: 45 },
@@ -839,7 +846,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                   key={opt.val}
                   type="button"
                   onClick={() => setEmomIntervalFraction(opt.val)}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold transition-all ${
+                  className={`min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold transition-all ${
                     intervalSec === opt.val
                       ? 'bg-orange-500 text-zinc-950 shadow-sm'
                       : 'bg-zinc-800 text-zinc-400 hover:text-white'
@@ -852,8 +859,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
           </div>
 
           {/* Adjust Target Rounds / Intervals */}
-          <div className="flex items-center justify-between bg-zinc-950/70 px-3 py-1.5 rounded-2xl border border-zinc-800 gap-2">
-            <div className="text-[11px] text-zinc-300">
+          <div className="flex flex-wrap items-center justify-between bg-zinc-950/70 px-3 py-1.5 rounded-2xl border border-zinc-800 gap-2">
+            <div className="text-[11px] text-zinc-300 min-w-0">
               {isAllMovementsEmom ? (
                 <>
                   <span className="font-bold text-orange-400">{totalEmomIntervals} Intervalli Totali</span> · Tutti i{' '}
@@ -874,7 +881,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <button
                 type="button"
                 onClick={() => adjustEmomRounds(-1)}
-                className="w-6 h-6 rounded bg-zinc-800 text-zinc-300 hover:text-white flex items-center justify-center text-xs font-bold"
+                aria-label="Diminuisci rotazioni EMOM"
+                className="min-w-[36px] min-h-[36px] rounded-lg bg-zinc-800 text-zinc-300 hover:text-white flex items-center justify-center text-xs font-bold"
               >
                 -
               </button>
@@ -884,7 +892,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <button
                 type="button"
                 onClick={() => adjustEmomRounds(1)}
-                className="w-6 h-6 rounded bg-zinc-800 text-zinc-300 hover:text-white flex items-center justify-center text-xs font-bold"
+                aria-label="Aumenta rotazioni EMOM"
+                className="min-w-[36px] min-h-[36px] rounded-lg bg-zinc-800 text-zinc-300 hover:text-white flex items-center justify-center text-xs font-bold"
               >
                 +
               </button>
@@ -991,7 +1000,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <button
                 type="button"
                 onClick={toggleTimer}
-                className={`flex-1 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-md ${
+                className={`flex-1 min-h-[44px] py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-md ${
                   isRunning
                     ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-amber-500/20'
                     : 'bg-orange-500 hover:bg-orange-400 text-zinc-950 shadow-orange-500/20'
@@ -1005,8 +1014,9 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 type="button"
                 onClick={handleSkipToNextEmomInterval}
                 disabled={isEmomFinished}
-                className="px-3 py-2.5 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-300 rounded-xl text-xs font-bold flex items-center gap-1 border border-zinc-700"
+                className="min-w-[44px] min-h-[44px] px-3 py-2.5 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1 border border-zinc-700"
                 title="Salta subito al prossimo intervallo"
+                aria-label="Salta al prossimo intervallo EMOM"
               >
                 <FastForward className="w-4 h-4 text-orange-400" />
                 <span className="hidden sm:inline">Prossimo</span>
@@ -1036,11 +1046,11 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onOpenCustomizer}
-              className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center gap-1.5"
+              className="min-h-[44px] px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center gap-1.5"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
               Correggi configurazione
@@ -1049,7 +1059,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <button
                 type="button"
                 onClick={toggleTimer}
-                className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold"
+                className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold"
               >
                 Ferma timer
               </button>
@@ -1131,7 +1141,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               type="button"
               onClick={toggleTimer}
               disabled={tabataSnapshot.isCompleted}
-              className={`w-full py-2.5 px-4 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-lg disabled:opacity-40 ${
+              className={`w-full min-h-[44px] py-2.5 px-4 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-lg disabled:opacity-40 ${
                 isRunning
                   ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
                   : 'bg-orange-500 hover:bg-orange-400 text-zinc-950'
@@ -1158,7 +1168,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       {/* ======================================================== */}
       {metconLog.type === 'free' && (
         <div className="space-y-3">
-          <div className="bg-zinc-950/80 rounded-2xl p-3 border border-orange-500/30 flex items-center justify-between">
+          <div className="bg-zinc-950/80 rounded-2xl p-3 border border-orange-500/30 flex flex-wrap items-center justify-between gap-3">
             <div>
               <span className="text-[10px] uppercase font-bold text-orange-400 tracking-wider block">
                 Timer Circuito Libero
@@ -1174,7 +1184,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             <button
               type="button"
               onClick={toggleTimer}
-              className={`px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg ${
+              className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg shrink-0 ${
                 isRunning
                   ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
                   : 'bg-orange-500 hover:bg-orange-400 text-zinc-950'

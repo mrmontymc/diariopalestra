@@ -138,7 +138,7 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
     }
   });
 
-  it('T4: RoutineEditorModal non usa mai il banner verde su errori Metcon, preserva banner verdi di successo e conserva il Metcon esistente', () => {
+  it('T4: RoutineEditorModal non duplica messaggi di errore Metcon in banner o toast, preserva banner verdi di successo e conserva il Metcon esistente', () => {
     const existingMetcon = {
       id: 'existing_mc_t4',
       title: 'AMRAP Protetto T4',
@@ -170,20 +170,18 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
       fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
 
       const expected = formatMetconGenerationFeedback(status);
-      const expectedBannerTone = expected.tone === 'warning' ? 'warning' : 'error';
 
-      const topBanner = within(dialog).getByTestId('routine-editor-banner');
-      expect(topBanner).toHaveAttribute('data-banner-tone', expectedBannerTone);
-      expect(topBanner.className).not.toContain('emerald');
-      expect(topBanner).toHaveTextContent(expected.message);
-      expect(
-        within(topBanner).queryByRole('button', { name: 'Configura inventario' })
-      ).not.toBeInTheDocument();
+      // Nessuna duplicazione nel banner globale né nel viewport toast
+      expect(within(dialog).queryByTestId('routine-editor-banner')).not.toBeInTheDocument();
+      expect(screen.getAllByText(expected.message)).toHaveLength(1);
 
       const inlineBlock = within(dialog).getByTestId('routine-metcon-feedback');
       expect(inlineBlock).toHaveAttribute('data-feedback-tone', expected.tone);
       expect(within(inlineBlock).getByText(expected.title)).toBeInTheDocument();
       expect(within(inlineBlock).getByText(expected.message)).toBeInTheDocument();
+      expect(
+        within(inlineBlock).getByRole(expected.tone === 'error' ? 'alert' : 'status')
+      ).toHaveTextContent(expected.message);
 
       if (expected.requiresInventoryConfiguration) {
         const cta = within(inlineBlock).getByRole('button', { name: 'Configura inventario' });
@@ -201,7 +199,7 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
       genSpy.mockRestore();
     }
 
-    // Verifica preservazione dei banner di successo esistenti (Struttura, WOD CrossFit/SEAL, Metcon casuale riuscito)
+    // Verifica preservazione dei banner di successo esistenti e pulizia dello stale banner su successivo fallimento
     cleanup();
     writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
     renderWithProviders(
@@ -234,6 +232,15 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
     expect(genSuccessBanner).toHaveAttribute('data-banner-tone', 'success');
     expect(genSuccessBanner.className).toContain('emerald');
     expect(genSuccessBanner).toHaveTextContent(/Nuovo Metcon casuale:/i);
+
+    // 4. Successivo errore Metcon -> rimuove lo stale success banner e mostra solo routine-metcon-feedback
+    const failSpy = vi
+      .spyOn(metconGeneratorModule, 'generateRandomMetcon')
+      .mockReturnValue(makeFailedGeneration('missing_cardio'));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+    expect(within(dialog).queryByTestId('routine-editor-banner')).not.toBeInTheDocument();
+    expect(within(dialog).getByTestId('routine-metcon-feedback')).toBeInTheDocument();
+    failSpy.mockRestore();
   });
 
   it('T5: MetconCustomizerModal usa messaggi distinti per stato, CTA solo su inventario, nessuna diagnostica interna e preserva WOD/modifiche su errore', () => {
