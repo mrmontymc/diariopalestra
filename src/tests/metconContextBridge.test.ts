@@ -455,4 +455,209 @@ describe('M.3.2.9.2 — ContextBridge', () => {
     const patternOrder = bridged.patternExposures.map(p => p.pattern);
     expect(patternOrder).toEqual([...patternOrder].sort());
   });
+
+  it('M.3.2.9.2.1 — rifiuta elementi invalidi in exercises, movementPatterns, muscleGroups, cardio e metcon senza eccezioni', () => {
+    const baseAnalysis = analyzeMetconContext(
+      { mode: 'executed', session: makeExecutedSession() },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const cloneBase = (): Record<string, unknown> =>
+      JSON.parse(JSON.stringify(baseAnalysis)) as Record<string, unknown>;
+
+    // exercises con elemento null
+    const badExercise = cloneBase();
+    badExercise.exercises = [null];
+    expect(() =>
+      bridgeMetconContextAnalysis({
+        requestedMode: 'executed',
+        contextAnalysis: badExercise as unknown as MetconContextAnalysis,
+      })
+    ).not.toThrow();
+    const resBadEx = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: badExercise as unknown as MetconContextAnalysis,
+    });
+    expect(resBadEx.status).toBe('invalid_analysis');
+    expect(resBadEx.patternExposures).toEqual([]);
+    expect(resBadEx.observableVolume).toBeNull();
+
+    // movementPatterns.items con elemento invalido
+    const badPattern = cloneBase();
+    badPattern.movementPatterns = {
+      unclassifiedExerciseCount: 0,
+      items: [{ pattern: 'pattern_inesistente', exerciseCount: 1 }],
+    };
+    const resBadPat = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: badPattern as unknown as MetconContextAnalysis,
+    });
+    expect(resBadPat.status).toBe('invalid_analysis');
+    expect(resBadPat.patternExposures).toEqual([]);
+
+    // muscleGroups.items con elemento invalido (primaryVolume null)
+    const badMuscle = cloneBase();
+    const firstMuscle = (
+      badMuscle.muscleGroups as { items: Record<string, unknown>[] }
+    ).items[0];
+    firstMuscle.primaryVolume = null;
+    const resBadMus = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: badMuscle as unknown as MetconContextAnalysis,
+    });
+    expect(resBadMus.status).toBe('invalid_analysis');
+    expect(resBadMus.muscleExposures).toEqual([]);
+
+    // cardio.activities con elemento invalido
+    const badCardio = cloneBase();
+    badCardio.cardio = {
+      excludedPlannedOrSkippedCount: 0,
+      sessionHeartRate: null,
+      activities: [{ status: 'completed', equipment: 123 }],
+    };
+    const resBadCardio = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: badCardio as unknown as MetconContextAnalysis,
+    });
+    expect(resBadCardio.status).toBe('invalid_analysis');
+    expect(resBadCardio.cardio).toBeNull();
+
+    // metcon.movements con elemento invalido (struttura mancante)
+    const badMetcon = cloneBase();
+    (badMetcon.metcon as Record<string, unknown>).movements = [
+      { name: 'Movimento Rotto' },
+    ];
+    const resBadMetcon = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: badMetcon as unknown as MetconContextAnalysis,
+    });
+    expect(resBadMetcon.status).toBe('invalid_analysis');
+    expect(resBadMetcon.metcon).toBeNull();
+
+    // metcon.movements con semantics S1-R invalido (pattern non riconosciuto)
+    const badSemantics = cloneBase();
+    (badSemantics.metcon as Record<string, unknown>).movements = [
+      {
+        name: 'Movimento',
+        repsOrDist: '10 rip',
+        variantId: 'kb_swing',
+        snapshotStatus: 'resolved',
+        snapshotCategory: 'S1-R',
+        semantics: {
+          variantResolved: true,
+          primaryPattern: 'flying_kick',
+        },
+      },
+    ];
+    const resBadSem = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: badSemantics as unknown as MetconContextAnalysis,
+    });
+    expect(resBadSem.status).toBe('invalid_analysis');
+    expect(resBadSem.metcon).toBeNull();
+  });
+
+  it('M.3.2.9.2.1 — rifiuta strutture annidate obbligatorie mancanti senza esposizioni parziali', () => {
+    const baseAnalysis = analyzeMetconContext(
+      { mode: 'executed', session: makeExecutedSession() },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const cloneBase = (): Record<string, unknown> =>
+      JSON.parse(JSON.stringify(baseAnalysis)) as Record<string, unknown>;
+
+    const missingCases: Array<(obj: Record<string, unknown>) => void> = [
+      obj => {
+        delete (obj.observableVolume as Record<string, unknown>).loadByUnit;
+      },
+      obj => {
+        delete (obj.observableVolume as Record<string, unknown>).repsByUnit;
+      },
+      obj => {
+        delete (obj.metcon as Record<string, unknown>).classificationSummary;
+      },
+      obj => {
+        delete (obj.identity as Record<string, unknown>).limitations;
+      },
+      obj => {
+        (obj.dataQuality as Record<string, unknown>).warnings = [null];
+      },
+      obj => {
+        (obj.contextualConditions as Record<string, unknown>).declaredLimitations = [42];
+      },
+      obj => {
+        (obj.equipment as Record<string, unknown>).usedInContext = [null];
+      },
+    ];
+
+    for (const mutate of missingCases) {
+      const candidate = cloneBase();
+      mutate(candidate);
+      const bridged = bridgeMetconContextAnalysis({
+        requestedMode: 'executed',
+        contextAnalysis: candidate as unknown as MetconContextAnalysis,
+      });
+      expect(bridged.status).toBe('invalid_analysis');
+      expect(bridged.hasObservablePriorWork).toBeNull();
+      expect(bridged.patternExposures).toEqual([]);
+      expect(bridged.muscleExposures).toEqual([]);
+      expect(bridged.observableVolume).toBeNull();
+      expect(bridged.cardio).toBeNull();
+      expect(bridged.metcon).toBeNull();
+      expect(bridged.equipmentContext).toBeNull();
+      expect(
+        bridged.diagnostics.some(d => d.code === 'context_analysis_invalid')
+      ).toBe(true);
+    }
+  });
+
+  it('M.3.2.9.2.1 — accetta una struttura valida con campi opzionali/nullable nulli', () => {
+    const analysis = analyzeMetconContext(
+      {
+        mode: 'executed',
+        session: makeExecutedSession({
+          exerciseLogs: [],
+          cardioLog: undefined,
+          metconLog: undefined,
+          fatigueAdjustmentsApplied: undefined,
+        }),
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(analysis.cardio.sessionHeartRate).toBeNull();
+    expect(analysis.equipment.declaredAvailable).toBeNull();
+    expect(analysis.equipment.environmentAvailable).toBeNull();
+    expect(analysis.equipment.presetId).toBeNull();
+    expect(analysis.metcon.title).toBeNull();
+    expect(analysis.metcon.type).toBeNull();
+    expect(analysis.metcon.executionStatus).toBeNull();
+    expect(analysis.contextualConditions.playedVolleyballFriday).toBeNull();
+
+    const nullableOverride: MetconContextAnalysis = {
+      ...analysis,
+      identity: {
+        ...analysis.identity,
+        sourceId: null,
+        sourceTitle: null,
+      },
+      observableVolume: {
+        ...analysis.observableVolume,
+        setsCompleted: null,
+        setsPlanned: null,
+        secondsExecuted: null,
+        secondsPlanned: null,
+        metersExecuted: null,
+        caloriesExecuted: null,
+      },
+    };
+
+    const bridged = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: nullableOverride,
+    });
+    expect(bridged.status).not.toBe('invalid_analysis');
+    expect(bridged.status).toBe('ready');
+    expect(bridged.sourceId).toBeNull();
+    expect(bridged.sourceTitle).toBeNull();
+    expect(bridged.cardio?.sessionHeartRate).toBeNull();
+    expect(bridged.equipmentContext?.declaredAvailable).toBeNull();
+  });
 });

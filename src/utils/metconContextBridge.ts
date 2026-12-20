@@ -18,8 +18,67 @@ import type {
   MetconEngineContext,
   MetconEngineDiagnostic,
 } from '../types/metconEngine';
+import {
+  VALID_JOINT_IMPACT_SET,
+  VALID_METCON_FORMAT_SET,
+  VALID_METCON_RESTRICTION_SET,
+  VALID_MOVEMENT_PATTERN_SET,
+  VALID_MUSCLE_GROUP_SET,
+  VALID_STRESS_LOAD_SET,
+  VALID_TECHNICAL_COMPLEXITY_SET,
+} from './metconCatalog';
 
 const VALID_MODES = new Set<MetconContextMode>(['standalone', 'executed', 'planned']);
+const VALID_SOURCE_KINDS = new Set<string>([
+  'none',
+  'workout_session_log',
+  'workout_routine',
+  'invalid_source',
+]);
+const VALID_COMPLETENESS_STATES = new Set<string>([
+  'complete',
+  'partial',
+  'empty',
+  'incomplete',
+]);
+const VALID_EXERCISE_STATUSES = new Set<string>(['executed', 'planned']);
+const VALID_CLASSIFICATION_STATES = new Set<string>([
+  'classified',
+  'unclassified_custom',
+  'missing_variant',
+  'invalid_classification',
+]);
+const VALID_CARDIO_STATUSES = new Set<string>(['started', 'completed', 'planned']);
+const VALID_CARDIO_MODES = new Set<string>(['steady', 'intervals']);
+const VALID_METCON_EXEC_STATES = new Set<string>(['executed', 'planned', 'none']);
+const VALID_ACTIVITY_EXEC_STATUSES = new Set<string>([
+  'planned',
+  'started',
+  'completed',
+  'skipped',
+]);
+const VALID_METCON_SEMANTIC_STATUSES = new Set<string>([
+  'classified',
+  'partial',
+  'unresolved',
+  'legacy_missing',
+  'invalid',
+  'not_applicable',
+]);
+const VALID_SNAPSHOT_STATUSES = new Set<string>([
+  'resolved',
+  'unresolved',
+  'legacy_missing',
+  'invalid',
+]);
+const VALID_SNAPSHOT_CATEGORIES = new Set<string>(['S1-R', 'S1-U', 'S2', 'S3']);
+const VALID_AVAILABILITY_STATES = new Set<string>(['specified', 'unspecified']);
+const VALID_PRESET_IDS = new Set<string>([
+  'bodyweight_only',
+  'home_gym_essential',
+  'full_gym',
+  'custom',
+]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -211,23 +270,388 @@ function bridgeVolumeSummary(
   };
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isNullableFiniteNumber(value: unknown): value is number | null {
+  return value === null || isFiniteNumber(value);
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === 'string';
+}
+
+function isNullableBoolean(value: unknown): value is boolean | null {
+  return value === null || typeof value === 'boolean';
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(entry => typeof entry === 'string');
+}
+
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === 'string';
+}
+
+function isValidUnitRepsBucket(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    isNullableFiniteNumber(value.kg) &&
+    isNullableFiniteNumber(value.kg_lato) &&
+    isNullableFiniteNumber(value.ripetizioni) &&
+    isNullableFiniteNumber(value.unknown)
+  );
+}
+
+function isValidHomogeneousVolumeBucket(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    isFiniteNumber(value.setsCompleted) &&
+    isFiniteNumber(value.setsPlanned) &&
+    isNullableFiniteNumber(value.repsExecuted) &&
+    isNullableFiniteNumber(value.repsPlanned) &&
+    isNullableFiniteNumber(value.loadKgTonnage) &&
+    isNullableFiniteNumber(value.loadKgPerSideTonnage) &&
+    isNullableFiniteNumber(value.secondsExecuted) &&
+    isNullableFiniteNumber(value.secondsPlanned) &&
+    isNullableFiniteNumber(value.metersExecuted) &&
+    isNullableFiniteNumber(value.caloriesExecuted)
+  );
+}
+
+function isValidIdentity(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    typeof value.mode === 'string' &&
+    VALID_MODES.has(value.mode as MetconContextMode) &&
+    typeof value.sourceKind === 'string' &&
+    VALID_SOURCE_KINDS.has(value.sourceKind) &&
+    isNullableString(value.sourceId) &&
+    isNullableString(value.sourceTitle) &&
+    typeof value.completeness === 'string' &&
+    VALID_COMPLETENESS_STATES.has(value.completeness) &&
+    isStringArray(value.limitations)
+  );
+}
+
+function isValidAnalyzedExercise(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    typeof value.status === 'string' &&
+    VALID_EXERCISE_STATUSES.has(value.status) &&
+    isNullableString(value.variantId) &&
+    typeof value.name === 'string' &&
+    typeof value.classificationState === 'string' &&
+    VALID_CLASSIFICATION_STATES.has(value.classificationState) &&
+    typeof value.isArchivedVariant === 'boolean' &&
+    typeof value.isAutoEligibleForMetcon === 'boolean' &&
+    typeof value.hasMissingQuantitativeData === 'boolean'
+  );
+}
+
+function isValidPatternSummary(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    typeof value.pattern === 'string' &&
+    VALID_MOVEMENT_PATTERN_SET.has(value.pattern as never) &&
+    isFiniteNumber(value.exerciseCount) &&
+    isFiniteNumber(value.primaryExerciseCount) &&
+    isFiniteNumber(value.secondaryExerciseCount) &&
+    isFiniteNumber(value.completedSets) &&
+    isFiniteNumber(value.plannedSets) &&
+    isFiniteNumber(value.primaryCompletedSets) &&
+    isFiniteNumber(value.secondaryCompletedSets) &&
+    isFiniteNumber(value.primaryPlannedSets) &&
+    isFiniteNumber(value.secondaryPlannedSets)
+  );
+}
+
+function isValidMuscleSummary(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    typeof value.muscleGroup === 'string' &&
+    VALID_MUSCLE_GROUP_SET.has(value.muscleGroup as never) &&
+    isFiniteNumber(value.exerciseCount) &&
+    isFiniteNumber(value.primaryExerciseCount) &&
+    isFiniteNumber(value.secondaryExerciseCount) &&
+    isFiniteNumber(value.primaryCompletedSets) &&
+    isFiniteNumber(value.secondaryCompletedSets) &&
+    isFiniteNumber(value.primaryPlannedSets) &&
+    isFiniteNumber(value.secondaryPlannedSets) &&
+    isValidHomogeneousVolumeBucket(value.primaryVolume) &&
+    isValidHomogeneousVolumeBucket(value.secondaryVolume)
+  );
+}
+
+function isValidObservableVolume(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    isNullableFiniteNumber(value.setsCompleted) &&
+    isNullableFiniteNumber(value.setsPlanned) &&
+    isValidUnitRepsBucket(value.repsByUnit) &&
+    isValidUnitRepsBucket(value.plannedRepsByUnit) &&
+    isPlainObject(value.loadByUnit) &&
+    isNullableFiniteNumber(value.loadByUnit.kgTonnage) &&
+    isNullableFiniteNumber(value.loadByUnit.kgMax) &&
+    isNullableFiniteNumber(value.loadByUnit.kgPerSideTonnage) &&
+    isNullableFiniteNumber(value.loadByUnit.kgPerSideMax) &&
+    isNullableFiniteNumber(value.secondsExecuted) &&
+    isNullableFiniteNumber(value.secondsPlanned) &&
+    isNullableFiniteNumber(value.metersExecuted) &&
+    isNullableFiniteNumber(value.caloriesExecuted)
+  );
+}
+
+function isValidCardioActivity(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    typeof value.status === 'string' &&
+    VALID_CARDIO_STATUSES.has(value.status) &&
+    isNullableString(value.equipment) &&
+    (value.mode === null ||
+      (typeof value.mode === 'string' && VALID_CARDIO_MODES.has(value.mode))) &&
+    isNullableFiniteNumber(value.actualDurationMin) &&
+    isNullableFiniteNumber(value.actualDurationSec) &&
+    isNullableFiniteNumber(value.targetDurationMin) &&
+    isNullableFiniteNumber(value.actualDistanceMeters) &&
+    isNullableFiniteNumber(value.targetDistanceMeters) &&
+    isNullableFiniteNumber(value.actualCaloriesKcal) &&
+    isNullableFiniteNumber(value.targetCaloriesKcal) &&
+    typeof value.hasIncompleteMetrics === 'boolean'
+  );
+}
+
+function isValidSessionHeartRate(value: unknown): boolean {
+  if (value === null) return true;
+  return (
+    isPlainObject(value) &&
+    isNullableFiniteNumber(value.avgBpm) &&
+    isNullableFiniteNumber(value.maxBpm) &&
+    isNullableFiniteNumber(value.minBpm) &&
+    isFiniteNumber(value.samplesCount)
+  );
+}
+
+function isValidMetconSemantics(value: unknown): boolean {
+  if (!isPlainObject(value)) return false;
+  if (value.variantResolved !== true) return false;
+  if (
+    value.primaryPattern !== undefined &&
+    (typeof value.primaryPattern !== 'string' ||
+      !VALID_MOVEMENT_PATTERN_SET.has(value.primaryPattern as never))
+  ) {
+    return false;
+  }
+  if (
+    value.secondaryPatterns !== undefined &&
+    (!Array.isArray(value.secondaryPatterns) ||
+      !value.secondaryPatterns.every(
+        p => typeof p === 'string' && VALID_MOVEMENT_PATTERN_SET.has(p as never)
+      ))
+  ) {
+    return false;
+  }
+  if (
+    value.primaryMuscleGroup !== undefined &&
+    (typeof value.primaryMuscleGroup !== 'string' ||
+      !VALID_MUSCLE_GROUP_SET.has(value.primaryMuscleGroup as never))
+  ) {
+    return false;
+  }
+  if (
+    value.secondaryMuscles !== undefined &&
+    (!Array.isArray(value.secondaryMuscles) ||
+      !value.secondaryMuscles.every(
+        m => typeof m === 'string' && VALID_MUSCLE_GROUP_SET.has(m as never)
+      ))
+  ) {
+    return false;
+  }
+  if (
+    value.jointImpact !== undefined &&
+    (typeof value.jointImpact !== 'string' ||
+      !VALID_JOINT_IMPACT_SET.has(value.jointImpact as never))
+  ) {
+    return false;
+  }
+  if (
+    value.lumbarLoad !== undefined &&
+    (typeof value.lumbarLoad !== 'string' ||
+      !VALID_STRESS_LOAD_SET.has(value.lumbarLoad as never))
+  ) {
+    return false;
+  }
+  if (
+    value.axialLoad !== undefined &&
+    (typeof value.axialLoad !== 'string' ||
+      !VALID_STRESS_LOAD_SET.has(value.axialLoad as never))
+  ) {
+    return false;
+  }
+  if (
+    value.technicalComplexity !== undefined &&
+    (typeof value.technicalComplexity !== 'string' ||
+      !VALID_TECHNICAL_COMPLEXITY_SET.has(value.technicalComplexity as never))
+  ) {
+    return false;
+  }
+  if (
+    value.eligibilityRestrictions !== undefined &&
+    (!Array.isArray(value.eligibilityRestrictions) ||
+      !value.eligibilityRestrictions.every(
+        r => typeof r === 'string' && VALID_METCON_RESTRICTION_SET.has(r as never)
+      ))
+  ) {
+    return false;
+  }
+  if (value.isBodyweight !== undefined && typeof value.isBodyweight !== 'boolean') {
+    return false;
+  }
+  if (value.isCardio !== undefined && typeof value.isCardio !== 'boolean') {
+    return false;
+  }
+  return true;
+}
+
+function isValidMetconMovement(value: unknown): boolean {
+  if (!isPlainObject(value)) return false;
+  if (typeof value.name !== 'string') return false;
+  if (typeof value.repsOrDist !== 'string') return false;
+  if (!isNullableString(value.variantId)) return false;
+  if (
+    typeof value.snapshotStatus !== 'string' ||
+    !VALID_SNAPSHOT_STATUSES.has(value.snapshotStatus)
+  ) {
+    return false;
+  }
+  if (
+    typeof value.snapshotCategory !== 'string' ||
+    !VALID_SNAPSHOT_CATEGORIES.has(value.snapshotCategory)
+  ) {
+    return false;
+  }
+  if (!isOptionalString(value.snapshotError)) return false;
+  if (value.semantics === null) {
+    return true;
+  }
+  return isValidMetconSemantics(value.semantics);
+}
+
+function isValidMetconSection(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    typeof value.present === 'boolean' &&
+    typeof value.executionState === 'string' &&
+    VALID_METCON_EXEC_STATES.has(value.executionState) &&
+    (value.executionStatus === null ||
+      (typeof value.executionStatus === 'string' &&
+        VALID_ACTIVITY_EXEC_STATUSES.has(value.executionStatus))) &&
+    typeof value.semanticClassificationStatus === 'string' &&
+    VALID_METCON_SEMANTIC_STATUSES.has(value.semanticClassificationStatus) &&
+    isPlainObject(value.classificationSummary) &&
+    isFiniteNumber(value.classificationSummary.total) &&
+    isFiniteNumber(value.classificationSummary.resolvedCount) &&
+    isFiniteNumber(value.classificationSummary.unresolvedCount) &&
+    isFiniteNumber(value.classificationSummary.legacyMissingCount) &&
+    isFiniteNumber(value.classificationSummary.invalidCount) &&
+    Array.isArray(value.movements) &&
+    value.movements.every(isValidMetconMovement) &&
+    isNullableString(value.title) &&
+    (value.type === null ||
+      (typeof value.type === 'string' && VALID_METCON_FORMAT_SET.has(value.type as never))) &&
+    isFiniteNumber(value.movementsCount) &&
+    isNullableFiniteNumber(value.roundsCompleted) &&
+    isNullableFiniteNumber(value.partialReps) &&
+    isNullableFiniteNumber(value.elapsedTimeSec) &&
+    isNullableFiniteNumber(value.targetRounds) &&
+    isNullableFiniteNumber(value.timeCapSec)
+  );
+}
+
+function isValidEquipmentSection(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    typeof value.availabilityState === 'string' &&
+    VALID_AVAILABILITY_STATES.has(value.availabilityState) &&
+    (value.declaredAvailable === null || isStringArray(value.declaredAvailable)) &&
+    (value.environmentAvailable === null || isStringArray(value.environmentAvailable)) &&
+    (value.presetId === null ||
+      (typeof value.presetId === 'string' && VALID_PRESET_IDS.has(value.presetId))) &&
+    typeof value.isCustomized === 'boolean' &&
+    isStringArray(value.usedInContext) &&
+    isFiniteNumber(value.unknownEquipmentExerciseCount)
+  );
+}
+
+function isValidContextualConditionsSection(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    isNullableBoolean(value.playedVolleyballFriday) &&
+    isNullableBoolean(value.fatigueAdjustmentsApplied) &&
+    isStringArray(value.declaredLimitations) &&
+    isStringArray(value.notes)
+  );
+}
+
+function isValidDataQualityWarning(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    typeof value.code === 'string' &&
+    typeof value.message === 'string' &&
+    isOptionalString(value.referenceId)
+  );
+}
+
+function isValidDataQualitySection(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    typeof value.isSourceComplete === 'boolean' &&
+    isFiniteNumber(value.missingQuantitativeDataCount) &&
+    typeof value.legacyCardioWithoutStatus === 'boolean' &&
+    Array.isArray(value.warnings) &&
+    value.warnings.every(isValidDataQualityWarning)
+  );
+}
+
 function isValidContextAnalysisShape(
   value: unknown
 ): value is MetconContextAnalysis {
   if (!isPlainObject(value)) return false;
-  if (!isPlainObject(value.identity)) return false;
-  if (typeof value.identity.mode !== 'string' || !VALID_MODES.has(value.identity.mode as MetconContextMode)) {
+  if (!isValidIdentity(value.identity)) return false;
+  if (!Array.isArray(value.exercises) || !value.exercises.every(isValidAnalyzedExercise)) {
     return false;
   }
-  if (!Array.isArray(value.exercises)) return false;
-  if (!isPlainObject(value.movementPatterns) || !Array.isArray(value.movementPatterns.items)) return false;
-  if (!isPlainObject(value.muscleGroups) || !Array.isArray(value.muscleGroups.items)) return false;
-  if (!isPlainObject(value.observableVolume)) return false;
-  if (!isPlainObject(value.cardio) || !Array.isArray(value.cardio.activities)) return false;
-  if (!isPlainObject(value.metcon) || !Array.isArray(value.metcon.movements)) return false;
-  if (!isPlainObject(value.equipment)) return false;
-  if (!isPlainObject(value.contextualConditions)) return false;
-  if (!isPlainObject(value.dataQuality)) return false;
+  if (
+    !isPlainObject(value.movementPatterns) ||
+    !isFiniteNumber(value.movementPatterns.unclassifiedExerciseCount) ||
+    !Array.isArray(value.movementPatterns.items) ||
+    !value.movementPatterns.items.every(isValidPatternSummary)
+  ) {
+    return false;
+  }
+  if (
+    !isPlainObject(value.muscleGroups) ||
+    !isFiniteNumber(value.muscleGroups.unknownMuscleExerciseCount) ||
+    !Array.isArray(value.muscleGroups.items) ||
+    !value.muscleGroups.items.every(isValidMuscleSummary)
+  ) {
+    return false;
+  }
+  if (!isValidObservableVolume(value.observableVolume)) return false;
+  if (
+    !isPlainObject(value.cardio) ||
+    !isFiniteNumber(value.cardio.excludedPlannedOrSkippedCount) ||
+    !isValidSessionHeartRate(value.cardio.sessionHeartRate) ||
+    !Array.isArray(value.cardio.activities) ||
+    !value.cardio.activities.every(isValidCardioActivity)
+  ) {
+    return false;
+  }
+  if (!isValidMetconSection(value.metcon)) return false;
+  if (!isValidEquipmentSection(value.equipment)) return false;
+  if (!isValidContextualConditionsSection(value.contextualConditions)) return false;
+  if (!isValidDataQualitySection(value.dataQuality)) return false;
   return true;
 }
 

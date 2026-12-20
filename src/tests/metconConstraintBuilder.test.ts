@@ -516,4 +516,213 @@ describe('M.3.2.9.2 — ConstraintBuilder', () => {
       c.unresolvedConstraints.some(u => u.key === 'profileId')
     ).toBe(true);
   });
+
+  it('M.3.2.9.2.1 — blocca incoerenza request.mode vs context.requestedMode (executed↔planned) senza trasferire dati del contesto', () => {
+    const plannedCtx = bridgeMetconContextAnalysis({
+      requestedMode: 'planned',
+      contextAnalysis: analyzeMetconContext(
+        {
+          mode: 'planned',
+          routine: makePlannedRoutine(),
+          context: {
+            playedVolleyballFriday: true,
+            declaredLimitations: ['no_high_impact'],
+          },
+        },
+        INITIAL_EXERCISE_VARIANTS
+      ),
+    });
+    const execReq = normalizeMetconGenerationRequest({
+      mode: 'executed',
+      profileId: 'aerobic_endurance',
+      userLevel: 'beginner',
+      preferredFormat: 'emom',
+      inventory: FULL_INVENTORY,
+    });
+    expect(execReq.ok).toBe(true);
+    if (!execReq.ok) return;
+
+    const cExecWithPlanned = buildMetconConstraints({
+      request: execReq.value,
+      context: plannedCtx,
+      profile: getConditioningProfile('aerobic_endurance'),
+    });
+    expect(cExecWithPlanned.contextStatus).toBe('mode_mismatch');
+    expect(cExecWithPlanned.excludeHighImpactPostFatigue).toBe(false);
+    expect(cExecWithPlanned.declaredLimitations).toEqual([]);
+    expect(
+      cExecWithPlanned.softPreferences.some(p => p.origin === 'context')
+    ).toBe(false);
+    expect(
+      cExecWithPlanned.diagnostics.some(d => d.code === 'context_mode_mismatch')
+    ).toBe(true);
+    expect(
+      cExecWithPlanned.unresolvedConstraints.some(
+        u => u.id === 'unresolved_context_mode_mismatch' && u.status === 'mode_mismatch'
+      )
+    ).toBe(true);
+    // Dati della richiesta indipendenti dal contesto restano preservati
+    expect(cExecWithPlanned.userLevel).toBe('beginner');
+    expect(
+      cExecWithPlanned.hardConstraints.find(h => h.kind === 'allowed_format')?.value
+    ).toBe('emom');
+    expect(
+      cExecWithPlanned.hardConstraints.some(h => h.kind === 'inventory_required')
+    ).toBe(true);
+    expect(
+      cExecWithPlanned.softPreferences.some(p => p.origin === 'profile')
+    ).toBe(true);
+
+    const execCtx = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: analyzeMetconContext(
+        {
+          mode: 'executed',
+          session: makeExecutedSession({
+            cardioLog: {
+              equipment: 'vogatore',
+              durationMin: 10,
+              sensations: '',
+              executionStatus: 'completed',
+            },
+            metconLog: {
+              title: 'Prior WOD',
+              type: 'amrap',
+              movements: [],
+              roundsCompleted: 2,
+              partialReps: 0,
+              elapsedTimeSec: 480,
+              sensations: '',
+              executionStatus: 'completed',
+            },
+          }),
+          context: {
+            playedVolleyballFriday: true,
+            declaredLimitations: ['low_impact_only'],
+          },
+        },
+        INITIAL_EXERCISE_VARIANTS
+      ),
+    });
+    const planReq = normalizeMetconGenerationRequest({
+      mode: 'planned',
+      inventory: FULL_INVENTORY,
+    });
+    expect(planReq.ok).toBe(true);
+    if (!planReq.ok) return;
+
+    const cPlanWithExec = buildMetconConstraints({
+      request: planReq.value,
+      context: execCtx,
+    });
+    expect(cPlanWithExec.contextStatus).toBe('mode_mismatch');
+    expect(cPlanWithExec.excludeHighImpactPostFatigue).toBe(false);
+    expect(cPlanWithExec.declaredLimitations).toEqual([]);
+    expect(
+      cPlanWithExec.softPreferences.some(p => p.origin === 'context')
+    ).toBe(false);
+    expect(
+      cPlanWithExec.diagnostics.some(d => d.code === 'context_mode_mismatch')
+    ).toBe(true);
+    expect(
+      cPlanWithExec.unresolvedConstraints.some(u => u.status === 'mode_mismatch')
+    ).toBe(true);
+  });
+
+  it('M.3.2.9.2.1 — verifica la coerenza tra request.profileId e params.profile (A vs B, assente, inatteso, coerente)', () => {
+    const standaloneCtx = bridgeMetconContextAnalysis({
+      requestedMode: 'standalone',
+    });
+    const reqA = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      profileId: 'aerobic_endurance',
+      inventory: FULL_INVENTORY,
+    });
+    expect(reqA.ok).toBe(true);
+    if (!reqA.ok) return;
+
+    // 1. Richiesta profilo A con parametro profilo B
+    const mismatchAB = buildMetconConstraints({
+      request: reqA.value,
+      context: standaloneCtx,
+      profile: getConditioningProfile('power_sprint'),
+    });
+    expect(mismatchAB.profileId).toBe('aerobic_endurance');
+    expect(
+      mismatchAB.softPreferences.some(p => p.origin === 'profile')
+    ).toBe(false);
+    expect(
+      mismatchAB.diagnostics.some(d => d.code === 'invalid_profile_id' && d.severity === 'error')
+    ).toBe(true);
+    expect(
+      mismatchAB.unresolvedConstraints.some(
+        u => u.id === 'unresolved_profile_mismatch' && u.status === 'invalid_context'
+      )
+    ).toBe(true);
+
+    // 2. Richiesta con profilo valorizzato e parametro profilo assente
+    const missingProfile = buildMetconConstraints({
+      request: reqA.value,
+      context: standaloneCtx,
+      profile: null,
+    });
+    expect(missingProfile.profileId).toBe('aerobic_endurance');
+    expect(
+      missingProfile.softPreferences.some(p => p.origin === 'profile')
+    ).toBe(false);
+    expect(
+      missingProfile.diagnostics.some(d => d.code === 'invalid_profile_id' && d.severity === 'error')
+    ).toBe(true);
+    expect(
+      missingProfile.unresolvedConstraints.some(
+        u => u.id === 'unresolved_profile_missing' && u.status === 'invalid_context'
+      )
+    ).toBe(true);
+
+    // 3. Richiesta senza profilo (null) e parametro profilo valorizzato
+    const reqNoProfile = normalizeMetconGenerationRequest({
+      mode: 'executed',
+      inventory: FULL_INVENTORY,
+    });
+    expect(reqNoProfile.ok).toBe(true);
+    if (!reqNoProfile.ok) return;
+    expect(reqNoProfile.value.profileId).toBeNull();
+
+    const unexpectedProfile = buildMetconConstraints({
+      request: reqNoProfile.value,
+      context: bridgeMetconContextAnalysis({ requestedMode: 'executed' }),
+      profile: getConditioningProfile('strength_endurance'),
+    });
+    expect(unexpectedProfile.profileId).toBeNull();
+    expect(
+      unexpectedProfile.softPreferences.some(p => p.origin === 'profile')
+    ).toBe(false);
+    expect(
+      unexpectedProfile.diagnostics.some(
+        d => d.code === 'invalid_profile_id' && d.severity === 'error'
+      )
+    ).toBe(true);
+    expect(
+      unexpectedProfile.unresolvedConstraints.some(
+        u => u.id === 'unresolved_unexpected_profile' && u.status === 'invalid_context'
+      )
+    ).toBe(true);
+
+    // 4. Regressione caso coerente: profilo A richiesto e fornito
+    const coherent = buildMetconConstraints({
+      request: reqA.value,
+      context: standaloneCtx,
+      profile: getConditioningProfile('aerobic_endurance'),
+    });
+    expect(coherent.profileId).toBe('aerobic_endurance');
+    expect(
+      coherent.softPreferences.some(p => p.origin === 'profile')
+    ).toBe(true);
+    expect(
+      coherent.diagnostics.some(d => d.code === 'invalid_profile_id')
+    ).toBe(false);
+    expect(
+      coherent.unresolvedConstraints.some(u => u.key === 'profile')
+    ).toBe(false);
+  });
 });

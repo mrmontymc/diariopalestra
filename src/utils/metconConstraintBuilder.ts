@@ -87,16 +87,92 @@ export function buildMetconConstraints(params: {
   profile?: ConditioningProfileRuleSet | null;
 }): MetconConstraintSet {
   const { request, context } = params;
-  const profile = params.profile ?? null;
+  const suppliedProfile = params.profile ?? null;
 
   const hardConstraints: MetconHardConstraintItem[] = [];
   const softPreferences: MetconSoftPreferenceItem[] = [];
   const unresolvedConstraints: MetconUnresolvedConstraintItem[] = [];
   const diagnostics: MetconEngineDiagnostic[] = [];
 
-  // 1. Merge explicit limitations from request + context (never parsed from free-text notes).
+  // 0a. Verify mode coherence between request and bridged context before touching context data.
+  const isModeAligned = request.mode === context.requestedMode;
+  const effectiveContextStatus = isModeAligned ? context.status : 'mode_mismatch';
   const contextCanExposeConditions =
-    context.status === 'ready' || context.status === 'incomplete';
+    isModeAligned && (context.status === 'ready' || context.status === 'incomplete');
+
+  if (!isModeAligned) {
+    diagnostics.push({
+      code: 'context_mode_mismatch',
+      severity: 'error',
+      field: 'context.requestedMode',
+      message: `Disallineamento modalità tra richiesta ("${request.mode}") e contesto ("${context.requestedMode}"). Nessun dato o vincolo del contesto è stato applicato.`,
+    });
+    unresolvedConstraints.push({
+      id: 'unresolved_context_mode_mismatch',
+      key: 'context_analysis',
+      status: 'mode_mismatch',
+      origin: 'context',
+      reason: `Disallineamento modalità tra richiesta ("${request.mode}") e contesto ("${context.requestedMode}").`,
+    });
+  }
+
+  // 0b. Verify profile coherence between request.profileId and params.profile.
+  let effectiveProfile: ConditioningProfileRuleSet | null = null;
+  let hasProfileMismatch = false;
+  if (request.profileId !== null && suppliedProfile === null) {
+    hasProfileMismatch = true;
+    diagnostics.push({
+      code: 'invalid_profile_id',
+      severity: 'error',
+      field: 'profile',
+      message: `La richiesta dichiara il profilo "${request.profileId}", ma il profilo corrispondente non è stato fornito. Nessun profilo sostitutivo applicato.`,
+    });
+    unresolvedConstraints.push({
+      id: 'unresolved_profile_missing',
+      key: 'profile',
+      status: 'invalid_context',
+      origin: 'profile',
+      reason: `Profilo "${request.profileId}" dichiarato nella richiesta ma assente in ingresso.`,
+    });
+  } else if (request.profileId === null && suppliedProfile !== null) {
+    hasProfileMismatch = true;
+    diagnostics.push({
+      code: 'invalid_profile_id',
+      severity: 'error',
+      field: 'profile',
+      message: `Ricevuto profilo "${suppliedProfile.id}" non richiesto (request.profileId è null). Preferenze del profilo ignorate.`,
+    });
+    unresolvedConstraints.push({
+      id: 'unresolved_unexpected_profile',
+      key: 'profile',
+      status: 'invalid_context',
+      origin: 'profile',
+      reason: `Profilo "${suppliedProfile.id}" ricevuto in ingresso mentre request.profileId è null.`,
+    });
+  } else if (
+    request.profileId !== null &&
+    suppliedProfile !== null &&
+    suppliedProfile.id !== request.profileId
+  ) {
+    hasProfileMismatch = true;
+    diagnostics.push({
+      code: 'invalid_profile_id',
+      severity: 'error',
+      field: 'profile',
+      message: `Disallineamento profilo: la richiesta dichiara "${request.profileId}", ma è stato fornito "${suppliedProfile.id}". Preferenze del profilo incoerente ignorate.`,
+    });
+    unresolvedConstraints.push({
+      id: 'unresolved_profile_mismatch',
+      key: 'profile',
+      status: 'invalid_context',
+      origin: 'profile',
+      reason: `Disallineamento tra request.profileId ("${request.profileId}") e params.profile.id ("${suppliedProfile.id}").`,
+    });
+  } else {
+    effectiveProfile = suppliedProfile;
+  }
+
+  // 1. Merge explicit limitations from request + context (never parsed from free-text notes).
   const mergedLimitations = Array.from(
     new Set([
       ...request.declaredLimitations,
@@ -387,39 +463,41 @@ export function buildMetconConstraints(params: {
   });
 
   // 4. Context status diagnostics into unresolvedConstraints.
-  if (context.status === 'mode_mismatch') {
-    unresolvedConstraints.push({
-      id: 'unresolved_context_mode_mismatch',
-      key: 'context_analysis',
-      status: 'mode_mismatch',
-      origin: 'context',
-      reason: `Disallineamento modalità contesto (richiesto "${context.requestedMode}", ricevuto "${context.sourceMode ?? 'null'}").`,
-    });
-  } else if (context.status === 'invalid_analysis') {
-    unresolvedConstraints.push({
-      id: 'unresolved_context_invalid',
-      key: 'context_analysis',
-      status: 'invalid_context',
-      origin: 'context',
-      reason: 'Analisi contestuale non valida: nessuna esposizione trasferita nei vincoli.',
-    });
-  } else if (context.status === 'missing_analysis' && context.requestedMode !== 'standalone') {
-    unresolvedConstraints.push({
-      id: 'unresolved_context_missing',
-      key: 'context_analysis',
-      status: 'missing_data',
-      origin: 'context',
-      reason: `Analisi contestuale mancante per la modalità "${context.requestedMode}".`,
-    });
-  } else if (context.status === 'incomplete') {
-    unresolvedConstraints.push({
-      id: 'unresolved_context_incomplete',
-      key: 'context_analysis',
-      status: 'missing_data',
-      origin: 'context',
-      reason:
-        'Analisi contestuale incompleta o parziale: i dati mancanti non sono convertiti in 0 né compensati da stime.',
-    });
+  if (isModeAligned) {
+    if (context.status === 'mode_mismatch') {
+      unresolvedConstraints.push({
+        id: 'unresolved_context_mode_mismatch',
+        key: 'context_analysis',
+        status: 'mode_mismatch',
+        origin: 'context',
+        reason: `Disallineamento modalità contesto (richiesto "${context.requestedMode}", ricevuto "${context.sourceMode ?? 'null'}").`,
+      });
+    } else if (context.status === 'invalid_analysis') {
+      unresolvedConstraints.push({
+        id: 'unresolved_context_invalid',
+        key: 'context_analysis',
+        status: 'invalid_context',
+        origin: 'context',
+        reason: 'Analisi contestuale non valida: nessuna esposizione trasferita nei vincoli.',
+      });
+    } else if (context.status === 'missing_analysis' && context.requestedMode !== 'standalone') {
+      unresolvedConstraints.push({
+        id: 'unresolved_context_missing',
+        key: 'context_analysis',
+        status: 'missing_data',
+        origin: 'context',
+        reason: `Analisi contestuale mancante per la modalità "${context.requestedMode}".`,
+      });
+    } else if (context.status === 'incomplete') {
+      unresolvedConstraints.push({
+        id: 'unresolved_context_incomplete',
+        key: 'context_analysis',
+        status: 'missing_data',
+        origin: 'context',
+        reason:
+          'Analisi contestuale incompleta o parziale: i dati mancanti non sono convertiti in 0 né compensati da stime.',
+      });
+    }
   }
 
   if (
@@ -455,8 +533,8 @@ export function buildMetconConstraints(params: {
     });
   }
 
-  if (profile === null) {
-    if (request.mode !== 'standalone') {
+  if (effectiveProfile === null) {
+    if (!hasProfileMismatch && request.mode !== 'standalone') {
       unresolvedConstraints.push({
         id: 'unresolved_profile_unspecified',
         key: 'profileId',
@@ -470,78 +548,78 @@ export function buildMetconConstraints(params: {
       id: 'soft_profile_preferred_formats',
       kind: 'profile_preferred_formats',
       origin: 'profile',
-      description: `Formati preferiti dal profilo "${profile.id}" (non sovrascrivono una scelta esplicita).`,
-      target: [...profile.preferredFormats],
+      description: `Formati preferiti dal profilo "${effectiveProfile.id}" (non sovrascrivono una scelta esplicita).`,
+      target: [...effectiveProfile.preferredFormats],
     });
     softPreferences.push({
       id: 'soft_profile_work_rest_character',
       kind: 'profile_work_rest_character',
       origin: 'profile',
-      description: `Carattere lavoro/recupero preferito dal profilo "${profile.id}".`,
-      target: profile.workRestCharacter,
+      description: `Carattere lavoro/recupero preferito dal profilo "${effectiveProfile.id}".`,
+      target: effectiveProfile.workRestCharacter,
     });
     softPreferences.push({
       id: 'soft_profile_preferred_patterns',
       kind: 'profile_preferred_patterns',
       origin: 'profile',
-      description: `Pattern motori primari preferiti dal profilo "${profile.id}".`,
-      target: [...profile.preferredPatterns],
+      description: `Pattern motori primari preferiti dal profilo "${effectiveProfile.id}".`,
+      target: [...effectiveProfile.preferredPatterns],
     });
     softPreferences.push({
       id: 'soft_profile_secondary_patterns',
       kind: 'profile_secondary_patterns',
       origin: 'profile',
-      description: `Pattern motori secondari preferiti dal profilo "${profile.id}".`,
-      target: [...profile.secondaryPatterns],
+      description: `Pattern motori secondari preferiti dal profilo "${effectiveProfile.id}".`,
+      target: [...effectiveProfile.secondaryPatterns],
     });
     softPreferences.push({
       id: 'soft_profile_cyclic_cardio',
       kind: 'profile_cyclic_cardio',
       origin: 'profile',
-      description: `Preferenza lavoro ciclico per il profilo "${profile.id}".`,
+      description: `Preferenza lavoro ciclico per il profilo "${effectiveProfile.id}".`,
       target: {
-        prefersCyclicCardio: profile.prefersCyclicCardio,
-        role: profile.cyclicCardioRole,
+        prefersCyclicCardio: effectiveProfile.prefersCyclicCardio,
+        role: effectiveProfile.cyclicCardioRole,
       },
     });
     softPreferences.push({
       id: 'soft_profile_complexity_preference',
       kind: 'profile_complexity_preference',
       origin: 'profile',
-      description: `Preferenza di complessità tecnica per il profilo "${profile.id}" (subordinata al cap utente).`,
-      target: profile.complexityPreference,
+      description: `Preferenza di complessità tecnica per il profilo "${effectiveProfile.id}" (subordinata al cap utente).`,
+      target: effectiveProfile.complexityPreference,
     });
     softPreferences.push({
       id: 'soft_profile_stress_preferences',
       kind: 'profile_stress_preferences',
       origin: 'profile',
-      description: `Preferenze dichiarative di impatto/carico per il profilo "${profile.id}" (non hard).`,
+      description: `Preferenze dichiarative di impatto/carico per il profilo "${effectiveProfile.id}" (non hard).`,
       target: {
-        preferredMaxJointImpact: profile.stressPreferences.preferredMaxJointImpact,
-        preferredMaxLumbarLoad: profile.stressPreferences.preferredMaxLumbarLoad,
-        preferredMaxAxialLoad: profile.stressPreferences.preferredMaxAxialLoad,
+        preferredMaxJointImpact: effectiveProfile.stressPreferences.preferredMaxJointImpact,
+        preferredMaxLumbarLoad: effectiveProfile.stressPreferences.preferredMaxLumbarLoad,
+        preferredMaxAxialLoad: effectiveProfile.stressPreferences.preferredMaxAxialLoad,
       },
     });
     softPreferences.push({
       id: 'soft_profile_muscle_focus',
       kind: 'profile_muscle_focus',
       origin: 'profile',
-      description: `Indirizzo distributivo muscolare preferito dal profilo "${profile.id}".`,
-      target: profile.muscleFocusHint,
+      description: `Indirizzo distributivo muscolare preferito dal profilo "${effectiveProfile.id}".`,
+      target: effectiveProfile.muscleFocusHint,
     });
 
     if (
       request.preferredFormat &&
       request.preferredFormat !== 'random' &&
-      !profile.preferredFormats.includes(
-        request.preferredFormat as (typeof profile.preferredFormats)[number]
+      !effectiveProfile.preferredFormats.includes(
+        request.preferredFormat as (typeof effectiveProfile.preferredFormats)[number]
       )
     ) {
       diagnostics.push({
         code: 'profile_format_mismatch_soft',
         severity: 'info',
         field: 'preferredFormat',
-        message: `Il formato esplicito "${request.preferredFormat}" non rientra tra quelli preferiti del profilo "${profile.id}": la scelta esplicita resta preservata.`,
+        message: `Il formato esplicito "${request.preferredFormat}" non rientra tra quelli preferiti del profilo "${effectiveProfile.id}": la scelta esplicita resta preservata.`,
       });
     }
   }
@@ -604,8 +682,8 @@ export function buildMetconConstraints(params: {
 
   return deepFreeze({
     mode: request.mode,
-    contextStatus: context.status,
-    profileId: profile?.id ?? request.profileId,
+    contextStatus: effectiveContextStatus,
+    profileId: request.profileId,
     userLevel: request.userLevel,
     excludeHighImpactPostFatigue,
     highImpactExclusionSources,
