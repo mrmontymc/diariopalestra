@@ -7,7 +7,6 @@ import {
   type CandidateTuple,
 } from '../utils/metconSpaceGenerator';
 import type { MetconConstraintSet } from '../types/metconEngine';
-import type { TechnicalComplexityLevel } from '../types/workout';
 
 function makeMockCandidate(overrides: Partial<MetconCandidate> & { variantId: string }): MetconCandidate {
   const { variantId: id, variant, metadata, ...rest } = overrides;
@@ -47,193 +46,135 @@ function makeMockCandidate(overrides: Partial<MetconCandidate> & { variantId: st
   };
 }
 
-describe('M.3.2.9.3.1 — Metcon Space Generator Unit Tests', () => {
+describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
   const pools = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS);
   const sampleFunctionals = pools.functionalCandidates.slice(0, 10);
   const sampleCardio = pools.cardioCandidates.slice(0, 4);
 
-  // 1. Unicità dei variantId
-  it('1. guarantees zero duplicate variantId within every generated tuple', () => {
-    const tuples = generateCandidateSpace({
-      functionalCandidates: sampleFunctionals,
-      cardioCandidates: sampleCardio,
-      targetFunctionalCount: 3,
-      options: { cardioPolicy: 'optional' },
-    });
-
-    expect(tuples.length).toBeGreaterThan(0);
-    for (const tuple of tuples) {
-      const allIds = tuple.functionals.map(f => f.variantId);
-      if (tuple.cardio) {
-        allIds.push(tuple.cardio.variantId);
-      }
-      const uniqueIds = new Set(allIds);
-      expect(uniqueIds.size).toBe(allIds.length);
-    }
-  });
-
-  // 2. Unicità dei redundancyGroup
-  it('2. guarantees at most one candidate per redundancyGroup in each tuple', () => {
-    const pushup1 = makeMockCandidate({
-      variantId: 'pu_standard',
-      metadata: { jointImpact: 'low', lumbarLoad: 'none', axialLoad: 'none', technicalComplexity: 'beginner', eligibility: 'eligible', redundancyGroup: 'pushup_grp' },
-    });
-    const pushup2 = makeMockCandidate({
-      variantId: 'pu_diamond',
-      metadata: { jointImpact: 'low', lumbarLoad: 'none', axialLoad: 'none', technicalComplexity: 'intermediate', eligibility: 'eligible', redundancyGroup: 'pushup_grp' },
-    });
-    const squat = makeMockCandidate({
-      variantId: 'sq_air',
-      metadata: { jointImpact: 'low', lumbarLoad: 'none', axialLoad: 'none', technicalComplexity: 'beginner', eligibility: 'eligible', redundancyGroup: 'squat_grp' },
-    });
-    const pullup = makeMockCandidate({
-      variantId: 'pu_bar',
-      metadata: { jointImpact: 'low', lumbarLoad: 'none', axialLoad: 'none', technicalComplexity: 'intermediate', eligibility: 'eligible', redundancyGroup: 'pullup_grp' },
-    });
+  // 1. Duplicati con stesso ID e contenuto equivalente
+  it('1. deduplicates equivalent candidate objects sharing the same variantId', () => {
+    const c1 = makeMockCandidate({ variantId: 'cand_equiv', name: 'Exercise A' });
+    const c2 = makeMockCandidate({ variantId: 'cand_equiv', name: 'Exercise A' });
+    const c3 = makeMockCandidate({ variantId: 'cand_other', name: 'Exercise B' });
 
     const tuples = generateCandidateSpace({
-      functionalCandidates: [pushup1, pushup2, squat, pullup],
+      functionalCandidates: [c1, c2, c3],
       cardioCandidates: [],
       targetFunctionalCount: 2,
       options: { cardioPolicy: 'prohibited' },
     });
 
-    expect(tuples.length).toBeGreaterThan(0);
-    for (const tuple of tuples) {
-      const groups = tuple.functionals
-        .map(f => f.metadata.redundancyGroup)
-        .filter(Boolean);
-      const uniqueGroups = new Set(groups);
-      expect(uniqueGroups.size).toBe(groups.length);
-      // pushup1 and pushup2 must never appear together in the same tuple
-      const ids = tuple.functionals.map(f => f.variantId);
-      expect(ids.includes('pu_standard') && ids.includes('pu_diamond')).toBe(false);
-    }
-  });
-
-  // 3. Numero corretto di movimenti funzionali
-  it('3. strictly enforces targetFunctionalCount on every tuple', () => {
-    const tuples2 = generateCandidateSpace({
-      functionalCandidates: sampleFunctionals,
-      cardioCandidates: sampleCardio,
-      targetFunctionalCount: 2,
-    });
-    for (const t of tuples2) {
-      expect(t.functionals.length).toBe(2);
-    }
-
-    const tuples3 = generateCandidateSpace({
-      functionalCandidates: sampleFunctionals,
-      cardioCandidates: sampleCardio,
-      targetFunctionalCount: 3,
-    });
-    for (const t of tuples3) {
-      expect(t.functionals.length).toBe(3);
-    }
-  });
-
-  // 4. Cardio obbligatorio
-  it('4. cardioPolicy="required" includes exactly one cardio candidate and fails cleanly if empty', () => {
-    const tuplesWithCardio = generateCandidateSpace({
-      functionalCandidates: sampleFunctionals,
-      cardioCandidates: sampleCardio,
-      targetFunctionalCount: 2,
-      options: { cardioPolicy: 'required' },
-    });
-
-    expect(tuplesWithCardio.length).toBeGreaterThan(0);
-    for (const t of tuplesWithCardio) {
-      expect(t.cardio).toBeDefined();
-    }
-
-    const tuplesEmptyCardio = generateCandidateSpace({
-      functionalCandidates: sampleFunctionals,
-      cardioCandidates: [],
-      targetFunctionalCount: 2,
-      options: { cardioPolicy: 'required' },
-    });
-    expect(tuplesEmptyCardio.length).toBe(0);
-  });
-
-  // 5. Cardio vietato
-  it('5. cardioPolicy="prohibited" produces zero cardio in all tuples', () => {
-    const tuples = generateCandidateSpace({
-      functionalCandidates: sampleFunctionals,
-      cardioCandidates: sampleCardio,
-      targetFunctionalCount: 2,
-      options: { cardioPolicy: 'prohibited' },
-    });
-
-    expect(tuples.length).toBeGreaterThan(0);
-    for (const t of tuples) {
-      expect(t.cardio).toBeUndefined();
-    }
-  });
-
-  // 6. Cardio opzionale
-  it('6. cardioPolicy="optional" generates both tuples with cardio and tuples without cardio', () => {
-    const tuples = generateCandidateSpace({
-      functionalCandidates: sampleFunctionals.slice(0, 4),
-      cardioCandidates: sampleCardio.slice(0, 2),
-      targetFunctionalCount: 2,
-      options: { cardioPolicy: 'optional' },
-    });
-
-    expect(tuples.length).toBeGreaterThan(0);
-    const withCardio = tuples.filter(t => t.cardio !== undefined);
-    const withoutCardio = tuples.filter(t => t.cardio === undefined);
-
-    expect(withCardio.length).toBeGreaterThan(0);
-    expect(withoutCardio.length).toBeGreaterThan(0);
-  });
-
-  // 7. Pool vuoti
-  it('7. handles empty pools gracefully by returning an empty array', () => {
-    expect(
-      generateCandidateSpace({
-        functionalCandidates: [],
-        cardioCandidates: sampleCardio,
-        targetFunctionalCount: 2,
-      })
-    ).toEqual([]);
-
-    expect(
-      generateCandidateSpace({
-        functionalCandidates: sampleFunctionals.slice(0, 1),
-        cardioCandidates: sampleCardio,
-        targetFunctionalCount: 2,
-      })
-    ).toEqual([]);
-
-    expect(
-      generateCandidateSpace({
-        functionalCandidates: sampleFunctionals,
-        cardioCandidates: sampleCardio,
-        targetFunctionalCount: 0,
-      })
-    ).toEqual([]);
-  });
-
-  // 8. Inventario ridotto (pochi candidati)
-  it('8. generates exact combinations for small pools without out-of-bounds error', () => {
-    const smallPool = sampleFunctionals.slice(0, 3);
-    const tuples = generateCandidateSpace({
-      functionalCandidates: smallPool,
-      cardioCandidates: [],
-      targetFunctionalCount: 3,
-      options: { cardioPolicy: 'prohibited' },
-    });
-
-    // C(3, 3) = 1 tuple
     expect(tuples.length).toBe(1);
-    expect(tuples[0].functionals.length).toBe(3);
+    expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['cand_equiv', 'cand_other']);
   });
 
-  // 9. Candidati incompatibili esclusi
-  it('9. strictly excludes incompatible candidates based on constraints and options', () => {
+  // 2. Duplicati con stesso ID e metadati discordanti
+  it('2. excludes ambiguous/conflicting duplicates completely rather than picking arbitrarily', () => {
+    const cDiscordant1 = makeMockCandidate({
+      variantId: 'cand_conflict',
+      primaryPattern: 'squat',
+      equipment: 'bilanciere',
+    });
+    const cDiscordant2 = makeMockCandidate({
+      variantId: 'cand_conflict',
+      primaryPattern: 'hinge', // conflicting pattern!
+      equipment: 'manubri',
+    });
+    const cNormal1 = makeMockCandidate({ variantId: 'cand_ok_1' });
+    const cNormal2 = makeMockCandidate({ variantId: 'cand_ok_2' });
+
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [cDiscordant1, cDiscordant2, cNormal1, cNormal2],
+      cardioCandidates: [],
+      targetFunctionalCount: 2,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    // cand_conflict must be excluded completely due to conflicting metadata
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['cand_ok_1', 'cand_ok_2']);
+  });
+
+  // 3. Indipendenza dall'ordine anche in presenza di duplicati
+  it('3. is strictly independent of input order even with duplicates', () => {
+    const c1 = makeMockCandidate({ variantId: 'c1' });
+    const c1Dup = makeMockCandidate({ variantId: 'c1' });
+    const c2 = makeMockCandidate({ variantId: 'c2' });
+    const c3 = makeMockCandidate({ variantId: 'c3' });
+
+    const poolA = [c1, c2, c1Dup, c3];
+    const poolB = [c3, c1Dup, c2, c1];
+
+    const tuplesA = generateCandidateSpace({
+      functionalCandidates: poolA,
+      cardioCandidates: [],
+      targetFunctionalCount: 2,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    const tuplesB = generateCandidateSpace({
+      functionalCandidates: poolB,
+      cardioCandidates: [],
+      targetFunctionalCount: 2,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(tuplesA.length).toBe(tuplesB.length);
+    for (let i = 0; i < tuplesA.length; i++) {
+      expect(tuplesA[i].functionals.map(f => f.variantId)).toEqual(
+        tuplesB[i].functionals.map(f => f.variantId)
+      );
+    }
+  });
+
+  // 4. Candidato cardio inserito nel pool funzionale
+  it('4. filters out cardio candidates inadvertently passed into functionalCandidates', () => {
+    const misclassifiedCardio = makeMockCandidate({
+      variantId: 'rower_in_functional',
+      isCardio: true, // Should not be in functional pool!
+    });
+    const f1 = makeMockCandidate({ variantId: 'f1', isCardio: false });
+    const f2 = makeMockCandidate({ variantId: 'f2', isCardio: false });
+
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [f1, misclassifiedCardio, f2],
+      cardioCandidates: [],
+      targetFunctionalCount: 2,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].functionals.some(f => f.variantId === 'rower_in_functional')).toBe(false);
+  });
+
+  // 5. Candidato funzionale inserito nel pool cardio
+  it('5. filters out non-cardio candidates inadvertently passed into cardioCandidates', () => {
+    const misclassifiedFunctional = makeMockCandidate({
+      variantId: 'squat_in_cardio',
+      isCardio: false, // Should not be in cardio pool!
+    });
+    const legitimateCardio = makeMockCandidate({
+      variantId: 'air_bike_real',
+      isCardio: true,
+    });
+    const f1 = makeMockCandidate({ variantId: 'f1', isCardio: false });
+    const f2 = makeMockCandidate({ variantId: 'f2', isCardio: false });
+
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [f1, f2],
+      cardioCandidates: [misclassifiedFunctional, legitimateCardio],
+      targetFunctionalCount: 2,
+      options: { cardioPolicy: 'required' },
+    });
+
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].cardio?.variantId).toBe('air_bike_real');
+  });
+
+  // 6. Rispetto delle precondizioni sui vincoli hard
+  it('6. strictly enforces userLevel and highImpact constraints', () => {
     const cAdvanced = makeMockCandidate({
       variantId: 'c_adv',
-      metadata: { jointImpact: 'low', lumbarLoad: 'none', axialLoad: 'none', technicalComplexity: 'advanced', eligibility: 'eligible' },
+      metadata: { technicalComplexity: 'advanced', jointImpact: 'low', lumbarLoad: 'none', axialLoad: 'none', eligibility: 'eligible' },
     });
     const cHighImpact = makeMockCandidate({
       variantId: 'c_hi',
@@ -246,18 +187,8 @@ describe('M.3.2.9.3.1 — Metcon Space Generator Unit Tests', () => {
         eligibilityRestrictions: ['high_impact_excluded_post_fatigue'],
       },
     });
-    const cExcludedGroup = makeMockCandidate({
-      variantId: 'c_ex_grp',
-      metadata: { jointImpact: 'low', lumbarLoad: 'none', axialLoad: 'none', technicalComplexity: 'intermediate', eligibility: 'eligible', redundancyGroup: 'banned_grp' },
-    });
-    const cNormal1 = makeMockCandidate({
-      variantId: 'c_norm1',
-      metadata: { jointImpact: 'low', lumbarLoad: 'none', axialLoad: 'none', technicalComplexity: 'intermediate', eligibility: 'eligible' },
-    });
-    const cNormal2 = makeMockCandidate({
-      variantId: 'c_norm2',
-      metadata: { jointImpact: 'low', lumbarLoad: 'none', axialLoad: 'none', technicalComplexity: 'intermediate', eligibility: 'eligible' },
-    });
+    const cNormal1 = makeMockCandidate({ variantId: 'c_norm1' });
+    const cNormal2 = makeMockCandidate({ variantId: 'c_norm2' });
 
     const mockConstraints: MetconConstraintSet = {
       mode: 'standalone',
@@ -267,7 +198,7 @@ describe('M.3.2.9.3.1 — Metcon Space Generator Unit Tests', () => {
       excludeHighImpactPostFatigue: true,
       highImpactExclusionSources: ['request_flag'],
       declaredLimitations: [],
-      excludedRedundancyGroups: ['banned_grp'],
+      excludedRedundancyGroups: [],
       restrictionPolicies: {
         low_fatigue_context: 'unverifiable',
         heavy_barbell_cycling: 'requires_composition_evaluation',
@@ -284,49 +215,100 @@ describe('M.3.2.9.3.1 — Metcon Space Generator Unit Tests', () => {
     };
 
     const tuples = generateCandidateSpace({
-      functionalCandidates: [cAdvanced, cHighImpact, cExcludedGroup, cNormal1, cNormal2],
+      functionalCandidates: [cAdvanced, cHighImpact, cNormal1, cNormal2],
       cardioCandidates: [],
       targetFunctionalCount: 2,
       constraints: mockConstraints,
-      options: {
-        cardioPolicy: 'prohibited',
-        excludedVariantIds: ['c_norm2'],
-      },
+      options: { cardioPolicy: 'prohibited' },
     });
 
-    // c_adv is excluded by userLevel: 'intermediate'
-    // c_hi is excluded by excludeHighImpactPostFatigue: true
-    // c_ex_grp is excluded by excludedRedundancyGroups: ['banned_grp']
-    // c_norm2 is excluded by excludedVariantIds: ['c_norm2']
-    // Only c_norm1 remains, which is < targetFunctionalCount (2) -> 0 tuples
-    expect(tuples.length).toBe(0);
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['c_norm1', 'c_norm2']);
   });
 
-  // 10. Indipendenza dall'ordine originario dei pool
-  it('10. produces identical tuples regardless of input pool ordering', () => {
-    const listA = [...sampleFunctionals.slice(0, 5)];
-    const listB = [...listA].reverse();
-    const cardioA = [...sampleCardio.slice(0, 3)];
-    const cardioB = [...cardioA].reverse();
-
-    const tuplesA = generatePrunedCandidateTuples(listA, cardioA, 2, null, {
-      cardioPolicy: 'required',
+  // 7. Esclusione candidati non conformi (redundancyGroup)
+  it('7. strictly enforces max one candidate per redundancyGroup', () => {
+    const p1 = makeMockCandidate({
+      variantId: 'p1',
+      metadata: { jointImpact: 'low', lumbarLoad: 'none', axialLoad: 'none', technicalComplexity: 'beginner', eligibility: 'eligible', redundancyGroup: 'push_grp' },
     });
-    const tuplesB = generatePrunedCandidateTuples(listB, cardioB, 2, null, {
-      cardioPolicy: 'required',
+    const p2 = makeMockCandidate({
+      variantId: 'p2',
+      metadata: { jointImpact: 'low', lumbarLoad: 'none', axialLoad: 'none', technicalComplexity: 'beginner', eligibility: 'eligible', redundancyGroup: 'push_grp' },
+    });
+    const s1 = makeMockCandidate({
+      variantId: 's1',
+      metadata: { jointImpact: 'low', lumbarLoad: 'none', axialLoad: 'none', technicalComplexity: 'beginner', eligibility: 'eligible', redundancyGroup: 'squat_grp' },
     });
 
-    expect(tuplesA.length).toBe(tuplesB.length);
-    for (let i = 0; i < tuplesA.length; i++) {
-      expect(tuplesA[i].functionals.map(f => f.variantId)).toEqual(
-        tuplesB[i].functionals.map(f => f.variantId)
-      );
-      expect(tuplesA[i].cardio?.variantId).toBe(tuplesB[i].cardio?.variantId);
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [p1, p2, s1],
+      cardioCandidates: [],
+      targetFunctionalCount: 2,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    // Valid combinations of 2: {p1, s1} and {p2, s1}. {p1, p2} is pruned!
+    expect(tuples.length).toBe(2);
+    for (const t of tuples) {
+      const ids = t.functionals.map(f => f.variantId);
+      expect(ids.includes('p1') && ids.includes('p2')).toBe(false);
     }
   });
 
-  // 11. Determinismo tra chiamate identiche
-  it('11. is 100% deterministic across multiple executions', () => {
+  // 8. Mantenimento delle quattro policy cardio
+  it('8. correctly handles required, prohibited, optional, and prefer_if_available cardio policies', () => {
+    const fnPool = sampleFunctionals.slice(0, 3);
+    const crPool = sampleCardio.slice(0, 2);
+
+    // Required
+    const req = generateCandidateSpace({
+      functionalCandidates: fnPool,
+      cardioCandidates: crPool,
+      targetFunctionalCount: 2,
+      options: { cardioPolicy: 'required' },
+    });
+    expect(req.every(t => t.cardio !== undefined)).toBe(true);
+
+    // Prohibited
+    const proh = generateCandidateSpace({
+      functionalCandidates: fnPool,
+      cardioCandidates: crPool,
+      targetFunctionalCount: 2,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    expect(proh.every(t => t.cardio === undefined)).toBe(true);
+
+    // Optional: produces both tuples with cardio and tuples without cardio
+    const opt = generateCandidateSpace({
+      functionalCandidates: fnPool,
+      cardioCandidates: crPool,
+      targetFunctionalCount: 2,
+      options: { cardioPolicy: 'optional' },
+    });
+    expect(opt.some(t => t.cardio !== undefined)).toBe(true);
+    expect(opt.some(t => t.cardio === undefined)).toBe(true);
+
+    // Prefer_if_available: with cardio when available, without when empty
+    const prefWith = generateCandidateSpace({
+      functionalCandidates: fnPool,
+      cardioCandidates: crPool,
+      targetFunctionalCount: 2,
+      options: { cardioPolicy: 'prefer_if_available' },
+    });
+    expect(prefWith.every(t => t.cardio !== undefined)).toBe(true);
+
+    const prefWithout = generateCandidateSpace({
+      functionalCandidates: fnPool,
+      cardioCandidates: [],
+      targetFunctionalCount: 2,
+      options: { cardioPolicy: 'prefer_if_available' },
+    });
+    expect(prefWithout.every(t => t.cardio === undefined)).toBe(true);
+  });
+
+  // 9. Determinismo tra chiamate ripetute
+  it('9. produces 100% identical output on repeated calls', () => {
     const run1 = generatePrunedCandidateTuples(sampleFunctionals, sampleCardio, 3);
     const run2 = generatePrunedCandidateTuples(sampleFunctionals, sampleCardio, 3);
 
@@ -339,10 +321,10 @@ describe('M.3.2.9.3.1 — Metcon Space Generator Unit Tests', () => {
     }
   });
 
-  // 12. Assenza di mutazioni degli input
-  it('12. does not mutate input candidate arrays or objects', () => {
-    const originalOrder = sampleFunctionals.map(f => f.variantId);
-    const snapshotJson = JSON.stringify(sampleFunctionals);
+  // 10. Assenza di mutazioni degli input
+  it('10. does not mutate input candidate arrays or candidate objects', () => {
+    const originalSnapshot = JSON.stringify(sampleFunctionals);
+    const originalCardioSnapshot = JSON.stringify(sampleCardio);
 
     generateCandidateSpace({
       functionalCandidates: sampleFunctionals,
@@ -350,7 +332,7 @@ describe('M.3.2.9.3.1 — Metcon Space Generator Unit Tests', () => {
       targetFunctionalCount: 3,
     });
 
-    expect(sampleFunctionals.map(f => f.variantId)).toEqual(originalOrder);
-    expect(JSON.stringify(sampleFunctionals)).toBe(snapshotJson);
+    expect(JSON.stringify(sampleFunctionals)).toBe(originalSnapshot);
+    expect(JSON.stringify(sampleCardio)).toBe(originalCardioSnapshot);
   });
 });

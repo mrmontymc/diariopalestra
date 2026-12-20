@@ -1,7 +1,4 @@
-import type {
-  ConditioningProfileRuleSet,
-  MetconConstraintSet,
-} from '../types/metconEngine';
+import type { MetconConstraintSet } from '../types/metconEngine';
 import type { TechnicalComplexityLevel } from '../types/workout';
 import type { MetconCandidate } from './metconCandidateAdapter';
 
@@ -27,7 +24,6 @@ export interface GenerateMetconSpaceParams {
   readonly cardioCandidates: readonly MetconCandidate[];
   readonly targetFunctionalCount: number;
   readonly constraints?: MetconConstraintSet | null;
-  readonly profile?: ConditioningProfileRuleSet | null;
   readonly options?: MetconSpaceGeneratorOptions;
 }
 
@@ -52,6 +48,90 @@ function getCandidateRedundancyGroup(candidate: MetconCandidate): string | null 
   return null;
 }
 
+/**
+ * Checks whether two candidates with the same variantId have strictly equivalent metadata.
+ * Used for order-independent, deterministic deduplication.
+ */
+function areCandidatesEquivalent(a: MetconCandidate, b: MetconCandidate): boolean {
+  if (a.variantId !== b.variantId) return false;
+  if (a.isCardio !== b.isCardio) return false;
+  if (a.isBodyweight !== b.isBodyweight) return false;
+  if (a.category !== b.category) return false;
+  if (a.equipment !== b.equipment) return false;
+  if (a.primaryPattern !== b.primaryPattern) return false;
+  if (a.primaryMuscleGroup !== b.primaryMuscleGroup) return false;
+  if (getCandidateRedundancyGroup(a) !== getCandidateRedundancyGroup(b)) return false;
+
+  const aComplexity = a.metadata?.technicalComplexity ?? 'intermediate';
+  const bComplexity = b.metadata?.technicalComplexity ?? 'intermediate';
+  if (aComplexity !== bComplexity) return false;
+
+  const aJoint = a.metadata?.jointImpact ?? null;
+  const bJoint = b.metadata?.jointImpact ?? null;
+  if (aJoint !== bJoint) return false;
+
+  const aLumbar = a.metadata?.lumbarLoad ?? null;
+  const bLumbar = b.metadata?.lumbarLoad ?? null;
+  if (aLumbar !== bLumbar) return false;
+
+  const aAxial = a.metadata?.axialLoad ?? null;
+  const bAxial = b.metadata?.axialLoad ?? null;
+  if (aAxial !== bAxial) return false;
+
+  return true;
+}
+
+/**
+ * Deterministically deduplicates candidate objects sharing the same variantId.
+ * - If duplicates have equivalent metadata, keeps one representative copy deterministically.
+ * - If duplicates have conflicting metadata, excludes the variantId completely (never picks arbitrarily).
+ * The operation is 100% independent of array ordering.
+ */
+function deduplicateCandidatePool(
+  candidates: readonly MetconCandidate[]
+): readonly MetconCandidate[] {
+  // Group by variantId
+  const groups = new Map<string, MetconCandidate[]>();
+  for (const c of candidates) {
+    if (!c || typeof c.variantId !== 'string') continue;
+    const list = groups.get(c.variantId);
+    if (!list) {
+      groups.set(c.variantId, [c]);
+    } else {
+      list.push(c);
+    }
+  }
+
+  const result: MetconCandidate[] = [];
+
+  // Sort keys alphabetically for canonical deterministic processing
+  const sortedIds = Array.from(groups.keys()).sort();
+
+  for (const id of sortedIds) {
+    const list = groups.get(id)!;
+    if (list.length === 1) {
+      result.push(list[0]);
+    } else {
+      // Check if all entries in the group are equivalent
+      const first = list[0];
+      const allEquivalent = list.slice(1).every(item => areCandidatesEquivalent(first, item));
+      if (allEquivalent) {
+        result.push(first);
+      }
+      // If conflicting, the variantId is excluded completely (avoids arbitrary selection based on array order)
+    }
+  }
+
+  return Object.freeze(result);
+}
+
+/**
+ * Checks candidate against constraints supplied to the generator.
+ *
+ * NOTE: The generator assumes input pools were already filtered by `filterMetconCandidatesWithDiagnostics`
+ * for authoritative catalog eligibility, equipment availability, environment and format compatibility.
+ * Local checks here act as strict structural guardrails.
+ */
 function isCandidateCompatibleWithConstraints(
   candidate: MetconCandidate,
   constraints: MetconConstraintSet | null | undefined,
@@ -73,7 +153,7 @@ function isCandidateCompatibleWithConstraints(
 
   // 1. Technical level cap
   if (constraints.userLevel) {
-    const candidateLevel = candidate.metadata.technicalComplexity ?? 'intermediate';
+    const candidateLevel = candidate.metadata?.technicalComplexity ?? 'intermediate';
     const userLevelCap = COMPLEXITY_ORDER[constraints.userLevel] ?? 2;
     const candidateRank = COMPLEXITY_ORDER[candidateLevel] ?? 2;
     if (candidateRank > userLevelCap) {
@@ -83,11 +163,11 @@ function isCandidateCompatibleWithConstraints(
 
   // 2. High-impact post-fatigue exclusion
   if (constraints.excludeHighImpactPostFatigue) {
-    const restrictions = candidate.metadata.eligibilityRestrictions;
+    const restrictions = candidate.metadata?.eligibilityRestrictions;
     if (restrictions && restrictions.includes('high_impact_excluded_post_fatigue')) {
       return false;
     }
-    if (candidate.metadata.jointImpact === 'high') {
+    if (candidate.metadata?.jointImpact === 'high') {
       return false;
     }
   }
@@ -107,12 +187,12 @@ function isCandidateCompatibleWithConstraints(
   if (constraints.hardConstraints) {
     for (const hc of constraints.hardConstraints) {
       if (hc.kind === 'bodyweight_only' && hc.value === true) {
-        if (!candidate.isBodyweight || candidate.metadata.loadMode === 'required') {
+        if (!candidate.isBodyweight || candidate.metadata?.loadMode === 'required') {
           return false;
         }
       }
       if (hc.kind === 'restriction_evaluation_policy') {
-        const restrictions = candidate.metadata.eligibilityRestrictions;
+        const restrictions = candidate.metadata?.eligibilityRestrictions;
         if (restrictions && restrictions.includes('isolation_non_metcon')) {
           return false;
         }
@@ -131,30 +211,28 @@ function resolveCardioPolicy(
     return options.cardioPolicy;
   }
 
-  // Check if constraints have explicit structural rules on cardio
-  if (constraints?.hardConstraints) {
-    for (const hc of constraints.hardConstraints) {
-      if (hc.kind === 'bodyweight_only') {
-        // Bodyweight only does not prohibit cardio, but restricts equipment
-      }
-    }
-  }
-
-  // Default to prefer_if_available: include cardio if candidates are available and valid
   return 'prefer_if_available';
 }
 
 /**
  * Pure generator of pruned candidate tuples for METCON composition.
  *
- * Guaranteed invariants:
- * 1. Zero duplicate variantIds within any tuple.
- * 2. At most 1 candidate per redundancyGroup within any tuple.
- * 3. Exact functional count matches targetFunctionalCount (never relaxed).
- * 4. Cardio structural policy respected (required, prohibited, optional, prefer_if_available).
- * 5. Deterministic output independent of input pool ordering (pre-sorted canonically by variantId).
- * 6. Early pruning during combination search before full tuple materialization.
- * 7. Zero input mutations.
+ * Responsibilities:
+ * - Structural tuple invariants:
+ *   1. Zero duplicate variantIds within any tuple.
+ *   2. At most 1 candidate per redundancyGroup within any tuple.
+ *   3. Exact functional count matches targetFunctionalCount (never relaxed).
+ *   4. Cardio structural policy respected (required, prohibited, optional, prefer_if_available).
+ * - Pool coherence guardrails:
+ *   - functionalCandidates must only contain non-cardio movements (isCardio === false).
+ *   - cardioCandidates must only contain cardio movements (isCardio === true).
+ * - Deterministic, order-independent deduplication:
+ *   - Equivalent duplicates are collapsed to one copy.
+ *   - Conflicting duplicates are excluded completely (no arbitrary order-dependent selection).
+ * - Early backtracking pruning:
+ *   - Redundancy groups pruned before full tuple recursion.
+ * - Zero input mutations.
+ * - Zero Math.random(), zero timestamp, zero global state.
  */
 export function generateCandidateSpace(
   params: GenerateMetconSpaceParams
@@ -178,15 +256,13 @@ export function generateCandidateSpace(
     (options?.excludedRedundancyGroups ?? []).map(g => g.toLowerCase())
   );
 
-  // 1. Deduplicate by variantId and filter functional candidates against constraints
-  const seenFunctionalIds = new Set<string>();
+  // 1. Pool coherence check + deterministic deduplication for functional candidates
+  // Precondition: functional pool must only contain non-cardio candidates
+  const conformantFunctionals = functionalCandidates.filter(c => c && c.isCardio === false);
+  const deduplicatedFunctionals = deduplicateCandidatePool(conformantFunctionals);
+
   const validFunctionals: MetconCandidate[] = [];
-
-  for (const candidate of functionalCandidates) {
-    if (!candidate || typeof candidate.variantId !== 'string') continue;
-    if (seenFunctionalIds.has(candidate.variantId)) continue;
-    seenFunctionalIds.add(candidate.variantId);
-
+  for (const candidate of deduplicatedFunctionals) {
     if (
       isCandidateCompatibleWithConstraints(
         candidate,
@@ -207,15 +283,13 @@ export function generateCandidateSpace(
     return Object.freeze([]);
   }
 
-  // 2. Deduplicate and filter cardio candidates
-  const seenCardioIds = new Set<string>();
+  // 2. Pool coherence check + deterministic deduplication for cardio candidates
+  // Precondition: cardio pool must only contain cardio candidates
+  const conformantCardio = cardioCandidates.filter(c => c && c.isCardio === true);
+  const deduplicatedCardio = deduplicateCandidatePool(conformantCardio);
+
   const validCardio: MetconCandidate[] = [];
-
-  for (const candidate of cardioCandidates) {
-    if (!candidate || typeof candidate.variantId !== 'string') continue;
-    if (seenCardioIds.has(candidate.variantId)) continue;
-    seenCardioIds.add(candidate.variantId);
-
+  for (const candidate of deduplicatedCardio) {
     if (
       isCandidateCompatibleWithConstraints(
         candidate,
