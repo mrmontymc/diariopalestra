@@ -277,7 +277,7 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     expect(analysisB.exercises.map(e => e.variantId)).toEqual(['back_squat', 'panca_piana']);
   });
 
-  it('T3: Flussi standalone (MetconCustomizerModal senza session, MetconHubModal, MetconGeneratorModal) NON invocano mode="executed"', () => {
+  it('T3: Flussi standalone (MetconCustomizerModal senza session, MetconHubModal, MetconGeneratorModal) usano mode="standalone" e MAI mode="executed"', () => {
     writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
     const analyzeSpy = vi.spyOn(metconContextAnalyzerModule, 'analyzeMetconContext');
     const genSpy = vi.spyOn(metconGeneratorModule, 'generateRandomMetcon');
@@ -287,9 +287,10 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
       <MetconCustomizerModal isOpen={true} onClose={vi.fn()} onApply={vi.fn()} />
     );
     fireEvent.click(screen.getByRole('button', { name: /Genera Casuale/i }));
-    expect(analyzeSpy).not.toHaveBeenCalled();
+    expect(analyzeSpy).toHaveBeenCalledTimes(1);
+    expect(analyzeSpy.mock.calls[0]?.[0]?.mode).toBe('standalone');
     expect(genSpy).toHaveBeenCalledTimes(1);
-    expect(genSpy.mock.calls[0]?.[0]?.contextAnalysis).toBeUndefined();
+    expect(genSpy.mock.calls[0]?.[0]?.contextAnalysis?.identity.mode).toBe('standalone');
 
     cleanup();
     analyzeSpy.mockClear();
@@ -301,10 +302,13 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     const customizerDialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
     const callsBeforeClick = genSpy.mock.calls.length;
     fireEvent.click(within(customizerDialog).getByRole('button', { name: /Genera Casuale/i }));
-    expect(analyzeSpy).not.toHaveBeenCalled();
+    expect(analyzeSpy).toHaveBeenCalled();
+    for (const call of analyzeSpy.mock.calls) {
+      expect(call[0]?.mode).toBe('standalone');
+    }
     expect(genSpy).toHaveBeenCalledTimes(callsBeforeClick + 1);
     for (const call of genSpy.mock.calls) {
-      expect(call[0]?.contextAnalysis).toBeUndefined();
+      expect(call[0]?.contextAnalysis?.identity.mode).toBe('standalone');
     }
 
     cleanup();
@@ -313,9 +317,10 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
 
     // 3. MetconGeneratorModal standalone
     renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
-    expect(analyzeSpy).not.toHaveBeenCalled();
+    expect(analyzeSpy).toHaveBeenCalledTimes(1);
+    expect(analyzeSpy.mock.calls[0]?.[0]?.mode).toBe('standalone');
     expect(genSpy).toHaveBeenCalledTimes(1);
-    expect(genSpy.mock.calls[0]?.[0]?.contextAnalysis).toBeUndefined();
+    expect(genSpy.mock.calls[0]?.[0]?.contextAnalysis?.identity.mode).toBe('standalone');
   });
 
   it('T4: RoutineEditorModal continua a usare esclusivamente mode="planned" e non "executed"', () => {
@@ -341,8 +346,21 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     expect(genSpy.mock.calls[0]?.[0]?.contextAnalysis?.identity.mode).toBe('planned');
   });
 
-  it('T5: In seduta attiva, errori o blocco inventario in MetconCustomizerModal preservano il WOD corrente e le modifiche non applicate', () => {
-    const activeMetcon: MetconResultLog = {
+  it('T5: In seduta attiva, errori o blocco inventario su METCON non avviato preservano WOD e bozza, mentre un METCON avviato blocca la rigenerazione', () => {
+    const plannedMetcon: MetconResultLog = {
+      title: 'AMRAP Live Pianificato',
+      type: 'amrap',
+      timeCapSec: 600,
+      roundsCompleted: 0,
+      partialReps: 0,
+      elapsedTimeSec: 0,
+      sensations: '',
+      movements: [{ name: 'Air squat', repsOrDist: '15 ripetizioni', repsNum: 15 }],
+      instructions: 'Istruzioni originali',
+      executionStatus: 'planned'
+    };
+
+    const startedMetcon: MetconResultLog = {
       title: 'AMRAP Live Protetto',
       type: 'amrap',
       timeCapSec: 600,
@@ -363,14 +381,14 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
       return <ActiveWorkoutView />;
     };
 
-    // Caso 1: inventario unspecified
-    writeActiveSessionToStorage(makeActiveSessionFixture({ metconLog: activeMetcon }));
+    // Caso 1: inventario unspecified su METCON pianificato (non avviato) -> preserva WOD e modifiche non applicate
+    writeActiveSessionToStorage(makeActiveSessionFixture({ metconLog: plannedMetcon }));
     renderWithProviders(<Harness />);
     fireEvent.click(screen.getAllByRole('button', { name: /^Metcon$/i })[0]);
     fireEvent.click(screen.getByRole('button', { name: /Modifica/i }));
 
     const dialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-    const titleInput = within(dialog).getByDisplayValue('AMRAP Live Protetto');
+    const titleInput = within(dialog).getByDisplayValue('AMRAP Live Pianificato');
     fireEvent.change(titleInput, { target: { value: 'Titolo In Modifica Non Applicato' } });
     fireEvent.click(within(dialog).getByRole('button', { name: /Genera Casuale/i }));
 
@@ -378,13 +396,13 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     expect(within(feedbackBox).getByRole('button', { name: 'Configura inventario' })).toBeInTheDocument();
     expect(within(dialog).getByDisplayValue('Titolo In Modifica Non Applicato')).toBeInTheDocument();
     const preservedSession = latestSession as WorkoutSessionLog | null;
-    expect(preservedSession?.metconLog?.title).toBe('AMRAP Live Protetto');
-    expect(preservedSession?.metconLog?.roundsCompleted).toBe(2);
+    expect(preservedSession?.metconLog?.title).toBe('AMRAP Live Pianificato');
+    expect(preservedSession?.metconLog?.roundsCompleted).toBe(0);
 
-    // Caso 2: errore non-inventario (missing_cardio) -> nessuna CTA inventario e preservazione intatta
+    // Caso 2: errore non-inventario (missing_cardio) su METCON pianificato -> nessuna CTA inventario e preservazione intatta
     cleanup();
     writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
-    writeActiveSessionToStorage(makeActiveSessionFixture({ metconLog: activeMetcon }));
+    writeActiveSessionToStorage(makeActiveSessionFixture({ metconLog: plannedMetcon }));
     const genSpy = vi.spyOn(metconGeneratorModule, 'generateRandomMetcon').mockReturnValue({
       id: 'fail_mc',
       title: 'RAW_FAIL',
@@ -407,8 +425,25 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     const alertBox = within(dialog2).getByRole('alert');
     expect(alertBox).toHaveTextContent(/movimento cardio compatibile/i);
     expect(within(dialog2).queryByRole('button', { name: 'Configura inventario' })).not.toBeInTheDocument();
-    expect(within(dialog2).getByDisplayValue('AMRAP Live Protetto')).toBeInTheDocument();
+    expect(within(dialog2).getByDisplayValue('AMRAP Live Pianificato')).toBeInTheDocument();
     genSpy.mockRestore();
+
+    // Caso 3: METCON già avviato -> blocca la rigenerazione prima ancora di invocare il generatore
+    cleanup();
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+    writeActiveSessionToStorage(makeActiveSessionFixture({ metconLog: startedMetcon }));
+    const genProtectedSpy = vi.spyOn(metconGeneratorModule, 'generateRandomMetcon');
+
+    renderWithProviders(<Harness />);
+    fireEvent.click(screen.getAllByRole('button', { name: /^Metcon$/i })[0]);
+    fireEvent.click(screen.getByRole('button', { name: /Modifica/i }));
+    const dialog3 = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
+    fireEvent.click(within(dialog3).getByRole('button', { name: /Genera Casuale/i }));
+
+    expect(genProtectedSpy).not.toHaveBeenCalled();
+    expect(within(dialog3).getByRole('alert')).toHaveTextContent(/già progressi o risultati registrati/i);
+    expect(within(dialog3).getByDisplayValue('AMRAP Live Protetto')).toBeInTheDocument();
+    genProtectedSpy.mockRestore();
   });
 
   it('T7: Controlli principali rispettano target touch mobile (>=44px), wrapping sicuro, a11y e stack LIFO delle modali', () => {

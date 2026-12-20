@@ -20,6 +20,7 @@ import {
   MetconCandidate
 } from './metconCandidateAdapter';
 import {
+  DEFAULT_METCON_USER_LEVEL,
   filterMetconCandidatesWithDiagnostics,
   resolveHardFilterInventory,
   type MetconHardFilterContext,
@@ -45,7 +46,7 @@ import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 export { validateGeneratedMetcon } from './metconValidation';
 
 export const METCON_GENERATOR_ENGINE_ID = 'irontrack_metcon_generator' as const;
-export const METCON_GENERATOR_RULES_VERSION = '1.0.1' as const;
+export const METCON_GENERATOR_RULES_VERSION = '1.0.2' as const;
 
 export type MetconSupportedGeneratorFormat = 'amrap' | 'for_time' | 'emom';
 export type MetconCardioPolicy = 'prefer_if_available' | 'required';
@@ -527,7 +528,7 @@ function tryGenerateAtFallbackSpec(params: {
     format,
     allowConditional,
     bodyweightOnly: options.bodyweightOnly,
-    userLevel: options.userLevel,
+    userLevel: options.userLevel ?? DEFAULT_METCON_USER_LEVEL,
     excludeHighImpactPostFatigue: options.excludeHighImpactPostFatigue,
     excludedRedundancyGroups: options.excludedRedundancyGroups
   };
@@ -1029,7 +1030,7 @@ function assembleAndValidateCandidate(params: {
       format: type,
       allowConditional: options.allowConditional,
       bodyweightOnly: options.bodyweightOnly,
-      userLevel: options.userLevel,
+      userLevel: options.userLevel ?? DEFAULT_METCON_USER_LEVEL,
       excludeHighImpactPostFatigue: options.excludeHighImpactPostFatigue,
       excludedRedundancyGroups: options.excludedRedundancyGroups
     },
@@ -1151,7 +1152,7 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
         : undefined,
       allowConditional: options.allowConditional,
       bodyweightOnly: options.bodyweightOnly,
-      userLevel: options.userLevel,
+      userLevel: options.userLevel ?? DEFAULT_METCON_USER_LEVEL,
       excludeHighImpactPostFatigue: options.excludeHighImpactPostFatigue,
       excludedRedundancyGroups: options.excludedRedundancyGroups
     });
@@ -1416,7 +1417,7 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
         format: prevalidatedProbeMetcon.type,
         allowConditional: options.allowConditional,
         bodyweightOnly: options.bodyweightOnly,
-        userLevel: options.userLevel,
+        userLevel: options.userLevel ?? DEFAULT_METCON_USER_LEVEL,
         excludeHighImpactPostFatigue: options.excludeHighImpactPostFatigue,
         excludedRedundancyGroups: options.excludedRedundancyGroups
       },

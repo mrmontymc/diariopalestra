@@ -92,7 +92,8 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     addVariant,
     restoreVariant,
     routines,
-    metconInventory
+    metconInventory,
+    playedVolleyballFriday
   } = useWorkout();
   const { showToast } = useToast();
   const [editedRoutine, setEditedRoutine] = useState<WorkoutRoutine>(() => ({ ...routine }));
@@ -612,11 +613,15 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
 
   // --- Metcon Editing Helpers ---
   const generateRoutineMetcon = () => {
+    const routineWithoutMetcon: WorkoutRoutine = {
+      ...editedRoutine,
+      metcon: undefined
+    };
     const contextAnalysis = analyzeMetconContext(
       {
         mode: 'planned',
-        routine: editedRoutine,
-        context: { inventory: metconInventory }
+        routine: routineWithoutMetcon,
+        context: { inventory: metconInventory, playedVolleyballFriday }
       },
       variants
     );

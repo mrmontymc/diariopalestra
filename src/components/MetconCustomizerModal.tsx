@@ -67,6 +67,45 @@ interface MetconCustomizerModalProps {
   onApply: (metcon: MetconResultLog) => void;
 }
 
+function hasMetconExecutionEvidence(metcon?: MetconResultLog): boolean {
+  if (!metcon) return false;
+  if (metcon.executionStatus === 'started' || metcon.executionStatus === 'completed') {
+    return true;
+  }
+  if (
+    typeof metcon.roundsCompleted === 'number' &&
+    Number.isFinite(metcon.roundsCompleted) &&
+    metcon.roundsCompleted > 0
+  ) {
+    return true;
+  }
+  if (
+    typeof metcon.partialReps === 'number' &&
+    Number.isFinite(metcon.partialReps) &&
+    metcon.partialReps > 0
+  ) {
+    return true;
+  }
+  if (
+    typeof metcon.elapsedTimeSec === 'number' &&
+    Number.isFinite(metcon.elapsedTimeSec) &&
+    metcon.elapsedTimeSec > 0
+  ) {
+    return true;
+  }
+  if (metcon.finishedBeforeCap === true) {
+    return true;
+  }
+  if (
+    typeof metcon.activeTimerStartedAt === 'number' &&
+    Number.isFinite(metcon.activeTimerStartedAt) &&
+    metcon.activeTimerStartedAt > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   isOpen,
   onClose,
@@ -74,11 +113,12 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   session,
   onApply
 }) => {
-  const { variants, metconInventory } = useWorkout();
+  const { variants, metconInventory, playedVolleyballFriday } = useWorkout();
   const titleId = useId();
   const wasOpenRef = useRef(false);
   const [generatorFeedbackStatus, setGeneratorFeedbackStatus] =
     useState<MetconGeneratorStatus | null>(null);
+  const [executionProtectionAlert, setExecutionProtectionAlert] = useState<string | null>(null);
   const prevMetconInventoryRef = useRef(metconInventory);
   const [showInventoryModal, setShowInventoryModal] = useState(false);
 
@@ -184,10 +224,12 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       setGeneratorFeedbackStatus(null);
+      setExecutionProtectionAlert(null);
       setShowInventoryModal(false);
     }
     if (isOpen && !wasOpenRef.current) {
       setGeneratorFeedbackStatus(null);
+      setExecutionProtectionAlert(null);
       if (currentMetcon) {
         setTitle(currentMetcon.title || "AMRAP 10' Funzionale");
         setType(currentMetcon.type || 'amrap');
@@ -495,6 +537,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   // Preset templates
   const applyPreset = (presetKey: 'pdf_amrap8' | 'thruster_airbike' | 'core_cardio' | 'tabata_speed') => {
     setGeneratorFeedbackStatus(null);
+    setExecutionProtectionAlert(null);
     setGenerationMetadata(undefined);
     setEmomMode(presetKey === 'tabata_speed' ? 'alternating_station' : undefined);
     setHasForTimeCap(false);
@@ -559,20 +602,38 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   };
 
   const handleGenerateRandom = () => {
+    if (
+      hasMetconExecutionEvidence(currentMetcon) ||
+      hasMetconExecutionEvidence(session?.metconLog)
+    ) {
+      setGeneratorFeedbackStatus(null);
+      setExecutionProtectionAlert(
+        'Rigenerazione automatica bloccata: questo METCON ha già progressi o risultati registrati. Modifica i campi manualmente oppure azzera il WOD dalla seduta prima di rigenerarlo.'
+      );
+      return;
+    }
+
+    setExecutionProtectionAlert(null);
     const contextAnalysis = session
       ? analyzeMetconContext(
           {
             mode: 'executed',
             session,
-            context: { inventory: metconInventory }
+            context: { inventory: metconInventory, playedVolleyballFriday }
           },
           variants
         )
-      : undefined;
+      : analyzeMetconContext(
+          {
+            mode: 'standalone',
+            context: { inventory: metconInventory, playedVolleyballFriday }
+          },
+          variants
+        );
     const gen = generateRandomMetcon({
       variants,
       inventory: metconInventory,
-      ...(contextAnalysis ? { contextAnalysis } : {})
+      contextAnalysis
     });
     if (gen.status !== 'complete' || gen.allMovements.length === 0) {
       setGeneratorFeedbackStatus(
@@ -601,6 +662,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     const wod = ALL_CROSSFIT_WODS.find(w => w.id === wodId);
     if (!wod) return;
     setGeneratorFeedbackStatus(null);
+    setExecutionProtectionAlert(null);
     const log = toNavySealMetconResultLog(wod);
     setGenerationMetadata(undefined);
     setEmomMode(log.emomMode);
@@ -700,6 +762,23 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 ⏱️ EMOM 10 Min
               </button>
             </div>
+
+            {executionProtectionAlert && (
+              <div
+                data-testid="customizer-metcon-execution-protection"
+                className="mt-2 p-2.5 border rounded-xl bg-amber-500/10 border-amber-500/35 text-amber-200 text-xs"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="font-bold uppercase tracking-wider text-[11px] text-amber-300">
+                      METCON già avviato o completato
+                    </div>
+                    <p role="alert">{executionProtectionAlert}</p>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {generatorFeedback && generatorFeedback.isError && (
               <div

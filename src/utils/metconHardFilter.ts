@@ -20,6 +20,8 @@ import {
 } from './metconCatalog';
 import { normalizeMetconUserInventory } from './metconInventory';
 
+export const DEFAULT_METCON_USER_LEVEL: TechnicalComplexityLevel = 'intermediate';
+
 export type HardFilterExclusionReason =
   | 'archived'
   | 'incomplete_metadata'
@@ -27,6 +29,7 @@ export type HardFilterExclusionReason =
   | 'not_eligible'
   | 'conditional_not_admitted'
   | 'format_incompatible'
+  | 'specific_formats_missing_allowed_formats'
   | 'missing_valid_prescription'
   | 'inventory_unspecified'
   | 'inventory_conflicting'
@@ -37,6 +40,10 @@ export type HardFilterExclusionReason =
   | 'bodyweight_filter_mismatch'
   | 'explicit_context_restriction'
   | 'technical_level_excluded'
+  | 'low_fatigue_context_unverifiable'
+  | 'heavy_barbell_cycling_unverifiable'
+  | 'machine_or_rack_setup_unsupported'
+  | 'isolation_non_metcon_excluded'
   | 'redundancy_conflict';
 
 export type HardFilterInventoryStatus =
@@ -552,18 +559,37 @@ export function shouldExcludeHighImpactPostFatigue(
   return false;
 }
 
+function resolveEffectiveUserLevel(
+  userLevel: TechnicalComplexityLevel | undefined
+): TechnicalComplexityLevel | null {
+  if (userLevel === undefined) {
+    return DEFAULT_METCON_USER_LEVEL;
+  }
+  return userLevel in TECHNICAL_LEVEL_RANK ? userLevel : null;
+}
+
 function isTechnicalComplexityCompatible(
   complexity: TechnicalComplexityLevel,
   restrictions: readonly MetconEligibilityRestriction[] | undefined,
   userLevel: TechnicalComplexityLevel | undefined
 ): boolean {
-  if (userLevel === undefined) {
-    return true;
-  }
-  if (userLevel === 'beginner' && restrictions?.includes('technical_skill_required')) {
+  const effectiveUserLevel = resolveEffectiveUserLevel(userLevel);
+  if (!effectiveUserLevel) {
     return false;
   }
-  return TECHNICAL_LEVEL_RANK[complexity] <= TECHNICAL_LEVEL_RANK[userLevel];
+  if (
+    restrictions?.includes('technical_skill_required') &&
+    effectiveUserLevel !== 'advanced'
+  ) {
+    return false;
+  }
+  if (
+    restrictions?.includes('heavy_barbell_cycling') &&
+    TECHNICAL_LEVEL_RANK[effectiveUserLevel] < TECHNICAL_LEVEL_RANK.intermediate
+  ) {
+    return false;
+  }
+  return TECHNICAL_LEVEL_RANK[complexity] <= TECHNICAL_LEVEL_RANK[effectiveUserLevel];
 }
 
 export function evaluateCandidateHardConstraints(
@@ -615,13 +641,24 @@ export function evaluateCandidateHardConstraints(
       reasons.push('conditional_not_admitted');
     }
 
+    const restrictions = metadata.eligibilityRestrictions ?? [];
+    const hasAllowedFormats =
+      Array.isArray(metadata.allowedFormats) && metadata.allowedFormats.length > 0;
+
     if (
       context.format &&
-      metadata.allowedFormats &&
-      metadata.allowedFormats.length > 0 &&
-      !metadata.allowedFormats.includes(context.format)
+      hasAllowedFormats &&
+      !metadata.allowedFormats!.includes(context.format)
     ) {
       reasons.push('format_incompatible');
+    }
+
+    if (restrictions.includes('specific_formats_only')) {
+      if (!hasAllowedFormats) {
+        reasons.push('specific_formats_missing_allowed_formats');
+      } else if (!context.format || !metadata.allowedFormats!.includes(context.format)) {
+        reasons.push('format_incompatible');
+      }
     }
 
     if (
@@ -637,7 +674,7 @@ export function evaluateCandidateHardConstraints(
 
     if (
       shouldExcludeHighImpactPostFatigue(context) &&
-      metadata.eligibilityRestrictions?.includes('high_impact_excluded_post_fatigue')
+      restrictions.includes('high_impact_excluded_post_fatigue')
     ) {
       reasons.push('explicit_context_restriction');
     }
@@ -645,11 +682,33 @@ export function evaluateCandidateHardConstraints(
     if (
       !isTechnicalComplexityCompatible(
         metadata.technicalComplexity,
-        metadata.eligibilityRestrictions,
+        restrictions,
         context.userLevel
       )
     ) {
       reasons.push('technical_level_excluded');
+    }
+
+    // M.3.2.9.1: explicit evaluators for catalog eligibilityRestrictions.
+    // allowConditional authorizes evaluating 'conditional' variants, NEVER bypassing restrictions.
+    if (restrictions.includes('low_fatigue_context')) {
+      // Fatigue/context scoring bridge does not exist yet (M.3.2.9.2+); never infer low fatigue
+      // from absent data, empty session, or fatigueAdjustmentsApplied === false, nor unlock via L2.
+      reasons.push('low_fatigue_context_unverifiable');
+    }
+
+    if (restrictions.includes('heavy_barbell_cycling')) {
+      // Requires intensity, context, and composition evaluators not yet implemented.
+      reasons.push('heavy_barbell_cycling_unverifiable');
+    }
+
+    if (restrictions.includes('machine_or_rack_setup')) {
+      // Inventory has no autonomous rack/machine token ('bilanciere' does not imply rack).
+      reasons.push('machine_or_rack_setup_unsupported');
+    }
+
+    if (restrictions.includes('isolation_non_metcon')) {
+      reasons.push('isolation_non_metcon_excluded');
     }
 
     if (

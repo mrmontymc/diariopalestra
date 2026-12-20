@@ -252,24 +252,32 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       expect(evalNotEligible.admitted).toBe(false);
       expect(evalNotEligible.reasons).toContain('not_eligible');
 
-      // conditional excluded by default
-      const powerClean = getVariant('power_clean_bilanciere');
-      const evalCondDefault = evaluateCandidateHardConstraints(powerClean, {
+      // conditional excluded by default (floor_press_manubri ha solo specific_formats_only)
+      const floorPress = getVariant('floor_press_manubri');
+      const evalCondDefault = evaluateCandidateHardConstraints(floorPress, {
         inventory: fullGym,
-        format: 'for_time'
+        format: 'amrap'
       });
       expect(evalCondDefault.admitted).toBe(false);
       expect(evalCondDefault.reasons).toContain('conditional_not_admitted');
 
       // conditional admitted for compatible format & inventory, excluded for incompatible format
-      const evalCondForTime = evaluateCandidateHardConstraints(powerClean, {
+      const evalCondAmrap = evaluateCandidateHardConstraints(floorPress, {
+        inventory: fullGym,
+        format: 'amrap',
+        allowConditional: true
+      });
+      expect(evalCondAmrap.admitted).toBe(true);
+
+      const evalCondForTime = evaluateCandidateHardConstraints(floorPress, {
         inventory: fullGym,
         format: 'for_time',
         allowConditional: true
       });
-      expect(evalCondForTime.admitted).toBe(true);
+      expect(evalCondForTime.admitted).toBe(false);
+      expect(evalCondForTime.reasons).toContain('format_incompatible');
 
-      const evalCondTabata = evaluateCandidateHardConstraints(powerClean, {
+      const evalCondTabata = evaluateCandidateHardConstraints(floorPress, {
         inventory: fullGym,
         format: 'tabata',
         allowConditional: true
@@ -277,23 +285,34 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       expect(evalCondTabata.admitted).toBe(false);
       expect(evalCondTabata.reasons).toContain('format_incompatible');
 
-      const evalFrontSquatAmrap = evaluateCandidateHardConstraints(getVariant('front_squat'), {
-        inventory: fullGym,
-        format: 'amrap',
-        allowConditional: true
-      });
-      expect(evalFrontSquatAmrap.admitted).toBe(false);
-      expect(evalFrontSquatAmrap.reasons).toContain('format_incompatible');
-
       // conditional with missing equipment still excluded even when allowConditional=true
       const bwOnly = createMetconInventoryFromPreset('bodyweight_only');
-      const evalCondNoEquip = evaluateCandidateHardConstraints(powerClean, {
+      const evalCondNoEquip = evaluateCandidateHardConstraints(floorPress, {
         inventory: bwOnly,
-        format: 'for_time',
+        format: 'amrap',
         allowConditional: true
       });
       expect(evalCondNoEquip.admitted).toBe(false);
       expect(evalCondNoEquip.reasons).toContain('equipment_incompatible');
+
+      // conditional con restrizioni non verificabili in M.3.2.9.1 (heavy_barbell_cycling / machine_or_rack_setup) restano esclusi
+      const powerClean = getVariant('power_clean_bilanciere');
+      const evalPowerClean = evaluateCandidateHardConstraints(powerClean, {
+        inventory: fullGym,
+        format: 'for_time',
+        allowConditional: true,
+        userLevel: 'advanced'
+      });
+      expect(evalPowerClean.admitted).toBe(false);
+      expect(evalPowerClean.reasons).toContain('heavy_barbell_cycling_unverifiable');
+
+      const evalFrontSquat = evaluateCandidateHardConstraints(getVariant('front_squat'), {
+        inventory: fullGym,
+        format: 'emom',
+        allowConditional: true
+      });
+      expect(evalFrontSquat.admitted).toBe(false);
+      expect(evalFrontSquat.reasons).toContain('machine_or_rack_setup_unsupported');
     });
 
     it('10. high_impact_excluded_post_fatigue escluso solo con contesto esplicito (es. playedVolleyballFriday), mai per semplice jointImpact=high', () => {
@@ -407,43 +426,57 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       expect(evalFakeBw.reasons).toContain('bodyweight_filter_mismatch');
     });
 
-    it('12. technicalComplexity=advanced escluso solo se userLevel è esplicitamente dichiarato inferiormente', () => {
+    it('12. userLevel omesso assume default prudenziale intermediate ed esclude technicalComplexity=advanced / technical_skill_required', () => {
       const fullGym = createMetconInventoryFromPreset('full_gym');
-      const hspu = getVariant('handstand_pushup'); // conditional + advanced
+      const kbSnatch = getVariant('kb_snatch'); // conditional + advanced + ['technical_skill_required']
+      const hspu = getVariant('handstand_pushup'); // conditional + advanced + ['technical_skill_required', 'low_fatigue_context']
 
-      // No userLevel -> admitted when allowConditional=true
-      expect(
-        evaluateCandidateHardConstraints(hspu, {
-          inventory: fullGym,
-          allowConditional: true
-        }).admitted
-      ).toBe(true);
-
-      // userLevel = beginner or intermediate -> excluded
-      const evalBeg = evaluateCandidateHardConstraints(hspu, {
+      // No userLevel -> defaults to 'intermediate' -> excludes advanced
+      const evalOmitted = evaluateCandidateHardConstraints(kbSnatch, {
         inventory: fullGym,
         allowConditional: true,
+        format: 'amrap'
+      });
+      expect(evalOmitted.admitted).toBe(false);
+      expect(evalOmitted.reasons).toContain('technical_level_excluded');
+
+      // userLevel = beginner or intermediate -> excluded
+      const evalBeg = evaluateCandidateHardConstraints(kbSnatch, {
+        inventory: fullGym,
+        allowConditional: true,
+        format: 'amrap',
         userLevel: 'beginner'
       });
       expect(evalBeg.admitted).toBe(false);
       expect(evalBeg.reasons).toContain('technical_level_excluded');
 
-      const evalInt = evaluateCandidateHardConstraints(hspu, {
+      const evalInt = evaluateCandidateHardConstraints(kbSnatch, {
         inventory: fullGym,
         allowConditional: true,
+        format: 'amrap',
         userLevel: 'intermediate'
       });
       expect(evalInt.admitted).toBe(false);
       expect(evalInt.reasons).toContain('technical_level_excluded');
 
-      // userLevel = advanced -> admitted
+      // userLevel = advanced -> admitted when only technical_skill_required applies
       expect(
-        evaluateCandidateHardConstraints(hspu, {
+        evaluateCandidateHardConstraints(kbSnatch, {
           inventory: fullGym,
           allowConditional: true,
+          format: 'amrap',
           userLevel: 'advanced'
         }).admitted
       ).toBe(true);
+
+      // handstand_pushup ha anche low_fatigue_context -> resta escluso anche per userLevel='advanced'
+      const evalHspuAdv = evaluateCandidateHardConstraints(hspu, {
+        inventory: fullGym,
+        allowConditional: true,
+        userLevel: 'advanced'
+      });
+      expect(evalHspuAdv.admitted).toBe(false);
+      expect(evalHspuAdv.reasons).toContain('low_fatigue_context_unverifiable');
     });
 
     it('13. garantisce unicità per redundancyGroup e variantId in tutta la seduta generata', () => {
@@ -656,8 +689,8 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       expect(gen.reasons?.some(r => r.includes('Livello 1'))).toBe(true);
     });
 
-    it('Livello 2: ammette candidati conditional solo se compatibili con tutti i vincoli rigidi dell inventario', () => {
-      // 1 cardio + 1 eligible functional + 1 conditional compatible + 1 conditional incompatible (requires wall_support)
+    it('Livello 2: ammette candidati conditional solo se compatibili con tutti i vincoli rigidi dell inventario e le restrizioni ammesse', () => {
+      // 1 cardio + 1 eligible functional + 1 conditional compatible (floor_press_manubri) + 1 conditional incompatible (requires wall_support)
       const invWithoutWall = customizeMetconInventory(fullGym, {
         availableEquipment: fullGym.availableEquipment ?? [],
         availableEnvironment: [] // no wall_support -> excludes handstand_pushup!
@@ -665,15 +698,15 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
 
       const l2Catalog = [
         getVariant('air_bike'),
-        getVariant('air_squat'), // eligible
-        getVariant('power_clean_bilanciere'), // conditional + requires bilanciere (present!)
-        getVariant('handstand_pushup') // conditional + requires wall_support (missing!)
+        getVariant('air_squat'), // eligible (hipsLegs)
+        getVariant('floor_press_manubri'), // conditional + specific_formats_only ['emom','amrap','rounds_cap'] + requires manubri (present!)
+        getVariant('handstand_pushup') // conditional + requires wall_support (missing!) + technical_skill_required + low_fatigue_context
       ];
 
       const gen = generateRandomMetcon({
         variants: l2Catalog,
         inventory: invWithoutWall,
-        preferredType: 'for_time',
+        preferredType: 'amrap',
         functionalCount: 2,
         seed: 'fallback-l2'
       });
@@ -681,7 +714,7 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       expect(gen.status).toBe('complete');
       expect(gen.fallbackLevel).toBe(2);
       const ids = gen.allMovements.map(m => m.variantId);
-      expect(ids).toContain('power_clean_bilanciere');
+      expect(ids).toContain('floor_press_manubri');
       expect(ids).not.toContain('handstand_pushup');
       expect(gen.reasons?.some(r => r.includes('Livello 2'))).toBe(true);
     });
@@ -1374,12 +1407,12 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
           }
         }, // eligible solo in for_time (1 solo eligible -> forza Livello 2!)
         {
-          ...getVariant('power_clean_bilanciere'),
+          ...getVariant('floor_press_manubri'),
           metconMetadata: {
-            ...getVariant('power_clean_bilanciere').metconMetadata!,
+            ...getVariant('floor_press_manubri').metconMetadata!,
             allowedFormats: ['for_time']
           }
-        }, // conditional ammesso solo in for_time
+        }, // conditional ammesso solo in for_time (specific_formats_only)
         getVariant('leg_extension') // not_eligible presente nel catalogo
       ];
 

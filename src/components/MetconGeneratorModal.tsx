@@ -7,6 +7,7 @@ import {
   toMetconResultLog
 } from '../utils/metconGenerator';
 import { MetconResultLog, MetconUserInventory } from '../types/workout';
+import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
 import { formatMetconGenerationFeedback } from '../utils/metconFeedback';
 import { MetconInventoryModal } from './MetconInventoryModal';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
@@ -66,8 +67,14 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   onStartSession,
   onCustomize
 }) => {
-  const { routines, applyMetconToRoutine, startMetconWorkout, variants, metconInventory } =
-    useWorkout();
+  const {
+    routines,
+    applyMetconToRoutine,
+    startMetconWorkout,
+    variants,
+    metconInventory,
+    playedVolleyballFriday
+  } = useWorkout();
   const titleId = useId();
 
   // Generator filter settings
@@ -85,11 +92,23 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   // Currently generated Metcon (R4: no automatic generation on mount when inventory is not specified)
   const [currentMetcon, setCurrentMetcon] = useState<GeneratedMetcon>(() => {
     if (isInventorySpecified) {
-      return generateRandomMetcon({ variants, inventory: metconInventory });
+      const contextAnalysis = analyzeMetconContext(
+        {
+          mode: 'standalone',
+          context: { inventory: metconInventory, playedVolleyballFriday }
+        },
+        variants
+      );
+      return generateRandomMetcon({
+        variants,
+        inventory: metconInventory,
+        contextAnalysis
+      });
     }
     return createInitialUnconfiguredMetcon(metconInventory);
   });
   const prevInventoryRef = useRef(metconInventory);
+  const prevPlayedVolleyballRef = useRef(playedVolleyballFriday);
   const [isRolling, setIsRolling] = useState(false);
   const [selectedRoutineId, setSelectedRoutineId] = useState<string>(
     () => routines.find(r => !r.isRestDay)?.id || routines[0]?.id || ''
@@ -127,13 +146,25 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (prevInventoryRef.current !== metconInventory) {
+    if (
+      prevInventoryRef.current !== metconInventory ||
+      prevPlayedVolleyballRef.current !== playedVolleyballFriday
+    ) {
       prevInventoryRef.current = metconInventory;
+      prevPlayedVolleyballRef.current = playedVolleyballFriday;
       if (metconInventory?.availabilityState === 'specified') {
+        const contextAnalysis = analyzeMetconContext(
+          {
+            mode: 'standalone',
+            context: { inventory: metconInventory, playedVolleyballFriday }
+          },
+          variants
+        );
         setCurrentMetcon(
           generateRandomMetcon({
             variants,
             inventory: metconInventory,
+            contextAnalysis,
             durationMin: durationFilter === 'random' ? undefined : durationFilter,
             functionalCount: functionalCountFilter === 'random' ? undefined : functionalCountFilter,
             preferredType: typeFilter,
@@ -145,7 +176,15 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
       }
       setAppliedSuccess(null);
     }
-  }, [metconInventory, variants, durationFilter, functionalCountFilter, typeFilter, bodyweightOnlyFilter]);
+  }, [
+    metconInventory,
+    playedVolleyballFriday,
+    variants,
+    durationFilter,
+    functionalCountFilter,
+    typeFilter,
+    bodyweightOnlyFilter
+  ]);
 
   const effectiveSelectedRoutineId = routines.some(r => r.id === selectedRoutineId)
     ? selectedRoutineId
@@ -160,9 +199,17 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
     setIsRolling(true);
     rollTimerRef.current = setTimeout(() => {
       rollTimerRef.current = null;
+      const contextAnalysis = analyzeMetconContext(
+        {
+          mode: 'standalone',
+          context: { inventory: metconInventory, playedVolleyballFriday }
+        },
+        variants
+      );
       const generated = generateRandomMetcon({
         variants,
         inventory: metconInventory,
+        contextAnalysis,
         durationMin: durationFilter === 'random' ? undefined : durationFilter,
         functionalCount: functionalCountFilter === 'random' ? undefined : functionalCountFilter,
         preferredType: typeFilter,
