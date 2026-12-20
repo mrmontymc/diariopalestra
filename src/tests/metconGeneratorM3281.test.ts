@@ -306,6 +306,11 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
       const repRange = { unit: 'ripetizioni' as const, min: 10, max: 30 };
       const calRange = { unit: 'calorie' as const, min: 8, max: 25 };
       const meterRange = { unit: 'metri' as const, min: 150, max: 600 };
+      const shuttleVariant = getVariant('shuttle_run_metcon');
+      const shuttleMeterRange = shuttleVariant.metconMetadata!.prescriptions!.find(
+        p => p.unit === 'metri'
+      )!;
+      expect(shuttleMeterRange).toEqual({ unit: 'metri', min: 40, max: 200 });
 
       expect(
         scalePrescriptionForDuration(repRange, 11, 'emom', {
@@ -329,7 +334,62 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
         })
       ).toBe(150);
 
-      // End-to-end con EMOM all_movements 30s x 3 movimenti (10s/mov < 15s)
+      // M.3.2.8.1.2: metri con minimo non multiplo di 25 (shuttle_run_metcon 40..200)
+      // con ratio === 0 (finestra 10s e 15s) deve restituire esattamente 40, non 50
+      expect(
+        scalePrescriptionForDuration(shuttleMeterRange, 11, 'emom', {
+          emomMode: 'all_movements',
+          emomIntervalSec: 30,
+          movementsCount: 3 // 10s/mov
+        })
+      ).toBe(40);
+      expect(
+        scalePrescriptionForDuration(shuttleMeterRange, 11, 'emom', {
+          emomMode: 'all_movements',
+          emomIntervalSec: 30,
+          movementsCount: 2 // 15s/mov
+        })
+      ).toBe(40);
+
+      // Con finestre > 15s continua l'arrotondamento esistente a multipli di 25 (es. 45s -> 75m, 60s -> 100m)
+      expect(
+        scalePrescriptionForDuration(shuttleMeterRange, 12, 'emom', {
+          emomMode: 'alternating_station',
+          emomIntervalSec: 45,
+          movementsCount: 4
+        })
+      ).toBe(75);
+      expect(
+        scalePrescriptionForDuration(shuttleMeterRange, 12, 'emom', {
+          emomMode: 'alternating_station',
+          emomIntervalSec: 60,
+          movementsCount: 3
+        })
+      ).toBe(100);
+
+      // End-to-end con EMOM all_movements 30s x 3 movimenti (10s/mov < 15s) incluso shuttle_run_metcon
+      const sub15ShuttleGen = generateRandomMetcon({
+        variants: [
+          shuttleVariant, // metri: min 40, max 200
+          getVariant('air_squat'), // ripetizioni: min 10
+          getVariant('push_up') // ripetizioni: min 8
+        ],
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'all_movements',
+        emomIntervalSec: 30,
+        durationMin: 11,
+        functionalCount: 2,
+        seed: 'm32812-shuttle-10s'
+      });
+
+      expect(sub15ShuttleGen.status).toBe('complete');
+      expect(sub15ShuttleGen.cardioMovement?.variantId).toBe('shuttle_run_metcon');
+      expect(sub15ShuttleGen.cardioMovement?.prescriptionUnit).toBe('metri');
+      expect(sub15ShuttleGen.cardioMovement?.distanceMeters).toBe(40);
+      expect(sub15ShuttleGen.cardioMovement?.repsOrDist).toBe('40 metri');
+
+      // End-to-end con air_bike (calorie) + air_squat + push_up su 10s/mov
       const sub15Gen = generateRandomMetcon({
         variants: [
           getVariant('air_bike'), // calorie: min 8

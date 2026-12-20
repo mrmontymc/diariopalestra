@@ -272,8 +272,12 @@ export function scalePrescriptionForDuration(
       return Number.isFinite(clampedSec) && clampedSec > 0 ? clampedSec : null;
     }
 
-    if (range.min === range.max) {
-      return Math.round(range.min);
+    if (
+      range.min === range.max ||
+      availableSec <= EMOM_SCALING_MIN_WINDOW_SEC ||
+      ratio === 0
+    ) {
+      return range.min;
     }
 
     const raw = range.min + (range.max - range.min) * ratio;
