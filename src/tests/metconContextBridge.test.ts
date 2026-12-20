@@ -769,6 +769,21 @@ describe('M.3.2.9.2 — ContextBridge', () => {
         },
       },
       {
+        label: '4b. S1-R con category mancante',
+        movement: {
+          name: 'KB Swing',
+          repsOrDist: '15 rip',
+          variantId: 'kb_swing',
+          snapshotStatus: 'resolved',
+          snapshotCategory: 'S1-R',
+          semantics: (() => {
+            const s = { ...(validS1RSnapshot as unknown as Record<string, unknown>) };
+            delete s.category;
+            return s;
+          })(),
+        },
+      },
+      {
         label: '5. S1-R con equipment non riconosciuto',
         movement: {
           name: 'KB Swing',
@@ -780,6 +795,21 @@ describe('M.3.2.9.2 — ContextBridge', () => {
             ...(validS1RSnapshot as unknown as Record<string, unknown>),
             equipment: 'attrezzo_inesistente',
           },
+        },
+      },
+      {
+        label: '5b. S1-R con equipment mancante',
+        movement: {
+          name: 'KB Swing',
+          repsOrDist: '15 rip',
+          variantId: 'kb_swing',
+          snapshotStatus: 'resolved',
+          snapshotCategory: 'S1-R',
+          semantics: (() => {
+            const s = { ...(validS1RSnapshot as unknown as Record<string, unknown>) };
+            delete s.equipment;
+            return s;
+          })(),
         },
       },
       {
