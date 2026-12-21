@@ -13,12 +13,15 @@ import type {
 } from '../types/workout';
 import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
 import {
+  buildCanonicalMetconValidationKey,
+  createMetconValidationCache,
   generateRandomMetcon,
   METCON_GENERATOR_RULES_VERSION,
   METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS,
   toMetconConfig,
   toMetconResultLog,
   validateGeneratedMetcon,
+  type GeneratedMetcon,
 } from '../utils/metconGenerator';
 import * as metconScorer from '../utils/metconCompositionScorer';
 import * as metconValidation from '../utils/metconValidation';
@@ -1110,13 +1113,17 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     expect(res.fallbackDiagnostics?.appliedLevel).toBe('level_2_conditional_admission');
     expect(res.fallbackDiagnostics?.attemptedLevels).toContain('level_1_count_reduction');
     expect(res.fallbackDiagnostics?.attemptedLevels).toContain('level_2_conditional_admission');
-    // L0 (1 eligible 3-tuple rejected) + L1 (3 eligible 2-tuples rejected) + L2 (1 eligible rejected + 3 conditional valid) = 8
-    expect(validateSpy.mock.calls.length).toBe(8);
-    expect(diag.validationAttempts).toBe(8);
-    expect(diag.rejectedByValidationCount).toBe(5);
-    expect(diag.remainingValidationAttempts).toBe(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS - 8);
+    // L0 (1 eligible 3-tuple rejected) + L1 (3 eligible 2-tuples rejected) + L2 (3 conditional valid; 1 eligible 3-tuple from L0 is a CACHE HIT) = 7 unique calls + 1 hit.
+    expect(validateSpy.mock.calls.length).toBe(7);
+    expect(diag.validationAttempts).toBe(7);
+    expect(diag.validationUniqueInputs).toBe(7);
+    expect(diag.validationCacheMisses).toBe(7);
+    expect(diag.validationCacheHits).toBe(1);
+    expect(diag.validationDuplicateInputsSkipped).toBe(1);
+    expect(diag.rejectedByValidationCount).toBe(4);
+    expect(diag.remainingValidationAttempts).toBe(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS - 7);
     expect(diag.validationBudgetExhausted).toBe(false);
-    expect(diag.validationAttemptsByFormat?.amrap).toBe(8);
+    expect(diag.validationAttemptsByFormat?.amrap).toBe(7);
   });
 
   it('18. M.3.2.9.3.6: explicit format never exceeds 64 global validation attempts and reports remaining budget when finishing early', () => {
@@ -1181,10 +1188,11 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
         errors: ['Scarto controllato per verificare assenza di riesecuzione L3.'],
       }));
 
-    // L0 (allowConditional=false, cnt=3): C(3,3)=1
-    // L1 (allowConditional=false, cnt=2): C(3,2)=3
-    // L2 (allowConditional=true, cnt=3 & cnt=2): C(4,3)=4 + C(4,2)=6 = 10
-    // Total across all permitted levels with ZERO Level 3 re-validation: 1 + 3 + 10 = 14.
+    // L0 (allowConditional=false, cnt=3): C(3,3)=1 miss
+    // L1 (allowConditional=false, cnt=2): C(3,2)=3 misses
+    // L2 (allowConditional=true, cnt=3): 3 conditional misses + 1 cache HIT (from L0)
+    // L2 (allowConditional=true, cnt=2): 3 conditional misses + 3 cache HITS (from L1)
+    // Total: 10 unique actual validations + 4 cache hits (zero Level 3 re-validation, zero redundant re-validation).
     const resA = generateRandomMetcon({
       mode: 'standalone',
       preferredType: 'amrap',
@@ -1209,8 +1217,8 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     const callsB = validateSpy.mock.calls.length;
 
     expect(resA.status).toBe('insufficient_candidates');
-    expect(callsA).toBe(14);
-    expect(callsB).toBe(14);
+    expect(callsA).toBe(10);
+    expect(callsB).toBe(10);
 
     const fbA = resA.fallbackDiagnostics!;
     expect(fbA.appliedLevel).toBe('none');
@@ -1224,16 +1232,517 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     expect('relaxedSoftDimensions' in fbA).toBe(false);
 
     const selA = resA.selectionDiagnostics!;
-    expect(selA.validationAttempts).toBe(14);
-    expect(selA.rejectedByValidationCount).toBe(14);
-    expect(selA.remainingValidationAttempts).toBe(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS - 14);
+    expect(selA.validationAttempts).toBe(10);
+    expect(selA.validationUniqueInputs).toBe(10);
+    expect(selA.validationCacheMisses).toBe(10);
+    expect(selA.validationCacheHits).toBe(4);
+    expect(selA.validationDuplicateInputsSkipped).toBe(4);
+    expect(selA.rejectedByValidationCount).toBe(10);
+    expect(selA.remainingValidationAttempts).toBe(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS - 10);
     expect(selA.validationBudgetExhausted).toBe(false);
-    expect(selA.validationAttemptsByFormat).toEqual({ amrap: 14 });
+    expect(selA.validationAttemptsByFormat).toEqual({ amrap: 10 });
     expect('softRelaxationMode' in selA).toBe(false);
     expect('relaxedSoftDimensions' in selA).toBe(false);
 
     // Determinism across repeated runs
     expect(resB.fallbackDiagnostics).toEqual(fbA);
     expect(resB.selectionDiagnostics).toEqual(selA);
+  });
+
+  it('20. M.3.2.9.3.8 (Tests C/D/E/F/K): canonical validation key separates every semantically relevant difference and ignores purely descriptive fields', () => {
+    const baseVariants = INITIAL_EXERCISE_VARIANTS.filter(v =>
+      ['air_squat', 'push_up', 'rowing_machine', 'floor_press_manubri'].includes(v.id)
+    );
+    const makeMove = (
+      variantId: string,
+      name: string,
+      overrides: Partial<GeneratedMetcon['allMovements'][number]> = {}
+    ): GeneratedMetcon['allMovements'][number] => ({
+      variantId,
+      name,
+      repsOrDist: '12 reps',
+      prescriptionUnit: 'ripetizioni',
+      repsNum: 12,
+      weightKg: undefined,
+      note: 'nota base',
+      ...overrides,
+    });
+    const mA = makeMove('air_squat', 'Air Squat');
+    const mB = makeMove('push_up', 'Push-Up');
+    const mCardio = makeMove('rowing_machine', 'Remo', {
+      repsOrDist: '15 cal',
+      prescriptionUnit: 'calorie',
+      repsNum: undefined,
+      caloriesKcal: 15,
+    });
+    const mCond = makeMove('floor_press_manubri', 'Floor Press Manubri');
+
+    const baseCandidate: GeneratedMetcon = {
+      id: 'cand_1',
+      title: 'AMRAP 12',
+      type: 'amrap',
+      durationMin: 12,
+      timeCapSec: 720,
+      functionalMovements: [mA, mB],
+      allMovements: [mA, mB],
+      instructions: 'Istruzioni A',
+      status: 'complete',
+      seed: 'seed_a',
+      isSeedAutoGenerated: false,
+      reasons: ['reason_a'],
+    };
+
+    const baseContext: metconValidation.MetconValidationContext = {
+      requestedDurationMin: 12,
+      expectedFormat: 'amrap',
+      cardioPolicy: 'optional',
+      hardFilterContext: {
+        inventory: fullGym,
+        format: 'amrap',
+        allowConditional: false,
+        bodyweightOnly: false,
+        userLevel: 'intermediate',
+        excludeHighImpactPostFatigue: false,
+        excludedRedundancyGroups: ['group_b', 'group_a'],
+      },
+      sourceVariants: baseVariants,
+    };
+
+    const keyBase = buildCanonicalMetconValidationKey(baseCandidate, baseContext);
+    expect(keyBase).toBeTruthy();
+
+    // Purely descriptive/diagnostic fields do NOT change canonical key
+    const keyDescriptiveDiff = buildCanonicalMetconValidationKey(
+      {
+        ...baseCandidate,
+        id: 'cand_999',
+        title: 'TITOLO DIVERSO',
+        instructions: 'Istruzioni completamente diverse',
+        seed: 'seed_z',
+        isSeedAutoGenerated: true,
+        reasons: ['other_reason'],
+        functionalMovements: [
+          { ...mA, note: 'nota diversa', weightKg: 10 },
+          { ...mB, note: undefined },
+        ],
+        allMovements: [
+          { ...mA, note: 'nota diversa', weightKg: 10 },
+          { ...mB, note: undefined },
+        ],
+      },
+      {
+        ...baseContext,
+        hardFilterContext: {
+          ...baseContext.hardFilterContext,
+          // Equivalent set/order of excludedRedundancyGroups
+          excludedRedundancyGroups: ['group_a', 'group_b', 'group_a'],
+        },
+      }
+    );
+    expect(keyDescriptiveDiff).toBe(keyBase);
+
+    // Sound allowConditional invariance for eligible-only tuples
+    const keyEligAllowTrue = buildCanonicalMetconValidationKey(baseCandidate, {
+      ...baseContext,
+      hardFilterContext: { ...baseContext.hardFilterContext, allowConditional: true },
+    });
+    expect(keyEligAllowTrue).toBe(keyBase);
+
+    // Test C: different prescriptions / units / numeric fields -> distinct keys
+    const mAReps15 = makeMove('air_squat', 'Air Squat', { repsOrDist: '15 reps', repsNum: 15 });
+    expect(
+      buildCanonicalMetconValidationKey(
+        { ...baseCandidate, functionalMovements: [mAReps15, mB], allMovements: [mAReps15, mB] },
+        baseContext
+      )
+    ).not.toBe(keyBase);
+
+    const mAMeters = makeMove('air_squat', 'Air Squat', {
+      repsOrDist: '12 m',
+      prescriptionUnit: 'metri',
+      repsNum: undefined,
+      distanceMeters: 12,
+    });
+    expect(
+      buildCanonicalMetconValidationKey(
+        { ...baseCandidate, functionalMovements: [mAMeters, mB], allMovements: [mAMeters, mB] },
+        baseContext
+      )
+    ).not.toBe(keyBase);
+
+    // Test D: cardio vs no cardio -> distinct keys
+    expect(
+      buildCanonicalMetconValidationKey(
+        {
+          ...baseCandidate,
+          cardioMovement: mCardio,
+          allMovements: [mCardio, mA, mB],
+        },
+        baseContext
+      )
+    ).not.toBe(keyBase);
+
+    // Test E: format differences (amrap vs for_time vs emom) -> distinct keys
+    const keyForTime = buildCanonicalMetconValidationKey(
+      { ...baseCandidate, type: 'for_time', targetRounds: 4 },
+      { ...baseContext, expectedFormat: 'for_time', hardFilterContext: { ...baseContext.hardFilterContext, format: 'for_time' } }
+    );
+    const keyEmom60Alt = buildCanonicalMetconValidationKey(
+      {
+        ...baseCandidate,
+        type: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        targetRounds: 6,
+        emomTotalIntervals: 12,
+      },
+      {
+        ...baseContext,
+        expectedFormat: 'emom',
+        expectedEmomMode: 'alternating_station',
+        expectedEmomIntervalSec: 60,
+        hardFilterContext: { ...baseContext.hardFilterContext, format: 'emom' },
+      }
+    );
+    expect(keyForTime).not.toBe(keyBase);
+    expect(keyEmom60Alt).not.toBe(keyBase);
+    expect(keyEmom60Alt).not.toBe(keyForTime);
+
+    // Test F: different EMOM parameters -> distinct keys
+    const keyEmom90Alt = buildCanonicalMetconValidationKey(
+      {
+        ...baseCandidate,
+        type: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 90,
+        targetRounds: 4,
+        emomTotalIntervals: 8,
+      },
+      {
+        ...baseContext,
+        expectedFormat: 'emom',
+        expectedEmomMode: 'alternating_station',
+        expectedEmomIntervalSec: 90,
+        hardFilterContext: { ...baseContext.hardFilterContext, format: 'emom' },
+      }
+    );
+    const keyEmom60All = buildCanonicalMetconValidationKey(
+      {
+        ...baseCandidate,
+        type: 'emom',
+        emomMode: 'all_movements',
+        emomIntervalSec: 60,
+        targetRounds: 12,
+        emomTotalIntervals: 12,
+      },
+      {
+        ...baseContext,
+        expectedFormat: 'emom',
+        expectedEmomMode: 'all_movements',
+        expectedEmomIntervalSec: 60,
+        hardFilterContext: { ...baseContext.hardFilterContext, format: 'emom' },
+      }
+    );
+    expect(keyEmom90Alt).not.toBe(keyEmom60Alt);
+    expect(keyEmom60All).not.toBe(keyEmom60Alt);
+
+    // Test K: no improper deduplication
+    // - Movement order matters
+    expect(
+      buildCanonicalMetconValidationKey(
+        { ...baseCandidate, functionalMovements: [mB, mA], allMovements: [mB, mA] },
+        baseContext
+      )
+    ).not.toBe(keyBase);
+
+    // - Conditional variant with allowConditional false vs true MUST differ
+    const condCandidate: GeneratedMetcon = {
+      ...baseCandidate,
+      functionalMovements: [mA, mCond],
+      allMovements: [mA, mCond],
+    };
+    const keyCondFalse = buildCanonicalMetconValidationKey(condCandidate, {
+      ...baseContext,
+      hardFilterContext: { ...baseContext.hardFilterContext, allowConditional: false },
+    });
+    const keyCondTrue = buildCanonicalMetconValidationKey(condCandidate, {
+      ...baseContext,
+      hardFilterContext: { ...baseContext.hardFilterContext, allowConditional: true },
+    });
+    expect(keyCondFalse).not.toBe(keyCondTrue);
+
+    // - undefined vs null vs 0 vs -0 in prescription fields
+    const keyUndef = buildCanonicalMetconValidationKey(
+      {
+        ...baseCandidate,
+        functionalMovements: [{ ...mA, caloriesKcal: undefined }, mB],
+        allMovements: [{ ...mA, caloriesKcal: undefined }, mB],
+      },
+      baseContext
+    );
+    const keyNull = buildCanonicalMetconValidationKey(
+      {
+        ...baseCandidate,
+        functionalMovements: [{ ...mA, caloriesKcal: null as unknown as number }, mB],
+        allMovements: [{ ...mA, caloriesKcal: null as unknown as number }, mB],
+      },
+      baseContext
+    );
+    const keyZero = buildCanonicalMetconValidationKey(
+      {
+        ...baseCandidate,
+        functionalMovements: [{ ...mA, caloriesKcal: 0 }, mB],
+        allMovements: [{ ...mA, caloriesKcal: 0 }, mB],
+      },
+      baseContext
+    );
+    const keyNegZero = buildCanonicalMetconValidationKey(
+      {
+        ...baseCandidate,
+        functionalMovements: [{ ...mA, caloriesKcal: -0 }, mB],
+        allMovements: [{ ...mA, caloriesKcal: -0 }, mB],
+      },
+      baseContext
+    );
+    expect(keyUndef).not.toBe(keyNull);
+    expect(keyNull).not.toBe(keyZero);
+    expect(keyZero).not.toBe(keyNegZero);
+
+    // - Different cardioPolicy / duration / excludedRedundancyGroups / sourceVariants archived flag
+    expect(
+      buildCanonicalMetconValidationKey(baseCandidate, { ...baseContext, cardioPolicy: 'required' })
+    ).not.toBe(keyBase);
+    expect(
+      buildCanonicalMetconValidationKey(baseCandidate, { ...baseContext, requestedDurationMin: 10 })
+    ).not.toBe(keyBase);
+    expect(
+      buildCanonicalMetconValidationKey(baseCandidate, {
+        ...baseContext,
+        hardFilterContext: { ...baseContext.hardFilterContext, excludedRedundancyGroups: [] },
+      })
+    ).not.toBe(keyBase);
+    const archivedVariants = baseVariants.map(v =>
+      v.id === 'air_squat' ? { ...v, isArchived: true } : v
+    );
+    expect(
+      buildCanonicalMetconValidationKey(baseCandidate, {
+        ...baseContext,
+        sourceVariants: archivedVariants,
+      })
+    ).not.toBe(keyBase);
+  });
+
+  it('21. M.3.2.9.3.8 (Test H): caches positive validation outcomes without re-calling validateGeneratedMetcon or leaking mutable errors arrays', () => {
+    const baseVariants = INITIAL_EXERCISE_VARIANTS.filter(v =>
+      ['air_squat', 'push_up'].includes(v.id)
+    );
+    const mA: GeneratedMetcon['allMovements'][number] = {
+      variantId: 'air_squat',
+      name: 'Air Squat',
+      repsOrDist: '12 reps',
+      prescriptionUnit: 'ripetizioni',
+      repsNum: 12,
+    };
+    const mB: GeneratedMetcon['allMovements'][number] = {
+      variantId: 'push_up',
+      name: 'Push-Up',
+      repsOrDist: '10 reps',
+      prescriptionUnit: 'ripetizioni',
+      repsNum: 10,
+    };
+    const cand1: GeneratedMetcon = {
+      id: 'pos_1',
+      title: 'AMRAP 12',
+      type: 'amrap',
+      durationMin: 12,
+      timeCapSec: 720,
+      functionalMovements: [mA, mB],
+      allMovements: [mA, mB],
+      instructions: 'Istruzioni 1',
+      status: 'complete',
+    };
+    const cand2: GeneratedMetcon = {
+      ...cand1,
+      id: 'pos_2',
+      title: 'AMRAP 12 Copy',
+      instructions: 'Istruzioni 2',
+      reasons: ['diverso'],
+    };
+    const ctx: metconValidation.MetconValidationContext = {
+      requestedDurationMin: 12,
+      expectedFormat: 'amrap',
+      cardioPolicy: 'optional',
+      hardFilterContext: {
+        inventory: fullGym,
+        format: 'amrap',
+        allowConditional: false,
+        userLevel: 'intermediate',
+      },
+      sourceVariants: baseVariants,
+    };
+
+    const realValidate = metconValidation.validateGeneratedMetcon;
+    const spy = vi.spyOn(metconValidation, 'validateGeneratedMetcon').mockImplementation(realValidate);
+    const cache = createMetconValidationCache({
+      sourceVariants: baseVariants,
+      inventory: fullGym,
+      userLevel: 'intermediate',
+    });
+
+    const first = cache.validate(cand1, ctx);
+    expect(first.cacheHit).toBe(false);
+    expect(first.result.ok).toBe(true);
+    // Mutating returned errors array must not corrupt cache
+    first.result.errors.push('mutated');
+
+    const second = cache.validate(cand2, ctx);
+    expect(second.cacheHit).toBe(true);
+    expect(second.result).toEqual({ ok: true, errors: [] });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(cache.getStats()).toEqual({
+      hits: 1,
+      misses: 1,
+      uniqueInputs: 1,
+      duplicateInputsSkipped: 1,
+    });
+  });
+
+  it('22. M.3.2.9.3.8 (Test I): cache hits never consume global 64-attempt budget and each generation starts with a fresh isolated cache', () => {
+    const smallCatalog = INITIAL_EXERCISE_VARIANTS.filter(v =>
+      ['air_squat', 'sit_up', 'push_up', 'floor_press_manubri'].includes(v.id)
+    ).map(v => ({
+      ...v,
+      metconMetadata: {
+        ...v.metconMetadata!,
+        redundancyGroup: undefined,
+      },
+    }));
+    const ctx = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      smallCatalog
+    );
+
+    const spy = vi
+      .spyOn(metconValidation, 'validateGeneratedMetcon')
+      .mockImplementation(() => ({
+        ok: false,
+        errors: ['Rifiuto controllato per test isolamento cache tra generazioni.'],
+      }));
+
+    // Run 1: 10 unique calls + 4 cache hits
+    const run1 = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'amrap',
+      durationMin: 12,
+      variants: smallCatalog,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'd06_l0l1l2_2',
+    });
+    expect(spy).toHaveBeenCalledTimes(10);
+    expect(run1.selectionDiagnostics?.validationAttempts).toBe(10);
+    expect(run1.selectionDiagnostics?.validationUniqueInputs).toBe(10);
+    expect(run1.selectionDiagnostics?.validationCacheHits).toBe(4);
+    expect(run1.selectionDiagnostics?.remainingValidationAttempts).toBe(54);
+
+    // Run 2: completely fresh cache and budget (must re-validate all 10 unique inputs)
+    spy.mockClear();
+    const run2 = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'amrap',
+      durationMin: 12,
+      variants: smallCatalog,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'd06_l0l1l2_2',
+    });
+    expect(spy).toHaveBeenCalledTimes(10);
+    expect(run2.selectionDiagnostics?.validationAttempts).toBe(10);
+    expect(run2.selectionDiagnostics?.validationCacheHits).toBe(4);
+    expect(run2.selectionDiagnostics?.remainingValidationAttempts).toBe(54);
+
+    // Full-gym exhaustion test: cache hits never let actual validations exceed 64
+    spy.mockClear();
+    const fullCtx = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const exhausted = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'random',
+      durationMin: 12,
+      contextAnalysis: fullCtx,
+      inventory: fullGym,
+      seed: 'cache_budget_cap_64',
+    });
+    expect(spy).toHaveBeenCalledTimes(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS);
+    expect(exhausted.selectionDiagnostics?.validationAttempts).toBe(
+      METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS
+    );
+    expect(exhausted.selectionDiagnostics?.validationUniqueInputs).toBe(
+      METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS
+    );
+    expect(exhausted.selectionDiagnostics?.remainingValidationAttempts).toBe(0);
+    expect(exhausted.selectionDiagnostics?.validationBudgetExhausted).toBe(true);
+  });
+
+  it('23. M.3.2.9.3.8 (Test J): guarantees identical result, cache hit/miss counts, and validation call sequence for identical seed/context/catalog', () => {
+    const smallCatalog = INITIAL_EXERCISE_VARIANTS.filter(v =>
+      ['air_squat', 'sit_up', 'push_up', 'floor_press_manubri'].includes(v.id)
+    ).map(v => ({
+      ...v,
+      metconMetadata: {
+        ...v.metconMetadata!,
+        redundancyGroup: undefined,
+      },
+    }));
+    const ctx = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      smallCatalog
+    );
+    const realValidate = metconValidation.validateGeneratedMetcon;
+    const seq1: string[] = [];
+    const seq2: string[] = [];
+    let activeSeq = seq1;
+
+    vi.spyOn(metconValidation, 'validateGeneratedMetcon').mockImplementation((cand, vCtx) => {
+      activeSeq.push(`${cand.type}:${cand.allMovements.map(m => m.variantId).join(',')}`);
+      if (!cand.allMovements.some(m => m.variantId === 'floor_press_manubri')) {
+        return { ok: false, errors: ['Scarto deterministico eligible-only.'] };
+      }
+      return realValidate(cand, vCtx);
+    });
+
+    const gen1 = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'amrap',
+      durationMin: 12,
+      variants: smallCatalog,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'd06_l0l1l2_2',
+    });
+    activeSeq = seq2;
+    const gen2 = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'amrap',
+      durationMin: 12,
+      variants: smallCatalog,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'd06_l0l1l2_2',
+    });
+
+    expect(gen1.status).toBe('complete');
+    expect(gen2.status).toBe('complete');
+    expect(gen1.allMovements.map(m => m.variantId)).toEqual(
+      gen2.allMovements.map(m => m.variantId)
+    );
+    expect(gen1.selectionDiagnostics).toEqual(gen2.selectionDiagnostics);
+    expect(gen1.selectionDiagnostics?.validationAttempts).toBe(
+      gen1.selectionDiagnostics?.validationUniqueInputs
+    );
+    expect(seq1).toEqual(seq2);
+    expect(seq1).toHaveLength(7);
   });
 });

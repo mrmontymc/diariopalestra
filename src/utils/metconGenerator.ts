@@ -72,7 +72,15 @@ import {
   type EmomExactPlan
 } from './metconTiming';
 import { buildMetconMovementSemanticSnapshot } from './metconSemanticSnapshot';
+import {
+  normalizeRedundancyGroup,
+  normalizeVariantMetconMetadata
+} from './metconCatalog';
 import * as metconValidation from './metconValidation';
+import type {
+  MetconValidationContext,
+  MetconValidationResult
+} from './metconValidation';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 
 export { validateGeneratedMetcon } from './metconValidation';
@@ -108,6 +116,13 @@ export interface MetconFallbackDiagnostics {
   readonly exhaustedAllPermittedLevels: boolean;
 }
 
+export interface MetconRuntimeSelectionDiagnostics extends MetconSelectionDiagnostics {
+  readonly validationCacheHits?: number;
+  readonly validationCacheMisses?: number;
+  readonly validationUniqueInputs?: number;
+  readonly validationDuplicateInputsSkipped?: number;
+}
+
 export interface GeneratedMetcon {
   id: string;
   title: string;
@@ -136,7 +151,7 @@ export interface GeneratedMetcon {
   generationMetadata?: MetconGenerationMetadata;
   profileId?: ConditioningProfileId | null;
   intensity?: MetconIntensityLevel | null;
-  selectionDiagnostics?: MetconSelectionDiagnostics;
+  selectionDiagnostics?: MetconRuntimeSelectionDiagnostics;
   spaceDiagnostics?: MetconSpaceGenerationDiagnostics;
   fallbackDiagnostics?: MetconFallbackDiagnostics;
   hardFilterReport?: MetconHardFilterReport;
@@ -291,6 +306,406 @@ function buildInvalidOptionsResult(
   };
 }
 
+function compareAsciiStrings(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+/**
+ * Deterministic tagged canonical serializer preserving exact semantic distinctions:
+ * - `undefined` ("u") vs `null` ("n") vs `false` ("b:0") vs `0` ("d:0") vs `-0` ("d:-0") vs `""` ('s:""')
+ * - explicit own property `{ a: undefined }` vs omitted property `{}`
+ * - array element order
+ * - sorted object keys (key-order-independent)
+ * - safe cycle / non-serializable detection (returns `null` -> fail-open bypasses cache)
+ */
+function canonicalSerializeValue(
+  value: unknown,
+  ancestors: Set<object> = new Set()
+): string | null {
+  if (value === undefined) return 'u';
+  if (value === null) return 'n';
+  const t = typeof value;
+  if (t === 'boolean') return value ? 'b:1' : 'b:0';
+  if (t === 'number') {
+    const n = value as number;
+    if (Number.isNaN(n)) return 'd:NaN';
+    if (Object.is(n, -0)) return 'd:-0';
+    if (n === Infinity) return 'd:+Inf';
+    if (n === -Infinity) return 'd:-Inf';
+    return `d:${String(n)}`;
+  }
+  if (t === 'string') return `s:${JSON.stringify(value)}`;
+  if (t === 'bigint') return `bi:${String(value)}`;
+  if (t !== 'object') return null;
+
+  const obj = value as object;
+  if (ancestors.has(obj)) return null;
+  ancestors.add(obj);
+
+  try {
+    if (obj instanceof Date) {
+      const ms = obj.getTime();
+      return Number.isNaN(ms) ? 'dt:NaN' : `dt:${ms}`;
+    }
+    if (obj instanceof Set) {
+      const items: string[] = [];
+      for (const item of obj.values()) {
+        const s = canonicalSerializeValue(item, ancestors);
+        if (s === null) return null;
+        items.push(s);
+      }
+      items.sort(compareAsciiStrings);
+      return `set:[${items.join(',')}]`;
+    }
+    if (obj instanceof Map) {
+      const entries: string[] = [];
+      for (const [k, v] of obj.entries()) {
+        const sk = canonicalSerializeValue(k, ancestors);
+        const sv = canonicalSerializeValue(v, ancestors);
+        if (sk === null || sv === null) return null;
+        entries.push(`${sk}=>${sv}`);
+      }
+      entries.sort(compareAsciiStrings);
+      return `map:{${entries.join(',')}}`;
+    }
+    if (Array.isArray(obj)) {
+      const parts: string[] = new Array(obj.length);
+      for (let i = 0; i < obj.length; i++) {
+        const s = canonicalSerializeValue(obj[i], ancestors);
+        if (s === null) return null;
+        parts[i] = s;
+      }
+      return `a:[${parts.join(',')}]`;
+    }
+    const record = obj as Record<string, unknown>;
+    const keys = Object.keys(record).sort(compareAsciiStrings);
+    const parts: string[] = new Array(keys.length);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const sv = canonicalSerializeValue(record[key], ancestors);
+      if (sv === null) return null;
+      parts[i] = `${JSON.stringify(key)}:${sv}`;
+    }
+    return `o:{${parts.join(',')}}`;
+  } finally {
+    ancestors.delete(obj);
+  }
+}
+
+function buildVariantByIdMap(
+  sourceVariants: readonly ExerciseVariant[]
+): Map<string, ExerciseVariant> {
+  // Mirrors metconValidation.ts:342-347 (last-write-wins for string ids)
+  const map = new Map<string, ExerciseVariant>();
+  for (const v of sourceVariants) {
+    if (v && typeof v.id === 'string') {
+      map.set(v.id, v);
+    }
+  }
+  return map;
+}
+
+function serializeMovementForValidation(mov: MetconMovementItem): string | null {
+  if (!mov || typeof mov !== 'object') {
+    return canonicalSerializeValue(mov);
+  }
+  return canonicalSerializeValue({
+    variantId: mov.variantId,
+    name: mov.name,
+    repsOrDist: mov.repsOrDist,
+    prescriptionUnit: mov.prescriptionUnit,
+    repsNum: mov.repsNum,
+    caloriesKcal: mov.caloriesKcal,
+    distanceMeters: mov.distanceMeters
+  });
+}
+
+function serializeExcludedRedundancyGroups(
+  groups: readonly string[] | undefined
+): string | null {
+  if (groups === undefined) return 'u';
+  if (!Array.isArray(groups)) return canonicalSerializeValue(groups);
+  const normalized = Array.from(
+    new Set(groups.map(g => normalizeRedundancyGroup(g)))
+  ).sort((a, b) => {
+    if (a === b) return 0;
+    if (a === null) return -1;
+    if (b === null) return 1;
+    return compareAsciiStrings(a, b);
+  });
+  return canonicalSerializeValue(normalized);
+}
+
+function hasConditionalMovementInCandidate(
+  candidate: GeneratedMetcon,
+  variantById: ReadonlyMap<string, ExerciseVariant>
+): boolean {
+  const allMovements = Array.isArray(candidate.allMovements) ? candidate.allMovements : [];
+  for (const mov of allMovements) {
+    const id = mov?.variantId;
+    if (typeof id !== 'string' || id.length === 0) continue;
+    const variant = variantById.get(id);
+    if (!variant) continue;
+    if (normalizeVariantMetconMetadata(variant).eligibility === 'conditional') {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface CanonicalValidationKeyOptions {
+  readonly variantById?: ReadonlyMap<string, ExerciseVariant>;
+  /**
+   * Optional precomputed canonical serialization for fields constant across a single
+   * `generateRandomMetcon()` call (`inventory`, `contextAnalysis`, `sourceVariants` fingerprint).
+   * When omitted, all context fields and referenced source variant payloads are serialized directly.
+   */
+  readonly precomputedContextKey?: string;
+}
+
+/**
+ * Builds the canonical semantic equivalence key for `validateGeneratedMetcon(candidate, context)`.
+ *
+ * Includes every field read by `metconValidation.ts` and `evaluateCandidateHardConstraints()`
+ * while excluding purely descriptive/diagnostic metadata (`id`, `title`, `instructions`, `reasons`,
+ * `seed`, `generationMetadata`, `spaceDiagnostics`, `hardFilterReport`, `movement.note`,
+ * `movement.weightKg`, `movement.semanticSnapshot`).
+ *
+ * Sound `allowConditional` invariance:
+ * Per `metconHardFilter.ts:638`, `hardFilterContext.allowConditional` is inspected ONLY when
+ * `metadata.eligibility === 'conditional'`. When no movement in `candidate.allMovements` resolves
+ * to a `conditional` variant, `allowConditional` is mathematically invariant and normalized to
+ * `false` so identical eligible-only compositions validated at L0/L1 hit the cache at L2.
+ * Whenever any movement IS `conditional`, the exact boolean `allowConditional === true` is kept.
+ *
+ * Returns `null` if any input contains cycles or non-serializable values (fail-open).
+ */
+export function buildCanonicalMetconValidationKey(
+  candidate: GeneratedMetcon,
+  context: MetconValidationContext,
+  opts?: CanonicalValidationKeyOptions
+): string | null {
+  if (!candidate || typeof candidate !== 'object') return null;
+
+  const variantById =
+    opts?.variantById ?? buildVariantByIdMap(context.sourceVariants);
+
+  const serializeMovementArray = (
+    items: readonly MetconMovementItem[] | undefined
+  ): string | null => {
+    if (!Array.isArray(items)) return canonicalSerializeValue(items);
+    const parts: string[] = new Array(items.length);
+    for (let i = 0; i < items.length; i++) {
+      const s = serializeMovementForValidation(items[i]);
+      if (s === null) return null;
+      parts[i] = s;
+    }
+    return `a:[${parts.join(',')}]`;
+  };
+
+  const cardioKey =
+    candidate.cardioMovement === undefined
+      ? 'u'
+      : serializeMovementForValidation(candidate.cardioMovement);
+  if (cardioKey === null) return null;
+
+  const fnKey = serializeMovementArray(candidate.functionalMovements);
+  if (fnKey === null) return null;
+
+  const allKey = serializeMovementArray(candidate.allMovements);
+  if (allKey === null) return null;
+
+  const hasConditional = hasConditionalMovementInCandidate(candidate, variantById);
+  const effectiveAllowConditional = hasConditional
+    ? context.hardFilterContext.allowConditional === true
+    : false;
+
+  let baseContextKey: string | null;
+  if (opts?.precomputedContextKey !== undefined) {
+    baseContextKey = opts.precomputedContextKey;
+  } else {
+    const invKey = canonicalSerializeValue(context.hardFilterContext.inventory);
+    const ctxAnaKey = canonicalSerializeValue(context.hardFilterContext.contextAnalysis);
+    const exclGroupsKey = serializeExcludedRedundancyGroups(
+      context.hardFilterContext.excludedRedundancyGroups
+    );
+    if (invKey === null || ctxAnaKey === null || exclGroupsKey === null) {
+      return null;
+    }
+
+    // Serialize exact validation-relevant source variant entries referenced by candidate movements
+    const refIds = new Set<string>();
+    const collectIds = (items: readonly MetconMovementItem[] | undefined) => {
+      if (!Array.isArray(items)) return;
+      for (const m of items) {
+        if (m && typeof m.variantId === 'string') refIds.add(m.variantId);
+      }
+    };
+    collectIds(candidate.allMovements);
+    if (candidate.cardioMovement && typeof candidate.cardioMovement.variantId === 'string') {
+      refIds.add(candidate.cardioMovement.variantId);
+    }
+    collectIds(candidate.functionalMovements);
+
+    const sortedRefIds = Array.from(refIds).sort(compareAsciiStrings);
+    const variantParts: string[] = [];
+    for (const id of sortedRefIds) {
+      const v = variantById.get(id);
+      const vs =
+        v === undefined
+          ? 'missing'
+          : canonicalSerializeValue({
+              id: v.id,
+              name: v.name,
+              isArchived: v.isArchived,
+              category: v.category,
+              primaryPattern: v.primaryPattern,
+              secondaryPatterns: v.secondaryPatterns,
+              muscleGroup: v.muscleGroup,
+              secondaryMuscles: v.secondaryMuscles,
+              metconMetadata: v.metconMetadata
+            });
+      if (vs === null) return null;
+      variantParts.push(`${JSON.stringify(id)}:${vs}`);
+    }
+
+    baseContextKey = `ctx:{inv:${invKey},ana:${ctxAnaKey},bw:${canonicalSerializeValue(context.hardFilterContext.bodyweightOnly)},lvl:${canonicalSerializeValue(context.hardFilterContext.userLevel)},hi:${canonicalSerializeValue(context.hardFilterContext.excludeHighImpactPostFatigue)},eg:${exclGroupsKey},vars:{${variantParts.join(',')}}}`;
+  }
+
+  const headerKey = canonicalSerializeValue({
+    status: candidate.status,
+    type: candidate.type,
+    durationMin: candidate.durationMin,
+    timeCapSec: candidate.timeCapSec,
+    targetRounds: candidate.targetRounds,
+    emomMode: candidate.emomMode,
+    emomIntervalSec: candidate.emomIntervalSec,
+    emomTotalIntervals: candidate.emomTotalIntervals,
+    requestedDurationMin: context.requestedDurationMin,
+    expectedFormat: context.expectedFormat,
+    expectedEmomMode: context.expectedEmomMode,
+    expectedEmomIntervalSec: context.expectedEmomIntervalSec,
+    cardioPolicy: context.cardioPolicy,
+    hardFilterFormat: context.hardFilterContext.format,
+    effectiveAllowConditional
+  });
+  if (headerKey === null) return null;
+
+  return `v1|${headerKey}|cr:${cardioKey}|fn:${fnKey}|all:${allKey}|${baseContextKey}`;
+}
+
+export interface MetconValidationCacheStats {
+  readonly hits: number;
+  readonly misses: number;
+  readonly uniqueInputs: number;
+  readonly duplicateInputsSkipped: number;
+}
+
+export interface MetconValidationCache {
+  validate(
+    candidate: GeneratedMetcon,
+    context: MetconValidationContext
+  ): {
+    readonly result: MetconValidationResult;
+    readonly cacheHit: boolean;
+  };
+  getStats(): MetconValidationCacheStats;
+}
+
+/**
+ * Creates a strictly local, non-persistent validation cache scoped to a single generation.
+ * Caches both valid (`ok: true`) and invalid (`ok: false`) validation outcomes keyed by
+ * `buildCanonicalMetconValidationKey()`. Never shared across separate generations.
+ */
+export function createMetconValidationCache(params?: {
+  readonly sourceVariants?: readonly ExerciseVariant[];
+  readonly catalogFingerprint?: string;
+  readonly inventory?: MetconUserInventory;
+  readonly contextAnalysis?: MetconContextAnalysis;
+  readonly bodyweightOnly?: boolean;
+  readonly userLevel?: TechnicalComplexityLevel;
+  readonly excludeHighImpactPostFatigue?: boolean;
+  readonly excludedRedundancyGroups?: readonly string[];
+}): MetconValidationCache {
+  const entries = new Map<string, { readonly ok: boolean; readonly errors: readonly string[] }>();
+  let hits = 0;
+  let misses = 0;
+  let uncacheableUniqueCalls = 0;
+
+  const variantById = params?.sourceVariants
+    ? buildVariantByIdMap(params.sourceVariants)
+    : undefined;
+
+  let precomputedContextKey: string | undefined;
+  if (params?.sourceVariants && params.catalogFingerprint !== undefined) {
+    const invKey = canonicalSerializeValue(params.inventory);
+    const anaKey = canonicalSerializeValue(params.contextAnalysis);
+    const exclKey = serializeExcludedRedundancyGroups(params.excludedRedundancyGroups);
+    if (invKey !== null && anaKey !== null && exclKey !== null) {
+      precomputedContextKey = `ctx:{inv:${invKey},ana:${anaKey},bw:${canonicalSerializeValue(params.bodyweightOnly)},lvl:${canonicalSerializeValue(params.userLevel)},hi:${canonicalSerializeValue(params.excludeHighImpactPostFatigue)},eg:${exclKey},cat:${JSON.stringify(params.catalogFingerprint)}}`;
+    }
+  }
+
+  return {
+    validate(candidate, context) {
+      const canReusePrecomputed =
+        precomputedContextKey !== undefined &&
+        context.sourceVariants === params?.sourceVariants &&
+        context.hardFilterContext.inventory === params?.inventory &&
+        context.hardFilterContext.contextAnalysis === params?.contextAnalysis &&
+        context.hardFilterContext.bodyweightOnly === params?.bodyweightOnly &&
+        context.hardFilterContext.userLevel === params?.userLevel &&
+        context.hardFilterContext.excludeHighImpactPostFatigue ===
+          params?.excludeHighImpactPostFatigue &&
+        context.hardFilterContext.excludedRedundancyGroups ===
+          params?.excludedRedundancyGroups;
+
+      const key = buildCanonicalMetconValidationKey(candidate, context, {
+        ...(variantById && context.sourceVariants === params?.sourceVariants
+          ? { variantById }
+          : {}),
+        ...(canReusePrecomputed ? { precomputedContextKey } : {})
+      });
+
+      if (key !== null) {
+        const cached = entries.get(key);
+        if (cached !== undefined) {
+          hits++;
+          return {
+            result: { ok: cached.ok, errors: [...cached.errors] },
+            cacheHit: true
+          };
+        }
+      }
+
+      misses++;
+      const fresh = metconValidation.validateGeneratedMetcon(candidate, context);
+      if (key !== null) {
+        entries.set(key, {
+          ok: fresh.ok,
+          errors: Object.freeze([...fresh.errors])
+        });
+      } else {
+        uncacheableUniqueCalls++;
+      }
+
+      return {
+        result: fresh,
+        cacheHit: false
+      };
+    },
+    getStats() {
+      return {
+        hits,
+        misses,
+        uniqueInputs: entries.size + uncacheableUniqueCalls,
+        duplicateInputsSkipped: hits
+      };
+    }
+  };
+}
+
 interface ValidationBudgetState {
   used: number;
   rejected: number;
@@ -317,7 +732,11 @@ function createGlobalValidationBudget(
   };
 }
 
-function getGlobalBudgetDiagnosticsFields(budget: ValidationBudgetState) {
+function getGlobalBudgetDiagnosticsFields(
+  budget: ValidationBudgetState,
+  validationCache: MetconValidationCache
+) {
+  const cacheStats = validationCache.getStats();
   return {
     validationAttempts: budget.used,
     maxValidationAttempts: budget.maxAttempts,
@@ -326,7 +745,11 @@ function getGlobalBudgetDiagnosticsFields(budget: ValidationBudgetState) {
     validationBudgetExhausted: budget.exhausted,
     validationAttemptsByFormat: Object.freeze({ ...budget.attemptsByFormat }),
     attemptedFormats: Object.freeze([...budget.attemptedFormats]),
-    skippedFormatsDueToBudget: Object.freeze([...budget.skippedFormatsDueToBudget])
+    skippedFormatsDueToBudget: Object.freeze([...budget.skippedFormatsDueToBudget]),
+    validationCacheHits: cacheStats.hits,
+    validationCacheMisses: cacheStats.misses,
+    validationUniqueInputs: cacheStats.uniqueInputs,
+    validationDuplicateInputsSkipped: cacheStats.duplicateInputsSkipped
   };
 }
 
@@ -356,7 +779,7 @@ interface FormatAttemptFailure {
   error?: string;
   hardFilterReport: MetconHardFilterReport;
   spaceDiagnostics?: MetconSpaceGenerationDiagnostics;
-  selectionDiagnostics?: MetconSelectionDiagnostics;
+  selectionDiagnostics?: MetconRuntimeSelectionDiagnostics;
   fallbackDiagnostics?: MetconFallbackDiagnostics;
 }
 
@@ -453,21 +876,25 @@ function deterministicShuffleTuples(
 }
 
 /**
- * Selects a deterministic, input-order-independent ordered batch of candidate tuples
- * for DA-03 hard assembly & validation prior to ranking.
+ * Orders candidate tuples deterministically (input-order-independent) for DA-03
+ * hard assembly & validation prior to ranking.
  *
- * - If `tuples.length <= maxCount`, validates ALL tuples (canonical order).
+ * - If `tuples.length <= maxCount`, returns ALL tuples in canonical order.
  * - If `tuples.length > maxCount`, interleaves cardio and non-cardio seeded subsets
  *   when policy is `optional`/`prefer_if_available` so both alternatives enter the
  *   bounded validation window fairly.
+ * - When `sliceToMaxCount === false`, preserves the exact interleaved ordering without
+ *   dropping the tail so cache hits (which consume 0 budget) do not prematurely shorten
+ *   the effective validation window before `validationBudget.used` reaches `maxAttempts`.
  */
 function buildValidationWindow(params: {
   tuples: readonly CandidateTuple[];
   maxCount: number;
   cardioPolicy: MetconCardioPolicy;
   seed: string;
+  sliceToMaxCount?: boolean;
 }): CandidateTuple[] {
-  const { tuples, maxCount, cardioPolicy, seed } = params;
+  const { tuples, maxCount, cardioPolicy, seed, sliceToMaxCount = true } = params;
   if (maxCount <= 0 || tuples.length === 0) return [];
 
   const canonical = [...tuples].sort((a, b) => {
@@ -492,19 +919,18 @@ function buildValidationWindow(params: {
 
     const interleaved: CandidateTuple[] = [];
     const maxLen = Math.max(withCardio.length, withoutCardio.length);
-    for (let i = 0; i < maxLen && interleaved.length < maxCount; i++) {
+    const limit = sliceToMaxCount ? maxCount : canonical.length;
+    for (let i = 0; i < maxLen && interleaved.length < limit; i++) {
       if (i < withCardio.length) interleaved.push(withCardio[i]);
-      if (i < withoutCardio.length && interleaved.length < maxCount) {
+      if (i < withoutCardio.length && interleaved.length < limit) {
         interleaved.push(withoutCardio[i]);
       }
     }
     return interleaved;
   }
 
-  return deterministicShuffleTuples(canonical, `${seed}::val_window_all`).slice(
-    0,
-    maxCount
-  );
+  const shuffled = deterministicShuffleTuples(canonical, `${seed}::val_window_all`);
+  return sliceToMaxCount ? shuffled.slice(0, maxCount) : shuffled;
 }
 
 function tryExecuteSinglePipelineSpec(params: {
@@ -521,6 +947,7 @@ function tryExecuteSinglePipelineSpec(params: {
   seedResolution: { seed: string; isAutoGenerated: boolean };
   catalogFingerprint: string;
   validationBudget: ValidationBudgetState;
+  validationCache: MetconValidationCache;
 }): FormatAttemptResult {
   const {
     sourceVariants,
@@ -535,7 +962,8 @@ function tryExecuteSinglePipelineSpec(params: {
     countReducedByFallback,
     seedResolution,
     catalogFingerprint,
-    validationBudget
+    validationBudget,
+    validationCache
   } = params;
   const seed = seedResolution.seed;
 
@@ -864,7 +1292,8 @@ function tryExecuteSinglePipelineSpec(params: {
     tuples: buildableTuples,
     maxCount: remainingBudget,
     cardioPolicy: effectiveSpaceCardioPolicy,
-    seed: spaceSeed
+    seed: spaceSeed,
+    sliceToMaxCount: false
   });
 
   // DA-03 Stages 8-9: Assemble and structurally validate bounded window BEFORE any scoring
@@ -872,11 +1301,11 @@ function tryExecuteSinglePipelineSpec(params: {
     tuple: CandidateTuple;
     metcon: GeneratedMetcon;
   }> = [];
+  const seenValidatedTupleKeys = new Set<string>();
   let lastValidationError: string | undefined;
 
   for (const tuple of validationWindow) {
     if (validationBudget.used >= validationBudget.maxAttempts) {
-      validationBudget.exhausted = true;
       break;
     }
 
@@ -919,7 +1348,8 @@ function tryExecuteSinglePipelineSpec(params: {
       seedResolution,
       catalogFingerprint,
       sourceVariants,
-      validationBudget
+      validationBudget,
+      validationCache
     });
 
     if (!assembled.ok) {
@@ -932,10 +1362,14 @@ function tryExecuteSinglePipelineSpec(params: {
       continue;
     }
 
-    validatedCandidates.push({
-      tuple,
-      metcon: assembled.metcon
-    });
+    const tupleKey = getCanonicalTupleKey(tuple);
+    if (!seenValidatedTupleKeys.has(tupleKey)) {
+      seenValidatedTupleKeys.add(tupleKey);
+      validatedCandidates.push({
+        tuple,
+        metcon: assembled.metcon
+      });
+    }
   }
 
   // DA-03 Stage 10: Score strictly validated compositions ONLY (after validation phase finishes)
@@ -967,7 +1401,7 @@ function tryExecuteSinglePipelineSpec(params: {
         ? `Tutte le composizioni candidate risultano non valide alla verifica finale (${validationBudget.rejected} scartate). Ultimo errore: ${lastValidationError}`
         : undefined;
 
-    const failedSelectionDiag: MetconSelectionDiagnostics = {
+    const failedSelectionDiag: MetconRuntimeSelectionDiagnostics = {
       evaluatedCount: 0,
       validCount: 0,
       paretoFrontierCount: 0,
@@ -983,7 +1417,7 @@ function tryExecuteSinglePipelineSpec(params: {
       selectionReasons: errorDetail
         ? [errorDetail]
         : ['Nessuna composizione ha superato la validazione finale.'],
-      ...getGlobalBudgetDiagnosticsFields(validationBudget),
+      ...getGlobalBudgetDiagnosticsFields(validationBudget, validationCache),
       spaceDiagnostics: spaceResult.diagnostics
     };
 
@@ -1025,7 +1459,7 @@ function tryExecuteSinglePipelineSpec(params: {
       spaceDiagnostics: spaceResult.diagnostics,
       selectionDiagnostics: {
         ...selection.diagnostics,
-        ...getGlobalBudgetDiagnosticsFields(validationBudget),
+        ...getGlobalBudgetDiagnosticsFields(validationBudget, validationCache),
         spaceDiagnostics: spaceResult.diagnostics
       }
     };
@@ -1036,9 +1470,9 @@ function tryExecuteSinglePipelineSpec(params: {
 
   // DA-03 Stage 11 / DA-05: Attach structured explainability derived exclusively from real pipeline events.
   // Never mutates movements, timing, or prescriptions validated in Stage 9.
-  const finalSelectionDiagnostics: MetconSelectionDiagnostics = {
+  const finalSelectionDiagnostics: MetconRuntimeSelectionDiagnostics = {
     ...selection.diagnostics,
-    ...getGlobalBudgetDiagnosticsFields(validationBudget),
+    ...getGlobalBudgetDiagnosticsFields(validationBudget, validationCache),
     spaceDiagnostics: spaceResult.diagnostics
   };
 
@@ -1104,6 +1538,7 @@ function runControlledFallbackForFormat(params: {
   seedResolution: { seed: string; isAutoGenerated: boolean };
   catalogFingerprint: string;
   validationBudget: ValidationBudgetState;
+  validationCache: MetconValidationCache;
 }): FormatAttemptResult {
   const {
     sourceVariants,
@@ -1116,7 +1551,8 @@ function runControlledFallbackForFormat(params: {
     nominalCount,
     seedResolution,
     catalogFingerprint,
-    validationBudget
+    validationBudget,
+    validationCache
   } = params;
 
   const explicitCount = options.functionalCount;
@@ -1158,7 +1594,8 @@ function runControlledFallbackForFormat(params: {
     countReducedByFallback: false,
     seedResolution,
     catalogFingerprint,
-    validationBudget
+    validationBudget,
+    validationCache
   });
 
   if (nominalAttempt.ok) {
@@ -1221,7 +1658,8 @@ function runControlledFallbackForFormat(params: {
       countReducedByFallback: true,
       seedResolution,
       catalogFingerprint,
-      validationBudget
+      validationBudget,
+      validationCache
     });
 
     if (reducedCountAttempt.ok) {
@@ -1303,7 +1741,8 @@ function runControlledFallbackForFormat(params: {
         countReducedByFallback: countWasReduced,
         seedResolution,
         catalogFingerprint,
-        validationBudget
+        validationBudget,
+        validationCache
       });
 
       if (condAttempt.ok) {
@@ -1361,13 +1800,15 @@ function assembleAndValidateCandidate(params: {
   catalogFingerprint: string;
   sourceVariants: readonly ExerciseVariant[];
   validationBudget: ValidationBudgetState;
+  validationCache: MetconValidationCache;
 }):
-  | { ok: true; metcon: GeneratedMetcon; consumedValidationAttempt: true }
+  | { ok: true; metcon: GeneratedMetcon; consumedValidationAttempt: boolean; cacheHit: boolean }
   | {
       ok: false;
       errors: string[];
       hardFilterReport: MetconHardFilterReport;
       consumedValidationAttempt: boolean;
+      cacheHit: boolean;
     } {
   const {
     attempt,
@@ -1378,7 +1819,8 @@ function assembleAndValidateCandidate(params: {
     seedResolution,
     catalogFingerprint,
     sourceVariants,
-    validationBudget
+    validationBudget,
+    validationCache
   } = params;
 
   const {
@@ -1424,7 +1866,8 @@ function assembleAndValidateCandidate(params: {
         ok: false,
         errors: ['Piano temporale EMOM mancante in fase di assemblaggio.'],
         hardFilterReport,
-        consumedValidationAttempt: false
+        consumedValidationAttempt: false,
+        cacheHit: false
       };
     }
 
@@ -1439,7 +1882,8 @@ function assembleAndValidateCandidate(params: {
         ok: false,
         errors: [emomTimingCheck.error],
         hardFilterReport,
-        consumedValidationAttempt: false
+        consumedValidationAttempt: false,
+        cacheHit: false
       };
     }
 
@@ -1533,24 +1977,7 @@ function assembleAndValidateCandidate(params: {
     reasons
   };
 
-  // Consume exactly ONE global validation attempt strictly when executing final validation
-  // on an assembled composition (never on un-assembled proposals or pre-validation discards).
-  if (validationBudget.used >= validationBudget.maxAttempts) {
-    validationBudget.exhausted = true;
-    return {
-      ok: false,
-      errors: [
-        `Budget massimo di validazione (${validationBudget.maxAttempts} tentativi) esaurito prima della validazione finale.`
-      ],
-      hardFilterReport,
-      consumedValidationAttempt: false
-    };
-  }
-  validationBudget.used++;
-  validationBudget.attemptsByFormat[type] =
-    (validationBudget.attemptsByFormat[type] ?? 0) + 1;
-
-  const validation = metconValidation.validateGeneratedMetcon(candidate, {
+  const validationContext: MetconValidationContext = {
     requestedDurationMin,
     expectedFormat:
       options.preferredType && options.preferredType !== 'random'
@@ -1570,18 +1997,51 @@ function assembleAndValidateCandidate(params: {
       excludedRedundancyGroups: normalizedRequest.excludedRedundancyGroups
     },
     sourceVariants
-  });
+  };
+
+  // Pre-check global validation budget ONLY if we will actually execute a new validation.
+  // Cache hits never consume budget, never increment validationAttempts, and never call
+  // validateGeneratedMetcon().
+  if (validationBudget.used >= validationBudget.maxAttempts) {
+    validationBudget.exhausted = true;
+    return {
+      ok: false,
+      errors: [
+        `Budget massimo di validazione (${validationBudget.maxAttempts} tentativi) esaurito prima della validazione finale.`
+      ],
+      hardFilterReport,
+      consumedValidationAttempt: false,
+      cacheHit: false
+    };
+  }
+
+  const { result: validation, cacheHit } = validationCache.validate(
+    candidate,
+    validationContext
+  );
+
+  if (!cacheHit) {
+    validationBudget.used++;
+    validationBudget.attemptsByFormat[type] =
+      (validationBudget.attemptsByFormat[type] ?? 0) + 1;
+  }
 
   if (!validation.ok) {
     return {
       ok: false,
       errors: validation.errors,
       hardFilterReport,
-      consumedValidationAttempt: true
+      consumedValidationAttempt: !cacheHit,
+      cacheHit
     };
   }
 
-  return { ok: true, metcon: candidate, consumedValidationAttempt: true };
+  return {
+    ok: true,
+    metcon: candidate,
+    consumedValidationAttempt: !cacheHit,
+    cacheHit
+  };
 }
 
 /**
@@ -1856,10 +2316,28 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
   } | null = null;
   let validatedMetcon: GeneratedMetcon | null = null;
 
-  // Single global validation budget shared across ALL candidate formats and D-06 fallback levels
+  // Single global validation budget & local semantic validation cache shared across ALL
+  // candidate formats and D-06 fallback levels within this generation call only.
   const globalValidationBudget = createGlobalValidationBudget(
     METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS
   );
+  const baseConstraintsForCache = buildMetconConstraints({
+    request: normalizedRequest,
+    context: bridgedContext,
+    profile
+  });
+  const globalValidationCache = createMetconValidationCache({
+    sourceVariants,
+    catalogFingerprint,
+    inventory: options.inventory,
+    contextAnalysis: options.contextAnalysis,
+    bodyweightOnly: options.bodyweightOnly,
+    userLevel: normalizedRequest.userLevel,
+    excludeHighImpactPostFatigue:
+      Boolean(options.excludeHighImpactPostFatigue) ||
+      baseConstraintsForCache.excludeHighImpactPostFatigue,
+    excludedRedundancyGroups: normalizedRequest.excludedRedundancyGroups
+  });
 
   for (const fmt of candidateFormats) {
     if (
@@ -1886,7 +2364,8 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
         isAutoGenerated: seedResolution.isAutoGenerated
       },
       catalogFingerprint,
-      validationBudget: globalValidationBudget
+      validationBudget: globalValidationBudget,
+      validationCache: globalValidationCache
     });
 
     if (attempt.ok) {
@@ -1898,10 +2377,13 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
     }
   }
 
-  const globalBudgetFields = getGlobalBudgetDiagnosticsFields(globalValidationBudget);
+  const globalBudgetFields = getGlobalBudgetDiagnosticsFields(
+    globalValidationBudget,
+    globalValidationCache
+  );
 
   if (validatedMetcon) {
-    const updatedSelectionDiag: MetconSelectionDiagnostics | undefined =
+    const updatedSelectionDiag: MetconRuntimeSelectionDiagnostics | undefined =
       validatedMetcon.selectionDiagnostics
         ? {
             ...validatedMetcon.selectionDiagnostics,
@@ -1931,17 +2413,19 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
   }
 
   const buildFailureSelectionDiagnostics = (
-    base: MetconSelectionDiagnostics | undefined,
+    base: MetconRuntimeSelectionDiagnostics | undefined,
     errorMsg: string
-  ): MetconSelectionDiagnostics | undefined => {
+  ): MetconRuntimeSelectionDiagnostics | undefined => {
     if (base) {
       return {
         ...base,
         ...globalBudgetFields
       };
     }
+    const cacheStats = globalValidationCache.getStats();
     if (
       globalValidationBudget.used > 0 ||
+      cacheStats.hits > 0 ||
       globalValidationBudget.exhausted ||
       globalValidationBudget.skippedFormatsDueToBudget.length > 0
     ) {
