@@ -715,4 +715,93 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
       )
     ).toBe(true);
   });
+
+  // 23. Oggetto metadata presente con tutti e tre i campi di stress assenti (R3 Correzione D)
+  it('23. metadata object present with all three stress fields absent results in not_evaluable, score null, and warnings', () => {
+    const c1 = makeMockCandidate({
+      variantId: 'c_meta_present_no_stress_1',
+      metadata: {
+        jointImpact: undefined as unknown as any,
+        lumbarLoad: undefined as unknown as any,
+        axialLoad: undefined as unknown as any,
+        technicalComplexity: 'intermediate',
+        eligibility: 'eligible',
+      },
+    });
+    const c2 = makeMockCandidate({
+      variantId: 'c_meta_present_no_stress_2',
+      metadata: {
+        jointImpact: undefined as unknown as any,
+        lumbarLoad: undefined as unknown as any,
+        axialLoad: undefined as unknown as any,
+        technicalComplexity: 'beginner',
+        eligibility: 'eligible',
+      },
+    });
+
+    const res = scoreComposition({
+      tuple: { functionals: [c1, c2] },
+    });
+
+    expect(res.breakdown.jointSpinalStress.evaluability).toBe('not_evaluable');
+    expect(res.breakdown.jointSpinalStress.score).toBeNull();
+    expect(res.breakdown.jointSpinalStress.missingDataWarnings).toHaveLength(6);
+    expect(
+      res.breakdown.jointSpinalStress.missingDataWarnings.some(w =>
+        w.includes('jointImpact mancante per c_meta_present_no_stress_1')
+      )
+    ).toBe(true);
+    expect(
+      res.breakdown.jointSpinalStress.missingDataWarnings.some(w =>
+        w.includes('lumbarLoad mancante per c_meta_present_no_stress_1')
+      )
+    ).toBe(true);
+    expect(
+      res.breakdown.jointSpinalStress.missingDataWarnings.some(w =>
+        w.includes('axialLoad mancante per c_meta_present_no_stress_1')
+      )
+    ).toBe(true);
+    expect(
+      res.breakdown.jointSpinalStress.rationale.some(r =>
+        r.includes('totalmente assenti o non validi')
+      )
+    ).toBe(true);
+  });
+
+  // 24. Oggetto metadata presente con tutti e tre i campi di stress non validi (R3 Correzione D)
+  it('24. metadata object present with all three stress fields invalid results in not_evaluable, score null, and warnings', () => {
+    const cInvalidAll = makeMockCandidate({
+      variantId: 'c_meta_invalid_all_stress',
+      metadata: {
+        jointImpact: 'ultra' as unknown as any,
+        lumbarLoad: 'critical' as unknown as any,
+        axialLoad: null as unknown as any,
+        technicalComplexity: 'intermediate',
+        eligibility: 'eligible',
+      },
+    });
+
+    const res = scoreComposition({
+      tuple: { functionals: [cInvalidAll] },
+    });
+
+    expect(res.breakdown.jointSpinalStress.evaluability).toBe('not_evaluable');
+    expect(res.breakdown.jointSpinalStress.score).toBeNull();
+    expect(res.breakdown.jointSpinalStress.missingDataWarnings).toHaveLength(3);
+    expect(
+      res.breakdown.jointSpinalStress.missingDataWarnings.some(w =>
+        w.includes('jointImpact non valido ("ultra")')
+      )
+    ).toBe(true);
+    expect(
+      res.breakdown.jointSpinalStress.missingDataWarnings.some(w =>
+        w.includes('lumbarLoad non valido ("critical")')
+      )
+    ).toBe(true);
+    expect(
+      res.breakdown.jointSpinalStress.missingDataWarnings.some(w =>
+        w.includes('axialLoad mancante')
+      )
+    ).toBe(true);
+  });
 });

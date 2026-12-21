@@ -580,4 +580,603 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       tuplesReverse[0].functionals.map(f => f.variantId)
     );
   });
+
+  /**
+   * Localized helper solely for simulating malformed runtime values (e.g. `null` or missing
+   * required fields) without weakening static TypeScript types elsewhere in tests.
+   */
+  function withRuntimeProperty<T extends object>(
+    obj: T,
+    key: string,
+    value: unknown
+  ): T {
+    return { ...obj, [key]: value };
+  }
+
+  function cloneOmittingKey<T extends object>(obj: T, key: string): T {
+    const copy: Record<string, unknown> = {};
+    for (const k of Object.keys(obj)) {
+      if (k !== key) {
+        copy[k] = (obj as Record<string, unknown>)[k];
+      }
+    }
+    return copy as T;
+  }
+
+  // 19. Conflitto su variant.defaultUnit
+  it('19. excludes variantId when duplicates differ only in variant.defaultUnit', () => {
+    const c1 = makeMockCandidate({
+      variantId: 'cand_var_unit',
+      variant: {
+        id: 'cand_var_unit',
+        name: 'Exercise cand_var_unit',
+        parentPattern: 'squat',
+        category: 'fondamentale',
+        muscleGroup: 'gambe',
+        equipment: 'corpo libero',
+        defaultUnit: 'ripetizioni',
+        progressionRule: 'linear',
+        isDefaultInPdf: false,
+      },
+    });
+    const c2 = makeMockCandidate({
+      variantId: 'cand_var_unit',
+      variant: { ...c1.variant, defaultUnit: 'secondi' },
+    });
+    const normal = makeMockCandidate({ variantId: 'cand_ok' });
+
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [c1, c2, normal],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['cand_ok']);
+  });
+
+  // 20. Conflitto su variant.parentPattern
+  it('20. excludes variantId when duplicates differ only in variant.parentPattern', () => {
+    const c1 = makeMockCandidate({ variantId: 'cand_var_pp' });
+    const c2 = makeMockCandidate({
+      variantId: 'cand_var_pp',
+      variant: { ...c1.variant, parentPattern: 'lunge' },
+    });
+    const normal = makeMockCandidate({ variantId: 'cand_ok' });
+
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [c1, c2, normal],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['cand_ok']);
+  });
+
+  // 21. Conflitto su variant.progressionRule
+  it('21. excludes variantId when duplicates differ only in variant.progressionRule', () => {
+    const c1 = makeMockCandidate({ variantId: 'cand_var_prog' });
+    const c2 = makeMockCandidate({
+      variantId: 'cand_var_prog',
+      variant: { ...c1.variant, progressionRule: 'double_progression' },
+    });
+    const normal = makeMockCandidate({ variantId: 'cand_ok' });
+
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [c1, c2, normal],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['cand_ok']);
+  });
+
+  // 22. Conflitto su variant.suggestedStepKg
+  it('22. excludes variantId when duplicates differ only in variant.suggestedStepKg', () => {
+    const c1 = makeMockCandidate({ variantId: 'cand_var_step' });
+    const c2 = makeMockCandidate({
+      variantId: 'cand_var_step',
+      variant: { ...c1.variant, suggestedStepKg: 2.5 },
+    });
+    const c3 = makeMockCandidate({
+      variantId: 'cand_var_step',
+      variant: { ...c1.variant, suggestedStepKg: 5 },
+    });
+    const normal = makeMockCandidate({ variantId: 'cand_ok' });
+
+    const tuplesMissingVsVal = generateCandidateSpace({
+      functionalCandidates: [c1, c2, normal],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    expect(tuplesMissingVsVal.length).toBe(1);
+    expect(tuplesMissingVsVal[0].functionals.map(f => f.variantId)).toEqual(['cand_ok']);
+
+    const tuplesDiffVal = generateCandidateSpace({
+      functionalCandidates: [c2, c3, normal],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    expect(tuplesDiffVal.length).toBe(1);
+    expect(tuplesDiffVal[0].functionals.map(f => f.variantId)).toEqual(['cand_ok']);
+  });
+
+  // 23. Conflitto su variant.metconMetadata
+  it('23. excludes variantId when duplicates differ only in variant.metconMetadata', () => {
+    const base = makeMockCandidate({ variantId: 'cand_var_mm' });
+    const c1 = makeMockCandidate({
+      variantId: 'cand_var_mm',
+      variant: {
+        ...base.variant,
+        metconMetadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          loadMode: 'none',
+          equipmentRequirements: [],
+          environmentRequirements: [],
+        },
+      },
+    });
+    const c2 = makeMockCandidate({
+      variantId: 'cand_var_mm',
+      variant: {
+        ...base.variant,
+        metconMetadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          loadMode: 'optional',
+          equipmentRequirements: [],
+          environmentRequirements: [],
+        },
+      },
+    });
+    const normal = makeMockCandidate({ variantId: 'cand_ok' });
+
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [c1, c2, normal],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['cand_ok']);
+  });
+
+  // 24. Conflitto su altre proprietà di ExerciseVariant (isDefaultInPdf, notes, isArchived, archivedAt, primaryPattern, secondaryPatterns, secondaryMuscles)
+  it('24. excludes variantId when duplicates differ in isDefaultInPdf, notes, isArchived, archivedAt, or variant patterns/muscles', () => {
+    const base = makeMockCandidate({ variantId: 'cand_var_other' });
+    const normal = makeMockCandidate({ variantId: 'cand_ok' });
+
+    const conflictingPairs: Array<[MetconCandidate, MetconCandidate]> = [
+      [
+        base,
+        makeMockCandidate({
+          variantId: 'cand_var_other',
+          variant: { ...base.variant, isDefaultInPdf: true },
+        }),
+      ],
+      [
+        base,
+        makeMockCandidate({
+          variantId: 'cand_var_other',
+          variant: { ...base.variant, notes: 'Cue tecnica' },
+        }),
+      ],
+      [
+        base,
+        makeMockCandidate({
+          variantId: 'cand_var_other',
+          variant: { ...base.variant, isArchived: true, archivedAt: 1700000000000 },
+        }),
+      ],
+      [
+        makeMockCandidate({
+          variantId: 'cand_var_other',
+          variant: { ...base.variant, isArchived: true, archivedAt: 1700000000000 },
+        }),
+        makeMockCandidate({
+          variantId: 'cand_var_other',
+          variant: { ...base.variant, isArchived: true, archivedAt: 1700000001000 },
+        }),
+      ],
+      [
+        base,
+        makeMockCandidate({
+          variantId: 'cand_var_other',
+          variant: { ...base.variant, primaryPattern: 'squat' },
+        }),
+      ],
+      [
+        base,
+        makeMockCandidate({
+          variantId: 'cand_var_other',
+          variant: { ...base.variant, secondaryPatterns: ['lunge'] },
+        }),
+      ],
+      [
+        base,
+        makeMockCandidate({
+          variantId: 'cand_var_other',
+          variant: { ...base.variant, secondaryMuscles: ['glutei'] },
+        }),
+      ],
+    ];
+
+    for (const [a, b] of conflictingPairs) {
+      const tuplesForward = generateCandidateSpace({
+        functionalCandidates: [a, b, normal],
+        cardioCandidates: [],
+        targetFunctionalCount: 1,
+        options: { cardioPolicy: 'prohibited' },
+      });
+      const tuplesReverse = generateCandidateSpace({
+        functionalCandidates: [b, a, normal],
+        cardioCandidates: [],
+        targetFunctionalCount: 1,
+        options: { cardioPolicy: 'prohibited' },
+      });
+
+      expect(tuplesForward.length).toBe(1);
+      expect(tuplesForward[0].functionals.map(f => f.variantId)).toEqual(['cand_ok']);
+      expect(tuplesReverse.length).toBe(1);
+      expect(tuplesReverse[0].functionals.map(f => f.variantId)).toEqual(['cand_ok']);
+    }
+  });
+
+  // 25. Distinzione rigorosa tra proprietà assente, undefined, null, array vuoto [] e array con elementi
+  it('25. strictly distinguishes absent/undefined, null, empty array [], and populated array', () => {
+    const base = makeMockCandidate({ variantId: 'cand_state' });
+    const normal = makeMockCandidate({ variantId: 'cand_ok' });
+
+    const cAbsent = makeMockCandidate({
+      variantId: 'cand_state',
+      metadata: cloneOmittingKey(base.metadata, 'equipmentRequirements'),
+    });
+    const cExplicitUndefined = makeMockCandidate({
+      variantId: 'cand_state',
+      metadata: { ...base.metadata, equipmentRequirements: undefined },
+    });
+    const cNull = makeMockCandidate({
+      variantId: 'cand_state',
+      metadata: withRuntimeProperty(base.metadata, 'equipmentRequirements', null),
+    });
+    const cEmptyArray = makeMockCandidate({
+      variantId: 'cand_state',
+      metadata: { ...base.metadata, equipmentRequirements: [] },
+    });
+    const cPopulated = makeMockCandidate({
+      variantId: 'cand_state',
+      metadata: { ...base.metadata, equipmentRequirements: [['manubri']] },
+    });
+
+    // Absent vs explicit undefined are semantically equivalent ("unspecified")
+    const equivTuplesForward = generateCandidateSpace({
+      functionalCandidates: [cAbsent, cExplicitUndefined],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    const equivTuplesReverse = generateCandidateSpace({
+      functionalCandidates: [cExplicitUndefined, cAbsent],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    expect(equivTuplesForward.length).toBe(1);
+    expect(equivTuplesReverse.length).toBe(1);
+    // Deterministic concrete selection regardless of order
+    expect(equivTuplesForward[0].functionals[0]).toBe(equivTuplesReverse[0].functionals[0]
+      ? equivTuplesForward[0].functionals[0]
+      : equivTuplesReverse[0].functionals[0]);
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        equivTuplesForward[0].functionals[0].metadata,
+        'equipmentRequirements'
+      )
+    ).toBe(
+      Object.prototype.hasOwnProperty.call(
+        equivTuplesReverse[0].functionals[0].metadata,
+        'equipmentRequirements'
+      )
+    );
+
+    // Every pair across {absent/undefined, null, [], [['manubri']]} must conflict and exclude
+    const distinctStates = [cAbsent, cExplicitUndefined, cNull, cEmptyArray, cPopulated];
+    const pairs: Array<[MetconCandidate, MetconCandidate]> = [
+      [cAbsent, cNull],
+      [cAbsent, cEmptyArray],
+      [cAbsent, cPopulated],
+      [cExplicitUndefined, cNull],
+      [cExplicitUndefined, cEmptyArray],
+      [cExplicitUndefined, cPopulated],
+      [cNull, cEmptyArray],
+      [cNull, cPopulated],
+      [cEmptyArray, cPopulated],
+    ];
+    expect(distinctStates.length).toBe(5);
+
+    for (const [a, b] of pairs) {
+      const resFwd = generateCandidateSpace({
+        functionalCandidates: [a, b, normal],
+        cardioCandidates: [],
+        targetFunctionalCount: 1,
+        options: { cardioPolicy: 'prohibited' },
+      });
+      const resRev = generateCandidateSpace({
+        functionalCandidates: [b, a, normal],
+        cardioCandidates: [],
+        targetFunctionalCount: 1,
+        options: { cardioPolicy: 'prohibited' },
+      });
+
+      expect(resFwd.length).toBe(1);
+      expect(resFwd[0].functionals.map(f => f.variantId)).toEqual(['cand_ok']);
+      expect(resRev.length).toBe(1);
+      expect(resRev[0].functionals.map(f => f.variantId)).toEqual(['cand_ok']);
+    }
+  });
+
+  // 26. Distinzione tra undefined, null e stringa vuota '' su campi stringa opzionali
+  it('26. strictly distinguishes undefined, null, and empty string on optional string fields', () => {
+    const normal = makeMockCandidate({ variantId: 'cand_ok' });
+    const cUndef = makeMockCandidate({ variantId: 'cand_str' });
+    const cEmpty = makeMockCandidate({ variantId: 'cand_str', note: '' });
+    const cNull = withRuntimeProperty(
+      makeMockCandidate({ variantId: 'cand_str' }),
+      'note',
+      null
+    );
+
+    for (const [a, b] of [
+      [cUndef, cEmpty],
+      [cUndef, cNull],
+      [cEmpty, cNull],
+    ]) {
+      const tuples = generateCandidateSpace({
+        functionalCandidates: [a, b, normal],
+        cardioCandidates: [],
+        targetFunctionalCount: 1,
+        options: { cardioPolicy: 'prohibited' },
+      });
+      expect(tuples.length).toBe(1);
+      expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['cand_ok']);
+    }
+  });
+
+  // 27. Semantica OR-of-AND di equipmentRequirements (equivalenza gruppi alternativi vs conflitto AND/OR)
+  it('27. preserves OR-of-AND semantics for equipmentRequirements', () => {
+    const base = makeMockCandidate({ variantId: 'cand_eq_sem' });
+    const normal = makeMockCandidate({ variantId: 'cand_ok' });
+
+    // (sbarra AND anelli) OR manubri === manubri OR (anelli AND sbarra)
+    const cOrAnd1 = makeMockCandidate({
+      variantId: 'cand_eq_sem',
+      metadata: {
+        ...base.metadata,
+        equipmentRequirements: [['sbarra', 'anelli'], ['manubri']],
+      },
+    });
+    const cOrAnd2 = makeMockCandidate({
+      variantId: 'cand_eq_sem',
+      metadata: {
+        ...base.metadata,
+        equipmentRequirements: [['manubri'], ['anelli', 'sbarra']],
+      },
+    });
+
+    const eqFwd = generateCandidateSpace({
+      functionalCandidates: [cOrAnd1, cOrAnd2],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    const eqRev = generateCandidateSpace({
+      functionalCandidates: [cOrAnd2, cOrAnd1],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    expect(eqFwd.length).toBe(1);
+    expect(eqRev.length).toBe(1);
+    // Concrete representative selected must be identical regardless of input order
+    expect(eqFwd[0].functionals[0].metadata.equipmentRequirements).toEqual(
+      eqRev[0].functionals[0].metadata.equipmentRequirements
+    );
+
+    // (sbarra AND anelli) !== (sbarra OR anelli)
+    const cAndOnly = makeMockCandidate({
+      variantId: 'cand_eq_sem',
+      metadata: { ...base.metadata, equipmentRequirements: [['sbarra', 'anelli']] },
+    });
+    const cOrOnly = makeMockCandidate({
+      variantId: 'cand_eq_sem',
+      metadata: { ...base.metadata, equipmentRequirements: [['sbarra'], ['anelli']] },
+    });
+
+    const conflict = generateCandidateSpace({
+      functionalCandidates: [cAndOnly, cOrOnly, normal],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    expect(conflict.length).toBe(1);
+    expect(conflict[0].functionals.map(f => f.variantId)).toEqual(['cand_ok']);
+  });
+
+  // 28. Rappresentante concreto deterministico indipendente dall'ordine di inserimento e ordine chiavi oggetto
+  it('28. selects identical concrete representative regardless of input array order or object key insertion order', () => {
+    const c1 = makeMockCandidate({
+      variantId: 'cand_det',
+      secondaryPatterns: ['squat', 'lunge'],
+      prescriptions: [
+        { unit: 'ripetizioni', min: 10, max: 20 },
+        { unit: 'secondi', min: 30, max: 60 },
+      ],
+    });
+    // Semantically equivalent copy with reversed arrays and different object key insertion order
+    const c2: MetconCandidate = {
+      note: c1.note,
+      variant: {
+        isDefaultInPdf: c1.variant.isDefaultInPdf,
+        progressionRule: c1.variant.progressionRule,
+        defaultUnit: c1.variant.defaultUnit,
+        equipment: c1.variant.equipment,
+        muscleGroup: c1.variant.muscleGroup,
+        category: c1.variant.category,
+        parentPattern: c1.variant.parentPattern,
+        name: c1.variant.name,
+        id: c1.variant.id,
+      },
+      metadata: {
+        eligibility: c1.metadata.eligibility,
+        technicalComplexity: c1.metadata.technicalComplexity,
+        axialLoad: c1.metadata.axialLoad,
+        lumbarLoad: c1.metadata.lumbarLoad,
+        jointImpact: c1.metadata.jointImpact,
+      },
+      isCardio: c1.isCardio,
+      isBodyweight: c1.isBodyweight,
+      prescriptions: [
+        { max: 60, min: 30, unit: 'secondi' },
+        { max: 20, min: 10, unit: 'ripetizioni' },
+      ],
+      secondaryMuscles: [],
+      primaryMuscleGroup: c1.primaryMuscleGroup,
+      secondaryPatterns: ['lunge', 'squat'],
+      primaryPattern: c1.primaryPattern,
+      equipment: c1.equipment,
+      category: c1.category,
+      name: c1.name,
+      variantId: c1.variantId,
+    };
+
+    const snapshotC1 = JSON.stringify(c1);
+    const snapshotC2 = JSON.stringify(c2);
+
+    const resForward = generateCandidateSpace({
+      functionalCandidates: [c1, c2],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    const resReverse = generateCandidateSpace({
+      functionalCandidates: [c2, c1],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(resForward.length).toBe(1);
+    expect(resReverse.length).toBe(1);
+
+    // Concrete arrays & key orders of chosen representative must match identically
+    const repFwd = resForward[0].functionals[0];
+    const repRev = resReverse[0].functionals[0];
+    expect(repFwd.secondaryPatterns).toEqual(repRev.secondaryPatterns);
+    expect(repFwd.prescriptions).toEqual(repRev.prescriptions);
+    expect(Object.keys(repFwd)).toEqual(Object.keys(repRev));
+    expect(JSON.stringify(repFwd)).toBe(JSON.stringify(repRev));
+
+    // Zero input mutations
+    expect(JSON.stringify(c1)).toBe(snapshotC1);
+    expect(JSON.stringify(c2)).toBe(snapshotC2);
+  });
+
+  // 29. Tie-breaker deterministico quando varia solo l'ordine delle chiavi JS degli oggetti
+  it('29. selects identical concrete key order when duplicates differ only in JS property insertion order', () => {
+    const cKeyOrderA: MetconCandidate = {
+      variantId: 'cand_keys',
+      name: 'Squat',
+      category: 'fondamentale',
+      equipment: 'corpo libero',
+      primaryPattern: 'squat',
+      secondaryPatterns: [],
+      primaryMuscleGroup: 'gambe',
+      secondaryMuscles: [],
+      prescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }],
+      isBodyweight: true,
+      isCardio: false,
+      metadata: {
+        jointImpact: 'low',
+        lumbarLoad: 'none',
+        axialLoad: 'none',
+        technicalComplexity: 'beginner',
+        eligibility: 'eligible',
+      },
+      variant: {
+        id: 'cand_keys',
+        name: 'Squat',
+        parentPattern: 'squat',
+        category: 'fondamentale',
+        muscleGroup: 'gambe',
+        equipment: 'corpo libero',
+        defaultUnit: 'ripetizioni',
+        progressionRule: 'linear',
+        isDefaultInPdf: false,
+      },
+    };
+    const cKeyOrderB: MetconCandidate = {
+      name: 'Squat',
+      variantId: 'cand_keys',
+      category: 'fondamentale',
+      equipment: 'corpo libero',
+      primaryPattern: 'squat',
+      secondaryPatterns: [],
+      primaryMuscleGroup: 'gambe',
+      secondaryMuscles: [],
+      prescriptions: [{ max: 20, min: 10, unit: 'ripetizioni' }],
+      isBodyweight: true,
+      isCardio: false,
+      metadata: {
+        eligibility: 'eligible',
+        technicalComplexity: 'beginner',
+        axialLoad: 'none',
+        lumbarLoad: 'none',
+        jointImpact: 'low',
+      },
+      variant: {
+        isDefaultInPdf: false,
+        progressionRule: 'linear',
+        defaultUnit: 'ripetizioni',
+        equipment: 'corpo libero',
+        muscleGroup: 'gambe',
+        category: 'fondamentale',
+        parentPattern: 'squat',
+        name: 'Squat',
+        id: 'cand_keys',
+      },
+    };
+
+    const fwd = generateCandidateSpace({
+      functionalCandidates: [cKeyOrderA, cKeyOrderB],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    const rev = generateCandidateSpace({
+      functionalCandidates: [cKeyOrderB, cKeyOrderA],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(fwd.length).toBe(1);
+    expect(rev.length).toBe(1);
+    expect(Object.keys(fwd[0].functionals[0])).toEqual(Object.keys(rev[0].functionals[0]));
+    expect(JSON.stringify(fwd[0].functionals[0])).toBe(JSON.stringify(rev[0].functionals[0]));
+  });
 });

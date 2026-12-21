@@ -1,6 +1,8 @@
 import type { MetconConstraintSet } from '../types/metconEngine';
 import type {
+  ExerciseVariant,
   MetconEquipmentRequirementGroup,
+  MetconExerciseMetadata,
   MetconPrescriptionRange,
   TechnicalComplexityLevel,
 } from '../types/workout';
@@ -37,9 +39,13 @@ const COMPLEXITY_ORDER: Readonly<Record<TechnicalComplexityLevel, number>> = Obj
   advanced: 3,
 });
 
+function compareAsciiStrings(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 function compareCandidatesByVariantId(a: MetconCandidate, b: MetconCandidate): number {
-  if (a.variantId === b.variantId) return 0;
-  return a.variantId < b.variantId ? -1 : 1;
+  return compareAsciiStrings(a.variantId, b.variantId);
 }
 
 function getCandidateRedundancyGroup(candidate: MetconCandidate): string | null {
@@ -52,111 +58,459 @@ function getCandidateRedundancyGroup(candidate: MetconCandidate): string | null 
   return null;
 }
 
-function areStringSetsEquivalent(
-  a: readonly string[] | undefined | null,
-  b: readonly string[] | undefined | null
-): boolean {
-  const arrA = a ? Array.from(new Set(a)).sort() : [];
-  const arrB = b ? Array.from(new Set(b)).sort() : [];
-  if (arrA.length !== arrB.length) return false;
-  for (let i = 0; i < arrA.length; i++) {
-    if (arrA[i] !== arrB[i]) return false;
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function arePrimitiveValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Produces a deterministic, collision-free, type-tagged string representation of an arbitrary value.
+ * - Object keys with `undefined` values are omitted and remaining keys are sorted ASCII-wise
+ *   when `preserveObjectKeyOrderAndUndefined === false`.
+ * - When `preserveObjectKeyOrderAndUndefined === true`, exact own key insertion order and
+ *   explicit `undefined` own properties are preserved as a concrete tie-breaker.
+ * - Never mutates inputs.
+ */
+function serializeValueDeterministically(
+  value: unknown,
+  preserveObjectKeyOrderAndUndefined: boolean,
+  seen: WeakSet<object> = new WeakSet()
+): string {
+  if (value === undefined) return 'u';
+  if (value === null) return 'n';
+  if (typeof value === 'boolean') return value ? 'b:1' : 'b:0';
+  if (typeof value === 'number') {
+    if (Number.isNaN(value)) return 'd:NaN';
+    if (Object.is(value, -0)) return 'd:-0';
+    return `d:${String(value)}`;
+  }
+  if (typeof value === 'string') return `s:${JSON.stringify(value)}`;
+  if (typeof value === 'bigint') return `bi:${value.toString()}`;
+  if (typeof value === 'symbol') return `sym:${String(value)}`;
+  if (typeof value === 'function') return `fn:${value.name}`;
+
+  if (typeof value === 'object') {
+    if (seen.has(value)) return 'ref:cycle';
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        const parts: string[] = [];
+        for (let i = 0; i < value.length; i++) {
+          const hasIdx = Object.prototype.hasOwnProperty.call(value, i);
+          parts.push(
+            hasIdx
+              ? serializeValueDeterministically(
+                  value[i],
+                  preserveObjectKeyOrderAndUndefined,
+                  seen
+                )
+              : 'hole'
+          );
+        }
+        return `a:[${parts.join(',')}]`;
+      }
+
+      const obj = value as Record<string, unknown>;
+      const rawKeys = Object.keys(obj);
+      const keys = preserveObjectKeyOrderAndUndefined
+        ? rawKeys
+        : rawKeys.filter(k => obj[k] !== undefined).sort(compareAsciiStrings);
+
+      const entries = keys.map(
+        k =>
+          `${JSON.stringify(k)}:${serializeValueDeterministically(
+            obj[k],
+            preserveObjectKeyOrderAndUndefined,
+            seen
+          )}`
+      );
+      return `o:{${entries.join(',')}}`;
+    } finally {
+      seen.delete(value);
+    }
+  }
+
+  return `other:${String(value)}`;
+}
+
+function areUnknownValuesStructurallyEqual(a: unknown, b: unknown): boolean {
+  if (arePrimitiveValuesEqual(a, b)) return true;
+  if (a === undefined || b === undefined || a === null || b === null) return false;
+  if (typeof a !== typeof b) return false;
+
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b)) return false;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!areUnknownValuesStructurallyEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const keysA = Object.keys(a).filter(k => a[k] !== undefined).sort(compareAsciiStrings);
+    const keysB = Object.keys(b).filter(k => b[k] !== undefined).sort(compareAsciiStrings);
+    if (keysA.length !== keysB.length) return false;
+    for (let i = 0; i < keysA.length; i++) {
+      const key = keysA[i];
+      if (key !== keysB[i]) return false;
+      if (!areUnknownValuesStructurallyEqual(a[key], b[key])) return false;
+    }
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Compares unordered collections (e.g. secondaryPatterns, secondaryMuscles,
+ * eligibilityRestrictions, allowedFormats, environmentRequirements).
+ * Strictly distinguishes `undefined`, `null`, `[]`, and non-empty arrays.
+ * Preserves element multiplicity (no silent deduplication of malformed duplicates).
+ */
+function areUnorderedArraysEquivalent(a: unknown, b: unknown): boolean {
+  if (a === undefined && b === undefined) return true;
+  if (a === undefined || b === undefined) return false;
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  if (!Array.isArray(a) || !Array.isArray(b)) {
+    return areUnknownValuesStructurallyEqual(a, b);
+  }
+  if (a.length !== b.length) return false;
+
+  const normA = a
+    .map(item => serializeValueDeterministically(item, false))
+    .sort(compareAsciiStrings);
+  const normB = b
+    .map(item => serializeValueDeterministically(item, false))
+    .sort(compareAsciiStrings);
+
+  for (let i = 0; i < normA.length; i++) {
+    if (normA[i] !== normB[i]) return false;
   }
   return true;
 }
 
+/**
+ * Compares `prescriptions` collections as unordered sets of prescription range objects.
+ * Strictly distinguishes `undefined`, `null`, `[]`, and compares all fields of each entry
+ * (`unit`, `min`, `max`, plus any unexpected runtime fields) without key-order sensitivity.
+ */
 function arePrescriptionsEquivalent(
   a: readonly MetconPrescriptionRange[] | undefined | null,
   b: readonly MetconPrescriptionRange[] | undefined | null
 ): boolean {
-  const normA = (a ?? []).map(r => `${r.unit}:${r.min}:${r.max}`).sort();
-  const normB = (b ?? []).map(r => `${r.unit}:${r.min}:${r.max}`).sort();
-  if (normA.length !== normB.length) return false;
-  for (let i = 0; i < normA.length; i++) {
-    if (normA[i] !== normB[i]) return false;
-  }
-  return true;
+  return areUnorderedArraysEquivalent(a, b);
 }
 
+/**
+ * Compares `equipmentRequirements` with true OR-of-AND semantics:
+ * - Outer array is an unordered collection of alternative groups (OR).
+ * - Each inner group is an unordered collection of required equipment tokens (AND).
+ * - Strictly distinguishes `undefined`, `null`, `[]`, `[[]]`, and non-array runtime entries.
+ */
 function areEquipmentReqsEquivalent(
   a: readonly MetconEquipmentRequirementGroup[] | undefined | null,
   b: readonly MetconEquipmentRequirementGroup[] | undefined | null
 ): boolean {
-  const normA = (a ?? [])
-    .map(g => (Array.isArray(g) ? [...g].sort().join('+') : ''))
-    .sort();
-  const normB = (b ?? [])
-    .map(g => (Array.isArray(g) ? [...g].sort().join('+') : ''))
-    .sort();
-  if (normA.length !== normB.length) return false;
+  if (a === undefined && b === undefined) return true;
+  if (a === undefined || b === undefined) return false;
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  if (!Array.isArray(a) || !Array.isArray(b)) {
+    return areUnknownValuesStructurallyEqual(a, b);
+  }
+  if (a.length !== b.length) return false;
+
+  const serializeGroup = (group: unknown): string => {
+    if (!Array.isArray(group)) {
+      return `raw:${serializeValueDeterministically(group, false)}`;
+    }
+    const sortedTokens = group
+      .map(token => serializeValueDeterministically(token, false))
+      .sort(compareAsciiStrings);
+    return `group:[${sortedTokens.join(',')}]`;
+  };
+
+  const normA = a.map(serializeGroup).sort(compareAsciiStrings);
+  const normB = b.map(serializeGroup).sort(compareAsciiStrings);
+
   for (let i = 0; i < normA.length; i++) {
     if (normA[i] !== normB[i]) return false;
   }
   return true;
 }
 
+const KNOWN_METADATA_KEYS: ReadonlySet<string> = new Set([
+  'jointImpact',
+  'lumbarLoad',
+  'axialLoad',
+  'technicalComplexity',
+  'eligibility',
+  'eligibilityRestrictions',
+  'allowedFormats',
+  'eligibilityNotes',
+  'prescriptions',
+  'loadMode',
+  'equipmentRequirements',
+  'environmentRequirements',
+  'redundancyGroup',
+]);
+
+function haveExtraKeysConflict(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+  knownKeys: ReadonlySet<string>
+): boolean {
+  const extraA = Object.keys(a)
+    .filter(k => !knownKeys.has(k) && a[k] !== undefined)
+    .sort(compareAsciiStrings);
+  const extraB = Object.keys(b)
+    .filter(k => !knownKeys.has(k) && b[k] !== undefined)
+    .sort(compareAsciiStrings);
+
+  if (extraA.length !== extraB.length) return true;
+  for (let i = 0; i < extraA.length; i++) {
+    const key = extraA[i];
+    if (key !== extraB[i]) return true;
+    if (!areUnknownValuesStructurallyEqual(a[key], b[key])) return true;
+  }
+  return false;
+}
+
 /**
- * Checks whether two candidates with the same variantId have strictly equivalent domain representations.
- * Examines all attributes that can influence selection, prescriptions, scoring, eligibility, or execution.
- * Unordered collections (e.g. secondary patterns/muscles, restrictions) are compared set-wise.
+ * Compares all 13 properties of `MetconExerciseMetadata`, strictly distinguishing
+ * `undefined`, `null`, `''`, and `[]`.
  */
-function areCandidatesEquivalent(a: MetconCandidate, b: MetconCandidate): boolean {
-  if (a.variantId !== b.variantId) return false;
-  if (a.name !== b.name) return false;
-  if (a.category !== b.category) return false;
-  if (a.equipment !== b.equipment) return false;
-  if (a.isBodyweight !== b.isBodyweight) return false;
-  if (a.isCardio !== b.isCardio) return false;
-  if (a.primaryPattern !== b.primaryPattern) return false;
-  if (a.primaryMuscleGroup !== b.primaryMuscleGroup) return false;
-  if (a.defaultWeightKg !== b.defaultWeightKg) return false;
-  if ((a.note ?? '') !== (b.note ?? '')) return false;
+function areMetadataEquivalent(
+  metaA: MetconExerciseMetadata | undefined | null,
+  metaB: MetconExerciseMetadata | undefined | null
+): boolean {
+  if (metaA === undefined && metaB === undefined) return true;
+  if (metaA === undefined || metaB === undefined) return false;
+  if (metaA === null && metaB === null) return true;
+  if (metaA === null || metaB === null) return false;
+  if (!isPlainObject(metaA) || !isPlainObject(metaB)) {
+    return areUnknownValuesStructurallyEqual(metaA, metaB);
+  }
 
-  if (!areStringSetsEquivalent(a.secondaryPatterns, b.secondaryPatterns)) return false;
-  if (!areStringSetsEquivalent(a.secondaryMuscles, b.secondaryMuscles)) return false;
-  if (!arePrescriptionsEquivalent(a.prescriptions, b.prescriptions)) return false;
-  if (!areStringSetsEquivalent(a.allowedFormats, b.allowedFormats)) return false;
-  if (getCandidateRedundancyGroup(a) !== getCandidateRedundancyGroup(b)) return false;
+  if (!arePrimitiveValuesEqual(metaA.jointImpact, metaB.jointImpact)) return false;
+  if (!arePrimitiveValuesEqual(metaA.lumbarLoad, metaB.lumbarLoad)) return false;
+  if (!arePrimitiveValuesEqual(metaA.axialLoad, metaB.axialLoad)) return false;
+  if (!arePrimitiveValuesEqual(metaA.technicalComplexity, metaB.technicalComplexity)) return false;
+  if (!arePrimitiveValuesEqual(metaA.eligibility, metaB.eligibility)) return false;
+  if (!arePrimitiveValuesEqual(metaA.loadMode, metaB.loadMode)) return false;
+  if (!arePrimitiveValuesEqual(metaA.eligibilityNotes, metaB.eligibilityNotes)) return false;
+  if (!arePrimitiveValuesEqual(metaA.redundancyGroup, metaB.redundancyGroup)) return false;
 
-  // Metadata domain equivalence
-  const metaA = a.metadata;
-  const metaB = b.metadata;
-  if (!metaA && !metaB) return true;
-  if (!metaA || !metaB) return false;
+  if (!areUnorderedArraysEquivalent(metaA.eligibilityRestrictions, metaB.eligibilityRestrictions)) {
+    return false;
+  }
+  if (!areUnorderedArraysEquivalent(metaA.allowedFormats, metaB.allowedFormats)) return false;
+  if (!areUnorderedArraysEquivalent(metaA.environmentRequirements, metaB.environmentRequirements)) {
+    return false;
+  }
+  if (!arePrescriptionsEquivalent(metaA.prescriptions, metaB.prescriptions)) return false;
+  if (!areEquipmentReqsEquivalent(metaA.equipmentRequirements, metaB.equipmentRequirements)) {
+    return false;
+  }
 
-  if (metaA.jointImpact !== metaB.jointImpact) return false;
-  if (metaA.lumbarLoad !== metaB.lumbarLoad) return false;
-  if (metaA.axialLoad !== metaB.axialLoad) return false;
-  if (metaA.technicalComplexity !== metaB.technicalComplexity) return false;
-  if (metaA.eligibility !== metaB.eligibility) return false;
-  if (metaA.loadMode !== metaB.loadMode) return false;
-  if ((metaA.eligibilityNotes ?? '') !== (metaB.eligibilityNotes ?? '')) return false;
   if (
-    (metaA.redundancyGroup ?? '').trim().toLowerCase() !==
-    (metaB.redundancyGroup ?? '').trim().toLowerCase()
+    haveExtraKeysConflict(
+      metaA as unknown as Record<string, unknown>,
+      metaB as unknown as Record<string, unknown>,
+      KNOWN_METADATA_KEYS
+    )
   ) {
     return false;
   }
 
-  if (!areStringSetsEquivalent(metaA.eligibilityRestrictions, metaB.eligibilityRestrictions)) return false;
-  if (!areStringSetsEquivalent(metaA.allowedFormats, metaB.allowedFormats)) return false;
-  if (!areStringSetsEquivalent(metaA.environmentRequirements, metaB.environmentRequirements)) return false;
-  if (!arePrescriptionsEquivalent(metaA.prescriptions, metaB.prescriptions)) return false;
-  if (!areEquipmentReqsEquivalent(metaA.equipmentRequirements, metaB.equipmentRequirements)) return false;
+  return true;
+}
+
+const KNOWN_VARIANT_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'name',
+  'parentPattern',
+  'category',
+  'muscleGroup',
+  'equipment',
+  'defaultUnit',
+  'progressionRule',
+  'suggestedStepKg',
+  'isDefaultInPdf',
+  'notes',
+  'isArchived',
+  'archivedAt',
+  'primaryPattern',
+  'secondaryPatterns',
+  'secondaryMuscles',
+  'metconMetadata',
+]);
+
+/**
+ * Compares all 17 properties of `ExerciseVariant`, strictly distinguishing
+ * `undefined`, `null`, `''`, and `[]`.
+ */
+function areVariantsEquivalent(
+  varA: ExerciseVariant | undefined | null,
+  varB: ExerciseVariant | undefined | null
+): boolean {
+  if (varA === undefined && varB === undefined) return true;
+  if (varA === undefined || varB === undefined) return false;
+  if (varA === null && varB === null) return true;
+  if (varA === null || varB === null) return false;
+  if (!isPlainObject(varA) || !isPlainObject(varB)) {
+    return areUnknownValuesStructurallyEqual(varA, varB);
+  }
+
+  if (!arePrimitiveValuesEqual(varA.id, varB.id)) return false;
+  if (!arePrimitiveValuesEqual(varA.name, varB.name)) return false;
+  if (!arePrimitiveValuesEqual(varA.parentPattern, varB.parentPattern)) return false;
+  if (!arePrimitiveValuesEqual(varA.category, varB.category)) return false;
+  if (!arePrimitiveValuesEqual(varA.muscleGroup, varB.muscleGroup)) return false;
+  if (!arePrimitiveValuesEqual(varA.equipment, varB.equipment)) return false;
+  if (!arePrimitiveValuesEqual(varA.defaultUnit, varB.defaultUnit)) return false;
+  if (!arePrimitiveValuesEqual(varA.progressionRule, varB.progressionRule)) return false;
+  if (!arePrimitiveValuesEqual(varA.suggestedStepKg, varB.suggestedStepKg)) return false;
+  if (!arePrimitiveValuesEqual(varA.isDefaultInPdf, varB.isDefaultInPdf)) return false;
+  if (!arePrimitiveValuesEqual(varA.notes, varB.notes)) return false;
+  if (!arePrimitiveValuesEqual(varA.isArchived, varB.isArchived)) return false;
+  if (!arePrimitiveValuesEqual(varA.archivedAt, varB.archivedAt)) return false;
+  if (!arePrimitiveValuesEqual(varA.primaryPattern, varB.primaryPattern)) return false;
+
+  if (!areUnorderedArraysEquivalent(varA.secondaryPatterns, varB.secondaryPatterns)) return false;
+  if (!areUnorderedArraysEquivalent(varA.secondaryMuscles, varB.secondaryMuscles)) return false;
+  if (!areMetadataEquivalent(varA.metconMetadata, varB.metconMetadata)) return false;
+
+  if (
+    haveExtraKeysConflict(
+      varA as unknown as Record<string, unknown>,
+      varB as unknown as Record<string, unknown>,
+      KNOWN_VARIANT_KEYS
+    )
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+const KNOWN_CANDIDATE_KEYS: ReadonlySet<string> = new Set([
+  'variantId',
+  'name',
+  'category',
+  'equipment',
+  'primaryPattern',
+  'secondaryPatterns',
+  'primaryMuscleGroup',
+  'secondaryMuscles',
+  'prescriptions',
+  'isBodyweight',
+  'isCardio',
+  'allowedFormats',
+  'metadata',
+  'variant',
+  'defaultWeightKg',
+  'note',
+]);
+
+/**
+ * Checks whether two candidates with the same variantId have strictly equivalent domain representations.
+ * Examines every attribute of `MetconCandidate`, `MetconExerciseMetadata`, and `ExerciseVariant`
+ * that can influence selection, prescriptions, scoring, eligibility, execution, or downstream behavior.
+ * Unordered collections (e.g. secondaryPatterns, secondaryMuscles, prescriptions, equipmentRequirements)
+ * are compared independently of element order while strictly distinguishing `undefined`, `null`, and `[]`.
+ */
+function areCandidatesEquivalent(a: MetconCandidate, b: MetconCandidate): boolean {
+  if (!arePrimitiveValuesEqual(a.variantId, b.variantId)) return false;
+  if (!arePrimitiveValuesEqual(a.name, b.name)) return false;
+  if (!arePrimitiveValuesEqual(a.category, b.category)) return false;
+  if (!arePrimitiveValuesEqual(a.equipment, b.equipment)) return false;
+  if (!arePrimitiveValuesEqual(a.isBodyweight, b.isBodyweight)) return false;
+  if (!arePrimitiveValuesEqual(a.isCardio, b.isCardio)) return false;
+  if (!arePrimitiveValuesEqual(a.primaryPattern, b.primaryPattern)) return false;
+  if (!arePrimitiveValuesEqual(a.primaryMuscleGroup, b.primaryMuscleGroup)) return false;
+  if (!arePrimitiveValuesEqual(a.defaultWeightKg, b.defaultWeightKg)) return false;
+  if (!arePrimitiveValuesEqual(a.note, b.note)) return false;
+
+  if (!areUnorderedArraysEquivalent(a.secondaryPatterns, b.secondaryPatterns)) return false;
+  if (!areUnorderedArraysEquivalent(a.secondaryMuscles, b.secondaryMuscles)) return false;
+  if (!arePrescriptionsEquivalent(a.prescriptions, b.prescriptions)) return false;
+  if (!areUnorderedArraysEquivalent(a.allowedFormats, b.allowedFormats)) return false;
+
+  if (!areMetadataEquivalent(a.metadata, b.metadata)) return false;
+  if (!areVariantsEquivalent(a.variant, b.variant)) return false;
+
+  if (
+    haveExtraKeysConflict(
+      a as unknown as Record<string, unknown>,
+      b as unknown as Record<string, unknown>,
+      KNOWN_CANDIDATE_KEYS
+    )
+  ) {
+    return false;
+  }
 
   return true;
 }
 
 /**
+ * Selects a single concrete representative from a group of semantically equivalent candidates
+ * in a way that is 100% independent of input array order and never mutates any candidate or array.
+ */
+function selectDeterministicRepresentative(
+  equivalentCandidates: readonly MetconCandidate[]
+): MetconCandidate {
+  let best = equivalentCandidates[0];
+  let bestPrimaryKey = serializeValueDeterministically(best, false);
+  let bestSecondaryKey: string | null = null;
+
+  for (let i = 1; i < equivalentCandidates.length; i++) {
+    const current = equivalentCandidates[i];
+    const currentPrimaryKey = serializeValueDeterministically(current, false);
+    const primaryCmp = compareAsciiStrings(currentPrimaryKey, bestPrimaryKey);
+
+    if (primaryCmp < 0) {
+      best = current;
+      bestPrimaryKey = currentPrimaryKey;
+      bestSecondaryKey = null;
+    } else if (primaryCmp === 0) {
+      if (bestSecondaryKey === null) {
+        bestSecondaryKey = serializeValueDeterministically(best, true);
+      }
+      const currentSecondaryKey = serializeValueDeterministically(current, true);
+      if (compareAsciiStrings(currentSecondaryKey, bestSecondaryKey) < 0) {
+        best = current;
+        bestSecondaryKey = currentSecondaryKey;
+      }
+    }
+  }
+
+  return best;
+}
+
+/**
  * Deterministically deduplicates candidate objects sharing the same variantId.
- * - If duplicates have equivalent metadata, keeps one representative copy deterministically.
- * - If duplicates have conflicting metadata, excludes the variantId completely (never picks arbitrarily).
- * The operation is 100% independent of array ordering.
+ * - If all duplicates are semantically equivalent, selects one concrete representative
+ *   deterministically (independent of input order, without mutating inputs).
+ * - If duplicates have even a single semantically relevant difference, excludes the variantId completely.
+ * The operation is 100% independent of input array ordering.
  */
 function deduplicateCandidatePool(
   candidates: readonly MetconCandidate[]
 ): readonly MetconCandidate[] {
-  // Group by variantId
   const groups = new Map<string, MetconCandidate[]>();
   for (const c of candidates) {
     if (!c || typeof c.variantId !== 'string') continue;
@@ -169,20 +523,17 @@ function deduplicateCandidatePool(
   }
 
   const result: MetconCandidate[] = [];
-
-  // Sort keys alphabetically for canonical deterministic processing
-  const sortedIds = Array.from(groups.keys()).sort();
+  const sortedIds = Array.from(groups.keys()).sort(compareAsciiStrings);
 
   for (const id of sortedIds) {
     const list = groups.get(id)!;
     if (list.length === 1) {
       result.push(list[0]);
     } else {
-      // Check if all entries in the group are equivalent
       const first = list[0];
       const allEquivalent = list.slice(1).every(item => areCandidatesEquivalent(first, item));
       if (allEquivalent) {
-        result.push(first);
+        result.push(selectDeterministicRepresentative(list));
       }
       // If conflicting, the variantId is excluded completely (avoids arbitrary selection based on array order)
     }
