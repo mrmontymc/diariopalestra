@@ -915,4 +915,247 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     expect(afterInvalid.selectionDiagnostics?.rejectedByValidationCount).toBe(1);
     expect(afterInvalid.selectionDiagnostics?.evaluatedCount).toBe(scoredKeys.length);
   });
+
+  it('15. M.3.2.9.3.6: enforces global 64-attempt validation budget across random multi-format generation and skips remaining formats on exhaustion', () => {
+    const ctx = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      INITIAL_EXERCISE_VARIANTS
+    );
+
+    const validateSpy = vi
+      .spyOn(metconValidation, 'validateGeneratedMetcon')
+      .mockReturnValue({
+        ok: false,
+        errors: ['Fallimento globale controllato su tutti i formati.'],
+      });
+
+    // preferredType: 'random' produces 3 candidate formats; global budget MUST still cap at 64 total calls!
+    const resA = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'random',
+      durationMin: 12,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'global_budget_random_all_fail',
+    });
+    const callsA = validateSpy.mock.calls.length;
+
+    validateSpy.mockClear();
+    const resB = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'random',
+      durationMin: 12,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'global_budget_random_all_fail',
+    });
+    const callsB = validateSpy.mock.calls.length;
+
+    expect(callsA).toBe(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS);
+    expect(callsB).toBe(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS);
+    expect(resA.status).toBe('insufficient_candidates');
+    expect(resA.allMovements).toEqual([]);
+    expect(resA.error).toContain(String(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS));
+
+    const diagA = resA.selectionDiagnostics!;
+    expect(diagA.validationAttempts).toBe(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS);
+    expect(diagA.maxValidationAttempts).toBe(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS);
+    expect(diagA.remainingValidationAttempts).toBe(0);
+    expect(diagA.rejectedByValidationCount).toBe(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS);
+    expect(diagA.validationBudgetExhausted).toBe(true);
+    expect(diagA.attemptedFormats).toHaveLength(1);
+    expect(diagA.skippedFormatsDueToBudget).toHaveLength(2);
+    expect(diagA.validationAttemptsByFormat?.[diagA.attemptedFormats![0]]).toBe(
+      METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS
+    );
+
+    // Determinism across repeated runs with identical seed
+    expect(resB.selectionDiagnostics?.validationAttempts).toBe(diagA.validationAttempts);
+    expect(resB.selectionDiagnostics?.attemptedFormats).toEqual(diagA.attemptedFormats);
+    expect(resB.selectionDiagnostics?.skippedFormatsDueToBudget).toEqual(
+      diagA.skippedFormatsDueToBudget
+    );
+    expect(resB.selectionDiagnostics?.validationAttemptsByFormat).toEqual(
+      diagA.validationAttemptsByFormat
+    );
+  });
+
+  it('16. M.3.2.9.3.6: shares budget across format transitions without resetting counter and counts each validation exactly once', () => {
+    const ctx = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    // Probe format order deterministically for this seed when first format fails all validations
+    const realValidate = metconValidation.validateGeneratedMetcon;
+    const calledFormats: string[] = [];
+
+    const firstProbeSpy = vi
+      .spyOn(metconValidation, 'validateGeneratedMetcon')
+      .mockImplementation((cand, vCtx) => {
+        if (calledFormats.length === 0) {
+          calledFormats.push(cand.type);
+        }
+        return { ok: false, errors: ['Scarto'] };
+      });
+    generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'random',
+      durationMin: 12,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'global_budget_partial_cross_format',
+    });
+    const firstFmt = calledFormats[0];
+    expect(firstFmt).toBeDefined();
+    firstProbeSpy.mockReset();
+
+    // Now use a small catalog where firstFmt fails ONLY N < 64 times across all its attempts,
+    // forcing transition to the second format with remaining budget = 64 - N.
+    const smallCatalog = INITIAL_EXERCISE_VARIANTS.filter(v =>
+      ['air_squat', 'sit_up', 'box_step_up', 'push_up', 'rowing_machine'].includes(v.id)
+    ).map(v => ({
+      ...v,
+      metconMetadata: {
+        ...v.metconMetadata!,
+        redundancyGroup: undefined,
+      },
+    }));
+
+    const callsByFormat: Record<string, number> = {};
+    let totalCalls = 0;
+    const spy = vi
+      .spyOn(metconValidation, 'validateGeneratedMetcon')
+      .mockImplementation((cand, vCtx) => {
+        totalCalls++;
+        callsByFormat[cand.type] = (callsByFormat[cand.type] ?? 0) + 1;
+        if (cand.type === firstFmt) {
+          return { ok: false, errors: [`Scarto controllato per formato ${firstFmt}.`] };
+        }
+        return realValidate(cand, vCtx);
+      });
+
+    const result = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'random',
+      durationMin: 12,
+      variants: smallCatalog,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'global_budget_partial_cross_format',
+    });
+
+    const diag = result.selectionDiagnostics!;
+    expect(result.status).toBe('complete');
+    expect(result.type).not.toBe(firstFmt);
+    expect(totalCalls).toBeLessThanOrEqual(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS);
+    expect(spy).toHaveBeenCalledTimes(totalCalls);
+    // Exact 1:1 accounting: NO double counting and NO counter reset across formats
+    expect(diag.validationAttempts).toBe(totalCalls);
+    expect(diag.maxValidationAttempts).toBe(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS);
+    expect(diag.remainingValidationAttempts).toBe(
+      METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS - totalCalls
+    );
+    expect(diag.validationBudgetExhausted).toBe(false);
+    expect(diag.attemptedFormats?.length).toBeGreaterThanOrEqual(2);
+    expect(diag.attemptedFormats?.[0]).toBe(firstFmt);
+    expect(diag.validationAttemptsByFormat).toEqual(callsByFormat);
+    const sumByFormat = Object.values(diag.validationAttemptsByFormat ?? {}).reduce<number>(
+      (acc, n) => acc + (n ?? 0),
+      0
+    );
+    expect(sumByFormat).toBe(totalCalls);
+    expect(diag.skippedFormatsDueToBudget).toEqual([]);
+  });
+
+  it('17. M.3.2.9.3.6: shares single budget across D-06 fallback levels (L0 -> L1 -> L2) without resetting counter', () => {
+    const smallCatalog = INITIAL_EXERCISE_VARIANTS.filter(v =>
+      ['air_squat', 'sit_up', 'push_up', 'floor_press_manubri'].includes(v.id)
+    ).map(v => ({
+      ...v,
+      metconMetadata: {
+        ...v.metconMetadata!,
+        redundancyGroup: undefined,
+      },
+    }));
+
+    const ctx = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      smallCatalog
+    );
+
+    // Seed 'd06_l0l1l2_2' with explicit durationMin=12 selects nominalCount=3.
+    // Reject every eligible-only tuple (both 3-move L0 and 2-move L1) so fallback escalates into L2 (with conditional).
+    // Counter must accumulate cleanly across L0 (1 call) + L1 (3 calls) + L2 (4 calls incl. conditional) = 8 calls.
+    const realValidate = metconValidation.validateGeneratedMetcon;
+    const validateSpy = vi
+      .spyOn(metconValidation, 'validateGeneratedMetcon')
+      .mockImplementation((cand, vCtx) => {
+        if (!cand.allMovements.some(m => m.variantId === 'floor_press_manubri')) {
+          return { ok: false, errors: ['Scarto controllato L0/L1 per verificare condivisione budget.'] };
+        }
+        return realValidate(cand, vCtx);
+      });
+
+    const res = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'amrap',
+      durationMin: 12,
+      variants: smallCatalog,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'd06_l0l1l2_2',
+    });
+
+    const diag = res.selectionDiagnostics!;
+    expect(res.status).toBe('complete');
+    expect(res.fallbackDiagnostics?.appliedLevel).toBe('level_2_conditional_admission');
+    expect(res.fallbackDiagnostics?.attemptedLevels).toContain('level_1_count_reduction');
+    expect(res.fallbackDiagnostics?.attemptedLevels).toContain('level_2_conditional_admission');
+    // L0 (1 eligible 3-tuple rejected) + L1 (3 eligible 2-tuples rejected) + L2 (1 eligible rejected + 3 conditional valid) = 8
+    expect(validateSpy.mock.calls.length).toBe(8);
+    expect(diag.validationAttempts).toBe(8);
+    expect(diag.rejectedByValidationCount).toBe(5);
+    expect(diag.remainingValidationAttempts).toBe(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS - 8);
+    expect(diag.validationBudgetExhausted).toBe(false);
+    expect(diag.validationAttemptsByFormat?.amrap).toBe(8);
+  });
+
+  it('18. M.3.2.9.3.6: explicit format never exceeds 64 global validation attempts and reports remaining budget when finishing early', () => {
+    const smallCatalog = INITIAL_EXERCISE_VARIANTS.filter(v =>
+      ['air_squat', 'sit_up', 'push_up'].includes(v.id)
+    ).map(v => ({
+      ...v,
+      metconMetadata: {
+        ...v.metconMetadata!,
+        redundancyGroup: undefined,
+      },
+    }));
+    const ctx = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      smallCatalog
+    );
+    const validateSpy = vi.spyOn(metconValidation, 'validateGeneratedMetcon');
+
+    const res = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'amrap',
+      functionalCount: 2,
+      durationMin: 12,
+      variants: smallCatalog,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'global_budget_early_finish',
+    });
+
+    const diag = res.selectionDiagnostics!;
+    expect(res.status).toBe('complete');
+    expect(validateSpy.mock.calls.length).toBe(3); // C(3,2) = 3 tuples
+    expect(diag.validationAttempts).toBe(3);
+    expect(diag.maxValidationAttempts).toBe(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS);
+    expect(diag.remainingValidationAttempts).toBe(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS - 3);
+    expect(diag.validationBudgetExhausted).toBe(false);
+    expect(diag.attemptedFormats).toEqual(['amrap']);
+    expect(diag.skippedFormatsDueToBudget).toEqual([]);
+    expect(diag.validationAttemptsByFormat).toEqual({ amrap: 3 });
+  });
 });

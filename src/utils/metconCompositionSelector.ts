@@ -47,8 +47,13 @@ export interface MetconSelectionDiagnostics {
   readonly selectedVariantIds: readonly string[];
   readonly selectionReasons: readonly string[];
   readonly validationAttempts?: number;
+  readonly maxValidationAttempts?: number;
+  readonly remainingValidationAttempts?: number;
   readonly rejectedByValidationCount?: number;
   readonly validationBudgetExhausted?: boolean;
+  readonly validationAttemptsByFormat?: Readonly<Partial<Record<string, number>>>;
+  readonly attemptedFormats?: readonly string[];
+  readonly skippedFormatsDueToBudget?: readonly string[];
   readonly spaceDiagnostics?: MetconSpaceGenerationDiagnostics;
 }
 
