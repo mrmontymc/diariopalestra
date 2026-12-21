@@ -1,6 +1,5 @@
 import type {
   ConditioningProfileRuleSet,
-  MetconConstraintSet,
   MetconEngineContext,
 } from '../types/metconEngine';
 import type {
@@ -40,7 +39,7 @@ export interface CompositionScoreBreakdown {
 
 export interface ScoredCompositionResult {
   /**
-   * Explicitly null in M.3.2.9.3.1-R:
+   * Explicitly null in M.3.2.9.3.1-R / R2:
    * Arbitrary weighted composite scores are eliminated.
    * Multi-dimensional evaluation is preserved as distinct dimensions.
    */
@@ -54,7 +53,6 @@ export interface ScoredCompositionResult {
 export interface ScoreCompositionParams {
   readonly tuple: CandidateTuple;
   readonly profile?: ConditioningProfileRuleSet | null;
-  readonly constraints?: MetconConstraintSet | null;
   readonly context?: MetconEngineContext | null;
 }
 
@@ -70,6 +68,41 @@ const STRESS_LOAD_SCORES: Readonly<Record<StressLoadLevel, number>> = Object.fre
   moderate: 1.0,
   high: 2.0,
 });
+
+const VALID_JOINT_IMPACT_SET: ReadonlySet<string> = new Set<string>(['low', 'moderate', 'high']);
+
+const VALID_STRESS_LOAD_SET: ReadonlySet<string> = new Set<string>([
+  'none',
+  'low',
+  'moderate',
+  'high',
+]);
+
+const VALID_TECHNICAL_COMPLEXITY_SET: ReadonlySet<string> = new Set<string>([
+  'beginner',
+  'intermediate',
+  'advanced',
+]);
+
+const VALID_MOVEMENT_PATTERN_SET: ReadonlySet<string> = new Set<string>([
+  'push_horizontal',
+  'push_vertical',
+  'pull_horizontal',
+  'pull_vertical',
+  'squat',
+  'hinge',
+  'lunge',
+  'carry',
+  'locomotion',
+  'cyclic_cardio',
+  'core_stability',
+  'core_dynamic',
+  'ballistic_power',
+  'olympic_lift',
+  'gymnastics',
+  'mobility',
+  'isolation',
+]);
 
 const POSTERIOR_CHAIN_MUSCLES: ReadonlySet<MuscleGroup> = new Set<MuscleGroup>([
   'dorso',
@@ -503,7 +536,8 @@ function scoreJointSpinalStress(
   let highAxialCount = 0;
 
   let prefViolations = 0;
-  let missingMetadataCount = 0;
+  let validFieldsCount = 0;
+  let missingOrInvalidFieldsCount = 0;
 
   const prefMaxJoint = profile?.stressPreferences.preferredMaxJointImpact;
   const prefMaxLumbar = profile?.stressPreferences.preferredMaxLumbarLoad;
@@ -512,15 +546,24 @@ function scoreJointSpinalStress(
   for (const m of movements) {
     const meta = m.metadata;
     if (!meta) {
-      missingMetadataCount++;
+      missingOrInvalidFieldsCount += 3;
       missingDataWarnings.push(`Metadati assenti per ${m.variantId}.`);
       continue;
     }
 
-    if (meta.jointImpact === undefined || meta.jointImpact === null) {
-      missingMetadataCount++;
-      missingDataWarnings.push(`jointImpact mancante per ${m.variantId}.`);
+    if (
+      meta.jointImpact === undefined ||
+      meta.jointImpact === null ||
+      !VALID_JOINT_IMPACT_SET.has(meta.jointImpact)
+    ) {
+      missingOrInvalidFieldsCount++;
+      missingDataWarnings.push(
+        meta.jointImpact === undefined || meta.jointImpact === null
+          ? `jointImpact mancante per ${m.variantId}.`
+          : `jointImpact non valido ("${meta.jointImpact}") per ${m.variantId}.`
+      );
     } else {
+      validFieldsCount++;
       const jScore = JOINT_IMPACT_SCORES[meta.jointImpact] ?? 0;
       totalJointImpact += jScore;
       if (meta.jointImpact === 'high') highJointCount++;
@@ -529,10 +572,19 @@ function scoreJointSpinalStress(
       }
     }
 
-    if (meta.lumbarLoad === undefined || meta.lumbarLoad === null) {
-      missingMetadataCount++;
-      missingDataWarnings.push(`lumbarLoad mancante per ${m.variantId}.`);
+    if (
+      meta.lumbarLoad === undefined ||
+      meta.lumbarLoad === null ||
+      !VALID_STRESS_LOAD_SET.has(meta.lumbarLoad)
+    ) {
+      missingOrInvalidFieldsCount++;
+      missingDataWarnings.push(
+        meta.lumbarLoad === undefined || meta.lumbarLoad === null
+          ? `lumbarLoad mancante per ${m.variantId}.`
+          : `lumbarLoad non valido ("${meta.lumbarLoad}") per ${m.variantId}.`
+      );
     } else {
+      validFieldsCount++;
       const lScore = STRESS_LOAD_SCORES[meta.lumbarLoad] ?? 0;
       totalLumbarLoad += lScore;
       if (meta.lumbarLoad === 'high') highLumbarCount++;
@@ -541,10 +593,19 @@ function scoreJointSpinalStress(
       }
     }
 
-    if (meta.axialLoad === undefined || meta.axialLoad === null) {
-      missingMetadataCount++;
-      missingDataWarnings.push(`axialLoad mancante per ${m.variantId}.`);
+    if (
+      meta.axialLoad === undefined ||
+      meta.axialLoad === null ||
+      !VALID_STRESS_LOAD_SET.has(meta.axialLoad)
+    ) {
+      missingOrInvalidFieldsCount++;
+      missingDataWarnings.push(
+        meta.axialLoad === undefined || meta.axialLoad === null
+          ? `axialLoad mancante per ${m.variantId}.`
+          : `axialLoad non valido ("${meta.axialLoad}") per ${m.variantId}.`
+      );
     } else {
+      validFieldsCount++;
       const aScore = STRESS_LOAD_SCORES[meta.axialLoad] ?? 0;
       totalAxialLoad += aScore;
       if (meta.axialLoad === 'high') highAxialCount++;
@@ -554,16 +615,32 @@ function scoreJointSpinalStress(
     }
   }
 
-  // If ALL movements lack stress metadata, dimension is not evaluable
-  if (missingMetadataCount >= movements.length * 3) {
+  // Strict evaluability logic:
+  // If no fields are valid: totally not evaluable
+  if (validFieldsCount === 0) {
     return {
       evaluability: 'not_evaluable',
       score: null,
-      rationale: Object.freeze(['Metadati di impatto articolare e carico spinale totalmente assenti.']),
+      rationale: Object.freeze([
+        'Metadati di impatto articolare e carico spinale totalmente assenti o non validi.',
+      ]),
       missingDataWarnings: Object.freeze(missingDataWarnings),
     };
   }
 
+  // If any field is missing or invalid: partially evaluable, score is STRICTLY null
+  if (missingOrInvalidFieldsCount > 0) {
+    return {
+      evaluability: 'partially_evaluable',
+      score: null,
+      rationale: Object.freeze([
+        `Metadati di stress parziali (${validFieldsCount}/${movements.length * 3} campi validi): valutazione quantitativa non determinabile senza dati completi.`,
+      ]),
+      missingDataWarnings: Object.freeze(missingDataWarnings),
+    };
+  }
+
+  // All stress fields present and valid: fully evaluable
   const maxPossibleStress = movements.length * 6.0;
   const actualStress = totalJointImpact + totalLumbarLoad + totalAxialLoad;
   const stressRatio = maxPossibleStress > 0 ? actualStress / maxPossibleStress : 0;
@@ -604,11 +681,8 @@ function scoreJointSpinalStress(
     rationale.push(`Stress allineato con le preferenze del profilo "${profile.id}".`);
   }
 
-  const evaluability: EvaluabilityStatus =
-    missingMetadataCount > 0 ? 'partially_evaluable' : 'fully_evaluable';
-
   return {
-    evaluability,
+    evaluability: 'fully_evaluable',
     score: clamp(baseScore),
     rationale: Object.freeze(rationale),
     missingDataWarnings: Object.freeze(missingDataWarnings),
@@ -621,7 +695,8 @@ function scoreJointSpinalStress(
  * Rules:
  * - Uses exclusively the 5 canonical profiles.
  * - cyclicCardioRole 'optional': presence or absence of cardio is neutral (score 1.0, no penalties).
- * - complexityPreference respected without guessing missing data.
+ * - complexityPreference respected without guessing missing data (no fallback to 'intermediate').
+ * - Missing technical complexity or pattern results in score: null and partially_evaluable/not_evaluable.
  */
 function scoreProfileAffinity(
   tuple: CandidateTuple,
@@ -649,19 +724,74 @@ function scoreProfileAffinity(
   const rationale: string[] = [];
   const missingDataWarnings: string[] = [];
 
+  let validPatternCount = 0;
+  let missingPatternCount = 0;
+  let validComplexityCount = 0;
+  let missingComplexityCount = 0;
+
   // 1. Pattern affinity on functional movements
   const preferredSet = new Set(profile.preferredPatterns);
   const secondarySet = new Set(profile.secondaryPatterns);
   let patternScoreSum = 0;
+
   for (const m of functionals) {
-    if (preferredSet.has(m.primaryPattern)) {
-      patternScoreSum += 1.0;
-    } else if (secondarySet.has(m.primaryPattern)) {
-      patternScoreSum += 0.65;
+    if (!m.primaryPattern || !VALID_MOVEMENT_PATTERN_SET.has(m.primaryPattern)) {
+      missingPatternCount++;
+      missingDataWarnings.push(
+        !m.primaryPattern
+          ? `primaryPattern mancante per ${m.variantId}.`
+          : `primaryPattern non valido ("${m.primaryPattern}") per ${m.variantId}.`
+      );
     } else {
-      patternScoreSum += 0.25;
+      validPatternCount++;
+      if (preferredSet.has(m.primaryPattern)) {
+        patternScoreSum += 1.0;
+      } else if (secondarySet.has(m.primaryPattern)) {
+        patternScoreSum += 0.65;
+      } else {
+        patternScoreSum += 0.25;
+      }
+    }
+
+    const complexity = m.metadata?.technicalComplexity;
+    if (!complexity || !VALID_TECHNICAL_COMPLEXITY_SET.has(complexity)) {
+      missingComplexityCount++;
+      missingDataWarnings.push(
+        !complexity
+          ? `technicalComplexity mancante per ${m.variantId}.`
+          : `technicalComplexity non valida ("${complexity}") per ${m.variantId}.`
+      );
+    } else {
+      validComplexityCount++;
     }
   }
+
+  const totalChecks = functionals.length * 2;
+  const totalValid = validPatternCount + validComplexityCount;
+
+  if (totalValid === 0) {
+    return {
+      evaluability: 'not_evaluable',
+      score: null,
+      rationale: Object.freeze([
+        'Dati del profilo (pattern e complessità tecnica) totalmente assenti o non validi per i movimenti funzionali.',
+      ]),
+      missingDataWarnings: Object.freeze(missingDataWarnings),
+    };
+  }
+
+  if (missingPatternCount > 0 || missingComplexityCount > 0) {
+    return {
+      evaluability: 'partially_evaluable',
+      score: null,
+      rationale: Object.freeze([
+        `Dati di affinità profilo incompleti (${totalValid}/${totalChecks} attributi validi): valutazione quantitativa non determinabile senza dati completi.`,
+      ]),
+      missingDataWarnings: Object.freeze(missingDataWarnings),
+    };
+  }
+
+  // All patterns and complexities are valid for all functional movements!
   const patternAffinity = patternScoreSum / functionals.length;
   rationale.push(
     `Affinità pattern funzionali per "${profile.id}": ${(patternAffinity * 100).toFixed(0)}%.`
@@ -709,7 +839,7 @@ function scoreProfileAffinity(
   const pref = profile.complexityPreference;
   let complexitySum = 0;
   for (const m of functionals) {
-    const level = m.metadata?.technicalComplexity ?? 'intermediate';
+    const level = m.metadata!.technicalComplexity!;
     if (pref === 'keep_accessible') {
       complexitySum += level === 'beginner' ? 1.0 : level === 'intermediate' ? 0.85 : 0.45;
     } else if (pref === 'balanced') {

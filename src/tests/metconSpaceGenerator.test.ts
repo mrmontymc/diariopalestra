@@ -22,14 +22,26 @@ function makeMockCandidate(overrides: Partial<MetconCandidate> & { variantId: st
     prescriptions: rest.prescriptions ?? [{ unit: 'ripetizioni', min: 10, max: 20 }],
     isBodyweight: rest.isBodyweight ?? true,
     isCardio: rest.isCardio ?? false,
-    metadata: {
-      jointImpact: 'low',
-      lumbarLoad: 'none',
-      axialLoad: 'none',
-      technicalComplexity: 'intermediate',
-      eligibility: 'eligible',
-      ...metadata,
-    },
+    metadata: 'metadata' in overrides
+      ? (metadata === undefined || metadata === null
+          ? (metadata as any)
+          : Object.assign(
+              {
+                jointImpact: 'low',
+                lumbarLoad: 'none',
+                axialLoad: 'none',
+                technicalComplexity: 'intermediate',
+                eligibility: 'eligible',
+              },
+              metadata
+            ))
+      : {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'intermediate',
+          eligibility: 'eligible',
+        },
     variant: {
       id,
       name: rest.name ?? `Exercise ${id}`,
@@ -334,5 +346,238 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
 
     expect(JSON.stringify(sampleFunctionals)).toBe(originalSnapshot);
     expect(JSON.stringify(sampleCardio)).toBe(originalCardioSnapshot);
+  });
+
+  // 11. Duplicati con secondaryPatterns discordanti
+  it('11. excludes variantId completely if duplicates have conflicting secondaryPatterns', () => {
+    const c1 = makeMockCandidate({
+      variantId: 'cand_sec_pat',
+      secondaryPatterns: ['lunge'],
+    });
+    const c2 = makeMockCandidate({
+      variantId: 'cand_sec_pat',
+      secondaryPatterns: ['push_horizontal'],
+    });
+    const normal = makeMockCandidate({ variantId: 'cand_normal' });
+
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [c1, c2, normal],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['cand_normal']);
+  });
+
+  // 12. Duplicati con secondaryMuscles discordanti
+  it('12. excludes variantId completely if duplicates have conflicting secondaryMuscles', () => {
+    const c1 = makeMockCandidate({
+      variantId: 'cand_sec_musc',
+      secondaryMuscles: ['glutei'],
+    });
+    const c2 = makeMockCandidate({
+      variantId: 'cand_sec_musc',
+      secondaryMuscles: ['dorso'],
+    });
+    const normal = makeMockCandidate({ variantId: 'cand_normal' });
+
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [c1, c2, normal],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['cand_normal']);
+  });
+
+  // 13. Duplicati con prescriptions discordanti
+  it('13. excludes variantId completely if duplicates have conflicting prescriptions', () => {
+    const c1 = makeMockCandidate({
+      variantId: 'cand_presc',
+      prescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }],
+    });
+    const c2 = makeMockCandidate({
+      variantId: 'cand_presc',
+      prescriptions: [{ unit: 'ripetizioni', min: 15, max: 25 }],
+    });
+    const normal = makeMockCandidate({ variantId: 'cand_normal' });
+
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [c1, c2, normal],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['cand_normal']);
+  });
+
+  // 14. Duplicati con metadata.eligibility discordante
+  it('14. excludes variantId completely if duplicates have conflicting eligibility', () => {
+    const c1 = makeMockCandidate({
+      variantId: 'cand_elig',
+      metadata: { jointImpact: 'low', lumbarLoad: 'none', axialLoad: 'none', technicalComplexity: 'beginner', eligibility: 'eligible' },
+    });
+    const c2 = makeMockCandidate({
+      variantId: 'cand_elig',
+      metadata: { jointImpact: 'low', lumbarLoad: 'none', axialLoad: 'none', technicalComplexity: 'beginner', eligibility: 'conditional' },
+    });
+    const normal = makeMockCandidate({ variantId: 'cand_normal' });
+
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [c1, c2, normal],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['cand_normal']);
+  });
+
+  // 15. Duplicati con metadata.eligibilityRestrictions discordanti
+  it('15. excludes variantId completely if duplicates have conflicting eligibilityRestrictions', () => {
+    const c1 = makeMockCandidate({
+      variantId: 'cand_restr',
+      metadata: {
+        jointImpact: 'low',
+        lumbarLoad: 'none',
+        axialLoad: 'none',
+        technicalComplexity: 'beginner',
+        eligibility: 'eligible',
+        eligibilityRestrictions: ['specific_formats_only'],
+      },
+    });
+    const c2 = makeMockCandidate({
+      variantId: 'cand_restr',
+      metadata: {
+        jointImpact: 'low',
+        lumbarLoad: 'none',
+        axialLoad: 'none',
+        technicalComplexity: 'beginner',
+        eligibility: 'eligible',
+        eligibilityRestrictions: [],
+      },
+    });
+    const normal = makeMockCandidate({ variantId: 'cand_normal' });
+
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [c1, c2, normal],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['cand_normal']);
+  });
+
+  // 16. Duplicati con metadata.loadMode discordante
+  it('16. excludes variantId completely if duplicates have conflicting loadMode', () => {
+    const c1 = makeMockCandidate({
+      variantId: 'cand_load',
+      metadata: {
+        jointImpact: 'low',
+        lumbarLoad: 'none',
+        axialLoad: 'none',
+        technicalComplexity: 'beginner',
+        eligibility: 'eligible',
+        loadMode: 'none',
+      },
+    });
+    const c2 = makeMockCandidate({
+      variantId: 'cand_load',
+      metadata: {
+        jointImpact: 'low',
+        lumbarLoad: 'none',
+        axialLoad: 'none',
+        technicalComplexity: 'beginner',
+        eligibility: 'eligible',
+        loadMode: 'required',
+      },
+    });
+    const normal = makeMockCandidate({ variantId: 'cand_normal' });
+
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [c1, c2, normal],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['cand_normal']);
+  });
+
+  // 17. Equivalenza ordine-indipendente per collezioni non ordinate (secondaryPatterns e prescriptions)
+  it('17. recognizes equivalence when sets/arrays have identical items in different order', () => {
+    const c1 = makeMockCandidate({
+      variantId: 'cand_perm',
+      secondaryPatterns: ['squat', 'lunge'],
+      secondaryMuscles: ['glutei', 'core'],
+      prescriptions: [
+        { unit: 'ripetizioni', min: 10, max: 20 },
+        { unit: 'secondi', min: 30, max: 60 },
+      ],
+    });
+    const c2 = makeMockCandidate({
+      variantId: 'cand_perm',
+      secondaryPatterns: ['lunge', 'squat'],
+      secondaryMuscles: ['core', 'glutei'],
+      prescriptions: [
+        { unit: 'secondi', min: 30, max: 60 },
+        { unit: 'ripetizioni', min: 10, max: 20 },
+      ],
+    });
+
+    const tuples = generateCandidateSpace({
+      functionalCandidates: [c1, c2],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    // Equivalent candidates are retained (one deterministic copy kept)
+    expect(tuples.length).toBe(1);
+    expect(tuples[0].functionals.map(f => f.variantId)).toEqual(['cand_perm']);
+  });
+
+  // 18. Determinismo e indipendenza dall'ordine di inserimento dei duplicati
+  it('18. produces strictly identical results when duplicate order is reversed', () => {
+    const copyA = makeMockCandidate({
+      variantId: 'cand_rev',
+      secondaryPatterns: ['squat'],
+      note: 'Note A',
+    });
+    const copyB = makeMockCandidate({
+      variantId: 'cand_rev',
+      secondaryPatterns: ['lunge'],
+      note: 'Note B',
+    });
+    const other = makeMockCandidate({ variantId: 'cand_other' });
+
+    const tuplesForward = generateCandidateSpace({
+      functionalCandidates: [copyA, copyB, other],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    const tuplesReverse = generateCandidateSpace({
+      functionalCandidates: [copyB, copyA, other],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      options: { cardioPolicy: 'prohibited' },
+    });
+
+    expect(tuplesForward.length).toBe(tuplesReverse.length);
+    expect(tuplesForward[0].functionals.map(f => f.variantId)).toEqual(
+      tuplesReverse[0].functionals.map(f => f.variantId)
+    );
   });
 });

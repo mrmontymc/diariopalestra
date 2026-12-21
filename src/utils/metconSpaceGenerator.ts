@@ -1,5 +1,9 @@
 import type { MetconConstraintSet } from '../types/metconEngine';
-import type { TechnicalComplexityLevel } from '../types/workout';
+import type {
+  MetconEquipmentRequirementGroup,
+  MetconPrescriptionRange,
+  TechnicalComplexityLevel,
+} from '../types/workout';
 import type { MetconCandidate } from './metconCandidateAdapter';
 
 export type MetconCardioStructuralPolicy =
@@ -40,43 +44,105 @@ function compareCandidatesByVariantId(a: MetconCandidate, b: MetconCandidate): n
 
 function getCandidateRedundancyGroup(candidate: MetconCandidate): string | null {
   const group =
-    candidate.metadata.redundancyGroup ??
-    candidate.variant.metconMetadata?.redundancyGroup;
+    candidate.metadata?.redundancyGroup ??
+    candidate.variant?.metconMetadata?.redundancyGroup;
   if (typeof group === 'string' && group.trim().length > 0) {
     return group.trim().toLowerCase();
   }
   return null;
 }
 
+function areStringSetsEquivalent(
+  a: readonly string[] | undefined | null,
+  b: readonly string[] | undefined | null
+): boolean {
+  const arrA = a ? Array.from(new Set(a)).sort() : [];
+  const arrB = b ? Array.from(new Set(b)).sort() : [];
+  if (arrA.length !== arrB.length) return false;
+  for (let i = 0; i < arrA.length; i++) {
+    if (arrA[i] !== arrB[i]) return false;
+  }
+  return true;
+}
+
+function arePrescriptionsEquivalent(
+  a: readonly MetconPrescriptionRange[] | undefined | null,
+  b: readonly MetconPrescriptionRange[] | undefined | null
+): boolean {
+  const normA = (a ?? []).map(r => `${r.unit}:${r.min}:${r.max}`).sort();
+  const normB = (b ?? []).map(r => `${r.unit}:${r.min}:${r.max}`).sort();
+  if (normA.length !== normB.length) return false;
+  for (let i = 0; i < normA.length; i++) {
+    if (normA[i] !== normB[i]) return false;
+  }
+  return true;
+}
+
+function areEquipmentReqsEquivalent(
+  a: readonly MetconEquipmentRequirementGroup[] | undefined | null,
+  b: readonly MetconEquipmentRequirementGroup[] | undefined | null
+): boolean {
+  const normA = (a ?? [])
+    .map(g => (Array.isArray(g) ? [...g].sort().join('+') : ''))
+    .sort();
+  const normB = (b ?? [])
+    .map(g => (Array.isArray(g) ? [...g].sort().join('+') : ''))
+    .sort();
+  if (normA.length !== normB.length) return false;
+  for (let i = 0; i < normA.length; i++) {
+    if (normA[i] !== normB[i]) return false;
+  }
+  return true;
+}
+
 /**
- * Checks whether two candidates with the same variantId have strictly equivalent metadata.
- * Used for order-independent, deterministic deduplication.
+ * Checks whether two candidates with the same variantId have strictly equivalent domain representations.
+ * Examines all attributes that can influence selection, prescriptions, scoring, eligibility, or execution.
+ * Unordered collections (e.g. secondary patterns/muscles, restrictions) are compared set-wise.
  */
 function areCandidatesEquivalent(a: MetconCandidate, b: MetconCandidate): boolean {
   if (a.variantId !== b.variantId) return false;
-  if (a.isCardio !== b.isCardio) return false;
-  if (a.isBodyweight !== b.isBodyweight) return false;
+  if (a.name !== b.name) return false;
   if (a.category !== b.category) return false;
   if (a.equipment !== b.equipment) return false;
+  if (a.isBodyweight !== b.isBodyweight) return false;
+  if (a.isCardio !== b.isCardio) return false;
   if (a.primaryPattern !== b.primaryPattern) return false;
   if (a.primaryMuscleGroup !== b.primaryMuscleGroup) return false;
+  if (a.defaultWeightKg !== b.defaultWeightKg) return false;
+  if ((a.note ?? '') !== (b.note ?? '')) return false;
+
+  if (!areStringSetsEquivalent(a.secondaryPatterns, b.secondaryPatterns)) return false;
+  if (!areStringSetsEquivalent(a.secondaryMuscles, b.secondaryMuscles)) return false;
+  if (!arePrescriptionsEquivalent(a.prescriptions, b.prescriptions)) return false;
+  if (!areStringSetsEquivalent(a.allowedFormats, b.allowedFormats)) return false;
   if (getCandidateRedundancyGroup(a) !== getCandidateRedundancyGroup(b)) return false;
 
-  const aComplexity = a.metadata?.technicalComplexity ?? 'intermediate';
-  const bComplexity = b.metadata?.technicalComplexity ?? 'intermediate';
-  if (aComplexity !== bComplexity) return false;
+  // Metadata domain equivalence
+  const metaA = a.metadata;
+  const metaB = b.metadata;
+  if (!metaA && !metaB) return true;
+  if (!metaA || !metaB) return false;
 
-  const aJoint = a.metadata?.jointImpact ?? null;
-  const bJoint = b.metadata?.jointImpact ?? null;
-  if (aJoint !== bJoint) return false;
+  if (metaA.jointImpact !== metaB.jointImpact) return false;
+  if (metaA.lumbarLoad !== metaB.lumbarLoad) return false;
+  if (metaA.axialLoad !== metaB.axialLoad) return false;
+  if (metaA.technicalComplexity !== metaB.technicalComplexity) return false;
+  if (metaA.eligibility !== metaB.eligibility) return false;
+  if (metaA.loadMode !== metaB.loadMode) return false;
+  if ((metaA.eligibilityNotes ?? '') !== (metaB.eligibilityNotes ?? '')) return false;
+  if (
+    (metaA.redundancyGroup ?? '').trim().toLowerCase() !==
+    (metaB.redundancyGroup ?? '').trim().toLowerCase()
+  ) {
+    return false;
+  }
 
-  const aLumbar = a.metadata?.lumbarLoad ?? null;
-  const bLumbar = b.metadata?.lumbarLoad ?? null;
-  if (aLumbar !== bLumbar) return false;
-
-  const aAxial = a.metadata?.axialLoad ?? null;
-  const bAxial = b.metadata?.axialLoad ?? null;
-  if (aAxial !== bAxial) return false;
+  if (!areStringSetsEquivalent(metaA.eligibilityRestrictions, metaB.eligibilityRestrictions)) return false;
+  if (!areStringSetsEquivalent(metaA.allowedFormats, metaB.allowedFormats)) return false;
+  if (!areStringSetsEquivalent(metaA.environmentRequirements, metaB.environmentRequirements)) return false;
+  if (!arePrescriptionsEquivalent(metaA.prescriptions, metaB.prescriptions)) return false;
+  if (!areEquipmentReqsEquivalent(metaA.equipmentRequirements, metaB.equipmentRequirements)) return false;
 
   return true;
 }

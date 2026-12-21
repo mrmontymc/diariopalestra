@@ -28,14 +28,26 @@ function makeMockCandidate(
     prescriptions: rest.prescriptions ?? [{ unit: 'ripetizioni', min: 10, max: 20 }],
     isBodyweight: rest.isBodyweight ?? true,
     isCardio: rest.isCardio ?? false,
-    metadata: {
-      jointImpact: 'low',
-      lumbarLoad: 'none',
-      axialLoad: 'none',
-      technicalComplexity: 'intermediate',
-      eligibility: 'eligible',
-      ...metadata,
-    },
+    metadata: 'metadata' in overrides
+      ? (metadata === undefined || metadata === null
+          ? (metadata as any)
+          : Object.assign(
+              {
+                jointImpact: 'low',
+                lumbarLoad: 'none',
+                axialLoad: 'none',
+                technicalComplexity: 'intermediate',
+                eligibility: 'eligible',
+              },
+              metadata
+            ))
+      : {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'intermediate',
+          eligibility: 'eligible',
+        },
     variant: {
       id,
       name: rest.name ?? `Exercise ${id}`,
@@ -158,6 +170,7 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
     });
 
     expect(res.breakdown.jointSpinalStress.evaluability).toBe('partially_evaluable');
+    expect(res.breakdown.jointSpinalStress.score).toBeNull();
     expect(res.breakdown.jointSpinalStress.missingDataWarnings.length).toBeGreaterThan(0);
     expect(
       res.breakdown.jointSpinalStress.missingDataWarnings.some(w => w.includes('jointImpact mancante'))
@@ -530,5 +543,176 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
 
     expect(res.totalScore).toBeNull();
     expect(res.summaryRationale[0]).toContain('ranking ponderato non applicato');
+  });
+
+  // 16. Tutti i candidati senza metadati (bug fix: !meta non aggira più il controllo not_evaluable)
+  it('16. completely missing metadata on all movements results in not_evaluable and score null', () => {
+    const c1 = makeMockCandidate({ variantId: 'cand_no_meta_1', metadata: undefined as any });
+    const c2 = makeMockCandidate({ variantId: 'cand_no_meta_2', metadata: undefined as any });
+
+    const res = scoreComposition({
+      tuple: { functionals: [c1, c2] },
+    });
+
+    expect(res.breakdown.jointSpinalStress.evaluability).toBe('not_evaluable');
+    expect(res.breakdown.jointSpinalStress.score).toBeNull();
+    expect(res.breakdown.jointSpinalStress.missingDataWarnings.length).toBe(2);
+    expect(
+      res.breakdown.jointSpinalStress.rationale.some(r => r.includes('totalmente assenti'))
+    ).toBe(true);
+  });
+
+  // 17. Singolo campo di stress mancante in un candidato
+  it('17. single missing stress field results in partially_evaluable and score null', () => {
+    const cMissingLumbar = makeMockCandidate({
+      variantId: 'c_miss_lumbar',
+      metadata: {
+        jointImpact: 'low',
+        lumbarLoad: undefined as any,
+        axialLoad: 'none',
+        technicalComplexity: 'beginner',
+        eligibility: 'eligible',
+      },
+    });
+
+    const res = scoreComposition({
+      tuple: { functionals: [squatCandidate, cMissingLumbar] },
+    });
+
+    expect(res.breakdown.jointSpinalStress.evaluability).toBe('partially_evaluable');
+    expect(res.breakdown.jointSpinalStress.score).toBeNull();
+    expect(
+      res.breakdown.jointSpinalStress.missingDataWarnings.some(w => w.includes('lumbarLoad mancante'))
+    ).toBe(true);
+  });
+
+  // 18. Valore di stress non riconosciuto / non valido
+  it('18. invalid stress value results in partially_evaluable, score null and informative warning', () => {
+    const cInvalidStress = makeMockCandidate({
+      variantId: 'c_inv_stress',
+      metadata: {
+        jointImpact: 'extreme' as any,
+        lumbarLoad: 'none',
+        axialLoad: 'none',
+        technicalComplexity: 'beginner',
+        eligibility: 'eligible',
+      },
+    });
+
+    const res = scoreComposition({
+      tuple: { functionals: [squatCandidate, cInvalidStress] },
+    });
+
+    expect(res.breakdown.jointSpinalStress.evaluability).toBe('partially_evaluable');
+    expect(res.breakdown.jointSpinalStress.score).toBeNull();
+    expect(
+      res.breakdown.jointSpinalStress.missingDataWarnings.some(w =>
+        w.includes('jointImpact non valido ("extreme")')
+      )
+    ).toBe(true);
+  });
+
+  // 19. Assenza di fallback ad 'intermediate' in profileAffinity (technicalComplexity mancante)
+  it('19. missing technicalComplexity results in profileAffinity partially_evaluable and score null without fallback', () => {
+    const cNoComplexity = makeMockCandidate({
+      variantId: 'c_no_comp',
+      metadata: {
+        jointImpact: 'low',
+        lumbarLoad: 'none',
+        axialLoad: 'none',
+        technicalComplexity: undefined as any,
+        eligibility: 'eligible',
+      },
+    });
+    const profile = getConditioningProfile('aerobic_endurance');
+
+    const res = scoreComposition({
+      tuple: { functionals: [squatCandidate, cNoComplexity] },
+      profile,
+    });
+
+    expect(res.breakdown.profileAffinity.evaluability).toBe('partially_evaluable');
+    expect(res.breakdown.profileAffinity.score).toBeNull();
+    expect(
+      res.breakdown.profileAffinity.missingDataWarnings.some(w =>
+        w.includes('technicalComplexity mancante')
+      )
+    ).toBe(true);
+  });
+
+  // 20. primaryPattern mancante in profileAffinity
+  it('20. missing primaryPattern results in profileAffinity partially_evaluable and score null', () => {
+    const cNoPattern = makeMockCandidate({
+      variantId: 'c_no_pat',
+      primaryPattern: undefined as any,
+    });
+    const profile = getConditioningProfile('aerobic_endurance');
+
+    const res = scoreComposition({
+      tuple: { functionals: [squatCandidate, cNoPattern] },
+      profile,
+    });
+
+    expect(res.breakdown.profileAffinity.evaluability).toBe('partially_evaluable');
+    expect(res.breakdown.profileAffinity.score).toBeNull();
+    expect(
+      res.breakdown.profileAffinity.missingDataWarnings.some(w =>
+        w.includes('primaryPattern mancante')
+      )
+    ).toBe(true);
+  });
+
+  // 21. Tutti i movimenti privi di pattern e complessità in profileAffinity
+  it('21. totally missing pattern and complexity on all functionals results in profileAffinity not_evaluable and score null', () => {
+    const c1 = makeMockCandidate({
+      variantId: 'c1_empty',
+      primaryPattern: undefined as any,
+      metadata: undefined as any,
+    });
+    const c2 = makeMockCandidate({
+      variantId: 'c2_empty',
+      primaryPattern: undefined as any,
+      metadata: undefined as any,
+    });
+    const profile = getConditioningProfile('aerobic_endurance');
+
+    const res = scoreComposition({
+      tuple: { functionals: [c1, c2] },
+      profile,
+    });
+
+    expect(res.breakdown.profileAffinity.evaluability).toBe('not_evaluable');
+    expect(res.breakdown.profileAffinity.score).toBeNull();
+    expect(
+      res.breakdown.profileAffinity.rationale.some(r => r.includes('totalmente assenti o non validi'))
+    ).toBe(true);
+  });
+
+  // 22. technicalComplexity non valida
+  it('22. invalid technicalComplexity string results in profileAffinity partially_evaluable and score null', () => {
+    const cInvalidComplexity = makeMockCandidate({
+      variantId: 'c_inv_comp',
+      metadata: {
+        jointImpact: 'low',
+        lumbarLoad: 'none',
+        axialLoad: 'none',
+        technicalComplexity: 'super_master' as any,
+        eligibility: 'eligible',
+      },
+    });
+    const profile = getConditioningProfile('aerobic_endurance');
+
+    const res = scoreComposition({
+      tuple: { functionals: [squatCandidate, cInvalidComplexity] },
+      profile,
+    });
+
+    expect(res.breakdown.profileAffinity.evaluability).toBe('partially_evaluable');
+    expect(res.breakdown.profileAffinity.score).toBeNull();
+    expect(
+      res.breakdown.profileAffinity.missingDataWarnings.some(w =>
+        w.includes('technicalComplexity non valida ("super_master")')
+      )
+    ).toBe(true);
   });
 });
