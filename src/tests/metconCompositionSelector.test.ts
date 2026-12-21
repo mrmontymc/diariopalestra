@@ -296,7 +296,7 @@ describe('M.3.2.9.3.3 — Pareto Composition Selector Unit Tests', () => {
     expect(resWithPrior.diagnostics.candidatePoolCount).toBe(2);
   });
 
-  it('4. balanced-floor filter eliminates extreme unbalanced Pareto spikes in favor of balanced compositions', () => {
+  it('4. retains non-dominated Pareto trade-offs without arbitrary balanced-floor exclusion', () => {
     const unbalancedSpike = makeEntry({
       id: 'spike',
       motorPattern: 1.0,
@@ -314,18 +314,27 @@ describe('M.3.2.9.3.3 — Pareto Composition Selector Unit Tests', () => {
       contextSynergy: null,
     });
 
-    // Neither dominates the other on Pareto, yet balanced floor rejects jointSpinalStress=0.2
+    // Neither dominates the other on Pareto; both remain selectable on the frontier without arbitrary floor tolerance
     expect(paretoDominates(unbalancedSpike.scored, balancedChoice.scored)).toBe(false);
     expect(paretoDominates(balancedChoice.scored, unbalancedSpike.scored)).toBe(false);
 
     const res = selectScoredComposition({
       candidates: [unbalancedSpike, balancedChoice],
-      seed: 'balanced_floor_seed',
+      seed: 'pareto_tradeoff_seed',
     });
     expect(res.frontier).toHaveLength(2);
-    expect(res.diagnostics.candidatePoolCount).toBe(1);
-    expect(res.selected?.scored.candidateVariantIds).toEqual(
-      balancedChoice.scored.candidateVariantIds
+    expect(res.diagnostics.candidatePoolCount).toBe(2);
+    expect(res.diagnostics.allDimensionsNonEvaluable).toBe(false);
+    expect(res.selected).not.toBeNull();
+    expect(res.selected?.scored.totalScore).toBeNull();
+
+    // Reversed input order produces identical selection
+    const resRev = selectScoredComposition({
+      candidates: [balancedChoice, unbalancedSpike],
+      seed: 'pareto_tradeoff_seed',
+    });
+    expect(resRev.selected?.scored.candidateVariantIds).toEqual(
+      res.selected?.scored.candidateVariantIds
     );
   });
 
@@ -361,7 +370,7 @@ describe('M.3.2.9.3.3 — Pareto Composition Selector Unit Tests', () => {
     expect(distinctSelected.size).toBeGreaterThan(1);
   });
 
-  it('6. handles empty or wholly non-evaluable candidate pools safely without throwing', () => {
+  it('6. handles empty candidate pool safely and selects deterministically without inventing scores when all dimensions are non-evaluable', () => {
     const emptyRes = selectScoredComposition({
       candidates: [],
       seed: 'empty_seed',
@@ -369,28 +378,60 @@ describe('M.3.2.9.3.3 — Pareto Composition Selector Unit Tests', () => {
     expect(emptyRes.selected).toBeNull();
     expect(emptyRes.frontier).toEqual([]);
     expect(emptyRes.diagnostics.validCount).toBe(0);
+    expect(emptyRes.diagnostics.allDimensionsNonEvaluable).toBe(false);
 
-    const nonEvaluable = makeEntry({
-      id: 'ne',
-      motorPattern: null,
-      muscleDistribution: null,
-      jointSpinalStress: null,
-      profileAffinity: null,
-      contextSynergy: null,
-      evaluabilities: {
-        motorPattern: 'not_evaluable',
-        muscleDistribution: 'not_evaluable',
-        jointSpinalStress: 'not_evaluable',
-        profileAffinity: 'not_evaluable',
-        contextSynergy: 'not_applicable',
-      },
-    });
+    const makeNonEvaluable = (id: string, hasCardio = false) =>
+      makeEntry({
+        id,
+        hasCardio,
+        motorPattern: null,
+        muscleDistribution: null,
+        jointSpinalStress: null,
+        profileAffinity: null,
+        contextSynergy: null,
+        evaluabilities: {
+          motorPattern: 'not_evaluable',
+          muscleDistribution: 'not_evaluable',
+          jointSpinalStress: 'not_evaluable',
+          profileAffinity: 'not_evaluable',
+          contextSynergy: 'not_applicable',
+        },
+      });
+
+    const neA = makeNonEvaluable('ne_a', false);
+    const neB = makeNonEvaluable('ne_b', false);
+    const neCardio = makeNonEvaluable('ne_c', true);
+
     const neRes = selectScoredComposition({
-      candidates: [nonEvaluable],
-      seed: 'ne_seed',
+      candidates: [neA, neB],
+      seed: 'ne_seed_1',
     });
-    expect(neRes.selected).toBeNull();
-    expect(neRes.diagnostics.evaluatedCount).toBe(1);
-    expect(neRes.diagnostics.validCount).toBe(0);
+    const neResRev = selectScoredComposition({
+      candidates: [neB, neA],
+      seed: 'ne_seed_1',
+    });
+
+    expect(neRes.selected).not.toBeNull();
+    expect(neRes.selected?.scored.totalScore).toBeNull();
+    expect(neRes.selected?.scored.candidateVariantIds).toEqual(
+      neResRev.selected?.scored.candidateVariantIds
+    );
+    expect(neRes.frontier).toEqual([]);
+    expect(neRes.diagnostics.evaluatedCount).toBe(2);
+    expect(neRes.diagnostics.validCount).toBe(2);
+    expect(neRes.diagnostics.paretoFrontierCount).toBe(0);
+    expect(neRes.diagnostics.allDimensionsNonEvaluable).toBe(true);
+    expect(
+      neRes.diagnostics.selectionReasons.some(r => r.includes('non valutabili'))
+    ).toBe(true);
+
+    // Structural soft cardio preference still applies when all dimensions are non-evaluable
+    const neCardioPrefRes = selectScoredComposition({
+      candidates: [neA, neCardio],
+      cardioPolicy: 'prefer_if_available',
+      seed: 'ne_seed_cardio',
+    });
+    expect(neCardioPrefRes.diagnostics.allDimensionsNonEvaluable).toBe(true);
+    expect(neCardioPrefRes.selected?.scored.hasCardio).toBe(true);
   });
 });

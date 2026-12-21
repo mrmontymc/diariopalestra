@@ -504,8 +504,7 @@ function scoreMuscleDistribution(
  */
 function scoreJointSpinalStress(
   movements: readonly MetconCandidate[],
-  profile?: ConditioningProfileRuleSet | null,
-  intensity?: MetconIntensityLevel | null
+  profile?: ConditioningProfileRuleSet | null
 ): DimensionScoreDetail {
   if (movements.length === 0) {
     return {
@@ -673,21 +672,6 @@ function scoreJointSpinalStress(
     rationale.push(`Stress allineato con le preferenze del profilo "${profile.id}".`);
   }
 
-  if (intensity === 'controlled') {
-    baseScore += (1 - stressRatio) * 0.05;
-    if (highJointCount + highLumbarCount + highAxialCount >= 2) {
-      baseScore -= 0.06;
-    }
-    rationale.push('Intensità "controlled": privilegiato stress articolare e spinale contenuto.');
-  } else if (intensity === 'challenging') {
-    rationale.push('Intensità "challenging": tolleranza di carico bilanciata.');
-  } else if (intensity === 'peak') {
-    if (prefViolations === 0) {
-      baseScore += Math.min(0.05, stressRatio * 0.05);
-    }
-    rationale.push('Intensità "peak": ammessa maggiore densità meccanica entro i vincoli hard.');
-  }
-
   return {
     evaluability: 'fully_evaluable',
     score: clamp(baseScore),
@@ -708,8 +692,7 @@ function scoreJointSpinalStress(
 function scoreProfileAffinity(
   tuple: CandidateTuple,
   functionals: readonly MetconCandidate[],
-  profile?: ConditioningProfileRuleSet | null,
-  intensity?: MetconIntensityLevel | null
+  profile?: ConditioningProfileRuleSet | null
 ): DimensionScoreDetail {
   if (!profile) {
     return {
@@ -859,22 +842,8 @@ function scoreProfileAffinity(
   }
   const complexityAffinity = complexitySum / functionals.length;
 
-  let totalProfileAffinity =
+  const totalProfileAffinity =
     patternAffinity * 0.50 + cardioAffinity * 0.30 + complexityAffinity * 0.20;
-
-  if (intensity === 'controlled') {
-    if (profile.workRestCharacter === 'continuous_sustainable' || profile.workRestCharacter === 'controlled_low_impact_steady') {
-      totalProfileAffinity += 0.02;
-    }
-    rationale.push(`Target intensità "controlled" integrato nell'affinità di profilo.`);
-  } else if (intensity === 'peak') {
-    if (profile.workRestCharacter === 'high_density_minimal_rest' || profile.workRestCharacter === 'short_burst_high_rest') {
-      totalProfileAffinity += 0.02;
-    }
-    rationale.push(`Target intensità "peak" integrato nell'affinità di profilo.`);
-  } else if (intensity === 'challenging') {
-    rationale.push(`Target intensità "challenging" integrato nell'affinità di profilo.`);
-  }
 
   return {
     evaluability: 'fully_evaluable',
@@ -890,8 +859,10 @@ function scoreProfileAffinity(
  * Rules:
  * - Only resolved S1-R snapshots are evaluated. S1-U, S2, S3 are ignored.
  * - Missing/standalone context is explicitly 'not_applicable' with score: null.
- * - Distinguishes executed (completed work) from planned (scheduled work).
+ * - Empty context without observable exposures is 'not_applicable' (or 'not_evaluable' when data quality gaps exist).
+ * - Distinguishes executed (completed / started work) from planned (scheduled work).
  * - Planned work does NOT claim physiological fatigue or completed volume.
+ * - Zero null -> 0 coercion and zero arbitrary cardio duration/calorie thresholds.
  */
 function scoreContextSynergy(
   movements: readonly MetconCandidate[],
@@ -921,14 +892,19 @@ function scoreContextSynergy(
   let baseScore = 1.0;
 
   const isExecuted = mode === 'executed';
+  let hasMissingExposureQuantData = false;
 
-  // 1. Check prior pattern exposures
+  // 1. Check prior pattern exposures (never coerce null -> 0)
   const heavilyExposedPatterns = new Set<MovementPattern>();
   for (const exp of context.patternExposures) {
-    const completed = exp.primaryCompletedSets ?? exp.completedSets ?? 0;
-    const planned = exp.primaryPlannedSets ?? exp.plannedSets ?? 0;
-    const count = isExecuted ? completed : planned;
-    if (count >= 4 || exp.primaryExerciseCount >= 2) {
+    const rawCount = isExecuted
+      ? exp.primaryCompletedSets ?? exp.completedSets
+      : exp.primaryPlannedSets ?? exp.plannedSets;
+    const hasNumericCount = typeof rawCount === 'number' && Number.isFinite(rawCount);
+    if (!hasNumericCount) {
+      hasMissingExposureQuantData = true;
+    }
+    if ((hasNumericCount && rawCount >= 4) || exp.primaryExerciseCount >= 2) {
       heavilyExposedPatterns.add(exp.pattern);
     }
   }
@@ -940,32 +916,36 @@ function scoreContextSynergy(
     }
   }
 
-  if (patternOverlapCount > 0) {
-    baseScore -= patternOverlapCount * 0.15;
-    if (isExecuted) {
-      rationale.push(
-        `Sovrapposizione di pattern con lavoro completato: ${patternOverlapCount} movimenti sollecitano pattern già eseguiti nella seduta.`
-      );
+  if (context.patternExposures.length > 0) {
+    if (patternOverlapCount > 0) {
+      baseScore -= patternOverlapCount * 0.15;
+      if (isExecuted) {
+        rationale.push(
+          `Sovrapposizione di pattern con lavoro completato: ${patternOverlapCount} movimenti sollecitano pattern già eseguiti nella seduta.`
+        );
+      } else {
+        rationale.push(
+          `Sovrapposizione di pattern con lavoro programmato: ${patternOverlapCount} movimenti coincidono con pattern pianificati nella scheda.`
+        );
+      }
     } else {
-      rationale.push(
-        `Sovrapposizione di pattern con lavoro programmato: ${patternOverlapCount} movimenti coincidono con pattern pianificati nella scheda.`
-      );
-    }
-  } else {
-    if (isExecuted) {
-      rationale.push('Nessuna sovrapposizione primaria con i pattern del lavoro completato.');
-    } else {
-      rationale.push('Nessuna sovrapposizione primaria con i pattern del lavoro pianificato.');
+      if (isExecuted) {
+        rationale.push('Nessuna sovrapposizione primaria con i pattern del lavoro completato.');
+      } else {
+        rationale.push('Nessuna sovrapposizione primaria con i pattern del lavoro pianificato.');
+      }
     }
   }
 
-  // 2. Check prior muscle exposures
+  // 2. Check prior muscle exposures (never coerce null -> 0)
   const heavilyExposedMuscles = new Set<MuscleGroup>();
   for (const exp of context.muscleExposures) {
-    const completed = exp.primaryCompletedSets ?? 0;
-    const planned = exp.primaryPlannedSets ?? 0;
-    const count = isExecuted ? completed : planned;
-    if (count >= 4 || exp.primaryExerciseCount >= 2) {
+    const rawCount = isExecuted ? exp.primaryCompletedSets : exp.primaryPlannedSets;
+    const hasNumericCount = typeof rawCount === 'number' && Number.isFinite(rawCount);
+    if (!hasNumericCount) {
+      hasMissingExposureQuantData = true;
+    }
+    if ((hasNumericCount && rawCount >= 4) || exp.primaryExerciseCount >= 2) {
       heavilyExposedMuscles.add(exp.muscleGroup);
     }
   }
@@ -977,26 +957,29 @@ function scoreContextSynergy(
     }
   }
 
-  if (muscleOverlapCount > 0) {
-    baseScore -= muscleOverlapCount * 0.15;
-    if (isExecuted) {
-      rationale.push(
-        `Sovrapposizione muscolare con lavoro completato: ${muscleOverlapCount} movimenti su distretti già stimolati.`
-      );
+  if (context.muscleExposures.length > 0) {
+    if (muscleOverlapCount > 0) {
+      baseScore -= muscleOverlapCount * 0.15;
+      if (isExecuted) {
+        rationale.push(
+          `Sovrapposizione muscolare con lavoro completato: ${muscleOverlapCount} movimenti su distretti già stimolati.`
+        );
+      } else {
+        rationale.push(
+          `Sovrapposizione muscolare con lavoro programmato: ${muscleOverlapCount} movimenti su distretti pianificati.`
+        );
+      }
     } else {
-      rationale.push(
-        `Sovrapposizione muscolare con lavoro programmato: ${muscleOverlapCount} movimenti su distretti pianificati.`
-      );
-    }
-  } else {
-    if (isExecuted) {
-      rationale.push('Distretti muscolari complementari rispetto al lavoro completato.');
-    } else {
-      rationale.push('Distretti muscolari complementari rispetto al lavoro pianificato.');
+      if (isExecuted) {
+        rationale.push('Distretti muscolari complementari rispetto al lavoro completato.');
+      } else {
+        rationale.push('Distretti muscolari complementari rispetto al lavoro pianificato.');
+      }
     }
   }
 
   // 3. Check resolved prior METCON movements (Strict S1-R only)
+  let resolvedMetconCount = 0;
   if (context.metcon && context.metcon.movements.length > 0) {
     const priorResolvedVariantIds = new Set<string>();
     for (const mov of context.metcon.movements) {
@@ -1006,6 +989,7 @@ function scoreContextSynergy(
         typeof mov.variantId === 'string'
       ) {
         priorResolvedVariantIds.add(mov.variantId);
+        resolvedMetconCount++;
       }
     }
 
@@ -1024,95 +1008,132 @@ function scoreContextSynergy(
     }
   }
 
-  // 4. Check prior cardio activities in context (strict executed vs planned separation, no null -> 0 coercion)
+  // 4. Check prior cardio activities in context (strict executed/started vs planned separation, no null -> 0 coercion, no arbitrary duration/calorie thresholds)
+  let relevantCardioCount = 0;
+  let hasIncompleteCardioMetrics = Boolean(context.dataQuality.legacyCardioWithoutStatus);
+
   if (context.cardio && Array.isArray(context.cardio.activities) && context.cardio.activities.length > 0) {
     const relevantActivities = context.cardio.activities.filter(act =>
       isExecuted
         ? act.status === 'completed' || act.status === 'started'
         : act.status === 'planned'
     );
+    relevantCardioCount = relevantActivities.length;
 
     if (relevantActivities.length > 0) {
-      let knownDurationMin: number | null = null;
-      let knownCaloriesKcal: number | null = null;
-      let hasIncompleteCardioMetrics = false;
+      let completedCount = 0;
+      let startedCount = 0;
+      let plannedCount = 0;
 
       for (const act of relevantActivities) {
+        if (act.status === 'completed') completedCount++;
+        else if (act.status === 'started') startedCount++;
+        else if (act.status === 'planned') plannedCount++;
+
         if (act.hasIncompleteMetrics) {
           hasIncompleteCardioMetrics = true;
         }
-        const rawDurationMin = isExecuted
-          ? act.actualDurationMin !== null && Number.isFinite(act.actualDurationMin) && act.actualDurationMin > 0
-            ? act.actualDurationMin
-            : act.actualDurationSec !== null && Number.isFinite(act.actualDurationSec) && act.actualDurationSec > 0
-              ? act.actualDurationSec / 60
-              : null
-          : act.targetDurationMin !== null && Number.isFinite(act.targetDurationMin) && act.targetDurationMin > 0
-            ? act.targetDurationMin
-            : null;
+        const hasDuration = isExecuted
+          ? (act.actualDurationMin !== null &&
+              Number.isFinite(act.actualDurationMin) &&
+              act.actualDurationMin > 0) ||
+            (act.actualDurationSec !== null &&
+              Number.isFinite(act.actualDurationSec) &&
+              act.actualDurationSec > 0)
+          : act.targetDurationMin !== null &&
+            Number.isFinite(act.targetDurationMin) &&
+            act.targetDurationMin > 0;
 
-        if (rawDurationMin !== null) {
-          knownDurationMin = (knownDurationMin ?? 0) + rawDurationMin;
-        } else {
+        if (!hasDuration) {
           hasIncompleteCardioMetrics = true;
-        }
-
-        const rawCalories = isExecuted ? act.actualCaloriesKcal : act.targetCaloriesKcal;
-        if (rawCalories !== null && Number.isFinite(rawCalories) && rawCalories > 0) {
-          knownCaloriesKcal = (knownCaloriesKcal ?? 0) + rawCalories;
         }
       }
 
       if (hasIncompleteCardioMetrics) {
         missingDataWarnings.push(
-          'Metriche cardio del contesto incomplete: durata o parametri non disponibili non sono stimati.'
+          'Metriche cardio del contesto incomplete: dati mancanti non vengono convertiti in zero né stimati.'
         );
       }
 
       const addsCyclicCardio = movements.some(m => m.isCardio);
-      const isSubstantialPriorCardio =
-        (knownDurationMin !== null && knownDurationMin >= 20) ||
-        (knownCaloriesKcal !== null && knownCaloriesKcal >= 200);
-
-      if (isSubstantialPriorCardio) {
-        const durLabel =
-          knownDurationMin !== null ? ` (${Math.round(knownDurationMin)} min)` : '';
-        if (addsCyclicCardio) {
-          baseScore -= 0.22;
-          rationale.push(
-            isExecuted
-              ? `Cardio sostanziale già eseguito nella seduta${durLabel}: una stazione cardio aggiuntiva introduce ridondanza aerobica.`
-              : `Cardio sostanziale già programmato nella scheda${durLabel}: una stazione cardio aggiuntiva risulta ridondante.`
-          );
+      let stateDescriptor: string;
+      if (isExecuted) {
+        if (completedCount > 0 && startedCount > 0) {
+          stateDescriptor = 'completata e avviata (in corso)';
+        } else if (startedCount > 0) {
+          stateDescriptor = 'avviata (in corso)';
         } else {
-          baseScore += 0.05;
-          rationale.push(
-            isExecuted
-              ? `Lavoro funzionale senza cardio ridondante dopo il cardio eseguito nella seduta${durLabel}.`
-              : `Lavoro funzionale complementare al cardio programmato nella scheda${durLabel}.`
-          );
+          stateDescriptor = 'completata';
         }
       } else {
-        if (addsCyclicCardio) {
-          baseScore -= 0.10;
-          rationale.push(
-            isExecuted
-              ? 'Attività cardio già presente nella seduta: aggiunta di cardio ciclico moderatamente penalizzata per varietà.'
-              : 'Attività cardio già programmata nella scheda: stazione cardio aggiuntiva leggermente penalizzata.'
-          );
-        } else {
-          rationale.push(
-            isExecuted
-              ? 'Composizione funzionale complementare all’attività cardio già svolta.'
-              : 'Composizione funzionale complementare all’attività cardio pianificata.'
-          );
-        }
+        stateDescriptor = `pianificata (${plannedCount})`;
+      }
+
+      if (addsCyclicCardio) {
+        baseScore -= 0.12;
+        rationale.push(
+          isExecuted
+            ? `Attività cardio ${stateDescriptor} già rilevata nella seduta: l'aggiunta di cardio ciclico introduce potenziale ridondanza.`
+            : `Attività cardio ${stateDescriptor} nella scheda: l'aggiunta di cardio ciclico introduce potenziale ridondanza programmata.`
+        );
+      } else {
+        rationale.push(
+          isExecuted
+            ? `Composizione funzionale senza stazione cardio aggiuntiva accanto all'attività cardio ${stateDescriptor} nella seduta.`
+            : `Composizione funzionale senza stazione cardio aggiuntiva accanto all'attività cardio ${stateDescriptor} nella scheda.`
+        );
       }
     }
+  } else if (hasIncompleteCardioMetrics) {
+    missingDataWarnings.push(
+      'Attività cardio legacy senza stato esplicito: presenza cardio non determinabile.'
+    );
   }
 
-  const evaluability: EvaluabilityStatus =
-    context.status === 'incomplete' ? 'partially_evaluable' : 'fully_evaluable';
+  const hasObservableExposures =
+    context.patternExposures.length > 0 ||
+    context.muscleExposures.length > 0 ||
+    resolvedMetconCount > 0 ||
+    relevantCardioCount > 0;
+
+  const hasContextQualityGaps =
+    context.status === 'incomplete' ||
+    context.completeness !== 'complete' ||
+    context.dataQuality.hasIncompleteOrUnresolvedSnapshots ||
+    context.dataQuality.hasUnclassifiedExercises ||
+    context.dataQuality.hasMissingQuantitativeData ||
+    hasMissingExposureQuantData ||
+    hasIncompleteCardioMetrics;
+
+  if (!hasObservableExposures) {
+    if (hasContextQualityGaps) {
+      return {
+        evaluability: 'not_evaluable',
+        score: null,
+        contextMode: mode,
+        rationale: Object.freeze([
+          'Contesto presente ma privo di esposizioni risolvibili con dati completi (nessuna stima o coercizione applicata).',
+        ]),
+        missingDataWarnings: Object.freeze(missingDataWarnings),
+      };
+    }
+
+    return {
+      evaluability: 'not_applicable',
+      score: null,
+      contextMode: mode,
+      rationale: Object.freeze([
+        isExecuted
+          ? 'Nessuna esposizione precedente osservata nella seduta: sinergia contesto non applicabile.'
+          : 'Nessun lavoro precedente pianificato nella scheda: sinergia contesto non applicabile.',
+      ]),
+      missingDataWarnings: Object.freeze([]),
+    };
+  }
+
+  const evaluability: EvaluabilityStatus = hasContextQualityGaps
+    ? 'partially_evaluable'
+    : 'fully_evaluable';
 
   return {
     evaluability,
@@ -1126,25 +1147,26 @@ function scoreContextSynergy(
 /**
  * Pure multidimensional evaluator for complete candidate compositions.
  *
- * Guarantees in M.3.2.9.3.1-R / M.3.2.9.3.3:
+ * Guarantees in M.3.2.9.3.1-R / M.3.2.9.3.3 / M.3.2.9.3.4:
  * - NO premature ranking or arbitrary composite weighting (totalScore is explicitly null).
  * - 5 distinct, transparent dimensions with evaluability status.
  * - Missing/invalid metadata explicitly warned and not treated as zero/favorable.
  * - Cardio evaluated according to actual profile role, not inflating functional pattern variety.
- * - Executed vs Planned context strictly separated (including prior cardio activities).
+ * - Executed vs Planned context strictly separated (including completed/started/planned cardio).
+ * - Zero arbitrary cardio duration/calorie thresholds and zero undocumented intensity score bonuses.
  * - S1-R strictly respected (S1-U/S2/S3 ignored without semantic guessing).
  * - Deterministic, order-independent.
  * - Zero input mutations, zero random, zero timestamp.
  */
 export function scoreComposition(params: ScoreCompositionParams): ScoredCompositionResult {
-  const { tuple, profile, context, intensity, freezeResult = true } = params;
+  const { tuple, profile, context, freezeResult = true } = params;
   const canonicalAllMovements = getCanonicalMovements(tuple);
   const canonicalFunctionals = getCanonicalFunctionals(tuple);
 
   const patternDetail = scoreMotorPattern(canonicalFunctionals, profile);
   const muscleDetail = scoreMuscleDistribution(canonicalFunctionals, profile);
-  const stressDetail = scoreJointSpinalStress(canonicalAllMovements, profile, intensity);
-  const profileDetail = scoreProfileAffinity(tuple, canonicalFunctionals, profile, intensity);
+  const stressDetail = scoreJointSpinalStress(canonicalAllMovements, profile);
+  const profileDetail = scoreProfileAffinity(tuple, canonicalFunctionals, profile);
   const contextDetail = scoreContextSynergy(canonicalAllMovements, context);
 
   const breakdown: CompositionScoreBreakdown = freezeResult

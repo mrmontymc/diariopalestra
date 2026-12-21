@@ -3,6 +3,7 @@ import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { adaptMetconCandidates, type MetconCandidate } from '../utils/metconCandidateAdapter';
 import {
   generateCandidateSpace,
+  generateCandidateSpaceWithDiagnostics,
   generatePrunedCandidateTuples,
   type CandidateTuple,
 } from '../utils/metconSpaceGenerator';
@@ -1190,5 +1191,157 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
     expect(rev.length).toBe(1);
     expect(Object.keys(fwd[0].functionals[0])).toEqual(Object.keys(rev[0].functionals[0]));
     expect(JSON.stringify(fwd[0].functionals[0])).toBe(JSON.stringify(rev[0].functionals[0]));
+  });
+
+  // 30. M.3.2.9.3.4: Bounded search incrementale con stop anticipato al raggiungimento del budget maxTuples
+  it('30. stops incrementally during backtracking at maxTuples without materializing the full combinatorial space', () => {
+    const fns = Array.from({ length: 40 }, (_, i) =>
+      makeMockCandidate({
+        variantId: `fn_${String(i).padStart(3, '0')}`,
+        primaryPattern: (['squat', 'hinge', 'push_horizontal', 'pull_vertical'] as const)[i % 4],
+        primaryMuscleGroup: (['gambe', 'catena_posteriore', 'petto', 'dorso'] as const)[i % 4],
+      })
+    );
+    const cr = Array.from({ length: 3 }, (_, i) =>
+      makeMockCandidate({
+        variantId: `cr_${i}`,
+        isCardio: true,
+        primaryPattern: 'cyclic_cardio',
+      })
+    );
+
+    // Theoretical combinations without budget: C(40,3) * 4 = 9880 * 4 = 39,520 tuples
+    const budget = 120;
+    const res = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: cr,
+      targetFunctionalCount: 3,
+      options: {
+        cardioPolicy: 'optional',
+        maxTuples: budget,
+        seed: 'incremental_cutoff_seed',
+      },
+    });
+
+    expect(res.tuples).toHaveLength(budget);
+    expect(res.diagnostics.maxTuplesBudget).toBe(budget);
+    expect(res.diagnostics.tuplesEmitted).toBe(budget);
+    expect(res.diagnostics.budgetExhausted).toBe(true);
+    expect(res.diagnostics.stoppedEarly).toBe(true);
+    expect(res.diagnostics.tuplesExplored).toBeLessThanOrEqual(budget + 10);
+    // Still preserves both cardio and non-cardio diversity under small cap
+    expect(res.tuples.some(t => t.cardio !== undefined)).toBe(true);
+    expect(res.tuples.some(t => t.cardio === undefined)).toBe(true);
+  });
+
+  // 31. M.3.2.9.3.4: Caso avverso con catalogo enorme (> 200 candidati) dimostra bounded memory/tempo/determinismo
+  it('31. handles adverse 200-functional + 12-cardio catalog deterministically within strict bounded time and tuple limits', () => {
+    const patterns = [
+      'squat',
+      'hinge',
+      'lunge',
+      'push_horizontal',
+      'push_vertical',
+      'pull_horizontal',
+      'pull_vertical',
+      'core_stability',
+      'locomotion',
+    ] as const;
+    const muscles = ['gambe', 'catena_posteriore', 'glutei', 'petto', 'spalle', 'dorso', 'core'] as const;
+
+    const largeFunctionals: MetconCandidate[] = Array.from({ length: 200 }, (_, i) =>
+      makeMockCandidate({
+        variantId: `adv_fn_${String(i).padStart(3, '0')}`,
+        primaryPattern: patterns[i % patterns.length],
+        primaryMuscleGroup: muscles[i % muscles.length],
+        metadata: {
+          jointImpact: i % 5 === 0 ? 'high' : 'low',
+          lumbarLoad: 'low',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          redundancyGroup: `rg_${i % 25}`,
+        },
+      })
+    );
+    const largeCardio: MetconCandidate[] = Array.from({ length: 12 }, (_, i) =>
+      makeMockCandidate({
+        variantId: `adv_cr_${String(i).padStart(2, '0')}`,
+        isCardio: true,
+        primaryPattern: 'cyclic_cardio',
+        metadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          redundancyGroup: `cr_rg_${i % 4}`,
+        },
+      })
+    );
+
+    const t0 = performance.now();
+    const resA = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: largeFunctionals,
+      cardioCandidates: largeCardio,
+      targetFunctionalCount: 3,
+      options: {
+        cardioPolicy: 'prefer_if_available',
+        maxFunctionalPoolSize: 18,
+        maxCardioPoolSize: 4,
+        maxTuples: 2400,
+        seed: 'adverse_bench_seed',
+      },
+    });
+    const elapsedMs = performance.now() - t0;
+
+    // Input-reversed permutation must produce exact bit-for-bit equivalent tuples & diagnostics
+    const resB = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: [...largeFunctionals].reverse(),
+      cardioCandidates: [...largeCardio].reverse(),
+      targetFunctionalCount: 3,
+      options: {
+        cardioPolicy: 'prefer_if_available',
+        maxFunctionalPoolSize: 18,
+        maxCardioPoolSize: 4,
+        maxTuples: 2400,
+        seed: 'adverse_bench_seed',
+      },
+    });
+
+    expect(elapsedMs).toBeLessThan(250);
+    expect(resA.diagnostics.initialFunctionalCount).toBe(200);
+    expect(resA.diagnostics.initialCardioCount).toBe(12);
+    expect(resA.diagnostics.boundedFunctionalPoolCount).toBe(18);
+    expect(resA.diagnostics.boundedCardioPoolCount).toBe(4);
+    expect(resA.diagnostics.tuplesEmitted).toBeLessThanOrEqual(2400);
+    expect(resA.diagnostics.tuplesExplored).toBeLessThanOrEqual(4500);
+    expect(resA.tuples.length).toBeGreaterThan(0);
+
+    // Every emitted tuple obeys hard structural invariants (no duplicate ids, no duplicate redundancy groups, canonical sort)
+    for (const tuple of resA.tuples) {
+      expect(tuple.functionals).toHaveLength(3);
+      const ids = tuple.functionals.map(f => f.variantId);
+      expect(ids).toEqual([...ids].sort());
+      const allIds = tuple.cardio ? [...ids, tuple.cardio.variantId] : ids;
+      expect(new Set(allIds).size).toBe(allIds.length);
+      const groups = (tuple.cardio ? [...tuple.functionals, tuple.cardio] : tuple.functionals)
+        .map(m => m.metadata.redundancyGroup)
+        .filter(Boolean);
+      expect(new Set(groups).size).toBe(groups.length);
+    }
+
+    expect(resA.diagnostics).toEqual(resB.diagnostics);
+    expect(
+      resA.tuples.map(t => [
+        ...t.functionals.map(f => f.variantId),
+        t.cardio?.variantId ?? '-',
+      ])
+    ).toEqual(
+      resB.tuples.map(t => [
+        ...t.functionals.map(f => f.variantId),
+        t.cardio?.variantId ?? '-',
+      ])
+    );
   });
 });

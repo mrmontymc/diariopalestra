@@ -13,6 +13,7 @@ import {
   resolveCardioPolicy,
   type CandidateTuple,
   type MetconCardioStructuralPolicy,
+  type MetconSpaceGenerationDiagnostics,
 } from './metconSpaceGenerator';
 
 export interface ScoredCandidateEntry {
@@ -34,16 +35,22 @@ export interface MetconSelectionDiagnostics {
   readonly validCount: number;
   readonly paretoFrontierCount: number;
   readonly candidatePoolCount: number;
+  readonly allDimensionsNonEvaluable: boolean;
   readonly effectiveCardioPolicy: MetconCardioStructuralPolicy;
   readonly hadPriorContextCardio: boolean;
   readonly selectedHasCardio: boolean;
   readonly selectedVariantIds: readonly string[];
   readonly selectionReasons: readonly string[];
+  readonly validationAttempts?: number;
+  readonly rejectedByValidationCount?: number;
+  readonly validationBudgetExhausted?: boolean;
+  readonly spaceDiagnostics?: MetconSpaceGenerationDiagnostics;
 }
 
 export interface MetconSelectionResult {
   readonly selected: ScoredCandidateEntry | null;
   readonly frontier: readonly ScoredCandidateEntry[];
+  readonly pool: readonly ScoredCandidateEntry[];
   readonly diagnostics: MetconSelectionDiagnostics;
 }
 
@@ -58,7 +65,6 @@ const SCORE_DIMENSIONS: readonly ScoreDimensionKey[] = [
 ];
 
 const PARETO_EPSILON = 1e-9;
-const BALANCED_FLOOR_TOLERANCE = 0.08;
 
 function compareAsciiStrings(a: string, b: string): number {
   if (a === b) return 0;
@@ -95,20 +101,7 @@ function countPartialOrMissingApplicableDims(scored: ScoredCompositionResult): n
   return count;
 }
 
-function getMinimumEvaluatedScore(scored: ScoredCompositionResult): number | null {
-  let minVal: number | null = null;
-  for (const dim of SCORE_DIMENSIONS) {
-    const val = getFiniteScore(scored.breakdown[dim]);
-    if (val !== null) {
-      if (minVal === null || val < minVal) {
-        minVal = val;
-      }
-    }
-  }
-  return minVal;
-}
-
-function getCanonicalKey(entry: ScoredCandidateEntry): string {
+export function getCanonicalScoredCandidateKey(entry: ScoredCandidateEntry): string {
   return entry.scored.candidateVariantIds.join('|');
 }
 
@@ -149,7 +142,7 @@ export function paretoDominates(
       // `a` lacks an evaluated score that `b` has -> `a` cannot dominate `b`
       return false;
     } else if (valA !== null && valB === null) {
-      // `a` is evaluable where `b` is not (unless `b` is purely not_applicable while `a` also shouldn't differ on same context)
+      // `a` is evaluable where `b` is not
       if (
         detB.evaluability === 'partially_evaluable' ||
         detB.evaluability === 'not_evaluable'
@@ -202,10 +195,11 @@ export function computeParetoFrontier<
  *
  * Guarantees:
  * - Zero composite weighted sums (`totalScore === null` preserved end-to-end).
- * - Zero `null -> 0` coercion across missing/not_applicable/partially_evaluable dimensions.
- * - Soft cardio preference (`prefer_if_available`) acts here and respects prior context cardio synergy
- *   rather than hard-stripping non-cardio compositions during space generation.
- * - Rejects degenerate unbalanced Pareto outliers via non-weighted balanced floor tolerance.
+ * - Zero arbitrary balanced-floor tolerances or undocumented magic coefficients.
+ * - Zero `null -> 0` coercion across missing/not_applicable/partially_evaluable/not_evaluable dimensions.
+ * - When ALL dimensions are non-evaluable (`score === null`), does not fail if structurally valid
+ *   candidates exist: selects deterministically without inventing scores and marks diagnostic explicitly.
+ * - Soft cardio preference (`prefer_if_available`) acts here and respects prior context cardio synergy.
  * - Reproducible tie-breaking using isolated Mulberry32 PRNG keyed by `seed`.
  */
 export function selectScoredComposition(
@@ -219,43 +213,103 @@ export function selectScoredComposition(
       p => p.kind === 'context_cardio_presence_to_consider'
     ) ?? false;
 
-  const validCandidates = candidates.filter(
+  const structurallyValid = candidates.filter(
     entry =>
       entry &&
       entry.tuple &&
       entry.scored &&
       entry.scored.totalScore === null &&
-      hasAnyEvaluableNumericScore(entry.scored)
+      Array.isArray(entry.tuple.functionals) &&
+      entry.tuple.functionals.length > 0
   );
 
-  if (validCandidates.length === 0) {
+  if (structurallyValid.length === 0) {
     return {
       selected: null,
       frontier: [],
+      pool: [],
       diagnostics: {
         evaluatedCount: candidates.length,
         validCount: 0,
         paretoFrontierCount: 0,
         candidatePoolCount: 0,
+        allDimensionsNonEvaluable: false,
         effectiveCardioPolicy,
         hadPriorContextCardio,
         selectedHasCardio: false,
         selectedVariantIds: [],
         selectionReasons: [
-          'Nessuna composizione valutabile disponibile per la selezione multidimensionale.',
+          'Nessuna composizione strutturalmente valida disponibile per la selezione.',
         ],
       },
     };
   }
 
-  // Canonicalize input before computing Pareto frontier for strict order-independence.
-  const canonicalValid = [...validCandidates].sort((a, b) =>
-    compareAsciiStrings(getCanonicalKey(a), getCanonicalKey(b))
+  // Canonicalize input for strict order-independence.
+  const canonicalValid = [...structurallyValid].sort((a, b) =>
+    compareAsciiStrings(
+      getCanonicalScoredCandidateKey(a),
+      getCanonicalScoredCandidateKey(b)
+    )
   );
 
-  const frontier = computeParetoFrontier(canonicalValid);
+  const evaluableCandidates = canonicalValid.filter(entry =>
+    hasAnyEvaluableNumericScore(entry.scored)
+  );
+
+  // Explicit fallback when ALL dimensions on ALL valid candidates are non-evaluable (score === null).
+  // Never invents synthetic scores; preserves totalScore === null and selects deterministically.
+  if (evaluableCandidates.length === 0) {
+    let fallbackPool = [...canonicalValid];
+    const reasons: string[] = [
+      `Tutte le dimensioni di valutazione risultano non valutabili (score=null su ${canonicalValid.length} composizioni valide): selezione deterministica strutturale senza punteggi inventati.`,
+    ];
+
+    if (effectiveCardioPolicy === 'prefer_if_available' && !hadPriorContextCardio) {
+      const cardioEntries = fallbackPool.filter(e => e.scored.hasCardio);
+      if (cardioEntries.length > 0 && cardioEntries.length < fallbackPool.length) {
+        fallbackPool = cardioEntries;
+        reasons.push(
+          `Preferenza cardio soft ("prefer_if_available"${profile ? ` per profilo "${profile.id}"` : ''}): privilegiate composizioni con stazione cardio.`
+        );
+      }
+    }
+
+    fallbackPool.sort((a, b) =>
+      compareAsciiStrings(
+        getCanonicalScoredCandidateKey(a),
+        getCanonicalScoredCandidateKey(b)
+      )
+    );
+    const prng = createMulberry32Prng(hashSeedToUint32(`${seed}::pareto_selector`));
+    const selectedIndex = Math.min(
+      fallbackPool.length - 1,
+      Math.floor(prng() * fallbackPool.length)
+    );
+    const selected = fallbackPool[selectedIndex];
+
+    return {
+      selected,
+      frontier: [],
+      pool: fallbackPool,
+      diagnostics: {
+        evaluatedCount: candidates.length,
+        validCount: canonicalValid.length,
+        paretoFrontierCount: 0,
+        candidatePoolCount: fallbackPool.length,
+        allDimensionsNonEvaluable: true,
+        effectiveCardioPolicy,
+        hadPriorContextCardio,
+        selectedHasCardio: selected.scored.hasCardio,
+        selectedVariantIds: [...selected.scored.candidateVariantIds],
+        selectionReasons: Object.freeze(reasons),
+      },
+    };
+  }
+
+  const frontier = computeParetoFrontier(evaluableCandidates);
   const reasons: string[] = [
-    `Frontiera Pareto multidimensionale: ${frontier.length} composizioni non dominate su ${canonicalValid.length} valutate (nessuna somma pesata applicata).`,
+    `Frontiera Pareto multidimensionale: ${frontier.length} composizioni non dominate su ${evaluableCandidates.length} valutabili (nessuna somma pesata o soglia arbitraria applicata).`,
   ];
 
   // 1. Soft evaluability completeness filter (never leaves pool empty)
@@ -288,45 +342,33 @@ export function selectScoredComposition(
     );
   }
 
-  // 3. Egalitarian balanced-floor filter (no weights): retain Pareto points within tight floor band
-  // of the best minimum evaluated dimension score to avoid unbalanced extreme Pareto outliers.
-  let bestFloorScore = -Infinity;
-  for (const entry of pool) {
-    const minDim = getMinimumEvaluatedScore(entry.scored);
-    if (minDim !== null && minDim > bestFloorScore) {
-      bestFloorScore = minDim;
-    }
-  }
-  if (Number.isFinite(bestFloorScore)) {
-    const balancedPool = pool.filter(entry => {
-      const minDim = getMinimumEvaluatedScore(entry.scored);
-      return minDim !== null && minDim >= bestFloorScore - BALANCED_FLOOR_TOLERANCE;
-    });
-    if (balancedPool.length > 0) {
-      pool = balancedPool;
-    }
-  }
-
-  // 4. Deterministic seeded tie-break over canonically sorted pool
-  pool.sort((a, b) => compareAsciiStrings(getCanonicalKey(a), getCanonicalKey(b)));
+  // 3. Deterministic seeded tie-break over canonically sorted Pareto pool
+  pool.sort((a, b) =>
+    compareAsciiStrings(
+      getCanonicalScoredCandidateKey(a),
+      getCanonicalScoredCandidateKey(b)
+    )
+  );
   const prng = createMulberry32Prng(hashSeedToUint32(`${seed}::pareto_selector`));
   const selectedIndex = Math.min(pool.length - 1, Math.floor(prng() * pool.length));
   const selected = pool[selectedIndex];
 
   if (pool.length > 1) {
     reasons.push(
-      `Tie-break deterministico da seed su ${pool.length} composizioni Pareto bilanciate.`
+      `Tie-break deterministico da seed su ${pool.length} composizioni Pareto non dominate.`
     );
   }
 
   return {
     selected,
     frontier,
+    pool,
     diagnostics: {
       evaluatedCount: candidates.length,
       validCount: canonicalValid.length,
       paretoFrontierCount: frontier.length,
       candidatePoolCount: pool.length,
+      allDimensionsNonEvaluable: false,
       effectiveCardioPolicy,
       hadPriorContextCardio,
       selectedHasCardio: selected.scored.hasCardio,

@@ -52,6 +52,25 @@ export interface GenerateMetconSpaceParams {
   readonly options?: MetconSpaceGeneratorOptions;
 }
 
+export interface MetconSpaceGenerationDiagnostics {
+  readonly initialFunctionalCount: number;
+  readonly initialCardioCount: number;
+  readonly candidatesRejectedByConstraints: number;
+  readonly boundedFunctionalPoolCount: number;
+  readonly boundedCardioPoolCount: number;
+  readonly tuplesExplored: number;
+  readonly tuplesDiscardedByConstraintsOrRedundancy: number;
+  readonly tuplesEmitted: number;
+  readonly maxTuplesBudget: number | null;
+  readonly budgetExhausted: boolean;
+  readonly stoppedEarly: boolean;
+}
+
+export interface GenerateMetconSpaceResult {
+  readonly tuples: readonly CandidateTuple[];
+  readonly diagnostics: MetconSpaceGenerationDiagnostics;
+}
+
 const COMPLEXITY_ORDER: Readonly<Record<TechnicalComplexityLevel, number>> = Object.freeze({
   beginner: 1,
   intermediate: 2,
@@ -796,24 +815,23 @@ function shuffleDeterministicWithSeed<T>(items: readonly T[], seed: string): T[]
 }
 
 /**
- * Deterministic, input-order-independent stratified bounding for large candidate pools.
- * Operates strictly AFTER canonical ASCII sorting by variantId so output is invariant to
- * caller array permutation while preserving movement pattern diversity across seeds.
+ * Orders candidates in deterministic, seeded, pattern-stratified round-robin order
+ * prioritizing distinct redundancyGroups first. Used both for bounded pool reduction
+ * and incremental DFS exploration ordering under finite `maxTuples` budgets.
+ * Always expects `sortedCandidates` already canonically sorted by `variantId`.
  */
-function selectDeterministicStratifiedPool(
+function buildStratifiedSearchOrder(
   sortedCandidates: readonly MetconCandidate[],
   maxSize: number | undefined,
   seed: string,
   poolTag: string
 ): MetconCandidate[] {
-  if (
-    maxSize === undefined ||
-    !Number.isInteger(maxSize) ||
-    maxSize <= 0 ||
-    sortedCandidates.length <= maxSize
-  ) {
-    return [...sortedCandidates];
-  }
+  if (sortedCandidates.length === 0) return [];
+
+  const effectiveLimit =
+    maxSize !== undefined && Number.isInteger(maxSize) && maxSize > 0
+      ? Math.min(sortedCandidates.length, maxSize)
+      : sortedCandidates.length;
 
   const byPattern = new Map<string, MetconCandidate[]>();
   for (const cand of sortedCandidates) {
@@ -839,24 +857,56 @@ function selectDeterministicStratifiedPool(
     patternKeys,
     `${seed}::${poolTag}::patterns`
   );
-  const selected: MetconCandidate[] = [];
-  let round = 0;
 
-  while (selected.length < maxSize) {
-    let pickedInRound = false;
+  const selected: MetconCandidate[] = [];
+  const pickedIds = new Set<string>();
+  const seenGroups = new Set<string>();
+
+  // Pass 1: diversify across BOTH primaryPattern AND distinct redundancyGroups
+  // so bounded pools maximize combinatorially valid combinations without unbounded retry.
+  let pass1Progress = true;
+  while (selected.length < effectiveLimit && pass1Progress) {
+    pass1Progress = false;
     for (const key of orderedKeys) {
+      if (selected.length >= effectiveLimit) break;
       const bucket = shuffledByPattern.get(key)!;
-      if (round < bucket.length) {
-        selected.push(bucket[round]);
-        pickedInRound = true;
-        if (selected.length >= maxSize) break;
+      const candidate = bucket.find(c => {
+        if (pickedIds.has(c.variantId)) return false;
+        const rg = getCandidateRedundancyGroup(c);
+        return rg === null || !seenGroups.has(rg);
+      });
+      if (candidate) {
+        selected.push(candidate);
+        pickedIds.add(candidate.variantId);
+        const rg = getCandidateRedundancyGroup(candidate);
+        if (rg !== null) {
+          seenGroups.add(rg);
+        }
+        pass1Progress = true;
       }
     }
-    if (!pickedInRound) break;
+  }
+
+  // Pass 2: fill remaining capacity up to effectiveLimit in pattern round-robin order
+  let round = 0;
+  let pass2Progress = true;
+  while (selected.length < effectiveLimit && pass2Progress) {
+    pass2Progress = false;
+    for (const key of orderedKeys) {
+      if (selected.length >= effectiveLimit) break;
+      const bucket = shuffledByPattern.get(key)!;
+      while (round < bucket.length && pickedIds.has(bucket[round].variantId)) {
+        round++;
+      }
+      if (round < bucket.length) {
+        selected.push(bucket[round]);
+        pickedIds.add(bucket[round].variantId);
+        pass2Progress = true;
+      }
+    }
     round++;
   }
 
-  selected.sort(compareCandidatesByVariantId);
   return selected;
 }
 
@@ -874,83 +924,24 @@ function makeTuple(
   });
 }
 
-function boundResultTuples(
-  tuples: CandidateTuple[],
-  maxTuples: number | undefined,
-  seed: string,
-  freezeTuples: boolean
-): readonly CandidateTuple[] {
-  if (
-    maxTuples === undefined ||
-    !Number.isInteger(maxTuples) ||
-    maxTuples <= 0 ||
-    tuples.length <= maxTuples
-  ) {
-    return freezeTuples ? Object.freeze(tuples) : tuples;
-  }
-
-  // Keep proportional representation between with-cardio and without-cardio tuples
-  const withCardio: CandidateTuple[] = [];
-  const withoutCardio: CandidateTuple[] = [];
-  for (const t of tuples) {
-    if (t.cardio !== undefined) {
-      withCardio.push(t);
-    } else {
-      withoutCardio.push(t);
-    }
-  }
-
-  const selectEvenStride = (list: readonly CandidateTuple[], cap: number): CandidateTuple[] => {
-    if (cap <= 0 || list.length === 0) return [];
-    if (list.length <= cap) return [...list];
-    const prng = createMulberry32Prng(hashSeedToUint32(`${seed}::tuple_cap::${list.length}`));
-    const indices = list.map((_, idx) => idx);
-    for (let i = indices.length - 1; i > 0; i--) {
-      const j = Math.min(i, Math.floor(prng() * (i + 1)));
-      [indices[i], indices[j]] = [indices[j], indices[i]];
-    }
-    const chosenIndices = indices.slice(0, cap).sort((a, b) => a - b);
-    return chosenIndices.map(idx => list[idx]);
-  };
-
-  let bounded: CandidateTuple[];
-  if (withCardio.length > 0 && withoutCardio.length > 0) {
-    const cardioQuota = Math.max(
-      1,
-      Math.min(withCardio.length, Math.round((withCardio.length / tuples.length) * maxTuples))
-    );
-    const noCardioQuota = Math.max(1, maxTuples - cardioQuota);
-    bounded = [
-      ...selectEvenStride(withCardio, cardioQuota),
-      ...selectEvenStride(withoutCardio, noCardioQuota),
-    ].slice(0, maxTuples);
-  } else {
-    bounded = selectEvenStride(tuples, maxTuples);
-  }
-
-  return freezeTuples ? Object.freeze(bounded) : bounded;
-}
-
 /**
- * Pure generator of pruned candidate tuples for METCON composition.
+ * Pure incremental generator of pruned candidate tuples with explicit space diagnostics.
  *
- * Responsibilities:
+ * Guarantees:
+ * - Zero intermediate full-space materialization (`functionalCombinations` and post-hoc truncation eliminated).
+ * - True incremental budget cutoff (`maxTuples`) during DFS construction: stops immediately when budget is reached.
  * - Structural tuple invariants:
  *   1. Zero duplicate variantIds within any tuple.
  *   2. At most 1 candidate per redundancyGroup within any tuple.
  *   3. Exact functional count matches targetFunctionalCount (never relaxed).
- *   4. Cardio structural policy respected (`required` strictly drops non-cardio, `prohibited` drops cardio,
- *      `optional` and `prefer_if_available` preserve both cardio and non-cardio alternatives for scoring/selection).
- * - Pool coherence guardrails:
- *   - functionalCandidates must only contain non-cardio movements (isCardio === false).
- *   - cardioCandidates must only contain cardio movements (isCardio === true).
- * - Deterministic, order-independent deduplication & optional stratified pool bounding.
- * - Early backtracking pruning on redundancy groups.
+ *   4. Each emitted `tuple.functionals` is canonically sorted by `variantId`.
+ *   5. Cardio structural policy respected (`required`, `prohibited`, `optional`, `prefer_if_available`).
+ * - Deterministic, input-order-independent deduplication & redundancy-aware stratified pool bounding.
  * - Zero input mutations, zero Math.random(), zero timestamps, zero global state.
  */
-export function generateCandidateSpace(
+export function generateCandidateSpaceWithDiagnostics(
   params: GenerateMetconSpaceParams
-): readonly CandidateTuple[] {
+): GenerateMetconSpaceResult {
   const {
     functionalCandidates,
     cardioCandidates,
@@ -960,9 +951,37 @@ export function generateCandidateSpace(
   } = params;
 
   const freezeTuples = options?.freezeTuples ?? true;
+  const initialFunctionalCount = functionalCandidates.length;
+  const initialCardioCount = cardioCandidates.length;
+  const rawMaxTuples = options?.maxTuples;
+  const maxTuplesBudget: number | null =
+    rawMaxTuples !== undefined && Number.isInteger(rawMaxTuples) && rawMaxTuples > 0
+      ? rawMaxTuples
+      : null;
+
+  const buildEmptyResult = (
+    rejectedCount: number,
+    boundedFnCount = 0,
+    boundedCrCount = 0
+  ): GenerateMetconSpaceResult => ({
+    tuples: freezeTuples ? Object.freeze([]) : [],
+    diagnostics: {
+      initialFunctionalCount,
+      initialCardioCount,
+      candidatesRejectedByConstraints: rejectedCount,
+      boundedFunctionalPoolCount: boundedFnCount,
+      boundedCardioPoolCount: boundedCrCount,
+      tuplesExplored: 0,
+      tuplesDiscardedByConstraintsOrRedundancy: 0,
+      tuplesEmitted: 0,
+      maxTuplesBudget,
+      budgetExhausted: false,
+      stoppedEarly: false,
+    },
+  });
 
   if (targetFunctionalCount <= 0 || !Number.isInteger(targetFunctionalCount)) {
-    return freezeTuples ? Object.freeze([]) : [];
+    return buildEmptyResult(0);
   }
 
   const excludedVariantIdsSet = new Set<string>(
@@ -992,22 +1011,7 @@ export function generateCandidateSpace(
       validFunctionalsAll.push(candidate);
     }
   }
-
-  // Canonical ordering by variantId ensures determinism regardless of input order
   validFunctionalsAll.sort(compareCandidatesByVariantId);
-
-  if (validFunctionalsAll.length < targetFunctionalCount) {
-    return freezeTuples ? Object.freeze([]) : [];
-  }
-
-  const validFunctionals = selectDeterministicStratifiedPool(
-    validFunctionalsAll,
-    options?.maxFunctionalPoolSize !== undefined
-      ? Math.max(targetFunctionalCount, options.maxFunctionalPoolSize)
-      : undefined,
-    boundingSeed,
-    'functional'
-  );
 
   // 2. Pool coherence check + deterministic deduplication for cardio candidates
   const conformantCardio = cardioCandidates.filter(c => c && c.isCardio === true);
@@ -1026,43 +1030,158 @@ export function generateCandidateSpace(
       validCardioAll.push(candidate);
     }
   }
-
   validCardioAll.sort(compareCandidatesByVariantId);
 
-  const validCardio = selectDeterministicStratifiedPool(
-    validCardioAll,
-    options?.maxCardioPoolSize,
-    boundingSeed,
-    'cardio'
-  );
+  const candidatesRejectedByConstraints =
+    Math.max(0, initialFunctionalCount - validFunctionalsAll.length) +
+    Math.max(0, initialCardioCount - validCardioAll.length);
 
-  // 3. Resolve cardio policy
-  const effectiveCardioPolicy = resolveCardioPolicy(constraints, options);
-
-  // If cardio is strictly required but cardio pool is empty, space is empty
-  if (effectiveCardioPolicy === 'required' && validCardio.length === 0) {
-    return freezeTuples ? Object.freeze([]) : [];
+  if (validFunctionalsAll.length < targetFunctionalCount) {
+    return buildEmptyResult(candidatesRejectedByConstraints);
   }
 
-  // 4. Backtracking combination generation with early redundancy group pruning
-  const functionalCombinations: MetconCandidate[][] = [];
+  const maxFnPool =
+    options?.maxFunctionalPoolSize !== undefined &&
+    Number.isInteger(options.maxFunctionalPoolSize) &&
+    options.maxFunctionalPoolSize > 0
+      ? Math.max(targetFunctionalCount, options.maxFunctionalPoolSize)
+      : undefined;
+
+  const hasFnPoolCap =
+    maxFnPool !== undefined && validFunctionalsAll.length > maxFnPool;
+  const searchOrderFunctionals =
+    hasFnPoolCap || maxTuplesBudget !== null
+      ? buildStratifiedSearchOrder(validFunctionalsAll, maxFnPool, boundingSeed, 'functional')
+      : [...validFunctionalsAll];
+
+  const maxCrPool =
+    options?.maxCardioPoolSize !== undefined &&
+    Number.isInteger(options.maxCardioPoolSize) &&
+    options.maxCardioPoolSize > 0
+      ? options.maxCardioPoolSize
+      : undefined;
+  const hasCrPoolCap =
+    maxCrPool !== undefined && validCardioAll.length > maxCrPool;
+  const searchOrderCardio =
+    hasCrPoolCap || maxTuplesBudget !== null
+      ? buildStratifiedSearchOrder(validCardioAll, maxCrPool, boundingSeed, 'cardio')
+      : [...validCardioAll];
+
+  const effectiveCardioPolicy = resolveCardioPolicy(constraints, options);
+
+  if (effectiveCardioPolicy === 'required' && searchOrderCardio.length === 0) {
+    return buildEmptyResult(
+      candidatesRejectedByConstraints,
+      searchOrderFunctionals.length,
+      0
+    );
+  }
+
+  // 3. Incremental DFS backtracking with immediate redundancy pruning & budget cutoff
+  const resultTuples: CandidateTuple[] = [];
   const currentSelection: MetconCandidate[] = [];
   const activeRedundancyGroups = new Set<string>();
+  const totalFunctionals = searchOrderFunctionals.length;
 
-  const totalFunctionals = validFunctionals.length;
+  let tuplesExplored = 0;
+  let tuplesDiscardedByConstraintsOrRedundancy = 0;
+  let budgetExhausted = false;
+  let stoppedEarly = false;
+  let combinationOrdinal = 0;
 
-  function backtrack(startIndex: number) {
+  const tryEmitTuple = (
+    canonicalFunctionals: readonly MetconCandidate[],
+    cardioCand: MetconCandidate | undefined
+  ): boolean => {
+    if (maxTuplesBudget !== null && resultTuples.length >= maxTuplesBudget) {
+      budgetExhausted = true;
+      stoppedEarly = true;
+      return false;
+    }
+    tuplesExplored++;
+    resultTuples.push(makeTuple(canonicalFunctionals, cardioCand, freezeTuples));
+    return true;
+  };
+
+  function emitTuplesAtLeaf(): void {
+    const canonicalFunctionals = [...currentSelection].sort(compareCandidatesByVariantId);
+    const ordinal = combinationOrdinal++;
+
+    if (effectiveCardioPolicy === 'prohibited') {
+      tryEmitTuple(canonicalFunctionals, undefined);
+      return;
+    }
+
+    const functionalVariantIds = new Set<string>();
+    const functionalGroups = new Set<string>();
+    for (const f of canonicalFunctionals) {
+      functionalVariantIds.add(f.variantId);
+      const fg = getCandidateRedundancyGroup(f);
+      if (fg !== null) {
+        functionalGroups.add(fg);
+      }
+    }
+
+    const compatibleCardio: MetconCandidate[] = [];
+    const cardioCount = searchOrderCardio.length;
+    if (cardioCount > 0) {
+      // Rotate cardio starting offset deterministically across combinations when bounded
+      // so all available cardio stations are represented even under tight budgets.
+      const offset = maxTuplesBudget !== null ? ordinal % cardioCount : 0;
+      for (let idx = 0; idx < cardioCount; idx++) {
+        const cardio = searchOrderCardio[(idx + offset) % cardioCount];
+        if (functionalVariantIds.has(cardio.variantId)) {
+          tuplesExplored++;
+          tuplesDiscardedByConstraintsOrRedundancy++;
+          continue;
+        }
+        const cardioGroup = getCandidateRedundancyGroup(cardio);
+        if (cardioGroup !== null && functionalGroups.has(cardioGroup)) {
+          tuplesExplored++;
+          tuplesDiscardedByConstraintsOrRedundancy++;
+          continue;
+        }
+        compatibleCardio.push(cardio);
+      }
+    }
+
+    if (effectiveCardioPolicy === 'required') {
+      for (const cardio of compatibleCardio) {
+        if (!tryEmitTuple(canonicalFunctionals, cardio)) return;
+      }
+      return;
+    }
+
+    // 'optional' and 'prefer_if_available': emit primary cardio alternative + non-cardio alternative first
+    // so both with-cardio and without-cardio remain represented even under small maxTuples caps.
+    if (compatibleCardio.length > 0) {
+      if (!tryEmitTuple(canonicalFunctionals, compatibleCardio[0])) return;
+      if (!tryEmitTuple(canonicalFunctionals, undefined)) return;
+      for (let idx = 1; idx < compatibleCardio.length; idx++) {
+        if (!tryEmitTuple(canonicalFunctionals, compatibleCardio[idx])) return;
+      }
+    } else {
+      tryEmitTuple(canonicalFunctionals, undefined);
+    }
+  }
+
+  function backtrack(startIndex: number): void {
+    if (stoppedEarly) return;
+
     if (currentSelection.length === targetFunctionalCount) {
-      functionalCombinations.push([...currentSelection]);
+      emitTuplesAtLeaf();
       return;
     }
 
     const needed = targetFunctionalCount - currentSelection.length;
     for (let i = startIndex; i <= totalFunctionals - needed; i++) {
-      const candidate = validFunctionals[i];
+      if (stoppedEarly) return;
+
+      const candidate = searchOrderFunctionals[i];
       const group = getCandidateRedundancyGroup(candidate);
 
       if (group !== null && activeRedundancyGroups.has(group)) {
+        tuplesDiscardedByConstraintsOrRedundancy++;
         continue;
       }
 
@@ -1077,61 +1196,38 @@ export function generateCandidateSpace(
       if (group !== null) {
         activeRedundancyGroups.delete(group);
       }
+
+      if (stoppedEarly) return;
     }
   }
 
   backtrack(0);
 
-  if (functionalCombinations.length === 0) {
-    return freezeTuples ? Object.freeze([]) : [];
-  }
+  return {
+    tuples: freezeTuples ? Object.freeze(resultTuples) : resultTuples,
+    diagnostics: {
+      initialFunctionalCount,
+      initialCardioCount,
+      candidatesRejectedByConstraints,
+      boundedFunctionalPoolCount: searchOrderFunctionals.length,
+      boundedCardioPoolCount: searchOrderCardio.length,
+      tuplesExplored,
+      tuplesDiscardedByConstraintsOrRedundancy,
+      tuplesEmitted: resultTuples.length,
+      maxTuplesBudget,
+      budgetExhausted,
+      stoppedEarly,
+    },
+  };
+}
 
-  // 5. Combine functional combinations with cardio candidates according to policy
-  const resultTuples: CandidateTuple[] = [];
-
-  for (const functionals of functionalCombinations) {
-    const functionalVariantIds = new Set<string>();
-    const functionalGroups = new Set<string>();
-    for (const f of functionals) {
-      functionalVariantIds.add(f.variantId);
-      const fg = getCandidateRedundancyGroup(f);
-      if (fg !== null) {
-        functionalGroups.add(fg);
-      }
-    }
-
-    const compatibleCardioForTuple: MetconCandidate[] = [];
-
-    if (effectiveCardioPolicy !== 'prohibited') {
-      for (const cardio of validCardio) {
-        if (functionalVariantIds.has(cardio.variantId)) {
-          continue;
-        }
-        const cardioGroup = getCandidateRedundancyGroup(cardio);
-        if (cardioGroup !== null && functionalGroups.has(cardioGroup)) {
-          continue;
-        }
-        compatibleCardioForTuple.push(cardio);
-      }
-    }
-
-    if (effectiveCardioPolicy === 'required') {
-      for (const cardio of compatibleCardioForTuple) {
-        resultTuples.push(makeTuple(functionals, cardio, freezeTuples));
-      }
-    } else if (effectiveCardioPolicy === 'prohibited') {
-      resultTuples.push(makeTuple(functionals, undefined, freezeTuples));
-    } else {
-      // 'optional' and 'prefer_if_available': emit both with-cardio and without-cardio alternatives
-      // so scoring (profileAffinity + contextSynergy) and the selector decide without premature exclusion.
-      for (const cardio of compatibleCardioForTuple) {
-        resultTuples.push(makeTuple(functionals, cardio, freezeTuples));
-      }
-      resultTuples.push(makeTuple(functionals, undefined, freezeTuples));
-    }
-  }
-
-  return boundResultTuples(resultTuples, options?.maxTuples, boundingSeed, freezeTuples);
+/**
+ * Pure incremental generator of pruned candidate tuples for METCON composition.
+ */
+export function generateCandidateSpace(
+  params: GenerateMetconSpaceParams
+): readonly CandidateTuple[] {
+  return generateCandidateSpaceWithDiagnostics(params).tuples;
 }
 
 /**

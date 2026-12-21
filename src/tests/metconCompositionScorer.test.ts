@@ -804,4 +804,135 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
       )
     ).toBe(true);
   });
+
+  // 25. M.3.2.9.3.4: Assenza di soglie arbitrarie 20 min / 200 kcal e bonus +0.05 sul cardio contestuale
+  it('25. does not apply arbitrary 20min/200kcal thresholds or +0.05 bonus on prior context cardio', () => {
+    const makeCardioCtx = (durationMin: number | null, caloriesKcal: number | null, status: 'completed' | 'started' | 'planned') =>
+      makeMockContext({
+        requestedMode: status === 'planned' ? 'planned' : 'executed',
+        cardio: {
+          activities: [
+            {
+              status,
+              equipment: 'vogatore',
+              mode: 'steady',
+              targetDurationMin: status === 'planned' ? durationMin : null,
+              actualDurationMin: status === 'planned' ? null : durationMin,
+              actualDurationSec: status === 'planned' || durationMin === null ? null : durationMin * 60,
+              targetDistanceMeters: null,
+              actualDistanceMeters: null,
+              targetCaloriesKcal: status === 'planned' ? caloriesKcal : null,
+              actualCaloriesKcal: status === 'planned' ? null : caloriesKcal,
+              hasIncompleteMetrics: durationMin === null,
+            },
+          ],
+          excludedPlannedOrSkippedCount: 0,
+          sessionHeartRate: null,
+        },
+      });
+
+    const tupleWithCardio: CandidateTuple = {
+      functionals: [squatCandidate, pushupCandidate],
+      cardio: rowerCardio,
+    };
+    const tupleNoCardio: CandidateTuple = {
+      functionals: [squatCandidate, pushupCandidate],
+    };
+
+    const shortCtx = makeCardioCtx(10, 100, 'completed');
+    const longCtx = makeCardioCtx(35, 400, 'completed');
+    const startedCtx = makeCardioCtx(15, null, 'started');
+    const missingDurCtx = makeCardioCtx(null, null, 'completed');
+
+    const resShortWith = scoreComposition({ tuple: tupleWithCardio, context: shortCtx });
+    const resLongWith = scoreComposition({ tuple: tupleWithCardio, context: longCtx });
+    // No 20 min / 200 kcal cliff
+    expect(resShortWith.breakdown.contextSynergy.score).toBe(
+      resLongWith.breakdown.contextSynergy.score
+    );
+    expect(resShortWith.breakdown.contextSynergy.score).toBe(0.88);
+
+    // No +0.05 inflation above 1.0 or artificial reward for skipping cardio
+    const resLongWithout = scoreComposition({ tuple: tupleNoCardio, context: longCtx });
+    expect(resLongWithout.breakdown.contextSynergy.score).toBe(1.0);
+
+    // 'started' cardio is labeled in corso, not completed
+    const resStarted = scoreComposition({ tuple: tupleWithCardio, context: startedCtx });
+    expect(
+      resStarted.breakdown.contextSynergy.rationale.some(r => r.includes('avviata (in corso)'))
+    ).toBe(true);
+
+    // Missing cardio duration triggers warning & partially_evaluable without null->0 coercion
+    const resMissingDur = scoreComposition({ tuple: tupleWithCardio, context: missingDurCtx });
+    expect(resMissingDur.breakdown.contextSynergy.evaluability).toBe('partially_evaluable');
+    expect(resMissingDur.breakdown.contextSynergy.missingDataWarnings.length).toBeGreaterThan(0);
+  });
+
+  // 26. M.3.2.9.3.4: Assenza di bonus numerici arbitrari da intensity su stress e profileAffinity
+  it('26. keeps jointSpinalStress and profileAffinity scores strictly invariant across intensity levels', () => {
+    const tuple: CandidateTuple = {
+      functionals: [squatCandidate, pushupCandidate, pullupCandidate],
+      cardio: rowerCardio,
+    };
+    const profile = getConditioningProfile('aerobic_endurance');
+
+    const resControlled = scoreComposition({ tuple, profile, intensity: 'controlled' });
+    const resChallenging = scoreComposition({ tuple, profile, intensity: 'challenging' });
+    const resPeak = scoreComposition({ tuple, profile, intensity: 'peak' });
+
+    expect(resControlled.breakdown.jointSpinalStress.score).toBe(
+      resChallenging.breakdown.jointSpinalStress.score
+    );
+    expect(resPeak.breakdown.jointSpinalStress.score).toBe(
+      resChallenging.breakdown.jointSpinalStress.score
+    );
+    expect(resControlled.breakdown.profileAffinity.score).toBe(
+      resChallenging.breakdown.profileAffinity.score
+    );
+    expect(resPeak.breakdown.profileAffinity.score).toBe(
+      resChallenging.breakdown.profileAffinity.score
+    );
+  });
+
+  // 27. M.3.2.9.3.4: Contesto privo di esposizioni risolvibili con gap qualitativi -> not_evaluable; vuoto pulito -> not_applicable
+  it('27. classifies empty context with data-quality gaps as not_evaluable (score null) and clean empty context as not_applicable', () => {
+    const tuple: CandidateTuple = { functionals: [squatCandidate, pushupCandidate] };
+
+    const cleanEmptyCtx = makeMockContext({
+      requestedMode: 'executed',
+      status: 'ready',
+      completeness: 'complete',
+      hasObservablePriorWork: false,
+      patternExposures: [],
+      muscleExposures: [],
+      cardio: null,
+      metcon: null,
+    });
+    const resClean = scoreComposition({ tuple, context: cleanEmptyCtx });
+    expect(resClean.breakdown.contextSynergy.evaluability).toBe('not_applicable');
+    expect(resClean.breakdown.contextSynergy.score).toBeNull();
+
+    const gappedEmptyCtx = makeMockContext({
+      requestedMode: 'executed',
+      status: 'incomplete',
+      completeness: 'partial',
+      hasObservablePriorWork: false,
+      patternExposures: [],
+      muscleExposures: [],
+      dataQuality: {
+        isSourceComplete: false,
+        warnings: [
+          { code: 'metcon_unresolved_snapshot', message: 'Snapshot S1-U non risolto' },
+        ],
+        hasIncompleteOrUnresolvedSnapshots: true,
+        hasUnclassifiedExercises: false,
+        hasMissingQuantitativeData: false,
+        legacyCardioWithoutStatus: true,
+      },
+    });
+    const resGapped = scoreComposition({ tuple, context: gappedEmptyCtx });
+    expect(resGapped.breakdown.contextSynergy.evaluability).toBe('not_evaluable');
+    expect(resGapped.breakdown.contextSynergy.score).toBeNull();
+    expect(resGapped.breakdown.contextSynergy.missingDataWarnings.length).toBeGreaterThan(0);
+  });
 });
