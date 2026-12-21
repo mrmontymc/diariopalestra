@@ -863,6 +863,16 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       metadata: { ...base.metadata, equipmentRequirements: [['manubri']] },
     });
 
+    // Verify preconditions: cAbsent omits the key while cExplicitUndefined defines it with undefined
+    expect(
+      Object.prototype.hasOwnProperty.call(cAbsent.metadata, 'equipmentRequirements')
+    ).toBe(false);
+    expect(
+      Object.prototype.hasOwnProperty.call(cExplicitUndefined.metadata, 'equipmentRequirements')
+    ).toBe(true);
+    expect(cExplicitUndefined.metadata.equipmentRequirements).toBeUndefined();
+    expect(cAbsent).not.toStrictEqual(cExplicitUndefined);
+
     // Absent vs explicit undefined are semantically equivalent ("unspecified")
     const equivTuplesForward = generateCandidateSpace({
       functionalCandidates: [cAbsent, cExplicitUndefined],
@@ -876,23 +886,23 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       targetFunctionalCount: 1,
       options: { cardioPolicy: 'prohibited' },
     });
-    expect(equivTuplesForward.length).toBe(1);
-    expect(equivTuplesReverse.length).toBe(1);
-    // Deterministic concrete selection regardless of order
-    expect(equivTuplesForward[0].functionals[0]).toBe(equivTuplesReverse[0].functionals[0]
-      ? equivTuplesForward[0].functionals[0]
-      : equivTuplesReverse[0].functionals[0]);
+    expect(equivTuplesForward).toHaveLength(1);
+    expect(equivTuplesReverse).toHaveLength(1);
+
+    const repFwd = equivTuplesForward[0].functionals[0];
+    const repRev = equivTuplesReverse[0].functionals[0];
+
+    // Deterministic concrete selection regardless of input order (fails if cAbsent vs cExplicitUndefined flips)
+    expect(repFwd).toStrictEqual(repRev);
+    expect(Object.keys(repFwd)).toEqual(Object.keys(repRev));
+    expect(Object.keys(repFwd.metadata)).toEqual(Object.keys(repRev.metadata));
     expect(
-      Object.prototype.hasOwnProperty.call(
-        equivTuplesForward[0].functionals[0].metadata,
-        'equipmentRequirements'
-      )
+      Object.prototype.hasOwnProperty.call(repFwd.metadata, 'equipmentRequirements')
     ).toBe(
-      Object.prototype.hasOwnProperty.call(
-        equivTuplesReverse[0].functionals[0].metadata,
-        'equipmentRequirements'
-      )
+      Object.prototype.hasOwnProperty.call(repRev.metadata, 'equipmentRequirements')
     );
+    expect(repFwd.metadata.equipmentRequirements).toBeUndefined();
+    expect(repRev.metadata.equipmentRequirements).toBeUndefined();
 
     // Every pair across {absent/undefined, null, [], [['manubri']]} must conflict and exclude
     const distinctStates = [cAbsent, cExplicitUndefined, cNull, cEmptyArray, cPopulated];
