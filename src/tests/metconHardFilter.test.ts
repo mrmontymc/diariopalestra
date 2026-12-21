@@ -654,10 +654,10 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
     });
   });
 
-  describe('9.2 Sequenza Fallback Ordinata a 3 Livelli (Livelli 0, 1, 2, 3 e Stop)', () => {
+  describe('9.2 Fallback Controllato ADR 002 D-06 (riduzione 3->2 solo se omesso, conditional solo se allowConditional !== false, Stop)', () => {
     const fullGym = createMetconInventoryFromPreset('full_gym');
 
-    it('Livello 0: composizione nominale con soli candidati eligible e preferenze soft rispettate', () => {
+    it('Nominale: composizione nominale con soli candidati eligible quando disponibili', () => {
       const gen = generateRandomMetcon({
         variants: INITIAL_EXERCISE_VARIANTS,
         inventory: fullGym,
@@ -665,32 +665,41 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
         seed: 'fallback-l0'
       });
       expect(gen.status).toBe('complete');
-      expect(gen.fallbackLevel).toBe(0);
       expect(gen.functionalMovements).toHaveLength(3);
+      expect(
+        gen.allMovements.every(
+          m => getVariant(m.variantId!).metconMetadata?.eligibility === 'eligible'
+        )
+      ).toBe(true);
     });
 
-    it('Livello 1: riduce i movimenti funzionali da 3 a 2 quando solo 2 bucket/movimenti eligible sono disponibili', () => {
+    it('Riduzione controllata 3->2: riduce da 3 a 2 solo quando functionalCount è omesso, mai su scelta esplicita', () => {
       const l1Catalog = [
         getVariant('air_bike'),
-        getVariant('air_squat'), // hipsLegs
-        getVariant('push_up') // powerOverhead
+        getVariant('air_squat'),
+        getVariant('push_up')
       ];
 
-      const gen = generateRandomMetcon({
+      // Con functionalCount esplicito = 3 su 2 soli funzionali disponibili: NON aggira la scelta esplicita
+      const explicitBlocked = generateRandomMetcon({
         variants: l1Catalog,
         inventory: fullGym,
         functionalCount: 3,
-        seed: 'fallback-l1'
+        seed: 'fallback-explicit-3'
       });
+      expect(explicitBlocked.status).toBe('insufficient_candidates');
 
-      expect(gen.status).toBe('complete');
-      expect(gen.fallbackLevel).toBe(1);
-      expect(gen.functionalMovements).toHaveLength(2);
-      expect(gen.reasons?.some(r => r.includes('Livello 1'))).toBe(true);
+      // Con functionalCount omesso: quando il count nominale iniziale è 3, riduce a 2 in modo controllato
+      const genOmitted = generateRandomMetcon({
+        variants: l1Catalog,
+        inventory: fullGym,
+        seed: 'fallback-l1-omitted'
+      });
+      expect(genOmitted.status).toBe('complete');
+      expect(genOmitted.functionalMovements).toHaveLength(2);
     });
 
-    it('Livello 2: ammette candidati conditional solo se compatibili con tutti i vincoli rigidi dell inventario e le restrizioni ammesse', () => {
-      // 1 cardio + 1 eligible functional + 1 conditional compatible (floor_press_manubri) + 1 conditional incompatible (requires wall_support)
+    it('Ammissione controllata conditional: ammette conditional compatibili se allowConditional è omesso, mai se false', () => {
       const invWithoutWall = customizeMetconInventory(fullGym, {
         availableEquipment: fullGym.availableEquipment ?? [],
         availableEnvironment: [] // no wall_support -> excludes handstand_pushup!
@@ -698,10 +707,20 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
 
       const l2Catalog = [
         getVariant('air_bike'),
-        getVariant('air_squat'), // eligible (hipsLegs)
-        getVariant('floor_press_manubri'), // conditional + specific_formats_only ['emom','amrap','rounds_cap'] + requires manubri (present!)
-        getVariant('handstand_pushup') // conditional + requires wall_support (missing!) + technical_skill_required + low_fatigue_context
+        getVariant('air_squat'), // eligible
+        getVariant('floor_press_manubri'), // conditional + manubri (present)
+        getVariant('handstand_pushup') // conditional + wall_support (missing!) + technical_skill_required
       ];
+
+      const blockedWhenFalse = generateRandomMetcon({
+        variants: l2Catalog,
+        inventory: invWithoutWall,
+        preferredType: 'amrap',
+        functionalCount: 2,
+        allowConditional: false,
+        seed: 'fallback-l2-blocked'
+      });
+      expect(blockedWhenFalse.status).toBe('insufficient_candidates');
 
       const gen = generateRandomMetcon({
         variants: l2Catalog,
@@ -712,19 +731,17 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       });
 
       expect(gen.status).toBe('complete');
-      expect(gen.fallbackLevel).toBe(2);
       const ids = gen.allMovements.map(m => m.variantId);
       expect(ids).toContain('floor_press_manubri');
       expect(ids).not.toContain('handstand_pushup');
-      expect(gen.reasons?.some(r => r.includes('Livello 2'))).toBe(true);
+      expect(gen.reasons?.some(r => r.includes('conditional'))).toBe(true);
     });
 
-    it('Livello 3: rilassa preferenze soft (diversità bucket) senza violare vincoli rigidi né redundancyGroup', () => {
-      // 1 cardio + 2 eligible functional both in hipsLegs bucket with distinct redundancyGroups
+    it('Composizione su stesso macro-gruppo senza bucket legacy ma nel pieno rispetto di redundancyGroup', () => {
       const l3Catalog = [
         getVariant('air_bike'),
-        getVariant('air_squat'), // hipsLegs (squat)
-        getVariant('kb_swing') // hipsLegs (hinge)
+        getVariant('air_squat'), // squat
+        getVariant('kb_swing') // hinge
       ];
 
       const gen = generateRandomMetcon({
@@ -735,13 +752,10 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       });
 
       expect(gen.status).toBe('complete');
-      expect(gen.fallbackLevel).toBe(3);
       expect(gen.functionalMovements).toHaveLength(2);
-      expect(gen.reasons?.some(r => r.includes('Livello 3'))).toBe(true);
     });
 
-    it('Stop controllato: se dopo Livello 3 non ci sono almeno 2 movimenti unici non duplicati né ridondanti, rifiuta senza placeholder', () => {
-      // Only 2 functional movements sharing the SAME redundancyGroup ('kettlebell_swing') -> cannot make 2 unique!
+    it('Stop controllato: se non ci sono almeno 2 movimenti unici non duplicati né ridondanti, rifiuta senza placeholder', () => {
       const stopCatalog = [
         getVariant('air_bike'),
         getVariant('kb_swing'), // redundancyGroup: 'kettlebell_swing'
@@ -757,7 +771,6 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
 
       expect(gen.status).toBe('insufficient_candidates');
       expect(gen.allMovements).toEqual([]);
-      expect(gen.fallbackLevel).toBeUndefined();
     });
   });
 
@@ -1374,10 +1387,10 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       expect(genUnspec.catalogFingerprint).toBe(expected);
     });
 
-    it('6.5.17 differenti livelli di fallback (0, 1, 2, 3) sullo stesso catalogo mantengono identico catalogFingerprint', () => {
+    it('6.5.17 differenti percorsi di fallback controllato sullo stesso catalogo mantengono identico catalogFingerprint', () => {
       const fullGym = createMetconInventoryFromPreset('full_gym');
 
-      const sharedCatalogL0L1L2: ExerciseVariant[] = [
+      const sharedCatalog: ExerciseVariant[] = [
         {
           ...getVariant('air_bike'),
           metconMetadata: {
@@ -1391,118 +1404,58 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
             ...getVariant('air_squat').metconMetadata!,
             allowedFormats: ['amrap']
           }
-        }, // hipsLegs, eligible solo in amrap
+        },
         {
           ...getVariant('push_up'),
           metconMetadata: {
             ...getVariant('push_up').metconMetadata!,
             allowedFormats: ['amrap']
           }
-        }, // powerOverhead, eligible solo in amrap
+        },
         {
           ...getVariant('thruster_manubri'),
           metconMetadata: {
             ...getVariant('thruster_manubri').metconMetadata!,
             allowedFormats: ['for_time']
           }
-        }, // eligible solo in for_time (1 solo eligible -> forza Livello 2!)
+        },
         {
           ...getVariant('floor_press_manubri'),
           metconMetadata: {
             ...getVariant('floor_press_manubri').metconMetadata!,
             allowedFormats: ['for_time']
           }
-        }, // conditional ammesso solo in for_time (specific_formats_only)
-        getVariant('leg_extension') // not_eligible presente nel catalogo
+        },
+        getVariant('leg_extension')
       ];
 
-      const genL0 = generateRandomMetcon({
-        variants: sharedCatalogL0L1L2,
+      const genNominal = generateRandomMetcon({
+        variants: sharedCatalog,
         inventory: fullGym,
         preferredType: 'amrap',
         functionalCount: 2,
         seed: 'fb-l0'
       });
-      const genL1 = generateRandomMetcon({
-        variants: sharedCatalogL0L1L2,
+      const genReduced = generateRandomMetcon({
+        variants: sharedCatalog,
         inventory: fullGym,
         preferredType: 'amrap',
-        functionalCount: 3,
         seed: 'fb-l1'
       });
-      const genL2 = generateRandomMetcon({
-        variants: sharedCatalogL0L1L2,
+      const genConditional = generateRandomMetcon({
+        variants: sharedCatalog,
         inventory: fullGym,
         preferredType: 'for_time',
         functionalCount: 2,
         seed: 'fb-l2'
       });
 
-      expect(genL0.status).toBe('complete');
-      expect(genL0.fallbackLevel).toBe(0);
-      expect(genL1.status).toBe('complete');
-      expect(genL1.fallbackLevel).toBe(1);
-      expect(genL2.status).toBe('complete');
-      expect(genL2.fallbackLevel).toBe(2);
+      expect(genNominal.status).toBe('complete');
+      expect(genReduced.status).toBe('complete');
+      expect(genConditional.status).toBe('complete');
 
-      expect(genL1.catalogFingerprint).toBe(genL0.catalogFingerprint);
-      expect(genL2.catalogFingerprint).toBe(genL0.catalogFingerprint);
-
-      // Catalogo per confronto Livello 0 vs Livello 3 sullo stesso insieme di varianti:
-      // - amrap, functionalCount=2: kb_swing (hipsLegs) + push_up (powerOverhead) -> Livello 0
-      // - for_time, functionalCount=2: air_squat (hipsLegs) + kb_swing (hipsLegs) -> Livello 3 (stesso bucket)
-      const sharedCatalogL0L3: ExerciseVariant[] = [
-        {
-          ...getVariant('air_bike'),
-          metconMetadata: {
-            ...getVariant('air_bike').metconMetadata!,
-            allowedFormats: ['amrap', 'for_time']
-          }
-        },
-        {
-          ...getVariant('air_squat'),
-          metconMetadata: {
-            ...getVariant('air_squat').metconMetadata!,
-            allowedFormats: ['for_time']
-          }
-        }, // hipsLegs
-        {
-          ...getVariant('kb_swing'),
-          metconMetadata: {
-            ...getVariant('kb_swing').metconMetadata!,
-            allowedFormats: ['amrap', 'for_time']
-          }
-        }, // hipsLegs
-        {
-          ...getVariant('push_up'),
-          metconMetadata: {
-            ...getVariant('push_up').metconMetadata!,
-            allowedFormats: ['amrap']
-          }
-        }, // powerOverhead
-        getVariant('leg_extension') // not_eligible
-      ];
-
-      const genBase0 = generateRandomMetcon({
-        variants: sharedCatalogL0L3,
-        inventory: fullGym,
-        preferredType: 'amrap',
-        functionalCount: 2,
-        seed: 'fb-l0-ref'
-      });
-      const genL3 = generateRandomMetcon({
-        variants: sharedCatalogL0L3,
-        inventory: fullGym,
-        preferredType: 'for_time',
-        functionalCount: 2,
-        seed: 'fb-l3'
-      });
-
-      expect(genBase0.status).toBe('complete');
-      expect(genBase0.fallbackLevel).toBe(0);
-      expect(genL3.status).toBe('complete');
-      expect(genL3.fallbackLevel).toBe(3);
-      expect(genL3.catalogFingerprint).toBe(genBase0.catalogFingerprint);
+      expect(genReduced.catalogFingerprint).toBe(genNominal.catalogFingerprint);
+      expect(genConditional.catalogFingerprint).toBe(genNominal.catalogFingerprint);
     });
   });
 });

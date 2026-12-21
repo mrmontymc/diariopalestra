@@ -18,9 +18,11 @@ import {
   StressLoadLevel,
   TechnicalComplexityLevel
 } from '../types/workout';
+import type { MetconIntensityLevel } from '../types/metconEngine';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import {
   isVariantMetconAutoEligible,
+  normalizeRedundancyGroup,
   normalizeVariantMetconMetadata,
   type NormalizedVariantMetconProfile
 } from './metconCatalog';
@@ -50,42 +52,16 @@ export interface MetconCandidateFilterOptions {
   bodyweightOnly?: boolean;
   format?: MetconConfig['type'];
   allowConditional?: boolean;
-  intensity?: 'moderate' | 'high' | 'beast';
+  intensity?: MetconIntensityLevel | 'moderate' | 'high' | 'beast';
 }
 
 export interface AdaptedMetconPools {
   cardioCandidates: MetconCandidate[];
   functionalCandidates: MetconCandidate[];
-  powerOverheadCandidates: MetconCandidate[];
-  hipsLegsCandidates: MetconCandidate[];
-  gymnasticsCoreCandidates: MetconCandidate[];
   allEligibleCandidates: MetconCandidate[];
   excludedVariantsCount: number;
   catalogFingerprint: string;
 }
-
-const POWER_OVERHEAD_PATTERNS = new Set<MovementPattern>([
-  'push_horizontal',
-  'push_vertical',
-  'pull_horizontal',
-  'pull_vertical',
-  'ballistic_power',
-  'olympic_lift'
-]);
-
-const HIPS_LEGS_PATTERNS = new Set<MovementPattern>([
-  'squat',
-  'hinge',
-  'lunge'
-]);
-
-const GYMNASTICS_CORE_PATTERNS = new Set<MovementPattern>([
-  'core_stability',
-  'core_dynamic',
-  'locomotion',
-  'gymnastics',
-  'carry'
-]);
 
 /**
  * Standard execution and coaching cues for canonical METCON movements.
@@ -148,6 +124,7 @@ export interface PrescriptionScalingContext {
   emomIntervalSec?: number;
   movementsCount?: number;
   availableWindowSec?: number;
+  intensity?: MetconIntensityLevel | null;
 }
 
 const EMOM_SCALING_MIN_WINDOW_SEC = 15;
@@ -240,6 +217,13 @@ export function scalePrescriptionForDuration(
     return null;
   }
 
+  const intensityOffset =
+    scalingContext?.intensity === 'controlled'
+      ? -0.20
+      : scalingContext?.intensity === 'peak'
+        ? 0.20
+        : 0;
+
   if (format === 'emom') {
     const availableSec = computeEffectiveEmomMovementWindowSec(durationMin, scalingContext);
     if (availableSec === null || !Number.isFinite(availableSec) || availableSec <= 0) {
@@ -254,6 +238,7 @@ export function scalePrescriptionForDuration(
           (EMOM_SCALING_MAX_WINDOW_SEC - EMOM_SCALING_MIN_WINDOW_SEC)
       )
     );
+    const effectiveRatio = Math.max(0, Math.min(1, ratio + intensityOffset));
 
     if (range.unit === 'secondi') {
       if (range.min > availableSec) {
@@ -266,7 +251,7 @@ export function scalePrescriptionForDuration(
       if (range.min === maxAllowedSec) {
         return Math.round(range.min);
       }
-      const rawSec = range.min + (maxAllowedSec - range.min) * ratio;
+      const rawSec = range.min + (maxAllowedSec - range.min) * effectiveRatio;
       const scaledSec = Math.round(rawSec);
       const clampedSec = Math.max(range.min, Math.min(maxAllowedSec, scaledSec));
       return Number.isFinite(clampedSec) && clampedSec > 0 ? clampedSec : null;
@@ -280,7 +265,7 @@ export function scalePrescriptionForDuration(
       return range.min;
     }
 
-    const raw = range.min + (range.max - range.min) * ratio;
+    const raw = range.min + (range.max - range.min) * effectiveRatio;
     let scaled = Math.round(raw);
     if (range.unit === 'metri' && range.max - range.min >= 100) {
       scaled = Math.round(raw / 25) * 25;
@@ -299,7 +284,8 @@ export function scalePrescriptionForDuration(
 
   const clampedDuration = Math.max(9, Math.min(15, durationMin));
   const ratio = (clampedDuration - 9) / 6;
-  const raw = range.min + (range.max - range.min) * ratio;
+  const effectiveRatio = Math.max(0, Math.min(1, ratio + intensityOffset));
+  const raw = range.min + (range.max - range.min) * effectiveRatio;
 
   let scaled = Math.round(raw);
   if (range.unit === 'metri' && range.max - range.min >= 100) {
@@ -438,7 +424,7 @@ function buildCanonicalFingerprintEntry(params: {
     lm: metadata.loadMode ?? null,
     eqr: canonicalEqReq,
     enr: canonicalEnvReq,
-    rg: metadata.redundancyGroup !== undefined ? metadata.redundancyGroup.trim() : null,
+    rg: normalizeRedundancyGroup(metadata.redundancyGroup),
     er: canonicalRestrictions,
     af: canonicalAllowedFormats,
     rx: canonicalPrescriptions
@@ -566,9 +552,6 @@ export function adaptMetconCandidatePools(
 
   const cardioCandidates: MetconCandidate[] = [];
   const functionalCandidates: MetconCandidate[] = [];
-  const powerOverheadCandidates: MetconCandidate[] = [];
-  const hipsLegsCandidates: MetconCandidate[] = [];
-  const gymnasticsCoreCandidates: MetconCandidate[] = [];
   const allEligibleCandidates: MetconCandidate[] = [];
 
   for (const variant of sourceVariants) {
@@ -651,17 +634,6 @@ export function adaptMetconCandidatePools(
       cardioCandidates.push(candidate);
     } else {
       functionalCandidates.push(candidate);
-
-      const primary = candidate.primaryPattern;
-      if (POWER_OVERHEAD_PATTERNS.has(primary)) {
-        powerOverheadCandidates.push(candidate);
-      } else if (HIPS_LEGS_PATTERNS.has(primary)) {
-        hipsLegsCandidates.push(candidate);
-      } else if (GYMNASTICS_CORE_PATTERNS.has(primary)) {
-        gymnasticsCoreCandidates.push(candidate);
-      } else {
-        powerOverheadCandidates.push(candidate);
-      }
     }
   }
 
@@ -670,9 +642,6 @@ export function adaptMetconCandidatePools(
   return {
     cardioCandidates,
     functionalCandidates,
-    powerOverheadCandidates,
-    hipsLegsCandidates,
-    gymnasticsCoreCandidates,
     allEligibleCandidates,
     excludedVariantsCount
   };

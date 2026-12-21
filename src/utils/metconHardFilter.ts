@@ -15,6 +15,7 @@ import {
   hasCompleteMetconEquipmentMetadata,
   isValidMetconEnvironmentRequirement,
   isValidMetconEquipmentToken,
+  normalizeRedundancyGroup,
   normalizeVariantMetconMetadata,
   type NormalizedVariantMetconProfile,
 } from './metconCatalog';
@@ -629,10 +630,7 @@ export function evaluateCandidateHardConstraints(
   }
 
   const metadata = normalizedProfile.metadata;
-  const redundancyGroup =
-    metadata?.redundancyGroup && metadata.redundancyGroup.trim().length > 0
-      ? metadata.redundancyGroup.trim()
-      : null;
+  const redundancyGroup = normalizeRedundancyGroup(metadata?.redundancyGroup);
 
   if (metadata && normalizedProfile.isComplete) {
     if (metadata.eligibility === 'not_eligible') {
@@ -714,7 +712,9 @@ export function evaluateCandidateHardConstraints(
     if (
       redundancyGroup &&
       Array.isArray(context.excludedRedundancyGroups) &&
-      context.excludedRedundancyGroups.includes(redundancyGroup)
+      context.excludedRedundancyGroups.some(
+        g => normalizeRedundancyGroup(g) === redundancyGroup
+      )
     ) {
       reasons.push('redundancy_conflict');
     }

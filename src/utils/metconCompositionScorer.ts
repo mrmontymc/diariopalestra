@@ -1,14 +1,21 @@
 import type {
   ConditioningProfileRuleSet,
   MetconEngineContext,
+  MetconIntensityLevel,
 } from '../types/metconEngine';
 import type {
   JointImpactLevel,
   MovementPattern,
   MuscleGroup,
   StressLoadLevel,
-  TechnicalComplexityLevel,
 } from '../types/workout';
+import {
+  VALID_JOINT_IMPACT_SET,
+  VALID_MOVEMENT_PATTERN_SET,
+  VALID_MUSCLE_GROUP_SET,
+  VALID_STRESS_LOAD_SET,
+  VALID_TECHNICAL_COMPLEXITY_SET,
+} from './metconCatalog';
 import type { MetconCandidate } from './metconCandidateAdapter';
 import type { CandidateTuple } from './metconSpaceGenerator';
 
@@ -54,6 +61,8 @@ export interface ScoreCompositionParams {
   readonly tuple: CandidateTuple;
   readonly profile?: ConditioningProfileRuleSet | null;
   readonly context?: MetconEngineContext | null;
+  readonly intensity?: MetconIntensityLevel | null;
+  readonly freezeResult?: boolean;
 }
 
 const JOINT_IMPACT_SCORES: Readonly<Record<JointImpactLevel, number>> = Object.freeze({
@@ -69,40 +78,7 @@ const STRESS_LOAD_SCORES: Readonly<Record<StressLoadLevel, number>> = Object.fre
   high: 2.0,
 });
 
-const VALID_JOINT_IMPACT_SET: ReadonlySet<string> = new Set<string>(['low', 'moderate', 'high']);
 
-const VALID_STRESS_LOAD_SET: ReadonlySet<string> = new Set<string>([
-  'none',
-  'low',
-  'moderate',
-  'high',
-]);
-
-const VALID_TECHNICAL_COMPLEXITY_SET: ReadonlySet<string> = new Set<string>([
-  'beginner',
-  'intermediate',
-  'advanced',
-]);
-
-const VALID_MOVEMENT_PATTERN_SET: ReadonlySet<string> = new Set<string>([
-  'push_horizontal',
-  'push_vertical',
-  'pull_horizontal',
-  'pull_vertical',
-  'squat',
-  'hinge',
-  'lunge',
-  'carry',
-  'locomotion',
-  'cyclic_cardio',
-  'core_stability',
-  'core_dynamic',
-  'ballistic_power',
-  'olympic_lift',
-  'gymnastics',
-  'mobility',
-  'isolation',
-]);
 
 const POSTERIOR_CHAIN_MUSCLES: ReadonlySet<MuscleGroup> = new Set<MuscleGroup>([
   'dorso',
@@ -181,9 +157,13 @@ function scoreMotorPattern(
 
   let missingPatternCount = 0;
   for (const f of functionals) {
-    if (!f.primaryPattern) {
+    if (!f.primaryPattern || !VALID_MOVEMENT_PATTERN_SET.has(f.primaryPattern)) {
       missingPatternCount++;
-      missingDataWarnings.push(`Pattern primario mancante per ${f.variantId}.`);
+      missingDataWarnings.push(
+        !f.primaryPattern
+          ? `Pattern primario mancante per ${f.variantId}.`
+          : `Pattern primario non valido ("${String(f.primaryPattern)}") per ${f.variantId}.`
+      );
     }
   }
 
@@ -196,7 +176,9 @@ function scoreMotorPattern(
     };
   }
 
-  const validFunctionals = functionals.filter(f => Boolean(f.primaryPattern));
+  const validFunctionals = functionals.filter(
+    f => Boolean(f.primaryPattern) && VALID_MOVEMENT_PATTERN_SET.has(f.primaryPattern)
+  );
   const primaryPatterns = validFunctionals.map(m => m.primaryPattern);
   const patternCounts = new Map<MovementPattern, number>();
   for (const p of primaryPatterns) {
@@ -238,7 +220,9 @@ function scoreMotorPattern(
   for (const m of validFunctionals) {
     allPatterns.add(m.primaryPattern);
     for (const sp of m.secondaryPatterns) {
-      allPatterns.add(sp);
+      if (VALID_MOVEMENT_PATTERN_SET.has(sp)) {
+        allPatterns.add(sp);
+      }
     }
   }
 
@@ -327,9 +311,13 @@ function scoreMuscleDistribution(
 
   let missingMuscleCount = 0;
   for (const f of functionals) {
-    if (!f.primaryMuscleGroup) {
+    if (!f.primaryMuscleGroup || !VALID_MUSCLE_GROUP_SET.has(f.primaryMuscleGroup)) {
       missingMuscleCount++;
-      missingDataWarnings.push(`Gruppo muscolare primario mancante per ${f.variantId}.`);
+      missingDataWarnings.push(
+        !f.primaryMuscleGroup
+          ? `Gruppo muscolare primario mancante per ${f.variantId}.`
+          : `Gruppo muscolare primario non valido ("${String(f.primaryMuscleGroup)}") per ${f.variantId}.`
+      );
     }
   }
 
@@ -342,7 +330,9 @@ function scoreMuscleDistribution(
     };
   }
 
-  const validFunctionals = functionals.filter(f => Boolean(f.primaryMuscleGroup));
+  const validFunctionals = functionals.filter(
+    f => Boolean(f.primaryMuscleGroup) && VALID_MUSCLE_GROUP_SET.has(f.primaryMuscleGroup)
+  );
   const primaryMuscles = validFunctionals.map(m => m.primaryMuscleGroup);
   const muscleCounts = new Map<MuscleGroup, number>();
   for (const m of primaryMuscles) {
@@ -403,6 +393,7 @@ function scoreMuscleDistribution(
       // Secondary-secondary (excluding already counted primary matches)
       for (const smA of a.secondaryMuscles) {
         if (
+          VALID_MUSCLE_GROUP_SET.has(smA) &&
           smA !== a.primaryMuscleGroup &&
           smA !== b.primaryMuscleGroup &&
           b.secondaryMuscles.includes(smA)
@@ -513,7 +504,8 @@ function scoreMuscleDistribution(
  */
 function scoreJointSpinalStress(
   movements: readonly MetconCandidate[],
-  profile?: ConditioningProfileRuleSet | null
+  profile?: ConditioningProfileRuleSet | null,
+  intensity?: MetconIntensityLevel | null
 ): DimensionScoreDetail {
   if (movements.length === 0) {
     return {
@@ -681,6 +673,21 @@ function scoreJointSpinalStress(
     rationale.push(`Stress allineato con le preferenze del profilo "${profile.id}".`);
   }
 
+  if (intensity === 'controlled') {
+    baseScore += (1 - stressRatio) * 0.05;
+    if (highJointCount + highLumbarCount + highAxialCount >= 2) {
+      baseScore -= 0.06;
+    }
+    rationale.push('Intensità "controlled": privilegiato stress articolare e spinale contenuto.');
+  } else if (intensity === 'challenging') {
+    rationale.push('Intensità "challenging": tolleranza di carico bilanciata.');
+  } else if (intensity === 'peak') {
+    if (prefViolations === 0) {
+      baseScore += Math.min(0.05, stressRatio * 0.05);
+    }
+    rationale.push('Intensità "peak": ammessa maggiore densità meccanica entro i vincoli hard.');
+  }
+
   return {
     evaluability: 'fully_evaluable',
     score: clamp(baseScore),
@@ -701,7 +708,8 @@ function scoreJointSpinalStress(
 function scoreProfileAffinity(
   tuple: CandidateTuple,
   functionals: readonly MetconCandidate[],
-  profile?: ConditioningProfileRuleSet | null
+  profile?: ConditioningProfileRuleSet | null,
+  intensity?: MetconIntensityLevel | null
 ): DimensionScoreDetail {
   if (!profile) {
     return {
@@ -851,8 +859,22 @@ function scoreProfileAffinity(
   }
   const complexityAffinity = complexitySum / functionals.length;
 
-  const totalProfileAffinity =
+  let totalProfileAffinity =
     patternAffinity * 0.50 + cardioAffinity * 0.30 + complexityAffinity * 0.20;
+
+  if (intensity === 'controlled') {
+    if (profile.workRestCharacter === 'continuous_sustainable' || profile.workRestCharacter === 'controlled_low_impact_steady') {
+      totalProfileAffinity += 0.02;
+    }
+    rationale.push(`Target intensità "controlled" integrato nell'affinità di profilo.`);
+  } else if (intensity === 'peak') {
+    if (profile.workRestCharacter === 'high_density_minimal_rest' || profile.workRestCharacter === 'short_burst_high_rest') {
+      totalProfileAffinity += 0.02;
+    }
+    rationale.push(`Target intensità "peak" integrato nell'affinità di profilo.`);
+  } else if (intensity === 'challenging') {
+    rationale.push(`Target intensità "challenging" integrato nell'affinità di profilo.`);
+  }
 
   return {
     evaluability: 'fully_evaluable',
@@ -1002,6 +1024,93 @@ function scoreContextSynergy(
     }
   }
 
+  // 4. Check prior cardio activities in context (strict executed vs planned separation, no null -> 0 coercion)
+  if (context.cardio && Array.isArray(context.cardio.activities) && context.cardio.activities.length > 0) {
+    const relevantActivities = context.cardio.activities.filter(act =>
+      isExecuted
+        ? act.status === 'completed' || act.status === 'started'
+        : act.status === 'planned'
+    );
+
+    if (relevantActivities.length > 0) {
+      let knownDurationMin: number | null = null;
+      let knownCaloriesKcal: number | null = null;
+      let hasIncompleteCardioMetrics = false;
+
+      for (const act of relevantActivities) {
+        if (act.hasIncompleteMetrics) {
+          hasIncompleteCardioMetrics = true;
+        }
+        const rawDurationMin = isExecuted
+          ? act.actualDurationMin !== null && Number.isFinite(act.actualDurationMin) && act.actualDurationMin > 0
+            ? act.actualDurationMin
+            : act.actualDurationSec !== null && Number.isFinite(act.actualDurationSec) && act.actualDurationSec > 0
+              ? act.actualDurationSec / 60
+              : null
+          : act.targetDurationMin !== null && Number.isFinite(act.targetDurationMin) && act.targetDurationMin > 0
+            ? act.targetDurationMin
+            : null;
+
+        if (rawDurationMin !== null) {
+          knownDurationMin = (knownDurationMin ?? 0) + rawDurationMin;
+        } else {
+          hasIncompleteCardioMetrics = true;
+        }
+
+        const rawCalories = isExecuted ? act.actualCaloriesKcal : act.targetCaloriesKcal;
+        if (rawCalories !== null && Number.isFinite(rawCalories) && rawCalories > 0) {
+          knownCaloriesKcal = (knownCaloriesKcal ?? 0) + rawCalories;
+        }
+      }
+
+      if (hasIncompleteCardioMetrics) {
+        missingDataWarnings.push(
+          'Metriche cardio del contesto incomplete: durata o parametri non disponibili non sono stimati.'
+        );
+      }
+
+      const addsCyclicCardio = movements.some(m => m.isCardio);
+      const isSubstantialPriorCardio =
+        (knownDurationMin !== null && knownDurationMin >= 20) ||
+        (knownCaloriesKcal !== null && knownCaloriesKcal >= 200);
+
+      if (isSubstantialPriorCardio) {
+        const durLabel =
+          knownDurationMin !== null ? ` (${Math.round(knownDurationMin)} min)` : '';
+        if (addsCyclicCardio) {
+          baseScore -= 0.22;
+          rationale.push(
+            isExecuted
+              ? `Cardio sostanziale già eseguito nella seduta${durLabel}: una stazione cardio aggiuntiva introduce ridondanza aerobica.`
+              : `Cardio sostanziale già programmato nella scheda${durLabel}: una stazione cardio aggiuntiva risulta ridondante.`
+          );
+        } else {
+          baseScore += 0.05;
+          rationale.push(
+            isExecuted
+              ? `Lavoro funzionale senza cardio ridondante dopo il cardio eseguito nella seduta${durLabel}.`
+              : `Lavoro funzionale complementare al cardio programmato nella scheda${durLabel}.`
+          );
+        }
+      } else {
+        if (addsCyclicCardio) {
+          baseScore -= 0.10;
+          rationale.push(
+            isExecuted
+              ? 'Attività cardio già presente nella seduta: aggiunta di cardio ciclico moderatamente penalizzata per varietà.'
+              : 'Attività cardio già programmata nella scheda: stazione cardio aggiuntiva leggermente penalizzata.'
+          );
+        } else {
+          rationale.push(
+            isExecuted
+              ? 'Composizione funzionale complementare all’attività cardio già svolta.'
+              : 'Composizione funzionale complementare all’attività cardio pianificata.'
+          );
+        }
+      }
+    }
+  }
+
   const evaluability: EvaluabilityStatus =
     context.status === 'incomplete' ? 'partially_evaluable' : 'fully_evaluable';
 
@@ -1017,34 +1126,42 @@ function scoreContextSynergy(
 /**
  * Pure multidimensional evaluator for complete candidate compositions.
  *
- * Guarantees in M.3.2.9.3.1-R:
+ * Guarantees in M.3.2.9.3.1-R / M.3.2.9.3.3:
  * - NO premature ranking or arbitrary composite weighting (totalScore is explicitly null).
  * - 5 distinct, transparent dimensions with evaluability status.
- * - Missing metadata explicitly warned and not treated as zero/favorable.
+ * - Missing/invalid metadata explicitly warned and not treated as zero/favorable.
  * - Cardio evaluated according to actual profile role, not inflating functional pattern variety.
- * - Executed vs Planned context strictly separated.
+ * - Executed vs Planned context strictly separated (including prior cardio activities).
  * - S1-R strictly respected (S1-U/S2/S3 ignored without semantic guessing).
  * - Deterministic, order-independent.
  * - Zero input mutations, zero random, zero timestamp.
  */
 export function scoreComposition(params: ScoreCompositionParams): ScoredCompositionResult {
-  const { tuple, profile, context } = params;
+  const { tuple, profile, context, intensity, freezeResult = true } = params;
   const canonicalAllMovements = getCanonicalMovements(tuple);
   const canonicalFunctionals = getCanonicalFunctionals(tuple);
 
   const patternDetail = scoreMotorPattern(canonicalFunctionals, profile);
   const muscleDetail = scoreMuscleDistribution(canonicalFunctionals, profile);
-  const stressDetail = scoreJointSpinalStress(canonicalAllMovements, profile);
-  const profileDetail = scoreProfileAffinity(tuple, canonicalFunctionals, profile);
+  const stressDetail = scoreJointSpinalStress(canonicalAllMovements, profile, intensity);
+  const profileDetail = scoreProfileAffinity(tuple, canonicalFunctionals, profile, intensity);
   const contextDetail = scoreContextSynergy(canonicalAllMovements, context);
 
-  const breakdown: CompositionScoreBreakdown = Object.freeze({
-    motorPattern: patternDetail,
-    muscleDistribution: muscleDetail,
-    jointSpinalStress: stressDetail,
-    profileAffinity: profileDetail,
-    contextSynergy: contextDetail,
-  });
+  const breakdown: CompositionScoreBreakdown = freezeResult
+    ? Object.freeze({
+        motorPattern: patternDetail,
+        muscleDistribution: muscleDetail,
+        jointSpinalStress: stressDetail,
+        profileAffinity: profileDetail,
+        contextSynergy: contextDetail,
+      })
+    : {
+        motorPattern: patternDetail,
+        muscleDistribution: muscleDetail,
+        jointSpinalStress: stressDetail,
+        profileAffinity: profileDetail,
+        contextSynergy: contextDetail,
+      };
 
   const summaryRationale: string[] = [
     `Valutazione multidimensionale (ranking ponderato non applicato)`,
@@ -1064,11 +1181,15 @@ export function scoreComposition(params: ScoreCompositionParams): ScoredComposit
     summaryRationale.push(`Sinergia contesto: N.A. (nessun contesto applicabile)`);
   }
 
-  return Object.freeze({
+  const result: ScoredCompositionResult = {
     totalScore: null,
     breakdown,
-    candidateVariantIds: Object.freeze(canonicalAllMovements.map(m => m.variantId)),
+    candidateVariantIds: freezeResult
+      ? Object.freeze(canonicalAllMovements.map(m => m.variantId))
+      : canonicalAllMovements.map(m => m.variantId),
     hasCardio: tuple.cardio !== undefined,
-    summaryRationale: Object.freeze(summaryRationale),
-  });
+    summaryRationale: freezeResult ? Object.freeze(summaryRationale) : summaryRationale,
+  };
+
+  return freezeResult ? Object.freeze(result) : result;
 }

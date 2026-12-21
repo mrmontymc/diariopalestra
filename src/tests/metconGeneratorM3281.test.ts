@@ -617,10 +617,8 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
     });
   });
 
-  describe('T5 — Gerarchia di fallback e conservazione cardio', () => {
-    it('conserva il cardio scalando a Livello 1 (cardio + 2 funzionali) invece di eliminarlo al Livello 0', () => {
-      // Catalogo con 1 cardio + 3 funzionali di cui 1 condivide redundancyGroup con il cardio:
-      // cardio + 3 funzionali al Livello 0 è impossibile -> DEVE scalare a Livello 1 (cardio + 2 funzionali)!
+  describe('T5 — Fallback controllato e politica cardio (ADR 002 D-06)', () => {
+    it('conserva il cardio riducendo da 3 a 2 solo quando functionalCount è omesso, e ricorre a solo-funzionale sotto prefer_if_available', () => {
       const sharedRgCardio: ExerciseVariant = {
         ...getVariant('shuttle_run_metcon'),
         id: 'cardio_rg_shared',
@@ -629,8 +627,8 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
           redundancyGroup: 'shared_locomotion_rg'
         }
       };
-      const func1 = getVariant('push_up'); // powerOverhead
-      const func2 = getVariant('air_squat'); // hipsLegs
+      const func1 = getVariant('push_up');
+      const func2 = getVariant('air_squat');
       const func3SharedRg: ExerciseVariant = {
         ...getVariant('burpees_classici'),
         id: 'func_rg_shared',
@@ -640,24 +638,33 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
         }
       };
 
-      const gen = generateRandomMetcon({
+      // Con cardioPolicy: 'required' e functionalCount omesso, scala da 3 a 2 conservando il cardio
+      const genRequired = generateRandomMetcon({
+        variants: [sharedRgCardio, func1, func2, func3SharedRg],
+        inventory: fullGym,
+        preferredType: 'amrap',
+        cardioPolicy: 'required',
+        seed: 't5-preserve-cardio'
+      });
+
+      expect(genRequired.status).toBe('complete');
+      expect(genRequired.cardioMovement).toBeDefined();
+      expect(genRequired.cardioMovement?.variantId).toBe('cardio_rg_shared');
+      expect(genRequired.functionalMovements).toHaveLength(2);
+
+      // Con functionalCount: 3 esplicito e cardioPolicy: 'required', NON viola la scelta esplicita
+      const blockedExplicit = generateRandomMetcon({
         variants: [sharedRgCardio, func1, func2, func3SharedRg],
         inventory: fullGym,
         preferredType: 'amrap',
         functionalCount: 3,
-        cardioPolicy: 'prefer_if_available',
+        cardioPolicy: 'required',
         seed: 't5-preserve-cardio'
       });
-
-      expect(gen.status).toBe('complete');
-      expect(gen.fallbackLevel).toBe(1);
-      expect(gen.cardioMovement).toBeDefined();
-      expect(gen.cardioMovement?.variantId).toBe('cardio_rg_shared');
-      expect(gen.functionalMovements).toHaveLength(2);
+      expect(blockedExplicit.status).toBe('insufficient_candidates');
     });
 
-    it('ricorre a solo-funzionale solo quando nessuna combinazione con cardio è possibile nei livelli ammessi', () => {
-      // Cardio condivide RG con tutti i funzionali -> nessuna coppia cardio + 2 funzionali è valida
+    it('ricorre a solo-funzionale quando nessuna combinazione con cardio è possibile', () => {
       const collidingCardio: ExerciseVariant = {
         ...getVariant('air_bike'),
         id: 'colliding_cardio',
@@ -666,17 +673,11 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
           redundancyGroup: 'universal_rg'
         }
       };
-      const f1: ExerciseVariant = {
-        ...getVariant('push_up'),
-        metconMetadata: { ...getVariant('push_up').metconMetadata!, redundancyGroup: 'universal_rg' }
-      };
+      const f1Distinct = getVariant('push_up');
       const f2: ExerciseVariant = {
         ...getVariant('air_squat'),
         metconMetadata: { ...getVariant('air_squat').metconMetadata!, redundancyGroup: 'universal_rg' }
       };
-      // Se anche i funzionali condividono lo stesso RG, fallisce del tutto; se solo il cardio collide con uno
-      // dei due soli funzionali disponibili:
-      const f1Distinct = getVariant('push_up');
       const gen = generateRandomMetcon({
         variants: [collidingCardio, f1Distinct, f2],
         inventory: fullGym,
@@ -692,57 +693,8 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
     });
   });
 
-  describe('T6 — Selezione random del formato (minFallbackLevel)', () => {
-    it('preferisce sempre il formato con livello di fallback minimo rispetto a formati che richiedono fallback superiore', () => {
-      // for_time: 1 cardio + 2 funzionali eligible in bucket diversi -> Livello 0
-      // amrap: 1 cardio + 1 solo funzionale eligible + 1 conditional -> richiede Livello 2
-      // emom: escluso da allowedFormats
-      const catalogMinLevel: ExerciseVariant[] = [
-        {
-          ...getVariant('air_bike'),
-          metconMetadata: {
-            ...getVariant('air_bike').metconMetadata!,
-            allowedFormats: ['amrap', 'for_time']
-          }
-        },
-        {
-          ...getVariant('air_squat'), // hipsLegs
-          metconMetadata: {
-            ...getVariant('air_squat').metconMetadata!,
-            allowedFormats: ['amrap', 'for_time']
-          }
-        },
-        {
-          ...getVariant('push_up'), // powerOverhead, solo for_time
-          metconMetadata: {
-            ...getVariant('push_up').metconMetadata!,
-            allowedFormats: ['for_time']
-          }
-        },
-        {
-          ...getVariant('power_clean_bilanciere'), // conditional, ammesso in amrap (Livello 2)
-          metconMetadata: {
-            ...getVariant('power_clean_bilanciere').metconMetadata!,
-            allowedFormats: ['amrap']
-          }
-        }
-      ];
-
-      for (let i = 0; i < 20; i++) {
-        const gen = generateRandomMetcon({
-          variants: catalogMinLevel,
-          inventory: fullGym,
-          preferredType: 'random',
-          functionalCount: 2,
-          seed: `t6-min-level-${i}`
-        });
-        expect(gen.status).toBe('complete');
-        expect(gen.type).toBe('for_time');
-        expect(gen.fallbackLevel).toBe(0);
-      }
-    });
-
-    it('sceglie deterministicamente tra formati a pari livello di fallback minimo (incluso caso singolo e caso parità totale)', () => {
+  describe('T6 — Selezione random del formato (formati supportati)', () => {
+    it('seleziona un formato valido quando preferredType è random, rispettando single-format e copertura formati supportati', () => {
       // Caso 1: singolo formato valido
       const singleFmtCatalog: ExerciseVariant[] = [
         getVariant('air_bike'),
@@ -763,7 +715,7 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
       expect(singleGen.status).toBe('complete');
       expect(singleGen.type).toBe('emom');
 
-      // Caso 2: tutti i formati validi allo stesso livello 0 -> raggiunge amrap, for_time ed emom
+      // Caso 2: tutti i formati supportati validi -> raggiunge amrap, for_time ed emom senza fallbackLevel legacy
       const seenTypes = new Set<string>();
       for (let i = 0; i < 40; i++) {
         const gen = generateRandomMetcon({
@@ -775,7 +727,7 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
           seed: `t6-tie-${i}`
         });
         expect(gen.status).toBe('complete');
-        expect(gen.fallbackLevel).toBe(0);
+        expect(['amrap', 'for_time', 'emom']).toContain(gen.type);
         seenTypes.add(gen.type);
       }
       expect(seenTypes.has('amrap')).toBe(true);
@@ -898,7 +850,9 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
               inventory: limitedInv,
               contextAnalysis: fridayCtx,
               format: fmt,
-              allowConditional: (gen.fallbackLevel ?? 0) >= 2,
+              allowConditional: gen.allMovements.some(
+                m => getVariant(m.variantId!).metconMetadata?.eligibility === 'conditional'
+              ),
               userLevel: 'beginner'
             });
             expect(hfEval.admitted).toBe(true);

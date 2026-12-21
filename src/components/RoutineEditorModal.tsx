@@ -626,6 +626,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
       variants
     );
     return generateRandomMetcon({
+      mode: 'planned',
       variants,
       inventory: metconInventory,
       contextAnalysis

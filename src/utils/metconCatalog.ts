@@ -193,6 +193,12 @@ export function isValidMuscleGroup(value: unknown): value is MuscleGroup {
   return typeof value === 'string' && VALID_MUSCLE_GROUP_SET.has(value as MuscleGroup);
 }
 
+export function normalizeRedundancyGroup(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed.toLowerCase() : null;
+}
+
 export function isValidMetconPrescriptionRange(
   value: unknown
 ): value is MetconPrescriptionRange {

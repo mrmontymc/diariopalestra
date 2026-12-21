@@ -693,7 +693,7 @@ export function normalizeMetconGenerationRequest(
     req.excludedRedundancyGroups,
     'excludedRedundancyGroups',
     'invalid_excluded_redundancy_groups',
-    false
+    true
   );
   if (!redundancyRes.ok) {
     diagnostics.push(redundancyRes.diagnostic);

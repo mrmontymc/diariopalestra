@@ -1,0 +1,570 @@
+import { describe, expect, it } from 'vitest';
+import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
+import { DEFAULT_WEEKLY_ROUTINES } from '../data/defaultProgram';
+import type {
+  ConditioningProfileId,
+  MetconIntensityLevel,
+} from '../types/metconEngine';
+import type {
+  ExerciseVariant,
+  MetconResultLog,
+  WorkoutRoutine,
+  WorkoutSessionLog,
+} from '../types/workout';
+import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
+import {
+  generateRandomMetcon,
+  METCON_GENERATOR_RULES_VERSION,
+  toMetconConfig,
+  toMetconResultLog,
+  validateGeneratedMetcon,
+} from '../utils/metconGenerator';
+import { createMetconInventoryFromPreset } from '../utils/metconInventory';
+import { buildMetconMovementSemanticSnapshot } from '../utils/metconSemanticSnapshot';
+
+function makeExecutedSession(overrides?: Partial<WorkoutSessionLog>): WorkoutSessionLog {
+  return {
+    id: 'sess_int_1',
+    routineId: 'routine_custom',
+    routineTitle: 'Seduta Forza Lower + Squat',
+    date: '2026-12-20',
+    startTime: Date.now() - 1800_000,
+    durationSec: 1800,
+    completed: false,
+    totalActualRestSec: 120,
+    averageRestSec: 120,
+    restPeriods: [],
+    exerciseLogs: [
+      {
+        variantId: 'back_squat',
+        variantName: 'Back Squat Bilanciere',
+        isFondamentale: true,
+        isStandalone: true,
+        sets: [
+          {
+            setNumber: 1,
+            targetWeight: 110,
+            actualWeight: 110,
+            targetReps: 5,
+            actualReps: 5,
+            completed: true,
+          },
+          {
+            setNumber: 2,
+            targetWeight: 110,
+            actualWeight: 110,
+            targetReps: 5,
+            actualReps: 5,
+            completed: true,
+          },
+          {
+            setNumber: 3,
+            targetWeight: 110,
+            actualWeight: 110,
+            targetReps: 5,
+            actualReps: 5,
+            completed: true,
+          },
+        ],
+      },
+      {
+        variantId: 'bulgarian_split_squat',
+        variantName: 'Bulgarian Split Squat',
+        isFondamentale: false,
+        isStandalone: true,
+        sets: [
+          {
+            setNumber: 1,
+            targetWeight: 20,
+            actualWeight: 20,
+            targetReps: 10,
+            actualReps: 10,
+            completed: true,
+          },
+        ],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makePlannedRoutine(): WorkoutRoutine {
+  const base = DEFAULT_WEEKLY_ROUTINES[0];
+  return {
+    ...base,
+    id: 'routine_int_1',
+    title: 'Scheda Test Integrazione',
+    superSets: base.superSets.map(s => ({
+      ...s,
+      primary: { ...s.primary },
+      secondary: { ...s.secondary },
+    })),
+    standaloneExercises: base.standaloneExercises ? [...base.standaloneExercises] : [],
+  };
+}
+
+describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
+  const fullGym = createMetconInventoryFromPreset('full_gym');
+  const homeGym = createMetconInventoryFromPreset('home_gym_essential');
+  const bodyweightOnly = createMetconInventoryFromPreset('bodyweight_only');
+
+  it('1. standalone mode across all 3 inventory presets produces complete, rule-version 2.0.0 validated METCONs', () => {
+    for (const [label, inventory] of [
+      ['full_gym', fullGym],
+      ['home_gym_essential', homeGym],
+      ['bodyweight_only', bodyweightOnly],
+    ] as const) {
+      const ctx = analyzeMetconContext(
+        { mode: 'standalone', context: { inventory } },
+        INITIAL_EXERCISE_VARIANTS
+      );
+      const gen = generateRandomMetcon({
+        mode: 'standalone',
+        contextAnalysis: ctx,
+        inventory,
+        durationMin: 12,
+        seed: `preset_${label}_v2`,
+      });
+
+      expect(gen.status).toBe('complete');
+      expect(gen.generationMetadata?.rulesVersion).toBe(METCON_GENERATOR_RULES_VERSION);
+      expect(METCON_GENERATOR_RULES_VERSION).toBe('2.0.0');
+      expect(['amrap', 'for_time', 'emom']).toContain(gen.type);
+      expect(gen.selectionDiagnostics?.paretoFrontierCount).toBeGreaterThanOrEqual(1);
+      expect(
+        validateGeneratedMetcon(gen, {
+          sourceVariants: INITIAL_EXERCISE_VARIANTS,
+          hardFilterContext: { inventory, contextAnalysis: ctx, format: gen.type },
+        }).ok
+      ).toBe(true);
+      expect(() => toMetconConfig(gen)).not.toThrow();
+      expect(() => toMetconResultLog(gen)).not.toThrow();
+    }
+  });
+
+  it('2. conditioning profiles shape output accurately without ever emitting tabata or rounds_cap', () => {
+    const profiles: readonly ConditioningProfileId[] = [
+      'aerobic_endurance',
+      'metabolic_threshold',
+      'strength_endurance',
+      'power_sprint',
+      'low_impact_aerobic',
+    ];
+    const ctx = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      INITIAL_EXERCISE_VARIANTS
+    );
+
+    for (const profileId of profiles) {
+      const gen = generateRandomMetcon({
+        mode: 'standalone',
+        profileId,
+        contextAnalysis: ctx,
+        inventory: fullGym,
+        preferredType: 'random',
+        durationMin: 12,
+        seed: `profile_check_${profileId}`,
+      });
+
+      expect(gen.status).toBe('complete');
+      expect(gen.profileId).toBe(profileId);
+      expect(['amrap', 'for_time', 'emom']).toContain(gen.type);
+
+      if (profileId === 'low_impact_aerobic') {
+        // Low impact profile guarantees no high-impact movements when alternatives exist
+        for (const m of gen.allMovements) {
+          const v = INITIAL_EXERCISE_VARIANTS.find(x => x.id === m.variantId);
+          expect(v?.metconMetadata?.jointImpact).not.toBe('high');
+        }
+      }
+      if (profileId === 'aerobic_endurance') {
+        expect(gen.selectionDiagnostics?.effectiveCardioPolicy).toBe('prefer_if_available');
+        expect(gen.cardioMovement).toBeDefined();
+      }
+      if (profileId === 'strength_endurance') {
+        expect(gen.selectionDiagnostics?.effectiveCardioPolicy).toBe('optional');
+      }
+    }
+
+    // Explicit cardioPolicy override supersedes profile default
+    const forcedNoCardio = generateRandomMetcon({
+      mode: 'standalone',
+      profileId: 'aerobic_endurance',
+      cardioPolicy: 'prohibited',
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      durationMin: 12,
+      seed: 'override_cardio_off',
+    });
+    expect(forcedNoCardio.status).toBe('complete');
+    expect(forcedNoCardio.cardioMovement).toBeUndefined();
+    expect(forcedNoCardio.selectionDiagnostics?.effectiveCardioPolicy).toBe('prohibited');
+  });
+
+  it('3. executed mode avoids repeating prior S1-R METCON movements and accounts for prior executed cardio', () => {
+    const priorMetcon: MetconResultLog = {
+      title: 'Prior WOD',
+      type: 'amrap',
+      roundsCompleted: 4,
+      partialReps: 5,
+      elapsedTimeSec: 600,
+      sensations: '',
+      movements: [
+        {
+          variantId: 'vogatore_metcon',
+          name: 'Vogatore (Row)',
+          repsOrDist: '250m',
+          semanticSnapshot: buildMetconMovementSemanticSnapshot({
+            variantId: 'vogatore_metcon',
+            name: 'Vogatore (Row)',
+            variants: INITIAL_EXERCISE_VARIANTS,
+          }),
+        },
+        {
+          variantId: 'kb_swing',
+          name: 'Kettlebell Swing',
+          repsOrDist: '15 rip',
+          semanticSnapshot: buildMetconMovementSemanticSnapshot({
+            variantId: 'kb_swing',
+            name: 'Kettlebell Swing',
+            variants: INITIAL_EXERCISE_VARIANTS,
+          }),
+        },
+      ],
+    };
+
+    expect(priorMetcon.movements[0].semanticSnapshot?.variantResolved).toBe(true);
+    expect(priorMetcon.movements[1].semanticSnapshot?.variantResolved).toBe(true);
+
+    const session = makeExecutedSession({
+      cardioLog: {
+        equipment: 'vogatore',
+        mode: 'steady',
+        executionStatus: 'completed',
+        durationMin: 10,
+        distanceMeters: 2100,
+        caloriesKcal: 120,
+        sensations: 'Buon ritmo',
+      },
+      metconLog: priorMetcon,
+    });
+
+    const ctx = analyzeMetconContext(
+      { mode: 'executed', session, context: { inventory: fullGym } },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const gen = generateRandomMetcon({
+      mode: 'executed',
+      profileId: 'aerobic_endurance',
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      durationMin: 10,
+      seed: 'exec_synergy_seed',
+    });
+
+    expect(gen.status).toBe('complete');
+    expect(gen.selectionDiagnostics?.hadPriorContextCardio).toBe(true);
+    // Repeated S1-R movements from priorMetcon are penalized/avoided when rich fullGym pool is available
+    const generatedIds = new Set(gen.allMovements.map(m => m.variantId));
+    expect(generatedIds.has('kb_swing')).toBe(false);
+  });
+
+  it('4. planned mode uses planned context safely, while mode_mismatch degrades gracefully without leakage', () => {
+    const routine = makePlannedRoutine();
+    const plannedCtx = analyzeMetconContext(
+      { mode: 'planned', routine, context: { inventory: fullGym } },
+      INITIAL_EXERCISE_VARIANTS
+    );
+
+    const plannedGen = generateRandomMetcon({
+      mode: 'planned',
+      contextAnalysis: plannedCtx,
+      inventory: fullGym,
+      durationMin: 12,
+      seed: 'planned_seed',
+    });
+    expect(plannedGen.status).toBe('complete');
+
+    // Pass planned contextAnalysis under executed mode -> mode_mismatch must not crash or leak context
+    const mismatchGen = generateRandomMetcon({
+      mode: 'executed',
+      contextAnalysis: plannedCtx,
+      inventory: fullGym,
+      durationMin: 12,
+      seed: 'mismatch_seed',
+    });
+    expect(mismatchGen.status).toBe('complete');
+  });
+
+  it('5. legacy S2/S3 snapshots and missing quantitative metrics degrade cleanly without throwing or null->0 coercion', () => {
+    const incompleteSession = makeExecutedSession({
+      exerciseLogs: [
+        {
+          variantId: 'missing_custom_xyz',
+          variantName: 'Custom Sconosciuto',
+          isFondamentale: false,
+          isStandalone: true,
+          sets: [],
+        },
+      ],
+      metconLog: {
+        title: 'Legacy WOD',
+        type: 'for_time',
+        roundsCompleted: 3,
+        partialReps: 0,
+        elapsedTimeSec: 500,
+        sensations: '',
+        movements: [
+          {
+            variantId: undefined,
+            name: 'Burpees Legacy',
+            repsOrDist: '15 rip',
+          },
+        ],
+      },
+    });
+
+    const ctx = analyzeMetconContext(
+      { mode: 'executed', session: incompleteSession, context: { inventory: fullGym } },
+      INITIAL_EXERCISE_VARIANTS
+    );
+
+    const gen = generateRandomMetcon({
+      mode: 'executed',
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      durationMin: 12,
+      seed: 'legacy_incomplete_seed',
+    });
+    expect(gen.status).toBe('complete');
+  });
+
+  it('6. intensity levels modulate volume/reps and for_time rounds within valid catalog prescription bounds', () => {
+    const ctx = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      INITIAL_EXERCISE_VARIANTS
+    );
+
+    const intensities: readonly MetconIntensityLevel[] = ['controlled', 'challenging', 'peak'];
+    const outputs = intensities.map(intensity =>
+      generateRandomMetcon({
+        mode: 'standalone',
+        intensity,
+        contextAnalysis: ctx,
+        inventory: fullGym,
+        preferredType: 'for_time',
+        durationMin: 12,
+        seed: 'intensity_fixed_seed',
+      })
+    );
+
+    for (let i = 0; i < outputs.length; i++) {
+      const gen = outputs[i];
+      expect(gen.status).toBe('complete');
+      expect(gen.intensity).toBe(intensities[i]);
+      expect(
+        validateGeneratedMetcon(gen, {
+          sourceVariants: INITIAL_EXERCISE_VARIANTS,
+          hardFilterContext: { inventory: fullGym, contextAnalysis: ctx, format: gen.type },
+        }).ok
+      ).toBe(true);
+    }
+
+    // for_time rounds at duration 12 (base=4): controlled=3, challenging=4, peak=5
+    expect(outputs[0].targetRounds).toBe(3);
+    expect(outputs[1].targetRounds).toBe(4);
+    expect(outputs[2].targetRounds).toBe(5);
+
+    // Legacy aliases map cleanly
+    const legacyBeast = generateRandomMetcon({
+      mode: 'standalone',
+      intensity: 'beast',
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      preferredType: 'for_time',
+      durationMin: 12,
+      seed: 'intensity_fixed_seed',
+    });
+    expect(legacyBeast.intensity).toBe('peak');
+    expect(legacyBeast.targetRounds).toBe(5);
+  });
+
+  it('7. hard constraints: declaredLimitations (no_high_impact vs non-impact), userLevel cap, and excludedRedundancyGroups', () => {
+    const ctx = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      INITIAL_EXERCISE_VARIANTS
+    );
+
+    const noImpactGen = generateRandomMetcon({
+      mode: 'standalone',
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      declaredLimitations: ['no_high_impact'],
+      durationMin: 12,
+      seed: 'lim_no_high_impact',
+    });
+    expect(noImpactGen.status).toBe('complete');
+    for (const m of noImpactGen.allMovements) {
+      const v = INITIAL_EXERCISE_VARIANTS.find(x => x.id === m.variantId);
+      expect(v?.metconMetadata?.jointImpact).not.toBe('high');
+    }
+
+    // Non-high-impact limitation does not falsely trip high-impact validator check
+    const wristLimGen = generateRandomMetcon({
+      mode: 'standalone',
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      declaredLimitations: ['wrist_discomfort'],
+      durationMin: 12,
+      seed: 'lim_wrist_only',
+    });
+    expect(wristLimGen.status).toBe('complete');
+
+    // Non-advanced user excludes technical_skill_required / advanced variants
+    const beginnerGen = generateRandomMetcon({
+      mode: 'standalone',
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      userLevel: 'beginner',
+      durationMin: 12,
+      seed: 'beginner_cap',
+    });
+    expect(beginnerGen.status).toBe('complete');
+    for (const m of beginnerGen.allMovements) {
+      const v = INITIAL_EXERCISE_VARIANTS.find(x => x.id === m.variantId);
+      expect(v?.metconMetadata?.technicalComplexity).toBe('beginner');
+    }
+
+    // Excluded redundancy groups normalized case-insensitively
+    const exclGroupGen = generateRandomMetcon({
+      mode: 'standalone',
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      excludedRedundancyGroups: ['  ERG_ROW  '],
+      durationMin: 12,
+      seed: 'excl_rg_case',
+    });
+    expect(exclGroupGen.status).toBe('complete');
+    for (const m of exclGroupGen.allMovements) {
+      const v = INITIAL_EXERCISE_VARIANTS.find(x => x.id === m.variantId);
+      expect((v?.metconMetadata?.redundancyGroup ?? '').toLowerCase()).not.toBe('erg_row');
+    }
+  });
+
+  it('8. EMOM exact timing & invalid_options rejection (including tabata/rounds_cap & impossible EMOM params)', () => {
+    const ctx = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      INITIAL_EXERCISE_VARIANTS
+    );
+
+    // Unsupported formats explicitly rejected as invalid_options
+    for (const badFormat of ['tabata', 'rounds_cap'] as const) {
+      const rejected = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: badFormat as unknown as 'amrap',
+        contextAnalysis: ctx,
+        inventory: fullGym,
+        seed: `bad_fmt_${badFormat}`,
+      });
+      expect(rejected.status).toBe('invalid_options');
+    }
+
+    // Valid exact EMOM alternating_station
+    const emomAlt = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'emom',
+      emomMode: 'alternating_station',
+      emomIntervalSec: 60,
+      functionalCount: 3,
+      cardioPolicy: 'prohibited',
+      durationMin: 12,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'emom_alt_ok',
+    });
+    expect(emomAlt.status).toBe('complete');
+    expect(emomAlt.emomMode).toBe('alternating_station');
+    expect(emomAlt.emomIntervalSec).toBe(60);
+    expect(emomAlt.emomTotalIntervals).toBe(12);
+    expect(emomAlt.targetRounds).toBe(4);
+
+    // Impossible EMOM duration/interval combination (e.g., 10 min with 90s interval = 600/90 non-integer)
+    const impossibleEmom = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'emom',
+      emomMode: 'alternating_station',
+      emomIntervalSec: 90,
+      functionalCount: 3,
+      cardioPolicy: 'prohibited',
+      durationMin: 10,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'emom_impossible',
+    });
+    expect(impossibleEmom.status).toBe('invalid_options');
+  });
+
+  it('9. blocked inventory states fail closed before selection', () => {
+    const unspecified = generateRandomMetcon({
+      mode: 'standalone',
+      seed: 'inv_unspec',
+    });
+    expect(unspecified.status).toBe('inventory_unspecified');
+
+    const invalidInv = generateRandomMetcon({
+      mode: 'standalone',
+      inventory: {
+        availabilityState: 'specified',
+        presetId: 'custom',
+        isCustomized: true,
+        updatedAt: Date.now(),
+        availableEquipment: ['not_a_token' as unknown as 'manubri'],
+        availableEnvironment: ['linear_space'],
+      },
+      seed: 'inv_invalid',
+    });
+    expect(invalidInv.status).toBe('inventory_invalid');
+  });
+
+  it('10. strict input-variant-order invariance and seed reproducibility on real catalog', () => {
+    const reversedCatalog: ExerciseVariant[] = [...INITIAL_EXERCISE_VARIANTS].reverse();
+    const ctxForward = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const ctxReversed = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      reversedCatalog
+    );
+
+    const g1 = generateRandomMetcon({
+      mode: 'standalone',
+      profileId: 'metabolic_threshold',
+      contextAnalysis: ctxForward,
+      inventory: fullGym,
+      variants: INITIAL_EXERCISE_VARIANTS,
+      preferredType: 'amrap',
+      durationMin: 12,
+      seed: 'invariance_seed_99',
+    });
+    const g2 = generateRandomMetcon({
+      mode: 'standalone',
+      profileId: 'metabolic_threshold',
+      contextAnalysis: ctxReversed,
+      inventory: fullGym,
+      variants: reversedCatalog,
+      preferredType: 'amrap',
+      durationMin: 12,
+      seed: 'invariance_seed_99',
+    });
+
+    expect(g1.status).toBe('complete');
+    expect(g2.status).toBe('complete');
+    expect(g1.allMovements.map(m => m.variantId)).toEqual(
+      g2.allMovements.map(m => m.variantId)
+    );
+    expect(g1.allMovements.map(m => m.repsOrDist)).toEqual(
+      g2.allMovements.map(m => m.repsOrDist)
+    );
+  });
+});

@@ -1,12 +1,26 @@
 import type { MetconConstraintSet } from '../types/metconEngine';
 import type {
   ExerciseVariant,
+  MetconConfig,
+  MetconEnvironmentRequirement,
   MetconEquipmentRequirementGroup,
+  MetconEquipmentToken,
   MetconExerciseMetadata,
   MetconPrescriptionRange,
   TechnicalComplexityLevel,
 } from '../types/workout';
+import {
+  isValidMetconEnvironmentRequirement,
+  isValidMetconEquipmentToken,
+  normalizeRedundancyGroup,
+} from './metconCatalog';
 import type { MetconCandidate } from './metconCandidateAdapter';
+import {
+  isEquipmentRequirementSatisfied,
+  isEnvironmentRequirementSatisfied,
+  isLoadModeCompatible,
+} from './metconHardFilter';
+import { createMulberry32Prng, hashSeedToUint32 } from './metconSeed';
 
 export type MetconCardioStructuralPolicy =
   | 'required'
@@ -23,6 +37,11 @@ export interface MetconSpaceGeneratorOptions {
   readonly cardioPolicy?: MetconCardioStructuralPolicy;
   readonly excludedVariantIds?: readonly string[];
   readonly excludedRedundancyGroups?: readonly string[];
+  readonly maxFunctionalPoolSize?: number;
+  readonly maxCardioPoolSize?: number;
+  readonly maxTuples?: number;
+  readonly seed?: string;
+  readonly freezeTuples?: boolean;
 }
 
 export interface GenerateMetconSpaceParams {
@@ -49,13 +68,10 @@ function compareCandidatesByVariantId(a: MetconCandidate, b: MetconCandidate): n
 }
 
 function getCandidateRedundancyGroup(candidate: MetconCandidate): string | null {
-  const group =
+  return normalizeRedundancyGroup(
     candidate.metadata?.redundancyGroup ??
-    candidate.variant?.metconMetadata?.redundancyGroup;
-  if (typeof group === 'string' && group.trim().length > 0) {
-    return group.trim().toLowerCase();
-  }
-  return null;
+      candidate.variant?.metconMetadata?.redundancyGroup
+  );
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -542,12 +558,30 @@ function deduplicateCandidatePool(
   return Object.freeze(result);
 }
 
+function parseInventoryHardConstraintValue(rawValue: unknown): {
+  availableEquipment: MetconEquipmentToken[];
+  availableEnvironment: MetconEnvironmentRequirement[];
+} | null {
+  if (!Array.isArray(rawValue)) return null;
+  const availableEquipment: MetconEquipmentToken[] = [];
+  const availableEnvironment: MetconEnvironmentRequirement[] = [];
+  for (const item of rawValue) {
+    if (typeof item !== 'string') continue;
+    if (item.startsWith('env:')) {
+      const envToken = item.slice(4);
+      if (isValidMetconEnvironmentRequirement(envToken)) {
+        availableEnvironment.push(envToken);
+      }
+    } else if (isValidMetconEquipmentToken(item)) {
+      availableEquipment.push(item);
+    }
+  }
+  return { availableEquipment, availableEnvironment };
+}
+
 /**
  * Checks candidate against constraints supplied to the generator.
- *
- * NOTE: The generator assumes input pools were already filtered by `filterMetconCandidatesWithDiagnostics`
- * for authoritative catalog eligibility, equipment availability, environment and format compatibility.
- * Local checks here act as strict structural guardrails.
+ * Enforces every hard constraint in `MetconConstraintSet` consistently with `metconHardFilter`.
  */
 function isCandidateCompatibleWithConstraints(
   candidate: MetconCandidate,
@@ -568,49 +602,139 @@ function isCandidateCompatibleWithConstraints(
     return true;
   }
 
-  // 1. Technical level cap
-  if (constraints.userLevel) {
-    const candidateLevel = candidate.metadata?.technicalComplexity ?? 'intermediate';
-    const userLevelCap = COMPLEXITY_ORDER[constraints.userLevel] ?? 2;
-    const candidateRank = COMPLEXITY_ORDER[candidateLevel] ?? 2;
-    if (candidateRank > userLevelCap) {
+  const restrictions = candidate.metadata?.eligibilityRestrictions ?? [];
+  const allowedFormats = candidate.allowedFormats ?? candidate.metadata?.allowedFormats;
+
+  // 1. Technical level cap + technical_skill_required
+  let effectiveUserLevel: TechnicalComplexityLevel = constraints.userLevel ?? 'intermediate';
+  const levelCapHc = constraints.hardConstraints?.find(
+    hc => hc.kind === 'user_technical_level_cap' && typeof hc.value === 'string'
+  );
+  if (levelCapHc && typeof levelCapHc.value === 'string' && levelCapHc.value in COMPLEXITY_ORDER) {
+    effectiveUserLevel = levelCapHc.value as TechnicalComplexityLevel;
+  }
+
+  const candidateLevel = candidate.metadata?.technicalComplexity ?? 'intermediate';
+  const userLevelCap = COMPLEXITY_ORDER[effectiveUserLevel] ?? 2;
+  const candidateRank = COMPLEXITY_ORDER[candidateLevel] ?? 2;
+  if (candidateRank > userLevelCap) {
+    return false;
+  }
+  if (
+    restrictions.includes('technical_skill_required') &&
+    effectiveUserLevel !== 'advanced'
+  ) {
+    return false;
+  }
+
+  // 2. High-impact post-fatigue exclusion (strictly restriction-driven, matching metconHardFilter)
+  const hasHighImpactHc = constraints.hardConstraints?.some(
+    hc => hc.kind === 'exclude_high_impact_post_fatigue'
+  );
+  if (constraints.excludeHighImpactPostFatigue || hasHighImpactHc) {
+    if (restrictions.includes('high_impact_excluded_post_fatigue')) {
       return false;
     }
   }
 
-  // 2. High-impact post-fatigue exclusion
-  if (constraints.excludeHighImpactPostFatigue) {
-    const restrictions = candidate.metadata?.eligibilityRestrictions;
-    if (restrictions && restrictions.includes('high_impact_excluded_post_fatigue')) {
-      return false;
-    }
-    if (candidate.metadata?.jointImpact === 'high') {
-      return false;
-    }
-  }
-
-  // 3. Excluded redundancy groups from constraints
+  // 3. Excluded redundancy groups from constraints (normalized)
   if (
     constraints.excludedRedundancyGroups &&
     constraints.excludedRedundancyGroups.length > 0 &&
     group !== null
   ) {
-    if (constraints.excludedRedundancyGroups.some(g => g.toLowerCase() === group)) {
+    if (
+      constraints.excludedRedundancyGroups.some(
+        g => normalizeRedundancyGroup(g) === group
+      )
+    ) {
       return false;
     }
   }
 
-  // 4. Hard constraints checks (e.g. bodyweight_only)
+  // 4. Restriction policies (isolation, machine/rack, low_fatigue_context, heavy_barbell_cycling, specific_formats_only)
+  if (restrictions.includes('isolation_non_metcon')) {
+    return false;
+  }
+  if (restrictions.includes('machine_or_rack_setup')) {
+    return false;
+  }
+  if (restrictions.includes('low_fatigue_context')) {
+    return false;
+  }
+  if (restrictions.includes('heavy_barbell_cycling')) {
+    return false;
+  }
+  if (
+    restrictions.includes('specific_formats_only') &&
+    (!Array.isArray(allowedFormats) || allowedFormats.length === 0)
+  ) {
+    return false;
+  }
+
+  // 5. Hard constraints items
   if (constraints.hardConstraints) {
     for (const hc of constraints.hardConstraints) {
       if (hc.kind === 'bodyweight_only' && hc.value === true) {
-        if (!candidate.isBodyweight || candidate.metadata?.loadMode === 'required') {
+        if (!candidate.isBodyweight || candidate.metadata?.loadMode !== 'none') {
           return false;
         }
       }
-      if (hc.kind === 'restriction_evaluation_policy') {
-        const restrictions = candidate.metadata?.eligibilityRestrictions;
-        if (restrictions && restrictions.includes('isolation_non_metcon')) {
+      if (hc.kind === 'conditional_admission_gate') {
+        const el = candidate.metadata?.eligibility;
+        if (el === 'not_eligible') {
+          return false;
+        }
+        if (el === 'conditional' && hc.value === false) {
+          return false;
+        }
+      }
+      if (hc.kind === 'allowed_format' && typeof hc.value === 'string') {
+        const targetFmt = hc.value as MetconConfig['type'];
+        if (
+          Array.isArray(allowedFormats) &&
+          allowedFormats.length > 0 &&
+          !allowedFormats.includes(targetFmt)
+        ) {
+          return false;
+        }
+        if (
+          restrictions.includes('specific_formats_only') &&
+          (!Array.isArray(allowedFormats) || !allowedFormats.includes(targetFmt))
+        ) {
+          return false;
+        }
+      }
+      if (hc.kind === 'excluded_redundancy_group' && group !== null && Array.isArray(hc.value)) {
+        if (hc.value.some(g => normalizeRedundancyGroup(g) === group)) {
+          return false;
+        }
+      }
+      if (hc.kind === 'inventory_required') {
+        const parsedInv = parseInventoryHardConstraintValue(hc.value);
+        if (!parsedInv) {
+          return false;
+        }
+        const eqOk = isEquipmentRequirementSatisfied(
+          candidate.metadata?.equipmentRequirements,
+          parsedInv.availableEquipment
+        );
+        if (!eqOk) {
+          return false;
+        }
+        const envOk = isEnvironmentRequirementSatisfied(
+          candidate.metadata?.environmentRequirements,
+          parsedInv.availableEnvironment
+        );
+        if (!envOk) {
+          return false;
+        }
+        const loadOk = isLoadModeCompatible(
+          candidate.metadata?.loadMode,
+          candidate.metadata?.equipmentRequirements,
+          parsedInv.availableEquipment
+        );
+        if (!loadOk) {
           return false;
         }
       }
@@ -620,15 +744,191 @@ function isCandidateCompatibleWithConstraints(
   return true;
 }
 
-function resolveCardioPolicy(
+/**
+ * Resolves effective cardio structural policy from explicit options or `MetconConstraintSet`.
+ * - Explicit `options.cardioPolicy` always wins.
+ * - Profile `profile_cyclic_cardio` soft preference maps:
+ *   - `role === 'optional' || prefersCyclicCardio === false` -> `'optional'`
+ *   - `role === 'core' || role === 'complementary' || prefersCyclicCardio === true` -> `'prefer_if_available'`
+ * - Otherwise (no profile preference): `'optional'`.
+ */
+export function resolveCardioPolicy(
   constraints: MetconConstraintSet | null | undefined,
-  options?: MetconSpaceGeneratorOptions
+  options?: Pick<MetconSpaceGeneratorOptions, 'cardioPolicy'>
 ): MetconCardioStructuralPolicy {
   if (options?.cardioPolicy) {
     return options.cardioPolicy;
   }
 
-  return 'prefer_if_available';
+  const cyclicPref = constraints?.softPreferences?.find(
+    p => p.kind === 'profile_cyclic_cardio'
+  );
+  if (
+    cyclicPref &&
+    typeof cyclicPref.target === 'object' &&
+    cyclicPref.target !== null &&
+    !Array.isArray(cyclicPref.target)
+  ) {
+    const target = cyclicPref.target as Readonly<Record<string, string | boolean | null>>;
+    if (target.role === 'optional' || target.prefersCyclicCardio === false) {
+      return 'optional';
+    }
+    if (
+      target.role === 'core' ||
+      target.role === 'complementary' ||
+      target.prefersCyclicCardio === true
+    ) {
+      return 'prefer_if_available';
+    }
+  }
+
+  return 'optional';
+}
+
+function shuffleDeterministicWithSeed<T>(items: readonly T[], seed: string): T[] {
+  const copy = [...items];
+  const prng = createMulberry32Prng(hashSeedToUint32(seed));
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.min(i, Math.floor(prng() * (i + 1)));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+/**
+ * Deterministic, input-order-independent stratified bounding for large candidate pools.
+ * Operates strictly AFTER canonical ASCII sorting by variantId so output is invariant to
+ * caller array permutation while preserving movement pattern diversity across seeds.
+ */
+function selectDeterministicStratifiedPool(
+  sortedCandidates: readonly MetconCandidate[],
+  maxSize: number | undefined,
+  seed: string,
+  poolTag: string
+): MetconCandidate[] {
+  if (
+    maxSize === undefined ||
+    !Number.isInteger(maxSize) ||
+    maxSize <= 0 ||
+    sortedCandidates.length <= maxSize
+  ) {
+    return [...sortedCandidates];
+  }
+
+  const byPattern = new Map<string, MetconCandidate[]>();
+  for (const cand of sortedCandidates) {
+    const key = cand.primaryPattern || 'unknown';
+    const list = byPattern.get(key);
+    if (!list) {
+      byPattern.set(key, [cand]);
+    } else {
+      list.push(cand);
+    }
+  }
+
+  const patternKeys = Array.from(byPattern.keys()).sort(compareAsciiStrings);
+  const shuffledByPattern = new Map<string, MetconCandidate[]>();
+  for (const key of patternKeys) {
+    shuffledByPattern.set(
+      key,
+      shuffleDeterministicWithSeed(byPattern.get(key)!, `${seed}::${poolTag}::${key}`)
+    );
+  }
+
+  const orderedKeys = shuffleDeterministicWithSeed(
+    patternKeys,
+    `${seed}::${poolTag}::patterns`
+  );
+  const selected: MetconCandidate[] = [];
+  let round = 0;
+
+  while (selected.length < maxSize) {
+    let pickedInRound = false;
+    for (const key of orderedKeys) {
+      const bucket = shuffledByPattern.get(key)!;
+      if (round < bucket.length) {
+        selected.push(bucket[round]);
+        pickedInRound = true;
+        if (selected.length >= maxSize) break;
+      }
+    }
+    if (!pickedInRound) break;
+    round++;
+  }
+
+  selected.sort(compareCandidatesByVariantId);
+  return selected;
+}
+
+function makeTuple(
+  functionals: readonly MetconCandidate[],
+  cardio: MetconCandidate | undefined,
+  freezeTuples: boolean
+): CandidateTuple {
+  if (!freezeTuples) {
+    return { functionals: [...functionals], cardio };
+  }
+  return Object.freeze({
+    functionals: Object.freeze([...functionals]),
+    cardio,
+  });
+}
+
+function boundResultTuples(
+  tuples: CandidateTuple[],
+  maxTuples: number | undefined,
+  seed: string,
+  freezeTuples: boolean
+): readonly CandidateTuple[] {
+  if (
+    maxTuples === undefined ||
+    !Number.isInteger(maxTuples) ||
+    maxTuples <= 0 ||
+    tuples.length <= maxTuples
+  ) {
+    return freezeTuples ? Object.freeze(tuples) : tuples;
+  }
+
+  // Keep proportional representation between with-cardio and without-cardio tuples
+  const withCardio: CandidateTuple[] = [];
+  const withoutCardio: CandidateTuple[] = [];
+  for (const t of tuples) {
+    if (t.cardio !== undefined) {
+      withCardio.push(t);
+    } else {
+      withoutCardio.push(t);
+    }
+  }
+
+  const selectEvenStride = (list: readonly CandidateTuple[], cap: number): CandidateTuple[] => {
+    if (cap <= 0 || list.length === 0) return [];
+    if (list.length <= cap) return [...list];
+    const prng = createMulberry32Prng(hashSeedToUint32(`${seed}::tuple_cap::${list.length}`));
+    const indices = list.map((_, idx) => idx);
+    for (let i = indices.length - 1; i > 0; i--) {
+      const j = Math.min(i, Math.floor(prng() * (i + 1)));
+      [indices[i], indices[j]] = [indices[j], indices[i]];
+    }
+    const chosenIndices = indices.slice(0, cap).sort((a, b) => a - b);
+    return chosenIndices.map(idx => list[idx]);
+  };
+
+  let bounded: CandidateTuple[];
+  if (withCardio.length > 0 && withoutCardio.length > 0) {
+    const cardioQuota = Math.max(
+      1,
+      Math.min(withCardio.length, Math.round((withCardio.length / tuples.length) * maxTuples))
+    );
+    const noCardioQuota = Math.max(1, maxTuples - cardioQuota);
+    bounded = [
+      ...selectEvenStride(withCardio, cardioQuota),
+      ...selectEvenStride(withoutCardio, noCardioQuota),
+    ].slice(0, maxTuples);
+  } else {
+    bounded = selectEvenStride(tuples, maxTuples);
+  }
+
+  return freezeTuples ? Object.freeze(bounded) : bounded;
 }
 
 /**
@@ -639,17 +939,14 @@ function resolveCardioPolicy(
  *   1. Zero duplicate variantIds within any tuple.
  *   2. At most 1 candidate per redundancyGroup within any tuple.
  *   3. Exact functional count matches targetFunctionalCount (never relaxed).
- *   4. Cardio structural policy respected (required, prohibited, optional, prefer_if_available).
+ *   4. Cardio structural policy respected (`required` strictly drops non-cardio, `prohibited` drops cardio,
+ *      `optional` and `prefer_if_available` preserve both cardio and non-cardio alternatives for scoring/selection).
  * - Pool coherence guardrails:
  *   - functionalCandidates must only contain non-cardio movements (isCardio === false).
  *   - cardioCandidates must only contain cardio movements (isCardio === true).
- * - Deterministic, order-independent deduplication:
- *   - Equivalent duplicates are collapsed to one copy.
- *   - Conflicting duplicates are excluded completely (no arbitrary order-dependent selection).
- * - Early backtracking pruning:
- *   - Redundancy groups pruned before full tuple recursion.
- * - Zero input mutations.
- * - Zero Math.random(), zero timestamp, zero global state.
+ * - Deterministic, order-independent deduplication & optional stratified pool bounding.
+ * - Early backtracking pruning on redundancy groups.
+ * - Zero input mutations, zero Math.random(), zero timestamps, zero global state.
  */
 export function generateCandidateSpace(
   params: GenerateMetconSpaceParams
@@ -662,23 +959,27 @@ export function generateCandidateSpace(
     options,
   } = params;
 
+  const freezeTuples = options?.freezeTuples ?? true;
+
   if (targetFunctionalCount <= 0 || !Number.isInteger(targetFunctionalCount)) {
-    return Object.freeze([]);
+    return freezeTuples ? Object.freeze([]) : [];
   }
 
   const excludedVariantIdsSet = new Set<string>(
     options?.excludedVariantIds ?? []
   );
   const excludedGroupsSet = new Set<string>(
-    (options?.excludedRedundancyGroups ?? []).map(g => g.toLowerCase())
+    (options?.excludedRedundancyGroups ?? [])
+      .map(g => normalizeRedundancyGroup(g))
+      .filter((g): g is string => g !== null)
   );
+  const boundingSeed = options?.seed ?? 'canonical_default_bound';
 
   // 1. Pool coherence check + deterministic deduplication for functional candidates
-  // Precondition: functional pool must only contain non-cardio candidates
   const conformantFunctionals = functionalCandidates.filter(c => c && c.isCardio === false);
   const deduplicatedFunctionals = deduplicateCandidatePool(conformantFunctionals);
 
-  const validFunctionals: MetconCandidate[] = [];
+  const validFunctionalsAll: MetconCandidate[] = [];
   for (const candidate of deduplicatedFunctionals) {
     if (
       isCandidateCompatibleWithConstraints(
@@ -688,24 +989,31 @@ export function generateCandidateSpace(
         excludedGroupsSet
       )
     ) {
-      validFunctionals.push(candidate);
+      validFunctionalsAll.push(candidate);
     }
   }
 
   // Canonical ordering by variantId ensures determinism regardless of input order
-  validFunctionals.sort(compareCandidatesByVariantId);
+  validFunctionalsAll.sort(compareCandidatesByVariantId);
 
-  // If filtered functional candidate pool is smaller than target count, space is empty
-  if (validFunctionals.length < targetFunctionalCount) {
-    return Object.freeze([]);
+  if (validFunctionalsAll.length < targetFunctionalCount) {
+    return freezeTuples ? Object.freeze([]) : [];
   }
 
+  const validFunctionals = selectDeterministicStratifiedPool(
+    validFunctionalsAll,
+    options?.maxFunctionalPoolSize !== undefined
+      ? Math.max(targetFunctionalCount, options.maxFunctionalPoolSize)
+      : undefined,
+    boundingSeed,
+    'functional'
+  );
+
   // 2. Pool coherence check + deterministic deduplication for cardio candidates
-  // Precondition: cardio pool must only contain cardio candidates
   const conformantCardio = cardioCandidates.filter(c => c && c.isCardio === true);
   const deduplicatedCardio = deduplicateCandidatePool(conformantCardio);
 
-  const validCardio: MetconCandidate[] = [];
+  const validCardioAll: MetconCandidate[] = [];
   for (const candidate of deduplicatedCardio) {
     if (
       isCandidateCompatibleWithConstraints(
@@ -715,18 +1023,25 @@ export function generateCandidateSpace(
         excludedGroupsSet
       )
     ) {
-      validCardio.push(candidate);
+      validCardioAll.push(candidate);
     }
   }
 
-  validCardio.sort(compareCandidatesByVariantId);
+  validCardioAll.sort(compareCandidatesByVariantId);
+
+  const validCardio = selectDeterministicStratifiedPool(
+    validCardioAll,
+    options?.maxCardioPoolSize,
+    boundingSeed,
+    'cardio'
+  );
 
   // 3. Resolve cardio policy
   const effectiveCardioPolicy = resolveCardioPolicy(constraints, options);
 
   // If cardio is strictly required but cardio pool is empty, space is empty
   if (effectiveCardioPolicy === 'required' && validCardio.length === 0) {
-    return Object.freeze([]);
+    return freezeTuples ? Object.freeze([]) : [];
   }
 
   // 4. Backtracking combination generation with early redundancy group pruning
@@ -747,7 +1062,6 @@ export function generateCandidateSpace(
       const candidate = validFunctionals[i];
       const group = getCandidateRedundancyGroup(candidate);
 
-      // Prune immediately if redundancy group conflicts with an already chosen candidate
       if (group !== null && activeRedundancyGroups.has(group)) {
         continue;
       }
@@ -769,19 +1083,22 @@ export function generateCandidateSpace(
   backtrack(0);
 
   if (functionalCombinations.length === 0) {
-    return Object.freeze([]);
+    return freezeTuples ? Object.freeze([]) : [];
   }
 
   // 5. Combine functional combinations with cardio candidates according to policy
   const resultTuples: CandidateTuple[] = [];
 
   for (const functionals of functionalCombinations) {
-    const functionalVariantIds = new Set(functionals.map(f => f.variantId));
-    const functionalGroups = new Set(
-      functionals
-        .map(getCandidateRedundancyGroup)
-        .filter((g): g is string => g !== null)
-    );
+    const functionalVariantIds = new Set<string>();
+    const functionalGroups = new Set<string>();
+    for (const f of functionals) {
+      functionalVariantIds.add(f.variantId);
+      const fg = getCandidateRedundancyGroup(f);
+      if (fg !== null) {
+        functionalGroups.add(fg);
+      }
+    }
 
     const compatibleCardioForTuple: MetconCandidate[] = [];
 
@@ -799,63 +1116,22 @@ export function generateCandidateSpace(
     }
 
     if (effectiveCardioPolicy === 'required') {
-      // Exactly 1 cardio candidate required
       for (const cardio of compatibleCardioForTuple) {
-        resultTuples.push(
-          Object.freeze({
-            functionals: Object.freeze([...functionals]),
-            cardio,
-          })
-        );
+        resultTuples.push(makeTuple(functionals, cardio, freezeTuples));
       }
     } else if (effectiveCardioPolicy === 'prohibited') {
-      // No cardio
-      resultTuples.push(
-        Object.freeze({
-          functionals: Object.freeze([...functionals]),
-          cardio: undefined,
-        })
-      );
-    } else if (effectiveCardioPolicy === 'optional') {
-      // Both with cardio and without cardio are valid alternatives
-      for (const cardio of compatibleCardioForTuple) {
-        resultTuples.push(
-          Object.freeze({
-            functionals: Object.freeze([...functionals]),
-            cardio,
-          })
-        );
-      }
-      resultTuples.push(
-        Object.freeze({
-          functionals: Object.freeze([...functionals]),
-          cardio: undefined,
-        })
-      );
+      resultTuples.push(makeTuple(functionals, undefined, freezeTuples));
     } else {
-      // 'prefer_if_available'
-      if (compatibleCardioForTuple.length > 0) {
-        for (const cardio of compatibleCardioForTuple) {
-          resultTuples.push(
-            Object.freeze({
-              functionals: Object.freeze([...functionals]),
-              cardio,
-            })
-          );
-        }
-      } else {
-        // Fallback to tuple without cardio if no compatible cardio is available
-        resultTuples.push(
-          Object.freeze({
-            functionals: Object.freeze([...functionals]),
-            cardio: undefined,
-          })
-        );
+      // 'optional' and 'prefer_if_available': emit both with-cardio and without-cardio alternatives
+      // so scoring (profileAffinity + contextSynergy) and the selector decide without premature exclusion.
+      for (const cardio of compatibleCardioForTuple) {
+        resultTuples.push(makeTuple(functionals, cardio, freezeTuples));
       }
+      resultTuples.push(makeTuple(functionals, undefined, freezeTuples));
     }
   }
 
-  return Object.freeze(resultTuples);
+  return boundResultTuples(resultTuples, options?.maxTuples, boundingSeed, freezeTuples);
 }
 
 /**

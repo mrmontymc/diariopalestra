@@ -301,14 +301,16 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
     expect(opt.some(t => t.cardio !== undefined)).toBe(true);
     expect(opt.some(t => t.cardio === undefined)).toBe(true);
 
-    // Prefer_if_available: with cardio when available, without when empty
+    // Prefer_if_available: emits both cardio and non-cardio tuples when cardio is available
+    // so scorer & selector resolve preference softly; falls back cleanly to non-cardio when empty
     const prefWith = generateCandidateSpace({
       functionalCandidates: fnPool,
       cardioCandidates: crPool,
       targetFunctionalCount: 2,
       options: { cardioPolicy: 'prefer_if_available' },
     });
-    expect(prefWith.every(t => t.cardio !== undefined)).toBe(true);
+    expect(prefWith.some(t => t.cardio !== undefined)).toBe(true);
+    expect(prefWith.some(t => t.cardio === undefined)).toBe(true);
 
     const prefWithout = generateCandidateSpace({
       functionalCandidates: fnPool,

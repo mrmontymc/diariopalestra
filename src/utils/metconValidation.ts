@@ -4,6 +4,7 @@ import {
   MetconMovementItem,
   MetconPrescriptionUnit
 } from '../types/workout';
+import { normalizeRedundancyGroup } from './metconCatalog';
 import {
   evaluateCandidateHardConstraints,
   type MetconHardFilterContext
@@ -347,9 +348,7 @@ export function validateGeneratedMetcon(
 
   const seenVariantIds = new Set<string>();
   const seenRedundancyGroups = new Set<string>();
-  const allowConditionalForCheck =
-    context.hardFilterContext.allowConditional === true ||
-    (candidate.fallbackLevel !== undefined && candidate.fallbackLevel >= 2);
+  const allowConditionalForCheck = context.hardFilterContext.allowConditional === true;
   const hardFilterContextForCandidate: MetconHardFilterContext = {
     ...context.hardFilterContext,
     format: candidate.type,
@@ -389,9 +388,8 @@ export function validateGeneratedMetcon(
       errors.push(`Movimento funzionale "${id}" è in realtà una variante cardio.`);
     }
 
-    const rawRg = variant.metconMetadata?.redundancyGroup;
-    const rg = typeof rawRg === 'string' ? rawRg.trim() : '';
-    if (rg.length > 0) {
+    const rg = normalizeRedundancyGroup(variant.metconMetadata?.redundancyGroup);
+    if (rg !== null) {
       if (seenRedundancyGroups.has(rg)) {
         errors.push(`Collisione redundancyGroup "${rg}" nella seduta generata.`);
       } else {

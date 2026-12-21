@@ -100,6 +100,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
         variants
       );
       return generateRandomMetcon({
+        mode: 'standalone',
         variants,
         inventory: metconInventory,
         contextAnalysis
@@ -162,6 +163,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
         );
         setCurrentMetcon(
           generateRandomMetcon({
+            mode: 'standalone',
             variants,
             inventory: metconInventory,
             contextAnalysis,
@@ -207,6 +209,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
         variants
       );
       const generated = generateRandomMetcon({
+        mode: 'standalone',
         variants,
         inventory: metconInventory,
         contextAnalysis,
