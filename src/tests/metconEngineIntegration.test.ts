@@ -20,6 +20,7 @@ import {
   toMetconResultLog,
   validateGeneratedMetcon,
 } from '../utils/metconGenerator';
+import * as metconScorer from '../utils/metconCompositionScorer';
 import * as metconValidation from '../utils/metconValidation';
 import { createMetconInventoryFromPreset } from '../utils/metconInventory';
 import { buildMetconMovementSemanticSnapshot } from '../utils/metconSemanticSnapshot';
@@ -627,8 +628,12 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     expect(fallbackWin.status).toBe('complete');
     expect(fallbackWin.type).toBe('amrap');
     expect(fallbackWin.selectionDiagnostics?.rejectedByValidationCount).toBe(1);
-    expect(fallbackWin.selectionDiagnostics?.validationAttempts).toBe(2);
+    expect(fallbackWin.selectionDiagnostics?.validationAttempts).toBeLessThanOrEqual(
+      METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS
+    );
+    expect(fallbackWin.selectionDiagnostics?.validationAttempts).toBeGreaterThanOrEqual(2);
     expect(fallbackWin.selectionDiagnostics?.validationBudgetExhausted).toBe(false);
+    expect(fallbackWin.fallbackDiagnostics?.appliedLevel).toBe('none');
     expect(fallbackWin.allMovements.map(m => m.variantId).sort().join('|')).not.toBe(
       firstWinnerKey
     );
@@ -666,10 +671,12 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
       METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS
     );
     expect(failed.selectionDiagnostics?.validationBudgetExhausted).toBe(true);
+    expect(failed.fallbackDiagnostics?.attemptedLevels).toEqual([]);
+    expect(failed.fallbackDiagnostics?.exhaustedAllPermittedLevels).toBe(false);
     expect(failed.error).toContain(String(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS));
   });
 
-  it('13. M.3.2.9.3.4: preserves D-06 invariants (explicit functionalCount and explicit allowConditional=false are never bypassed)', () => {
+  it('13. M.3.2.9.3.5: enforces D-06 3-level sequential fallback and auditable fallbackDiagnostics', () => {
     const twoOnlyCatalog = INITIAL_EXERCISE_VARIANTS.filter(
       v =>
         v.id === 'air_squat' ||
@@ -688,8 +695,24 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
       twoOnlyCatalog
     );
 
-    // Explicit functionalCount: 3 with only 2 eligible must NOT silently drop to 2
-    // With allowConditional=false AND functionalCount=3 -> insufficient_candidates
+    // 1. Nominal success -> appliedLevel === 'none'
+    const nominal = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'amrap',
+      durationMin: 12,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'd06_nominal_full',
+    });
+    expect(nominal.status).toBe('complete');
+    expect(nominal.fallbackDiagnostics?.appliedLevel).toBe('none');
+    expect(nominal.fallbackDiagnostics?.attemptedLevels).toEqual([]);
+    expect(nominal.fallbackDiagnostics?.countReduced).toBe(false);
+    expect(nominal.fallbackDiagnostics?.conditionalAdmittedByFallback).toBe(false);
+    expect(nominal.fallbackDiagnostics?.softPreferencesRelaxed).toBe(false);
+    expect(nominal.fallbackDiagnostics?.hardConstraintsPreserved).toBe(true);
+
+    // 2. Explicit functionalCount: 3 with allowConditional: false -> L1 & L2 skipped, L3 cannot bypass hard constraints -> insufficient_candidates
     const strictThree = generateRandomMetcon({
       mode: 'standalone',
       preferredType: 'amrap',
@@ -702,8 +725,15 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
       seed: 'd06_strict_three_no_cond',
     });
     expect(strictThree.status).toBe('insufficient_candidates');
+    expect(strictThree.fallbackDiagnostics?.appliedLevel).toBe('none');
+    expect(strictThree.fallbackDiagnostics?.skippedLevels).toContain('level_1_count_reduction');
+    expect(strictThree.fallbackDiagnostics?.skippedLevels).toContain(
+      'level_2_conditional_admission'
+    );
+    expect(strictThree.fallbackDiagnostics?.exhaustedAllPermittedLevels).toBe(true);
+    expect(strictThree.fallbackDiagnostics?.hardConstraintsPreserved).toBe(true);
 
-    // Explicit allowConditional: false with functionalCount undefined drops 3 -> 2 without admitting conditional
+    // 3. Explicit allowConditional: false with functionalCount undefined -> L1 applies (3 -> 2), L2 never bypassed
     const reducedToTwoNoCond = generateRandomMetcon({
       mode: 'standalone',
       preferredType: 'amrap',
@@ -719,8 +749,14 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     expect(
       reducedToTwoNoCond.allMovements.some(m => m.variantId === 'floor_press_manubri')
     ).toBe(false);
+    expect(reducedToTwoNoCond.fallbackDiagnostics?.appliedLevel).toBe(
+      'level_1_count_reduction'
+    );
+    expect(reducedToTwoNoCond.fallbackDiagnostics?.countReduced).toBe(true);
+    expect(reducedToTwoNoCond.fallbackDiagnostics?.conditionalAdmittedByFallback).toBe(false);
+    expect(reducedToTwoNoCond.fallbackDiagnostics?.hardConstraintsPreserved).toBe(true);
 
-    // Explicit functionalCount: 3 with allowConditional: undefined keeps count 3 and escalates to conditional
+    // 4. Explicit functionalCount: 3 with allowConditional: undefined -> L1 skipped, L2 admits conditional
     const escalateCondCount3 = generateRandomMetcon({
       mode: 'standalone',
       preferredType: 'amrap',
@@ -736,5 +772,147 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     expect(
       escalateCondCount3.allMovements.some(m => m.variantId === 'floor_press_manubri')
     ).toBe(true);
+    expect(escalateCondCount3.fallbackDiagnostics?.appliedLevel).toBe(
+      'level_2_conditional_admission'
+    );
+    expect(escalateCondCount3.fallbackDiagnostics?.skippedLevels).toContain(
+      'level_1_count_reduction'
+    );
+    expect(escalateCondCount3.fallbackDiagnostics?.conditionalAdmittedByFallback).toBe(true);
+    expect(escalateCondCount3.fallbackDiagnostics?.countReduced).toBe(false);
+    expect(escalateCondCount3.fallbackDiagnostics?.hardConstraintsPreserved).toBe(true);
+
+    // 5. Determinism of fallbackDiagnostics
+    const escalateRepeat = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'amrap',
+      functionalCount: 3,
+      durationMin: 12,
+      variants: twoOnlyCatalog,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'd06_escalate_cond_count3',
+    });
+    expect(escalateRepeat.fallbackDiagnostics).toEqual(
+      escalateCondCount3.fallbackDiagnostics
+    );
+  });
+
+  it('14. M.3.2.9.3.5: DA-03 validates compositions BEFORE ranking and excludes invalid tuples from Pareto selection', () => {
+    const ctx = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const smallCatalog = INITIAL_EXERCISE_VARIANTS.filter(v =>
+      ['air_squat', 'sit_up', 'burpee_standard', 'push_up'].includes(v.id)
+    ).map(v => ({
+      ...v,
+      metconMetadata: {
+        ...v.metconMetadata!,
+        redundancyGroup: undefined,
+      },
+    }));
+
+    const callOrder: string[] = [];
+    const realValidate = metconValidation.validateGeneratedMetcon;
+    const realScore = metconScorer.scoreComposition;
+    const validateSpy = vi
+      .spyOn(metconValidation, 'validateGeneratedMetcon')
+      .mockImplementation((cand, vCtx) => {
+        callOrder.push('validate');
+        return realValidate(cand, vCtx);
+      });
+    const scoreSpy = vi
+      .spyOn(metconScorer, 'scoreComposition')
+      .mockImplementation(params => {
+        callOrder.push('score');
+        return realScore(params);
+      });
+
+    const resA = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'amrap',
+      functionalCount: 2,
+      durationMin: 12,
+      variants: smallCatalog,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'da03_order_check_seed',
+    });
+    const callOrderA = [...callOrder];
+    callOrder.length = 0;
+
+    const resB = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'amrap',
+      functionalCount: 2,
+      durationMin: 12,
+      variants: [...smallCatalog].reverse(),
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'da03_order_check_seed',
+    });
+    const callOrderB = [...callOrder];
+
+    expect(resA.status).toBe('complete');
+    expect(validateSpy).toHaveBeenCalled();
+    expect(scoreSpy).toHaveBeenCalled();
+
+    // ALL validate calls must precede ALL score calls within each run (strict DA-03 ordering!)
+    expect(callOrderA.lastIndexOf('validate')).toBeGreaterThanOrEqual(0);
+    expect(callOrderA.indexOf('score')).toBeGreaterThan(callOrderA.lastIndexOf('validate'));
+    expect(callOrderB.lastIndexOf('validate')).toBeGreaterThanOrEqual(0);
+    expect(callOrderB.indexOf('score')).toBeGreaterThan(callOrderB.lastIndexOf('validate'));
+
+    // Every scored tuple was validated; selector evaluated only validated entries
+    expect(resA.selectionDiagnostics?.evaluatedCount).toBe(
+      (resA.selectionDiagnostics?.validationAttempts ?? 0) -
+        (resA.selectionDiagnostics?.rejectedByValidationCount ?? 0)
+    );
+    // Input-permutation invariance
+    expect(resA.allMovements.map(m => m.variantId)).toEqual(
+      resB.allMovements.map(m => m.variantId)
+    );
+
+    // When only 1 tuple is invalidated out of the validated window, scoreComposition is NEVER called on it
+    const invalidKey = resA.allMovements.map(m => m.variantId).sort().join('|');
+    scoreSpy.mockClear();
+    const scoredKeys: string[] = [];
+    scoreSpy.mockImplementation(params => {
+      const k = [
+        ...params.tuple.functionals.map(f => f.variantId),
+        ...(params.tuple.cardio ? [params.tuple.cardio.variantId] : []),
+      ]
+        .sort()
+        .join('|');
+      scoredKeys.push(k);
+      return realScore(params);
+    });
+    validateSpy.mockImplementation((cand, vCtx) => {
+      const k = cand.allMovements.map(m => m.variantId).sort().join('|');
+      if (k === invalidKey) {
+        return { ok: false, errors: ['Scarto DA-03 controllato.'] };
+      }
+      return realValidate(cand, vCtx);
+    });
+
+    const afterInvalid = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'amrap',
+      functionalCount: 2,
+      durationMin: 12,
+      variants: smallCatalog,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'da03_order_check_seed',
+    });
+
+    expect(afterInvalid.status).toBe('complete');
+    expect(afterInvalid.allMovements.map(m => m.variantId).sort().join('|')).not.toBe(
+      invalidKey
+    );
+    expect(scoredKeys).not.toContain(invalidKey);
+    expect(afterInvalid.selectionDiagnostics?.rejectedByValidationCount).toBe(1);
+    expect(afterInvalid.selectionDiagnostics?.evaluatedCount).toBe(scoredKeys.length);
   });
 });

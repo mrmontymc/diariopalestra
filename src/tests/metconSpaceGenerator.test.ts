@@ -1226,9 +1226,17 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
     expect(res.tuples).toHaveLength(budget);
     expect(res.diagnostics.maxTuplesBudget).toBe(budget);
     expect(res.diagnostics.tuplesEmitted).toBe(budget);
-    expect(res.diagnostics.budgetExhausted).toBe(true);
+    expect(res.diagnostics.tupleBudgetExhausted).toBe(true);
+    expect(res.diagnostics.explorationBudgetExhausted).toBe(false);
     expect(res.diagnostics.stoppedEarly).toBe(true);
-    expect(res.diagnostics.tuplesExplored).toBeLessThanOrEqual(budget + 10);
+    expect(res.diagnostics.maxExplorationBudget).not.toBeNull();
+    expect(res.diagnostics.explorationSteps).toBeLessThanOrEqual(
+      res.diagnostics.maxExplorationBudget!
+    );
+    expect(res.diagnostics.dfsNodesVisited).toBeGreaterThan(0);
+    expect(res.diagnostics.functionalCombinationsEvaluated).toBeGreaterThan(0);
+    expect(res.diagnostics.cardioCompatibilityChecks).toBeGreaterThan(0);
+    expect(res.diagnostics.tupleEmissionAttempts).toBeGreaterThanOrEqual(budget);
     // Still preserves both cardio and non-cardio diversity under small cap
     expect(res.tuples.some(t => t.cardio !== undefined)).toBe(true);
     expect(res.tuples.some(t => t.cardio === undefined)).toBe(true);
@@ -1315,7 +1323,10 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
     expect(resA.diagnostics.boundedFunctionalPoolCount).toBe(18);
     expect(resA.diagnostics.boundedCardioPoolCount).toBe(4);
     expect(resA.diagnostics.tuplesEmitted).toBeLessThanOrEqual(2400);
-    expect(resA.diagnostics.tuplesExplored).toBeLessThanOrEqual(4500);
+    expect(resA.diagnostics.maxExplorationBudget).not.toBeNull();
+    expect(resA.diagnostics.explorationSteps).toBeLessThanOrEqual(
+      resA.diagnostics.maxExplorationBudget!
+    );
     expect(resA.tuples.length).toBeGreaterThan(0);
 
     // Every emitted tuple obeys hard structural invariants (no duplicate ids, no duplicate redundancy groups, canonical sort)
@@ -1343,5 +1354,214 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
         t.cardio?.variantId ?? '-',
       ])
     );
+  });
+
+  // 32. M.3.2.9.3.5: Spazio piccolo completamente esplorato
+  it('32. explores small space completely without exhausting tuple or exploration budget', () => {
+    const fns = Array.from({ length: 4 }, (_, i) =>
+      makeMockCandidate({
+        variantId: `small_fn_${i}`,
+        primaryPattern: (['squat', 'hinge', 'push_horizontal', 'pull_vertical'] as const)[i],
+        primaryMuscleGroup: (['gambe', 'catena_posteriore', 'petto', 'dorso'] as const)[i],
+      })
+    );
+    const cr = [
+      makeMockCandidate({
+        variantId: 'small_cr_0',
+        isCardio: true,
+        primaryPattern: 'cyclic_cardio',
+      }),
+    ];
+
+    const res = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: cr,
+      targetFunctionalCount: 2,
+      options: {
+        cardioPolicy: 'optional',
+        maxTuples: 2400,
+        seed: 'small_complete_seed',
+      },
+    });
+
+    // C(4,2) = 6 functional combinations * 2 (cardio / no-cardio) = 12 tuples
+    expect(res.tuples).toHaveLength(12);
+    expect(res.diagnostics.tuplesEmitted).toBe(12);
+    expect(res.diagnostics.functionalCombinationsEvaluated).toBe(6);
+    expect(res.diagnostics.tupleBudgetExhausted).toBe(false);
+    expect(res.diagnostics.explorationBudgetExhausted).toBe(false);
+    expect(res.diagnostics.stoppedEarly).toBe(false);
+    expect(res.diagnostics.explorationSteps).toBeLessThanOrEqual(
+      res.diagnostics.maxExplorationBudget!
+    );
+  });
+
+  // 33. M.3.2.9.3.5: cardioPolicy 'required' senza candidati cardio -> uscita pulita a 0 tuple
+  it('33. returns empty space cleanly when cardioPolicy is required and no cardio candidates exist', () => {
+    const fns = Array.from({ length: 5 }, (_, i) =>
+      makeMockCandidate({
+        variantId: `req_nocardio_fn_${i}`,
+      })
+    );
+
+    const res = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: [],
+      targetFunctionalCount: 3,
+      options: {
+        cardioPolicy: 'required',
+        maxTuples: 2400,
+        seed: 'required_empty_cardio',
+      },
+    });
+
+    expect(res.tuples).toEqual([]);
+    expect(res.diagnostics.tuplesEmitted).toBe(0);
+    expect(res.diagnostics.dfsNodesVisited).toBe(0);
+    expect(res.diagnostics.explorationSteps).toBe(0);
+    expect(res.diagnostics.tupleBudgetExhausted).toBe(false);
+    expect(res.diagnostics.explorationBudgetExhausted).toBe(false);
+    expect(res.diagnostics.stoppedEarly).toBe(false);
+  });
+
+  // 34. M.3.2.9.3.5: cardioPolicy 'required' con molte combinazioni incompatibili -> si arresta via explorationBudgetExhausted anche con 0 tuple emesse
+  it('34. stops early via explorationBudgetExhausted with 0 emitted tuples when required cardio collides with every functional', () => {
+    // 24 functionals partitioned across 3 redundancy groups (8 each) and 4 cardio candidates
+    // belonging to those same 3 groups: every valid 3-tuple covers all 3 groups, so every cardio collides.
+    const fns = Array.from({ length: 24 }, (_, i) =>
+      makeMockCandidate({
+        variantId: `col_fn_${String(i).padStart(2, '0')}`,
+        primaryPattern: (['squat', 'hinge', 'push_horizontal'] as const)[i % 3],
+        primaryMuscleGroup: (['gambe', 'catena_posteriore', 'petto'] as const)[i % 3],
+        metadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          redundancyGroup: `shared_block_${i % 3}`,
+        },
+      })
+    );
+    const cr = Array.from({ length: 4 }, (_, i) =>
+      makeMockCandidate({
+        variantId: `col_cr_${i}`,
+        isCardio: true,
+        primaryPattern: 'cyclic_cardio',
+        metadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          redundancyGroup: `shared_block_${i % 3}`,
+        },
+      })
+    );
+
+    // Small maxTuples triggers a tiny derived maxExplorationBudget even though 0 tuples can ever be emitted
+    const resDerived = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: cr,
+      targetFunctionalCount: 3,
+      options: {
+        cardioPolicy: 'required',
+        maxFunctionalPoolSize: 24,
+        maxCardioPoolSize: 4,
+        maxTuples: 4,
+        seed: 'required_all_collide_derived',
+      },
+    });
+    const resDerivedRev = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: [...fns].reverse(),
+      cardioCandidates: [...cr].reverse(),
+      targetFunctionalCount: 3,
+      options: {
+        cardioPolicy: 'required',
+        maxFunctionalPoolSize: 24,
+        maxCardioPoolSize: 4,
+        maxTuples: 4,
+        seed: 'required_all_collide_derived',
+      },
+    });
+
+    expect(resDerived.tuples).toEqual([]);
+    expect(resDerived.diagnostics.tuplesEmitted).toBe(0);
+    expect(resDerived.diagnostics.tupleBudgetExhausted).toBe(false);
+    expect(resDerived.diagnostics.explorationBudgetExhausted).toBe(true);
+    expect(resDerived.diagnostics.stoppedEarly).toBe(true);
+    expect(resDerived.diagnostics.explorationSteps).toBeLessThanOrEqual(
+      resDerived.diagnostics.maxExplorationBudget!
+    );
+    expect(resDerived.diagnostics.tuplesDiscardedByConstraintsOrRedundancy).toBeGreaterThan(0);
+    expect(resDerived.diagnostics).toEqual(resDerivedRev.diagnostics);
+
+    // Explicit maxExplorationSteps also halts immediately and deterministically
+    const resExplicit = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: cr,
+      targetFunctionalCount: 3,
+      options: {
+        cardioPolicy: 'required',
+        maxFunctionalPoolSize: 24,
+        maxCardioPoolSize: 4,
+        maxTuples: 2400,
+        maxExplorationSteps: 50,
+        seed: 'required_all_collide_explicit',
+      },
+    });
+    expect(resExplicit.tuples).toEqual([]);
+    expect(resExplicit.diagnostics.maxExplorationBudget).toBe(50);
+    expect(resExplicit.diagnostics.explorationSteps).toBe(50);
+    expect(resExplicit.diagnostics.explorationBudgetExhausted).toBe(true);
+    expect(resExplicit.diagnostics.tupleBudgetExhausted).toBe(false);
+    expect(resExplicit.diagnostics.stoppedEarly).toBe(true);
+  });
+
+  // 35. M.3.2.9.3.5: Esaurimento del budget di esplorazione dopo alcune tuple valide le preserva
+  it('35. preserves valid tuples already emitted when explicit maxExplorationSteps exhausts mid-search', () => {
+    const fns = Array.from({ length: 12 }, (_, i) =>
+      makeMockCandidate({
+        variantId: `mid_fn_${String(i).padStart(2, '0')}`,
+        primaryPattern: (['squat', 'hinge', 'push_horizontal', 'pull_vertical'] as const)[i % 4],
+        primaryMuscleGroup: (['gambe', 'catena_posteriore', 'petto', 'dorso'] as const)[i % 4],
+      })
+    );
+    const cr = Array.from({ length: 3 }, (_, i) =>
+      makeMockCandidate({
+        variantId: `mid_cr_${i}`,
+        isCardio: true,
+        primaryPattern: 'cyclic_cardio',
+      })
+    );
+
+    const res = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: cr,
+      targetFunctionalCount: 3,
+      options: {
+        cardioPolicy: 'optional',
+        maxTuples: 2400,
+        maxExplorationSteps: 40,
+        seed: 'mid_exhaust_seed',
+      },
+    });
+
+    expect(res.tuples.length).toBeGreaterThan(0);
+    expect(res.diagnostics.tuplesEmitted).toBe(res.tuples.length);
+    expect(res.diagnostics.maxExplorationBudget).toBe(40);
+    expect(res.diagnostics.explorationSteps).toBe(40);
+    expect(res.diagnostics.explorationBudgetExhausted).toBe(true);
+    expect(res.diagnostics.tupleBudgetExhausted).toBe(false);
+    expect(res.diagnostics.stoppedEarly).toBe(true);
+
+    // Every preserved tuple obeys hard uniqueness and canonical sorting invariants
+    for (const tuple of res.tuples) {
+      expect(tuple.functionals).toHaveLength(3);
+      const ids = tuple.functionals.map(f => f.variantId);
+      expect(ids).toEqual([...ids].sort());
+      const allIds = tuple.cardio ? [...ids, tuple.cardio.variantId] : ids;
+      expect(new Set(allIds).size).toBe(allIds.length);
+    }
   });
 });

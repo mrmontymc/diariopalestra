@@ -850,11 +850,19 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
     expect(resShortWith.breakdown.contextSynergy.score).toBe(
       resLongWith.breakdown.contextSynergy.score
     );
-    expect(resShortWith.breakdown.contextSynergy.score).toBe(0.88);
+    expect(resShortWith.breakdown.contextSynergy.score).toBe(1.0);
+    expect(
+      resShortWith.breakdown.contextSynergy.rationale.some(r =>
+        r.includes('nessuna penalizzazione numerica automatica né divieto implicito')
+      )
+    ).toBe(true);
 
     // No +0.05 inflation above 1.0 or artificial reward for skipping cardio
     const resLongWithout = scoreComposition({ tuple: tupleNoCardio, context: longCtx });
     expect(resLongWithout.breakdown.contextSynergy.score).toBe(1.0);
+    expect(resLongWith.breakdown.contextSynergy.score).toBe(
+      resLongWithout.breakdown.contextSynergy.score
+    );
 
     // 'started' cardio is labeled in corso, not completed
     const resStarted = scoreComposition({ tuple: tupleWithCardio, context: startedCtx });

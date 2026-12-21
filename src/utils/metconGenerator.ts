@@ -50,15 +50,13 @@ import {
   type MetconCardioStructuralPolicy,
   type MetconSpaceGenerationDiagnostics
 } from './metconSpaceGenerator';
-import {
-  scoreComposition,
-  type ScoredCompositionResult
-} from './metconCompositionScorer';
+import * as metconScorer from './metconCompositionScorer';
+import type { ScoredCompositionResult } from './metconCompositionScorer';
 import {
   getCanonicalScoredCandidateKey,
   selectScoredComposition,
   type MetconSelectionDiagnostics,
-  type MetconSelectionResult,
+  type MetconSoftRelaxationMode,
   type ScoredCandidateEntry
 } from './metconCompositionSelector';
 import {
@@ -86,6 +84,33 @@ export const METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS = 64 as const;
 
 export type MetconSupportedGeneratorFormat = 'amrap' | 'for_time' | 'emom';
 export type MetconCardioPolicy = MetconCardioStructuralPolicy;
+
+export type MetconFallbackLevelId =
+  | 'none'
+  | 'level_1_count_reduction'
+  | 'level_2_conditional_admission'
+  | 'level_3_soft_relaxation';
+
+export type MetconFallbackStepId = Exclude<MetconFallbackLevelId, 'none'>;
+
+export interface MetconFallbackLevelRecord {
+  readonly level: MetconFallbackStepId;
+  readonly status: 'applied' | 'attempted_failed' | 'skipped';
+  readonly reason: string;
+}
+
+export interface MetconFallbackDiagnostics {
+  readonly appliedLevel: MetconFallbackLevelId;
+  readonly attemptedLevels: readonly MetconFallbackStepId[];
+  readonly skippedLevels: readonly MetconFallbackStepId[];
+  readonly records: readonly MetconFallbackLevelRecord[];
+  readonly countReduced: boolean;
+  readonly conditionalAdmittedByFallback: boolean;
+  readonly softPreferencesRelaxed: boolean;
+  readonly relaxedSoftDimensions: readonly string[];
+  readonly hardConstraintsPreserved: true;
+  readonly exhaustedAllPermittedLevels: boolean;
+}
 
 export interface GeneratedMetcon {
   id: string;
@@ -117,6 +142,7 @@ export interface GeneratedMetcon {
   intensity?: MetconIntensityLevel | null;
   selectionDiagnostics?: MetconSelectionDiagnostics;
   spaceDiagnostics?: MetconSpaceGenerationDiagnostics;
+  fallbackDiagnostics?: MetconFallbackDiagnostics;
   hardFilterReport?: MetconHardFilterReport;
   reasons?: string[];
   error?: string;
@@ -282,11 +308,11 @@ interface CandidateAssemblyInput {
   emomPlan?: EmomExactPlan;
   hardFilterReport: MetconHardFilterReport;
   effectiveCardioPolicy: MetconCardioPolicy;
-  selectionDiagnostics: MetconSelectionDiagnostics;
   spaceDiagnostics: MetconSpaceGenerationDiagnostics;
   usedFunctionalCount: 2 | 3;
   usedConditional: boolean;
   countReducedByFallback: boolean;
+  softPreferencesRelaxed: boolean;
   excludeHighImpactPostFatigue: boolean;
 }
 
@@ -294,6 +320,7 @@ interface FormatAttemptSuccess {
   ok: true;
   metcon: GeneratedMetcon;
   hardFilterReport: MetconHardFilterReport;
+  fallbackDiagnostics: MetconFallbackDiagnostics;
 }
 
 interface FormatAttemptFailure {
@@ -303,6 +330,7 @@ interface FormatAttemptFailure {
   hardFilterReport: MetconHardFilterReport;
   spaceDiagnostics?: MetconSpaceGenerationDiagnostics;
   selectionDiagnostics?: MetconSelectionDiagnostics;
+  fallbackDiagnostics?: MetconFallbackDiagnostics;
 }
 
 type FormatAttemptResult = FormatAttemptSuccess | FormatAttemptFailure;
@@ -375,6 +403,83 @@ function prefilterBuildableCandidates(params: {
   return { buildable, movementById };
 }
 
+function getCanonicalTupleKey(tuple: CandidateTuple): string {
+  const fnKey = tuple.functionals
+    .map(f => f.variantId)
+    .sort((a, b) => (a === b ? 0 : a < b ? -1 : 1))
+    .join('|');
+  const crKey = tuple.cardio ? tuple.cardio.variantId : '';
+  return `${fnKey}::${crKey}`;
+}
+
+function deterministicShuffleTuples(
+  tuples: readonly CandidateTuple[],
+  seed: string
+): CandidateTuple[] {
+  const copy = [...tuples];
+  const prng = createMulberry32Prng(hashSeedToUint32(seed));
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.min(i, Math.floor(prng() * (i + 1)));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+/**
+ * Selects a deterministic, input-order-independent ordered batch of candidate tuples
+ * for DA-03 hard assembly & validation prior to ranking.
+ *
+ * - If `tuples.length <= maxCount`, validates ALL tuples (canonical order).
+ * - If `tuples.length > maxCount`, interleaves cardio and non-cardio seeded subsets
+ *   when policy is `optional`/`prefer_if_available` so both alternatives enter the
+ *   bounded validation window fairly.
+ */
+function buildValidationWindow(params: {
+  tuples: readonly CandidateTuple[];
+  maxCount: number;
+  cardioPolicy: MetconCardioPolicy;
+  seed: string;
+}): CandidateTuple[] {
+  const { tuples, maxCount, cardioPolicy, seed } = params;
+  if (maxCount <= 0 || tuples.length === 0) return [];
+
+  const canonical = [...tuples].sort((a, b) => {
+    const ka = getCanonicalTupleKey(a);
+    const kb = getCanonicalTupleKey(b);
+    return ka === kb ? 0 : ka < kb ? -1 : 1;
+  });
+
+  if (canonical.length <= maxCount) {
+    return canonical;
+  }
+
+  if (cardioPolicy === 'optional' || cardioPolicy === 'prefer_if_available') {
+    const withCardio = deterministicShuffleTuples(
+      canonical.filter(t => t.cardio !== undefined),
+      `${seed}::val_window_cardio`
+    );
+    const withoutCardio = deterministicShuffleTuples(
+      canonical.filter(t => t.cardio === undefined),
+      `${seed}::val_window_nocardio`
+    );
+
+    const interleaved: CandidateTuple[] = [];
+    const maxLen = Math.max(withCardio.length, withoutCardio.length);
+    for (let i = 0; i < maxLen && interleaved.length < maxCount; i++) {
+      if (i < withCardio.length) interleaved.push(withCardio[i]);
+      if (i < withoutCardio.length && interleaved.length < maxCount) {
+        interleaved.push(withoutCardio[i]);
+      }
+    }
+    return interleaved;
+  }
+
+  return deterministicShuffleTuples(canonical, `${seed}::val_window_all`).slice(
+    0,
+    maxCount
+  );
+}
+
 function tryExecuteSinglePipelineSpec(params: {
   sourceVariants: readonly ExerciseVariant[];
   options: GeneratorOptions;
@@ -386,6 +491,7 @@ function tryExecuteSinglePipelineSpec(params: {
   targetCount: 2 | 3;
   allowConditional: boolean;
   countReducedByFallback: boolean;
+  softRelaxationMode: MetconSoftRelaxationMode;
   seedResolution: { seed: string; isAutoGenerated: boolean };
   catalogFingerprint: string;
   validationBudget: ValidationBudgetState;
@@ -401,11 +507,13 @@ function tryExecuteSinglePipelineSpec(params: {
     targetCount,
     allowConditional,
     countReducedByFallback,
+    softRelaxationMode,
     seedResolution,
     catalogFingerprint,
     validationBudget
   } = params;
   const seed = seedResolution.seed;
+  const softPreferencesRelaxed = softRelaxationMode === 'relaxed_soft_preferences';
 
   if (validationBudget.exhausted) {
     return {
@@ -544,7 +652,7 @@ function tryExecuteSinglePipelineSpec(params: {
     }
   }
 
-  // Prescriptive pre-filtering (D5) across exact plans for each arity
+  // Prescriptive pre-filtering (D5 / DA-03 Stage 8 prep) across exact plans for each arity
   const withCardioPlanCandidates: ReadonlyArray<EmomExactPlan | undefined> =
     effectiveSpaceCardioPolicy !== 'prohibited' && withCardioPlans.length > 0
       ? withCardioPlans
@@ -674,7 +782,7 @@ function tryExecuteSinglePipelineSpec(params: {
 
   const spaceSeed = `${seed}::${format}::${targetCount}::${allowConditional ? 'cond' : 'elig'}`;
 
-  // Bounded incremental space generation (strictly single-pass, zero unbounded retry)
+  // DA-03 Stage 7: Bounded incremental space generation (dual exploration + tuple budgets, zero unbounded retry)
   const spaceResult = generateCandidateSpaceWithDiagnostics({
     functionalCandidates: buildableFunctionals,
     cardioCandidates: prefilteredCardio.buildable,
@@ -690,7 +798,8 @@ function tryExecuteSinglePipelineSpec(params: {
     }
   });
 
-  const scoredEntries: ScoredCandidateEntry[] = [];
+  // Keep only tuples matching exact arity prescription maps (Stage 8 prerequisite)
+  const buildableTuples: CandidateTuple[] = [];
   for (const tuple of spaceResult.tuples) {
     const usesCardio = tuple.cardio !== undefined;
     const fnMap = usesCardio
@@ -703,123 +812,63 @@ function tryExecuteSinglePipelineSpec(params: {
     if (!tuple.functionals.every(f => fnMap.has(f.variantId))) {
       continue;
     }
-
-    const scored: ScoredCompositionResult = scoreComposition({
-      tuple,
-      profile,
-      context: bridgedContext,
-      intensity: effectiveRequest.intensity,
-      freezeResult: false
-    });
-    scoredEntries.push({ tuple, scored });
+    buildableTuples.push(tuple);
   }
 
-  if (scoredEntries.length === 0) {
+  if (buildableTuples.length === 0) {
     return {
       ok: false,
       failureKind:
         baseCardioPolicy === 'required' && prefilteredCardio.buildable.length === 0
           ? 'missing_cardio'
           : 'insufficient_candidates',
+      error: spaceResult.diagnostics.explorationBudgetExhausted
+        ? `Budget massimo di esplorazione (${spaceResult.diagnostics.maxExplorationBudget}) esaurito senza tuple valide emesse.`
+        : undefined,
       hardFilterReport: hardFilterRes.report,
       spaceDiagnostics: spaceResult.diagnostics
     };
   }
 
-  // Deterministic ordered validation over Pareto/structural candidates within bounded validation budget
-  const rejectedKeys = new Set<string>();
-  let activeSelection: MetconSelectionResult | null = null;
-  let remainingPeers: ScoredCandidateEntry[] = [];
-  let initialSelectionDiagnostics: MetconSelectionDiagnostics | undefined;
+  // DA-03 Stages 8 & 9: Assemble prescriptions & HARD-VALIDATE BEFORE RANKING
+  // strictly within the bounded validation budget (never validates unlimited tuples).
+  const remainingBudget = Math.max(
+    0,
+    validationBudget.maxAttempts - validationBudget.used
+  );
+  const validationWindow = buildValidationWindow({
+    tuples: buildableTuples,
+    maxCount: remainingBudget,
+    cardioPolicy: effectiveSpaceCardioPolicy,
+    seed: spaceSeed
+  });
+
+  // DA-03 Stages 8-9: Assemble and structurally validate bounded window BEFORE any scoring
+  const validatedCandidates: Array<{
+    tuple: CandidateTuple;
+    metcon: GeneratedMetcon;
+  }> = [];
   let lastValidationError: string | undefined;
 
-  while (!validationBudget.exhausted) {
-    let chosenEntry: ScoredCandidateEntry | null = null;
-    let baseDiag: MetconSelectionDiagnostics;
-
-    if (activeSelection === null) {
-      const remainingEntries =
-        rejectedKeys.size === 0
-          ? scoredEntries
-          : scoredEntries.filter(
-              entry => !rejectedKeys.has(getCanonicalScoredCandidateKey(entry))
-            );
-      if (remainingEntries.length === 0) {
-        break;
-      }
-
-      activeSelection = selectScoredComposition({
-        candidates: remainingEntries,
-        constraints,
-        profile,
-        cardioPolicy: effectiveSpaceCardioPolicy,
-        intensity: effectiveRequest.intensity,
-        seed: spaceSeed
-      });
-
-      if (!activeSelection.selected) {
-        break;
-      }
-
-      if (!initialSelectionDiagnostics) {
-        initialSelectionDiagnostics = activeSelection.diagnostics;
-      }
-
-      chosenEntry = activeSelection.selected;
-      const chosenKey = getCanonicalScoredCandidateKey(chosenEntry);
-      remainingPeers = activeSelection.pool.filter(
-        entry => getCanonicalScoredCandidateKey(entry) !== chosenKey
-      );
-      baseDiag = activeSelection.diagnostics;
-    } else if (remainingPeers.length > 0) {
-      const peerPrng = createMulberry32Prng(
-        hashSeedToUint32(`${spaceSeed}::val_peer::${validationBudget.used}`)
-      );
-      const nextIdx = Math.min(
-        remainingPeers.length - 1,
-        Math.floor(peerPrng() * remainingPeers.length)
-      );
-      chosenEntry = remainingPeers[nextIdx];
-      remainingPeers.splice(nextIdx, 1);
-      baseDiag = {
-        ...activeSelection.diagnostics,
-        selectedHasCardio: chosenEntry.scored.hasCardio,
-        selectedVariantIds: [...chosenEntry.scored.candidateVariantIds]
-      };
-    } else {
-      // Exhausted current Pareto/completeness tier: peel next Pareto layer
-      activeSelection = null;
-      continue;
+  for (const tuple of validationWindow) {
+    if (validationBudget.used >= validationBudget.maxAttempts) {
+      validationBudget.exhausted = true;
+      break;
     }
 
-    if (remainingPeers.length === 0) {
-      activeSelection = null;
-    }
-
-    const winnerTuple: CandidateTuple = chosenEntry.tuple;
-    const usesCardio = winnerTuple.cardio !== undefined;
+    const usesCardio = tuple.cardio !== undefined;
     const fnMap = usesCardio
       ? prefilteredFuncWithCardio.movementById
       : prefilteredFuncWithoutCardio.movementById;
 
     const cardioMovement = usesCardio
-      ? prefilteredCardio.movementById.get(winnerTuple.cardio!.variantId)
+      ? prefilteredCardio.movementById.get(tuple.cardio!.variantId)
       : undefined;
-    const functionalMovements = winnerTuple.functionals.map(
+    const functionalMovements = tuple.functionals.map(
       f => fnMap.get(f.variantId)!
     );
 
     validationBudget.used++;
-    const attemptCount = validationBudget.used;
-    const isLastAttemptOfBudget = attemptCount >= validationBudget.maxAttempts;
-
-    const selectionDiagnosticsWithValidation: MetconSelectionDiagnostics = {
-      ...baseDiag,
-      validationAttempts: attemptCount,
-      rejectedByValidationCount: validationBudget.rejected,
-      validationBudgetExhausted: false,
-      spaceDiagnostics: spaceResult.diagnostics
-    };
 
     const assembled = assembleAndValidateCandidate({
       attempt: {
@@ -833,11 +882,11 @@ function tryExecuteSinglePipelineSpec(params: {
             : undefined,
         hardFilterReport: hardFilterRes.report,
         effectiveCardioPolicy: baseCardioPolicy,
-        selectionDiagnostics: selectionDiagnosticsWithValidation,
         spaceDiagnostics: spaceResult.diagnostics,
         usedFunctionalCount: targetCount,
         usedConditional: allowConditional,
         countReducedByFallback,
+        softPreferencesRelaxed,
         excludeHighImpactPostFatigue: Boolean(
           hardFilterContext.excludeHighImpactPostFatigue
         )
@@ -851,51 +900,188 @@ function tryExecuteSinglePipelineSpec(params: {
       sourceVariants
     });
 
-    if (assembled.ok) {
-      return {
-        ok: true,
-        metcon: assembled.metcon,
-        hardFilterReport: hardFilterRes.report
-      };
+    if (!assembled.ok) {
+      validationBudget.rejected++;
+      lastValidationError = assembled.errors[0];
+      continue;
     }
 
-    validationBudget.rejected++;
-    rejectedKeys.add(getCanonicalScoredCandidateKey(chosenEntry));
-    lastValidationError = assembled.errors[0];
-
-    if (isLastAttemptOfBudget) {
-      validationBudget.exhausted = true;
-      break;
-    }
+    validatedCandidates.push({
+      tuple,
+      metcon: assembled.metcon
+    });
   }
 
-  const finalSelectionDiagnostics: MetconSelectionDiagnostics | undefined =
-    initialSelectionDiagnostics
-      ? {
-          ...initialSelectionDiagnostics,
-          validationAttempts: validationBudget.used,
-          rejectedByValidationCount: validationBudget.rejected,
-          validationBudgetExhausted: validationBudget.exhausted,
-          spaceDiagnostics: spaceResult.diagnostics
-        }
-      : undefined;
+  // DA-03 Stage 10: Score strictly validated compositions ONLY (after validation phase finishes)
+  const validatedEntries: Array<{
+    tuple: CandidateTuple;
+    scored: ScoredCompositionResult;
+    metcon: GeneratedMetcon;
+  }> = validatedCandidates.map(({ tuple, metcon }) => ({
+    tuple,
+    scored: metconScorer.scoreComposition({
+      tuple,
+      profile,
+      context: bridgedContext,
+      intensity: effectiveRequest.intensity,
+      freezeResult: false
+    }),
+    metcon
+  }));
 
-  const errorDetail = validationBudget.exhausted
-    ? `Budget massimo di validazione (${validationBudget.maxAttempts} tentativi) esaurito dopo ${validationBudget.rejected} composizioni scartate.${lastValidationError ? ` Ultimo errore: ${lastValidationError}` : ''}`
-    : lastValidationError
-      ? `Tutte le composizioni candidate risultano non valide alla verifica finale (${validationBudget.rejected} scartate). Ultimo errore: ${lastValidationError}`
-      : undefined;
+  if (validatedEntries.length === 0) {
+    const budgetHit = validationBudget.used >= validationBudget.maxAttempts;
+    if (budgetHit) {
+      validationBudget.exhausted = true;
+    }
+
+    const errorDetail = budgetHit
+      ? `Budget massimo di validazione (${validationBudget.maxAttempts} tentativi) esaurito dopo ${validationBudget.rejected} composizioni scartate.${lastValidationError ? ` Ultimo errore: ${lastValidationError}` : ''}`
+      : lastValidationError
+        ? `Tutte le composizioni candidate risultano non valide alla verifica finale (${validationBudget.rejected} scartate). Ultimo errore: ${lastValidationError}`
+        : undefined;
+
+    const failedSelectionDiag: MetconSelectionDiagnostics = {
+      evaluatedCount: 0,
+      validCount: 0,
+      paretoFrontierCount: 0,
+      candidatePoolCount: 0,
+      allDimensionsNonEvaluable: false,
+      softRelaxationMode,
+      relaxedSoftDimensions: [],
+      effectiveCardioPolicy: effectiveSpaceCardioPolicy,
+      hadPriorContextCardio:
+        constraints.softPreferences?.some(
+          p => p.kind === 'context_cardio_presence_to_consider'
+        ) ?? false,
+      selectedHasCardio: false,
+      selectedVariantIds: [],
+      selectionReasons: errorDetail
+        ? [errorDetail]
+        : ['Nessuna composizione ha superato la validazione finale.'],
+      validationAttempts: validationBudget.used,
+      rejectedByValidationCount: validationBudget.rejected,
+      validationBudgetExhausted: validationBudget.exhausted,
+      spaceDiagnostics: spaceResult.diagnostics
+    };
+
+    return {
+      ok: false,
+      failureKind: 'insufficient_candidates',
+      error: errorDetail,
+      hardFilterReport: hardFilterRes.report,
+      spaceDiagnostics: spaceResult.diagnostics,
+      selectionDiagnostics: failedSelectionDiag
+    };
+  }
+
+  // DA-03 Stage 10: Deterministic multidimensional ranking strictly over HARD-VALIDATED compositions
+  const scoredEntries: ScoredCandidateEntry[] = validatedEntries.map(e => ({
+    tuple: e.tuple,
+    scored: e.scored
+  }));
+  const validatedByKey = new Map<string, GeneratedMetcon>();
+  for (const e of validatedEntries) {
+    validatedByKey.set(getCanonicalScoredCandidateKey(e), e.metcon);
+  }
+
+  const selection = selectScoredComposition({
+    candidates: scoredEntries,
+    constraints,
+    profile,
+    cardioPolicy: effectiveSpaceCardioPolicy,
+    intensity: effectiveRequest.intensity,
+    softRelaxationMode,
+    seed: spaceSeed
+  });
+
+  if (!selection.selected) {
+    return {
+      ok: false,
+      failureKind: 'insufficient_candidates',
+      error: 'Nessuna composizione validata selezionabile dal ranking multidimensionale.',
+      hardFilterReport: hardFilterRes.report,
+      spaceDiagnostics: spaceResult.diagnostics,
+      selectionDiagnostics: {
+        ...selection.diagnostics,
+        validationAttempts: validationBudget.used,
+        rejectedByValidationCount: validationBudget.rejected,
+        validationBudgetExhausted: false,
+        spaceDiagnostics: spaceResult.diagnostics
+      }
+    };
+  }
+
+  const winnerKey = getCanonicalScoredCandidateKey(selection.selected);
+  const winningMetcon = validatedByKey.get(winnerKey)!;
+
+  // DA-03 Stage 11 / DA-05: Attach structured explainability derived exclusively from real pipeline events.
+  // Never mutates movements, timing, or prescriptions validated in Stage 9.
+  const finalSelectionDiagnostics: MetconSelectionDiagnostics = {
+    ...selection.diagnostics,
+    validationAttempts: validationBudget.used,
+    rejectedByValidationCount: validationBudget.rejected,
+    validationBudgetExhausted: false,
+    spaceDiagnostics: spaceResult.diagnostics
+  };
+
+  const reasons: string[] = [...selection.diagnostics.selectionReasons];
+  if (!winningMetcon.cardioMovement && baseCardioPolicy !== 'prohibited') {
+    reasons.push(
+      'Nessun esercizio cardio incluso nella composizione selezionata: generato METCON puramente funzionale.'
+    );
+  }
+  if (countReducedByFallback) {
+    reasons.push(
+      'Fallback D-06 Livello 1: ridotto il numero di movimenti funzionali da 3 a 2 mantenendo tutti i vincoli hard.'
+    );
+  }
+  if (allowConditional && options.allowConditional !== true) {
+    reasons.push(
+      'Fallback D-06 Livello 2: ammessi candidati conditional compatibili con tutti i vincoli hard.'
+    );
+  }
+  if (softPreferencesRelaxed) {
+    reasons.push(
+      `Fallback D-06 Livello 3: attenuate le preferenze soft (${selection.diagnostics.relaxedSoftDimensions.join(', ')}) senza violare alcun vincolo hard.`
+    );
+  }
+
+  const finalizedMetcon: GeneratedMetcon = {
+    ...winningMetcon,
+    selectionDiagnostics: finalSelectionDiagnostics,
+    spaceDiagnostics: spaceResult.diagnostics,
+    reasons
+  };
 
   return {
-    ok: false,
-    failureKind: 'insufficient_candidates',
-    error: errorDetail,
+    ok: true,
+    metcon: finalizedMetcon,
     hardFilterReport: hardFilterRes.report,
-    spaceDiagnostics: spaceResult.diagnostics,
-    selectionDiagnostics: finalSelectionDiagnostics
+    fallbackDiagnostics: {
+      appliedLevel: 'none',
+      attemptedLevels: [],
+      skippedLevels: [],
+      records: [],
+      countReduced: countReducedByFallback,
+      conditionalAdmittedByFallback: allowConditional && options.allowConditional !== true,
+      softPreferencesRelaxed,
+      relaxedSoftDimensions: [...selection.diagnostics.relaxedSoftDimensions],
+      hardConstraintsPreserved: true,
+      exhaustedAllPermittedLevels: false
+    }
   };
 }
 
+/**
+ * Executes the strict 3-level sequential controlled degradation defined by ADR 002 D-06:
+ * - Level 0 (nominal): requested/nominal count, conditional disabled unless explicit, strict soft ranking.
+ * - Level 1 (`level_1_count_reduction`): 3 -> 2 functionals ONLY if `options.functionalCount === undefined`.
+ * - Level 2 (`level_2_conditional_admission`): admit eligible `conditional` variants ONLY if `options.allowConditional === undefined`.
+ * - Level 3 (`level_3_soft_relaxation`): relax strictly soft ranking preferences (`motorPattern`, `muscleDistribution`,
+ *   `profileAffinity`, `prefer_if_available_cardio`, `completeness_tier`) WITHOUT altering any hard constraint,
+ *   numeric scoring value, `totalScore: null`, or explicit user option.
+ */
 function runControlledFallbackForFormat(params: {
   sourceVariants: readonly ExerciseVariant[];
   options: GeneratorOptions;
@@ -933,7 +1119,31 @@ function runControlledFallbackForFormat(params: {
     exhausted: false
   };
 
-  // 1. Nominal attempt (eligible only unless options.allowConditional === true)
+  const attemptedLevels: MetconFallbackStepId[] = [];
+  const skippedLevels: MetconFallbackStepId[] = [];
+  const records: MetconFallbackLevelRecord[] = [];
+
+  const finalizeFallbackDiagnostics = (paramsDiag: {
+    appliedLevel: MetconFallbackLevelId;
+    countReduced: boolean;
+    conditionalAdmittedByFallback: boolean;
+    softPreferencesRelaxed: boolean;
+    relaxedSoftDimensions: readonly string[];
+    exhaustedAllPermittedLevels: boolean;
+  }): MetconFallbackDiagnostics => ({
+    appliedLevel: paramsDiag.appliedLevel,
+    attemptedLevels: Object.freeze([...attemptedLevels]),
+    skippedLevels: Object.freeze([...skippedLevels]),
+    records: Object.freeze([...records]),
+    countReduced: paramsDiag.countReduced,
+    conditionalAdmittedByFallback: paramsDiag.conditionalAdmittedByFallback,
+    softPreferencesRelaxed: paramsDiag.softPreferencesRelaxed,
+    relaxedSoftDimensions: Object.freeze([...paramsDiag.relaxedSoftDimensions]),
+    hardConstraintsPreserved: true,
+    exhaustedAllPermittedLevels: paramsDiag.exhaustedAllPermittedLevels
+  });
+
+  // Level 0: Nominal attempt (strict soft preferences, no count reduction, no implicit conditional)
   const nominalAttempt = tryExecuteSinglePipelineSpec({
     sourceVariants,
     options,
@@ -945,18 +1155,61 @@ function runControlledFallbackForFormat(params: {
     targetCount: initialTargetCount,
     allowConditional: baseAllowConditional,
     countReducedByFallback: false,
+    softRelaxationMode: 'strict',
     seedResolution,
     catalogFingerprint,
     validationBudget
   });
-  if (nominalAttempt.ok || validationBudget.exhausted) {
-    return nominalAttempt;
+
+  if (nominalAttempt.ok) {
+    const diag = finalizeFallbackDiagnostics({
+      appliedLevel: 'none',
+      countReduced: false,
+      conditionalAdmittedByFallback: false,
+      softPreferencesRelaxed: false,
+      relaxedSoftDimensions: [],
+      exhaustedAllPermittedLevels: false
+    });
+    return {
+      ...nominalAttempt,
+      fallbackDiagnostics: diag,
+      metcon: { ...nominalAttempt.metcon, fallbackDiagnostics: diag }
+    };
   }
 
   let latestFailure: FormatAttemptFailure = nominalAttempt;
 
-  // 2. Controlled count reduction (3 -> 2) ONLY when options.functionalCount === undefined
-  if (explicitCount === undefined && initialTargetCount === 3) {
+  // D-06 Level 1: Composition reduction (3 -> 2) ONLY when options.functionalCount === undefined
+  if (validationBudget.exhausted) {
+    skippedLevels.push('level_1_count_reduction');
+    records.push({
+      level: 'level_1_count_reduction',
+      status: 'skipped',
+      reason: 'validation_budget_exhausted'
+    });
+  } else if (latestFailure.failureKind === 'invalid_options') {
+    skippedLevels.push('level_1_count_reduction');
+    records.push({
+      level: 'level_1_count_reduction',
+      status: 'skipped',
+      reason: 'invalid_options'
+    });
+  } else if (explicitCount !== undefined) {
+    skippedLevels.push('level_1_count_reduction');
+    records.push({
+      level: 'level_1_count_reduction',
+      status: 'skipped',
+      reason: 'explicit_functional_count'
+    });
+  } else if (initialTargetCount !== 3) {
+    skippedLevels.push('level_1_count_reduction');
+    records.push({
+      level: 'level_1_count_reduction',
+      status: 'skipped',
+      reason: 'already_at_min_functional_count'
+    });
+  } else {
+    attemptedLevels.push('level_1_count_reduction');
     const reducedCountAttempt = tryExecuteSinglePipelineSpec({
       sourceVariants,
       options,
@@ -968,18 +1221,68 @@ function runControlledFallbackForFormat(params: {
       targetCount: 2,
       allowConditional: baseAllowConditional,
       countReducedByFallback: true,
+      softRelaxationMode: 'strict',
       seedResolution,
       catalogFingerprint,
       validationBudget
     });
-    if (reducedCountAttempt.ok || validationBudget.exhausted) {
-      return reducedCountAttempt;
+
+    if (reducedCountAttempt.ok) {
+      records.push({
+        level: 'level_1_count_reduction',
+        status: 'applied',
+        reason: 'Riduzione composizione funzionale da 3 a 2 movimenti.'
+      });
+      const diag = finalizeFallbackDiagnostics({
+        appliedLevel: 'level_1_count_reduction',
+        countReduced: true,
+        conditionalAdmittedByFallback: false,
+        softPreferencesRelaxed: false,
+        relaxedSoftDimensions: [],
+        exhaustedAllPermittedLevels: false
+      });
+      return {
+        ...reducedCountAttempt,
+        fallbackDiagnostics: diag,
+        metcon: { ...reducedCountAttempt.metcon, fallbackDiagnostics: diag }
+      };
     }
+
+    records.push({
+      level: 'level_1_count_reduction',
+      status: 'attempted_failed',
+      reason: reducedCountAttempt.error || reducedCountAttempt.failureKind
+    });
     latestFailure = reducedCountAttempt;
   }
 
-  // 3. Controlled conditional admission ONLY when options.allowConditional === undefined
-  if (canEscalateToConditional) {
+  // D-06 Level 2: Conditional admission ONLY when options.allowConditional === undefined
+  if (validationBudget.exhausted) {
+    skippedLevels.push('level_2_conditional_admission');
+    records.push({
+      level: 'level_2_conditional_admission',
+      status: 'skipped',
+      reason: 'validation_budget_exhausted'
+    });
+  } else if (latestFailure.failureKind === 'invalid_options') {
+    skippedLevels.push('level_2_conditional_admission');
+    records.push({
+      level: 'level_2_conditional_admission',
+      status: 'skipped',
+      reason: 'invalid_options'
+    });
+  } else if (!canEscalateToConditional) {
+    skippedLevels.push('level_2_conditional_admission');
+    records.push({
+      level: 'level_2_conditional_admission',
+      status: 'skipped',
+      reason:
+        options.allowConditional === false
+          ? 'explicit_allow_conditional_false'
+          : 'explicit_allow_conditional_true'
+    });
+  } else {
+    attemptedLevels.push('level_2_conditional_admission');
     const condCounts: readonly (2 | 3)[] =
       explicitCount !== undefined
         ? [explicitCount]
@@ -987,7 +1290,11 @@ function runControlledFallbackForFormat(params: {
           ? [3, 2]
           : [2];
 
+    let condSucceeded = false;
     for (const cnt of condCounts) {
+      if (validationBudget.exhausted) break;
+      const countWasReduced =
+        explicitCount === undefined && initialTargetCount === 3 && cnt === 2;
       const condAttempt = tryExecuteSinglePipelineSpec({
         sourceVariants,
         options,
@@ -998,19 +1305,143 @@ function runControlledFallbackForFormat(params: {
         durationMin,
         targetCount: cnt,
         allowConditional: true,
-        countReducedByFallback: explicitCount === undefined && initialTargetCount === 3 && cnt === 2,
+        countReducedByFallback: countWasReduced,
+        softRelaxationMode: 'strict',
         seedResolution,
         catalogFingerprint,
         validationBudget
       });
-      if (condAttempt.ok || validationBudget.exhausted) {
-        return condAttempt;
+
+      if (condAttempt.ok) {
+        records.push({
+          level: 'level_2_conditional_admission',
+          status: 'applied',
+          reason: `Ammissione varianti conditional eleggibili con ${cnt} movimenti funzionali.`
+        });
+        const diag = finalizeFallbackDiagnostics({
+          appliedLevel: 'level_2_conditional_admission',
+          countReduced: countWasReduced,
+          conditionalAdmittedByFallback: true,
+          softPreferencesRelaxed: false,
+          relaxedSoftDimensions: [],
+          exhaustedAllPermittedLevels: false
+        });
+        condSucceeded = true;
+        return {
+          ...condAttempt,
+          fallbackDiagnostics: diag,
+          metcon: { ...condAttempt.metcon, fallbackDiagnostics: diag }
+        };
       }
       latestFailure = condAttempt;
     }
+
+    if (!condSucceeded) {
+      records.push({
+        level: 'level_2_conditional_admission',
+        status: 'attempted_failed',
+        reason: latestFailure.error || latestFailure.failureKind
+      });
+    }
   }
 
-  return latestFailure;
+  // D-06 Level 3: Moderate relaxation of strictly soft preferences ONLY after L0/L1/L2 are exhausted
+  if (validationBudget.exhausted) {
+    skippedLevels.push('level_3_soft_relaxation');
+    records.push({
+      level: 'level_3_soft_relaxation',
+      status: 'skipped',
+      reason: 'validation_budget_exhausted'
+    });
+  } else if (latestFailure.failureKind === 'invalid_options') {
+    skippedLevels.push('level_3_soft_relaxation');
+    records.push({
+      level: 'level_3_soft_relaxation',
+      status: 'skipped',
+      reason: 'invalid_options'
+    });
+  } else if (latestFailure.failureKind === 'missing_cardio') {
+    skippedLevels.push('level_3_soft_relaxation');
+    records.push({
+      level: 'level_3_soft_relaxation',
+      status: 'skipped',
+      reason: 'missing_required_cardio'
+    });
+  } else {
+    attemptedLevels.push('level_3_soft_relaxation');
+    const l3TargetCount: 2 | 3 =
+      explicitCount !== undefined
+        ? explicitCount
+        : initialTargetCount === 3
+          ? 2
+          : initialTargetCount;
+    const l3AllowConditional = baseAllowConditional || canEscalateToConditional;
+    const l3CountReduced =
+      explicitCount === undefined && initialTargetCount === 3 && l3TargetCount === 2;
+    const l3CondByFallback = l3AllowConditional && options.allowConditional !== true;
+
+    const relaxedAttempt = tryExecuteSinglePipelineSpec({
+      sourceVariants,
+      options,
+      normalizedRequest,
+      bridgedContext,
+      profile,
+      format,
+      durationMin,
+      targetCount: l3TargetCount,
+      allowConditional: l3AllowConditional,
+      countReducedByFallback: l3CountReduced,
+      softRelaxationMode: 'relaxed_soft_preferences',
+      seedResolution,
+      catalogFingerprint,
+      validationBudget
+    });
+
+    if (relaxedAttempt.ok) {
+      const relaxedDims =
+        relaxedAttempt.metcon.selectionDiagnostics?.relaxedSoftDimensions ?? [];
+      records.push({
+        level: 'level_3_soft_relaxation',
+        status: 'applied',
+        reason: `Attenuazione preferenze soft (${relaxedDims.join(', ')}) preservando tutti i vincoli hard.`
+      });
+      const diag = finalizeFallbackDiagnostics({
+        appliedLevel: 'level_3_soft_relaxation',
+        countReduced: l3CountReduced,
+        conditionalAdmittedByFallback: l3CondByFallback,
+        softPreferencesRelaxed: true,
+        relaxedSoftDimensions: relaxedDims,
+        exhaustedAllPermittedLevels: false
+      });
+      return {
+        ...relaxedAttempt,
+        fallbackDiagnostics: diag,
+        metcon: { ...relaxedAttempt.metcon, fallbackDiagnostics: diag }
+      };
+    }
+
+    records.push({
+      level: 'level_3_soft_relaxation',
+      status: 'attempted_failed',
+      reason: relaxedAttempt.error || relaxedAttempt.failureKind
+    });
+    latestFailure = relaxedAttempt;
+  }
+
+  const exhaustedDiag = finalizeFallbackDiagnostics({
+    appliedLevel: 'none',
+    countReduced: false,
+    conditionalAdmittedByFallback: false,
+    softPreferencesRelaxed: false,
+    relaxedSoftDimensions: [],
+    exhaustedAllPermittedLevels:
+      !validationBudget.exhausted && latestFailure.failureKind !== 'invalid_options'
+  });
+
+  return {
+    ...latestFailure,
+    fallbackDiagnostics: exhaustedDiag
+  };
 }
 
 function assembleAndValidateCandidate(params: {
@@ -1042,10 +1473,10 @@ function assembleAndValidateCandidate(params: {
     emomPlan,
     hardFilterReport,
     effectiveCardioPolicy,
-    selectionDiagnostics,
     spaceDiagnostics,
     usedConditional,
     countReducedByFallback,
+    softPreferencesRelaxed,
     excludeHighImpactPostFatigue
   } = attempt;
 
@@ -1136,7 +1567,7 @@ function assembleAndValidateCandidate(params: {
       : `EMOM Alternating Station (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s · ${targetRounds} rotazioni): esegui un movimento funzionale per stazione a rotazione ciclica per ${effectiveDurationMin} minuti totali.`;
   }
 
-  const reasons: string[] = [...selectionDiagnostics.selectionReasons];
+  const reasons: string[] = [];
   if (!cardioMovement && effectiveCardioPolicy !== 'prohibited') {
     reasons.push(
       'Nessun esercizio cardio incluso nella composizione selezionata: generato METCON puramente funzionale.'
@@ -1144,12 +1575,17 @@ function assembleAndValidateCandidate(params: {
   }
   if (countReducedByFallback) {
     reasons.push(
-      'Fallback controllato: ridotto il numero di movimenti funzionali da 3 a 2 mantenendo tutti i vincoli hard.'
+      'Fallback D-06 Livello 1: ridotto il numero di movimenti funzionali da 3 a 2 mantenendo tutti i vincoli hard.'
     );
   }
   if (usedConditional && options.allowConditional !== true) {
     reasons.push(
-      'Fallback controllato: ammessi candidati conditional compatibili con tutti i vincoli hard.'
+      'Fallback D-06 Livello 2: ammessi candidati conditional compatibili con tutti i vincoli hard.'
+    );
+  }
+  if (softPreferencesRelaxed) {
+    reasons.push(
+      'Fallback D-06 Livello 3: attenuate le preferenze soft preservando tutti i vincoli hard.'
     );
   }
 
@@ -1182,7 +1618,6 @@ function assembleAndValidateCandidate(params: {
     generationMetadata,
     profileId: normalizedRequest.profileId,
     intensity: normalizedRequest.intensity,
-    selectionDiagnostics,
     spaceDiagnostics,
     hardFilterReport,
     reasons
@@ -1228,10 +1663,11 @@ function assembleAndValidateCandidate(params: {
  * 3. Constraint synthesis (`buildMetconConstraints`)
  * 4. Hard Filtering (`filterMetconCandidatesWithDiagnostics`) & Inventory authority gate
  * 5. Adaptation (`adaptMetconCandidatePools`) & Prescriptive feasibility pre-filtering (D5)
- * 6. Bounded, deterministic combinatorial space generation (`generateCandidateSpace`)
- * 7. Multidimensional scoring (`scoreComposition` with `totalScore: null`)
- * 8. Deterministic Pareto frontier selection (`selectScoredComposition`)
- * 9. Controlled fallback (ADR 002 D-06) & final structural validation (`validateGeneratedMetcon`)
+ * 6. Bounded, deterministic combinatorial space generation (`generateCandidateSpaceWithDiagnostics`)
+ * 7. Prescription assembly & structural validation BEFORE scoring (`validateGeneratedMetcon`, ADR 002 DA-03)
+ * 8. Multidimensional scoring (`scoreComposition` with `totalScore: null`) ONLY over validated compositions
+ * 9. Deterministic Pareto frontier selection (`selectScoredComposition`)
+ * 10. Structured DA-05 explainability attachment & controlled 3-level fallback (ADR 002 D-06)
  */
 export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedMetcon {
   const sourceVariants = options.variants ?? INITIAL_EXERCISE_VARIANTS;
@@ -1559,6 +1995,9 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
       ...(failureAttempt.spaceDiagnostics
         ? { spaceDiagnostics: failureAttempt.spaceDiagnostics }
         : {}),
+      ...(failureAttempt.fallbackDiagnostics
+        ? { fallbackDiagnostics: failureAttempt.fallbackDiagnostics }
+        : {}),
       reasons: [msg],
       error: msg
     };
@@ -1601,6 +2040,9 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
       : {}),
     ...(failureAttempt?.spaceDiagnostics
       ? { spaceDiagnostics: failureAttempt.spaceDiagnostics }
+      : {}),
+    ...(failureAttempt?.fallbackDiagnostics
+      ? { fallbackDiagnostics: failureAttempt.fallbackDiagnostics }
       : {}),
     hardFilterReport: fallbackReport,
     reasons: [msg],

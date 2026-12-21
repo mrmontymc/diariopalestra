@@ -40,6 +40,7 @@ export interface MetconSpaceGeneratorOptions {
   readonly maxFunctionalPoolSize?: number;
   readonly maxCardioPoolSize?: number;
   readonly maxTuples?: number;
+  readonly maxExplorationSteps?: number;
   readonly seed?: string;
   readonly freezeTuples?: boolean;
 }
@@ -58,11 +59,17 @@ export interface MetconSpaceGenerationDiagnostics {
   readonly candidatesRejectedByConstraints: number;
   readonly boundedFunctionalPoolCount: number;
   readonly boundedCardioPoolCount: number;
-  readonly tuplesExplored: number;
+  readonly maxExplorationBudget: number | null;
+  readonly explorationSteps: number;
+  readonly dfsNodesVisited: number;
+  readonly functionalCombinationsEvaluated: number;
+  readonly cardioCompatibilityChecks: number;
+  readonly tupleEmissionAttempts: number;
   readonly tuplesDiscardedByConstraintsOrRedundancy: number;
   readonly tuplesEmitted: number;
   readonly maxTuplesBudget: number | null;
-  readonly budgetExhausted: boolean;
+  readonly explorationBudgetExhausted: boolean;
+  readonly tupleBudgetExhausted: boolean;
   readonly stoppedEarly: boolean;
 }
 
@@ -925,11 +932,80 @@ function makeTuple(
 }
 
 /**
+ * Computes a deterministic, machine-independent exploration step budget derived
+ * strictly from explicit pool sizes, arity `k`, cardio policy, and tuple cap `T`.
+ *
+ * Formula (no arbitrary magic coefficients):
+ * - Let `F = boundedFunctionalPoolSize`, `k = targetFunctionalCount`, `C = boundedCardioPoolSize`.
+ * - Nominal cardio checks per leaf: `0` if `prohibited`, else `C`.
+ * - Nominal tuple emission attempts per leaf: `1` if `prohibited`, `max(1, C)` if `required`, else `C + 1`.
+ * - Minimum leaves required to fill tuple budget `T`: `L = ceil(T / emitAttemptsPerLeaf)`.
+ * - Exact upper bound on internal DFS prefix nodes: `sum_{d=0}^{k-1} C(F, d)`.
+ * - Total step budget: `(min(maxInternalNodes, L * k) + L) + L * (1 + cardioChecksPerLeaf + emitAttemptsPerLeaf)`.
+ *   This guarantees enough steps to reach `T` productive tuples while terminating
+ *   unproductive DFS exploration (e.g. `cardioPolicy: 'required'` with incompatible cardio)
+ *   strictly within the derived budget even when 0 tuples are emitted.
+ */
+export function computeMaxExplorationBudget(params: {
+  readonly boundedFunctionalPoolSize: number;
+  readonly targetFunctionalCount: number;
+  readonly boundedCardioPoolSize: number;
+  readonly cardioPolicy: MetconCardioStructuralPolicy;
+  readonly maxTuplesBudget: number | null;
+  readonly explicitMaxExplorationSteps?: number;
+}): number | null {
+  const {
+    boundedFunctionalPoolSize: F,
+    targetFunctionalCount: k,
+    boundedCardioPoolSize: C,
+    cardioPolicy,
+    maxTuplesBudget: T,
+    explicitMaxExplorationSteps,
+  } = params;
+
+  if (
+    explicitMaxExplorationSteps !== undefined &&
+    Number.isInteger(explicitMaxExplorationSteps) &&
+    explicitMaxExplorationSteps > 0
+  ) {
+    return explicitMaxExplorationSteps;
+  }
+
+  if (T === null) {
+    return null;
+  }
+
+  const cardioChecksPerLeaf = cardioPolicy === 'prohibited' ? 0 : C;
+  const emitAttemptsPerLeaf =
+    cardioPolicy === 'prohibited'
+      ? 1
+      : cardioPolicy === 'required'
+        ? Math.max(1, C)
+        : C + 1;
+
+  const minLeavesForT = Math.ceil(T / emitAttemptsPerLeaf);
+
+  let maxInternalNodes = 1; // root backtrack(0)
+  let binom = 1;
+  for (let d = 1; d < k && d <= F; d++) {
+    binom = Math.floor((binom * (F - d + 1)) / d);
+    maxInternalNodes += binom;
+  }
+
+  const maxDfsNodes = Math.min(maxInternalNodes, minLeavesForT * k) + minLeavesForT;
+  const opsPerLeaf = 1 + cardioChecksPerLeaf + emitAttemptsPerLeaf;
+
+  return maxDfsNodes + minLeavesForT * opsPerLeaf;
+}
+
+/**
  * Pure incremental generator of pruned candidate tuples with explicit space diagnostics.
  *
  * Guarantees:
  * - Zero intermediate full-space materialization (`functionalCombinations` and post-hoc truncation eliminated).
- * - True incremental budget cutoff (`maxTuples`) during DFS construction: stops immediately when budget is reached.
+ * - True incremental tuple budget (`maxTuples`) AND exploration budget (`maxExplorationBudget`)
+ *   enforced across DFS nodes visited, leaf combinations evaluated, cardio compatibility checks,
+ *   and tuple emission attempts. Stops immediately even when 0 tuples have been emitted.
  * - Structural tuple invariants:
  *   1. Zero duplicate variantIds within any tuple.
  *   2. At most 1 candidate per redundancyGroup within any tuple.
@@ -959,10 +1035,19 @@ export function generateCandidateSpaceWithDiagnostics(
       ? rawMaxTuples
       : null;
 
+  const rawMaxExploration = options?.maxExplorationSteps;
+  const explicitMaxExplorationSteps: number | undefined =
+    rawMaxExploration !== undefined &&
+    Number.isInteger(rawMaxExploration) &&
+    rawMaxExploration > 0
+      ? rawMaxExploration
+      : undefined;
+
   const buildEmptyResult = (
     rejectedCount: number,
     boundedFnCount = 0,
-    boundedCrCount = 0
+    boundedCrCount = 0,
+    maxExpBudget: number | null = explicitMaxExplorationSteps ?? null
   ): GenerateMetconSpaceResult => ({
     tuples: freezeTuples ? Object.freeze([]) : [],
     diagnostics: {
@@ -971,11 +1056,17 @@ export function generateCandidateSpaceWithDiagnostics(
       candidatesRejectedByConstraints: rejectedCount,
       boundedFunctionalPoolCount: boundedFnCount,
       boundedCardioPoolCount: boundedCrCount,
-      tuplesExplored: 0,
+      maxExplorationBudget: maxExpBudget,
+      explorationSteps: 0,
+      dfsNodesVisited: 0,
+      functionalCombinationsEvaluated: 0,
+      cardioCompatibilityChecks: 0,
+      tupleEmissionAttempts: 0,
       tuplesDiscardedByConstraintsOrRedundancy: 0,
       tuplesEmitted: 0,
       maxTuplesBudget,
-      budgetExhausted: false,
+      explorationBudgetExhausted: false,
+      tupleBudgetExhausted: false,
       stoppedEarly: false,
     },
   });
@@ -1050,7 +1141,7 @@ export function generateCandidateSpaceWithDiagnostics(
   const hasFnPoolCap =
     maxFnPool !== undefined && validFunctionalsAll.length > maxFnPool;
   const searchOrderFunctionals =
-    hasFnPoolCap || maxTuplesBudget !== null
+    hasFnPoolCap || maxTuplesBudget !== null || explicitMaxExplorationSteps !== undefined
       ? buildStratifiedSearchOrder(validFunctionalsAll, maxFnPool, boundingSeed, 'functional')
       : [...validFunctionalsAll];
 
@@ -1063,47 +1154,85 @@ export function generateCandidateSpaceWithDiagnostics(
   const hasCrPoolCap =
     maxCrPool !== undefined && validCardioAll.length > maxCrPool;
   const searchOrderCardio =
-    hasCrPoolCap || maxTuplesBudget !== null
+    hasCrPoolCap || maxTuplesBudget !== null || explicitMaxExplorationSteps !== undefined
       ? buildStratifiedSearchOrder(validCardioAll, maxCrPool, boundingSeed, 'cardio')
       : [...validCardioAll];
 
   const effectiveCardioPolicy = resolveCardioPolicy(constraints, options);
 
+  const maxExplorationBudget = computeMaxExplorationBudget({
+    boundedFunctionalPoolSize: searchOrderFunctionals.length,
+    targetFunctionalCount,
+    boundedCardioPoolSize: searchOrderCardio.length,
+    cardioPolicy: effectiveCardioPolicy,
+    maxTuplesBudget,
+    explicitMaxExplorationSteps,
+  });
+
   if (effectiveCardioPolicy === 'required' && searchOrderCardio.length === 0) {
     return buildEmptyResult(
       candidatesRejectedByConstraints,
       searchOrderFunctionals.length,
-      0
+      0,
+      maxExplorationBudget
     );
   }
 
-  // 3. Incremental DFS backtracking with immediate redundancy pruning & budget cutoff
+  // 3. Incremental DFS backtracking with immediate redundancy pruning & dual budget cutoff
   const resultTuples: CandidateTuple[] = [];
   const currentSelection: MetconCandidate[] = [];
   const activeRedundancyGroups = new Set<string>();
   const totalFunctionals = searchOrderFunctionals.length;
 
-  let tuplesExplored = 0;
+  let explorationSteps = 0;
+  let dfsNodesVisited = 0;
+  let functionalCombinationsEvaluated = 0;
+  let cardioCompatibilityChecks = 0;
+  let tupleEmissionAttempts = 0;
   let tuplesDiscardedByConstraintsOrRedundancy = 0;
-  let budgetExhausted = false;
+  let explorationBudgetExhausted = false;
+  let tupleBudgetExhausted = false;
   let stoppedEarly = false;
   let combinationOrdinal = 0;
+
+  const consumeExplorationStep = (): boolean => {
+    if (stoppedEarly) return false;
+    if (maxExplorationBudget !== null && explorationSteps >= maxExplorationBudget) {
+      explorationBudgetExhausted = true;
+      stoppedEarly = true;
+      return false;
+    }
+    explorationSteps++;
+    return true;
+  };
 
   const tryEmitTuple = (
     canonicalFunctionals: readonly MetconCandidate[],
     cardioCand: MetconCandidate | undefined
   ): boolean => {
+    if (stoppedEarly) return false;
     if (maxTuplesBudget !== null && resultTuples.length >= maxTuplesBudget) {
-      budgetExhausted = true;
+      tupleBudgetExhausted = true;
       stoppedEarly = true;
       return false;
     }
-    tuplesExplored++;
+    if (!consumeExplorationStep()) {
+      return false;
+    }
+    tupleEmissionAttempts++;
     resultTuples.push(makeTuple(canonicalFunctionals, cardioCand, freezeTuples));
+    if (maxTuplesBudget !== null && resultTuples.length >= maxTuplesBudget) {
+      tupleBudgetExhausted = true;
+      stoppedEarly = true;
+      return false;
+    }
     return true;
   };
 
   function emitTuplesAtLeaf(): void {
+    if (!consumeExplorationStep()) return;
+    functionalCombinationsEvaluated++;
+
     const canonicalFunctionals = [...currentSelection].sort(compareCandidatesByVariantId);
     const ordinal = combinationOrdinal++;
 
@@ -1127,17 +1256,19 @@ export function generateCandidateSpaceWithDiagnostics(
     if (cardioCount > 0) {
       // Rotate cardio starting offset deterministically across combinations when bounded
       // so all available cardio stations are represented even under tight budgets.
-      const offset = maxTuplesBudget !== null ? ordinal % cardioCount : 0;
+      const isBounded = maxTuplesBudget !== null || maxExplorationBudget !== null;
+      const offset = isBounded ? ordinal % cardioCount : 0;
       for (let idx = 0; idx < cardioCount; idx++) {
+        if (!consumeExplorationStep()) return;
+        cardioCompatibilityChecks++;
+
         const cardio = searchOrderCardio[(idx + offset) % cardioCount];
         if (functionalVariantIds.has(cardio.variantId)) {
-          tuplesExplored++;
           tuplesDiscardedByConstraintsOrRedundancy++;
           continue;
         }
         const cardioGroup = getCandidateRedundancyGroup(cardio);
         if (cardioGroup !== null && functionalGroups.has(cardioGroup)) {
-          tuplesExplored++;
           tuplesDiscardedByConstraintsOrRedundancy++;
           continue;
         }
@@ -1153,7 +1284,7 @@ export function generateCandidateSpaceWithDiagnostics(
     }
 
     // 'optional' and 'prefer_if_available': emit primary cardio alternative + non-cardio alternative first
-    // so both with-cardio and without-cardio remain represented even under small maxTuples caps.
+    // so both with-cardio and without-cardio remain represented even under small caps.
     if (compatibleCardio.length > 0) {
       if (!tryEmitTuple(canonicalFunctionals, compatibleCardio[0])) return;
       if (!tryEmitTuple(canonicalFunctionals, undefined)) return;
@@ -1166,7 +1297,8 @@ export function generateCandidateSpaceWithDiagnostics(
   }
 
   function backtrack(startIndex: number): void {
-    if (stoppedEarly) return;
+    if (!consumeExplorationStep()) return;
+    dfsNodesVisited++;
 
     if (currentSelection.length === targetFunctionalCount) {
       emitTuplesAtLeaf();
@@ -1211,11 +1343,17 @@ export function generateCandidateSpaceWithDiagnostics(
       candidatesRejectedByConstraints,
       boundedFunctionalPoolCount: searchOrderFunctionals.length,
       boundedCardioPoolCount: searchOrderCardio.length,
-      tuplesExplored,
+      maxExplorationBudget,
+      explorationSteps,
+      dfsNodesVisited,
+      functionalCombinationsEvaluated,
+      cardioCompatibilityChecks,
+      tupleEmissionAttempts,
       tuplesDiscardedByConstraintsOrRedundancy,
       tuplesEmitted: resultTuples.length,
       maxTuplesBudget,
-      budgetExhausted,
+      explorationBudgetExhausted,
+      tupleBudgetExhausted,
       stoppedEarly,
     },
   };

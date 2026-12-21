@@ -1070,11 +1070,10 @@ function scoreContextSynergy(
       }
 
       if (addsCyclicCardio) {
-        baseScore -= 0.12;
         rationale.push(
           isExecuted
-            ? `Attività cardio ${stateDescriptor} già rilevata nella seduta: l'aggiunta di cardio ciclico introduce potenziale ridondanza.`
-            : `Attività cardio ${stateDescriptor} nella scheda: l'aggiunta di cardio ciclico introduce potenziale ridondanza programmata.`
+            ? `Attività cardio ${stateDescriptor} già rilevata nella seduta: la composizione include una stazione cardio aggiuntiva (nessuna penalizzazione numerica automatica né divieto implicito).`
+            : `Attività cardio ${stateDescriptor} nella scheda: la composizione include una stazione cardio aggiuntiva programmata (nessuna penalizzazione numerica automatica né divieto implicito).`
         );
       } else {
         rationale.push(

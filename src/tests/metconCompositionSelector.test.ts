@@ -434,4 +434,93 @@ describe('M.3.2.9.3.3 — Pareto Composition Selector Unit Tests', () => {
     expect(neCardioPrefRes.diagnostics.allDimensionsNonEvaluable).toBe(true);
     expect(neCardioPrefRes.selected?.scored.hasCardio).toBe(true);
   });
+
+  it('7. M.3.2.9.3.5: softRelaxationMode relaxed_soft_preferences relaxes soft dimensions, completeness tier, and prefer_if_available while keeping jointSpinalStress, contextSynergy, totalScore null, and determinism', () => {
+    const softWinnerStressLoser = makeEntry({
+      id: 'soft_high_stress_low',
+      hasCardio: true,
+      motorPattern: 1.0,
+      muscleDistribution: 1.0,
+      jointSpinalStress: 0.4,
+      profileAffinity: 1.0,
+      contextSynergy: 0.5,
+    });
+    const stressWinnerSoftLoser = makeEntry({
+      id: 'stress_high_soft_low',
+      hasCardio: false,
+      motorPattern: 0.2,
+      muscleDistribution: 0.2,
+      jointSpinalStress: 0.95,
+      profileAffinity: 0.2,
+      contextSynergy: 0.95,
+    });
+    const partialStressWinner = makeEntry({
+      id: 'partial_stress_high',
+      hasCardio: false,
+      motorPattern: null,
+      muscleDistribution: null,
+      jointSpinalStress: 0.95,
+      profileAffinity: null,
+      contextSynergy: 0.95,
+      evaluabilities: {
+        motorPattern: 'not_evaluable',
+        muscleDistribution: 'not_evaluable',
+        profileAffinity: 'not_evaluable',
+      },
+    });
+
+    const strictRes = selectScoredComposition({
+      candidates: [softWinnerStressLoser, stressWinnerSoftLoser],
+      cardioPolicy: 'prefer_if_available',
+      softRelaxationMode: 'strict',
+      seed: 'd06_l3_selector_seed',
+    });
+    expect(strictRes.diagnostics.softRelaxationMode).toBe('strict');
+    expect(strictRes.diagnostics.relaxedSoftDimensions).toEqual([]);
+    // Both on frontier in strict mode; prefer_if_available narrows to cardio entry
+    expect(strictRes.diagnostics.paretoFrontierCount).toBe(2);
+    expect(strictRes.selected?.scored.hasCardio).toBe(true);
+    expect(strictRes.selected?.scored.totalScore).toBeNull();
+
+    const relaxedRes = selectScoredComposition({
+      candidates: [softWinnerStressLoser, stressWinnerSoftLoser],
+      cardioPolicy: 'prefer_if_available',
+      softRelaxationMode: 'relaxed_soft_preferences',
+      seed: 'd06_l3_selector_seed',
+    });
+    const relaxedResRev = selectScoredComposition({
+      candidates: [stressWinnerSoftLoser, softWinnerStressLoser],
+      cardioPolicy: 'prefer_if_available',
+      softRelaxationMode: 'relaxed_soft_preferences',
+      seed: 'd06_l3_selector_seed',
+    });
+    expect(relaxedRes.diagnostics.softRelaxationMode).toBe('relaxed_soft_preferences');
+    expect(relaxedRes.diagnostics.relaxedSoftDimensions).toEqual([
+      'motorPattern',
+      'muscleDistribution',
+      'profileAffinity',
+      'prefer_if_available_cardio',
+      'completeness_tier',
+    ]);
+    // With soft dimensions relaxed, stressWinnerSoftLoser strictly dominates on jointSpinalStress + contextSynergy
+    expect(relaxedRes.diagnostics.paretoFrontierCount).toBe(1);
+    expect(relaxedRes.selected?.scored.candidateVariantIds).toEqual(
+      stressWinnerSoftLoser.scored.candidateVariantIds
+    );
+    expect(relaxedRes.selected?.scored.candidateVariantIds).toEqual(
+      relaxedResRev.selected?.scored.candidateVariantIds
+    );
+    expect(relaxedRes.selected?.scored.totalScore).toBeNull();
+
+    // Completeness tier narrowing is skipped when soft preferences are relaxed
+    const relaxedWithPartial = selectScoredComposition({
+      candidates: [partialStressWinner, stressWinnerSoftLoser],
+      cardioPolicy: 'prefer_if_available',
+      softRelaxationMode: 'relaxed_soft_preferences',
+      seed: 'd06_l3_partial_seed',
+    });
+    expect(relaxedWithPartial.diagnostics.candidatePoolCount).toBe(2);
+    expect(relaxedWithPartial.diagnostics.paretoFrontierCount).toBe(2);
+    expect(relaxedWithPartial.selected?.scored.totalScore).toBeNull();
+  });
 });
