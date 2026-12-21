@@ -676,7 +676,7 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     expect(failed.error).toContain(String(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS));
   });
 
-  it('13. M.3.2.9.3.5: enforces D-06 3-level sequential fallback and auditable fallbackDiagnostics', () => {
+  it('13. M.3.2.9.3.5: enforces D-06 2-level sequential fallback and auditable fallbackDiagnostics', () => {
     const twoOnlyCatalog = INITIAL_EXERCISE_VARIANTS.filter(
       v =>
         v.id === 'air_squat' ||
@@ -709,10 +709,9 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     expect(nominal.fallbackDiagnostics?.attemptedLevels).toEqual([]);
     expect(nominal.fallbackDiagnostics?.countReduced).toBe(false);
     expect(nominal.fallbackDiagnostics?.conditionalAdmittedByFallback).toBe(false);
-    expect(nominal.fallbackDiagnostics?.softPreferencesRelaxed).toBe(false);
     expect(nominal.fallbackDiagnostics?.hardConstraintsPreserved).toBe(true);
 
-    // 2. Explicit functionalCount: 3 with allowConditional: false -> L1 & L2 skipped, L3 cannot bypass hard constraints -> insufficient_candidates
+    // 2. Explicit functionalCount: 3 with allowConditional: false -> L1 & L2 skipped -> insufficient_candidates
     const strictThree = generateRandomMetcon({
       mode: 'standalone',
       preferredType: 'amrap',
@@ -1157,5 +1156,84 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     expect(diag.attemptedFormats).toEqual(['amrap']);
     expect(diag.skippedFormatsDueToBudget).toEqual([]);
     expect(diag.validationAttemptsByFormat).toEqual({ amrap: 3 });
+  });
+
+  it('19. M.3.2.9.3.7: stops immediately after L0, L1, L2 fail with zero Level 3 execution, zero redundant re-validation, and clean diagnostics', () => {
+    const smallCatalog = INITIAL_EXERCISE_VARIANTS.filter(v =>
+      ['air_squat', 'sit_up', 'push_up', 'floor_press_manubri'].includes(v.id)
+    ).map(v => ({
+      ...v,
+      metconMetadata: {
+        ...v.metconMetadata!,
+        redundancyGroup: undefined,
+      },
+    }));
+
+    const ctx = analyzeMetconContext(
+      { mode: 'standalone', context: { inventory: fullGym } },
+      smallCatalog
+    );
+
+    const validateSpy = vi
+      .spyOn(metconValidation, 'validateGeneratedMetcon')
+      .mockImplementation(() => ({
+        ok: false,
+        errors: ['Scarto controllato per verificare assenza di riesecuzione L3.'],
+      }));
+
+    // L0 (allowConditional=false, cnt=3): C(3,3)=1
+    // L1 (allowConditional=false, cnt=2): C(3,2)=3
+    // L2 (allowConditional=true, cnt=3 & cnt=2): C(4,3)=4 + C(4,2)=6 = 10
+    // Total across all permitted levels with ZERO Level 3 re-validation: 1 + 3 + 10 = 14.
+    const resA = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'amrap',
+      durationMin: 12,
+      variants: smallCatalog,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'd06_l0l1l2_2',
+    });
+    const callsA = validateSpy.mock.calls.length;
+
+    validateSpy.mockClear();
+    const resB = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'amrap',
+      durationMin: 12,
+      variants: smallCatalog,
+      contextAnalysis: ctx,
+      inventory: fullGym,
+      seed: 'd06_l0l1l2_2',
+    });
+    const callsB = validateSpy.mock.calls.length;
+
+    expect(resA.status).toBe('insufficient_candidates');
+    expect(callsA).toBe(14);
+    expect(callsB).toBe(14);
+
+    const fbA = resA.fallbackDiagnostics!;
+    expect(fbA.appliedLevel).toBe('none');
+    expect(fbA.attemptedLevels).toEqual([
+      'level_1_count_reduction',
+      'level_2_conditional_admission',
+    ]);
+    expect(fbA.exhaustedAllPermittedLevels).toBe(true);
+    expect(fbA.hardConstraintsPreserved).toBe(true);
+    expect('softPreferencesRelaxed' in fbA).toBe(false);
+    expect('relaxedSoftDimensions' in fbA).toBe(false);
+
+    const selA = resA.selectionDiagnostics!;
+    expect(selA.validationAttempts).toBe(14);
+    expect(selA.rejectedByValidationCount).toBe(14);
+    expect(selA.remainingValidationAttempts).toBe(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS - 14);
+    expect(selA.validationBudgetExhausted).toBe(false);
+    expect(selA.validationAttemptsByFormat).toEqual({ amrap: 14 });
+    expect('softRelaxationMode' in selA).toBe(false);
+    expect('relaxedSoftDimensions' in selA).toBe(false);
+
+    // Determinism across repeated runs
+    expect(resB.fallbackDiagnostics).toEqual(fbA);
+    expect(resB.selectionDiagnostics).toEqual(selA);
   });
 });

@@ -187,26 +187,29 @@ Il presente documento formalizza in un unico ADR le **sei decisioni di prodotto 
 
 ---
 
-### D-06 — Degradazione controllata a tre livelli (Opzione B)
+### D-06 — Degradazione controllata a due livelli con selezione Pareto pura (Opzione B — aggiornata in M.3.2.9.3.7)
 
 - **Identificativo:** D-06 (Rif. M.3.2.0 punto 7.6)
-- **Titolo:** Rilassamento controllato e tracciato a 3 livelli con fallimento esplicito garantito
-- **Data:** 2026-12-17
+- **Titolo:** Rilassamento controllato e tracciato a 2 livelli (L1, L2 oltre al tentativo nominale L0) con selezione Pareto pura e fallimento esplicito garantito
+- **Data:** 2026-12-17 (aggiornata il 2026-12-21 in `M.3.2.9.3.7`)
 - **Stato:** `accepted`
-- **Fase di adozione:** `M.3.2.1-D`
-- **Contesto e problema:** Quando attrezzatura, limitazioni e contesto restringono il pool candidati (in particolare in modalità `Solo corpo libero` dove oggi esistono solo 3 varianti cardio), il generatore deve evitare sia fallimenti evitabili sia aggiramenti opachi dei vincoli.
-- **Decisione:** Approvata una strategia sequenziale di degradazione controllata a tre livelli, senza **mai** violare alcun hard constraint:
-  - **Livello 1 — Riduzione della composizione:** ad esempio passare da 3 a 2 movimenti funzionali se il formato e la richiesta lo consentono, registrando l'adattamento nella spiegazione.
-  - **Livello 2 — Ammissione di varianti `conditional`:** consentire varianti marcate `conditional` **solo** quando le condizioni specifiche di eleggibilità (`eligibilityRestrictions`, `allowedFormats`, livello tecnico, attrezzatura, assenza di limitazioni incompatibili) sono soddisfatte; mai utilizzare `allowConditional` come sblocco indiscriminato.
-  - **Livello 3 — Riduzione moderata delle penalizzazioni soft:** attenuare parzialmente le penalità per ridondanza secondaria, complementarietà non ottimale, varietà ridotta o aderenza meno precisa al profilo.
-  - **Condizioni di fallimento:** se nessuna composizione valida rimane disponibile dopo i livelli ammessi, restituire uno stato incompleto esplicito indicando i vincoli che hanno esaurito il pool e i livelli di degradazione tentati; **non** inventare movimenti o prescrizioni, **non** sostituire automaticamente il formato richiesto, **non** rimuovere uno slot cardio obbligatorio e **non** presentare una composizione non validata come WOD completo.
+- **Fase di adozione:** `M.3.2.1-D` (revisione definitiva: `M.3.2.9.3.7`)
+- **Contesto e problema:** Quando attrezzatura, limitazioni e contesto restringono il pool candidati (in particolare in modalità `Solo corpo libero` dove oggi esistono solo 3 varianti cardio), il generatore deve evitare sia fallimenti evitabili sia aggiramenti opachi dei vincoli. L'audit `M.3.2.9.3.6` ha inoltre chiarito che un ipotetico terzo livello di attenuazione delle penalizzazioni soft risulterebbe incoerente con una selezione Pareto pura priva di soglie minime di qualità o pesi compositi: le preferenze soft sono già negoziate direttamente sulla frontiera Pareto, e il rilassamento delle sole preferenze soft non può generare composizioni hard-valide assenti.
+- **Decisione:** Approvata una strategia sequenziale di degradazione controllata composta esclusivamente da **due livelli di fallback oltre al tentativo nominale L0**, senza **mai** violare alcun hard constraint e senza **mai** aggirare le opzioni esplicite dell'utente:
+  - **L0 — Generazione nominale:** applica le opzioni e le preferenze ordinarie, rispetta tutti i vincoli hard e seleziona tramite frontiera Pareto multidimensionale tra le composizioni validate.
+  - **Livello 1 (L1) — Riduzione della composizione:** passare da 3 a 2 movimenti funzionali **solo** se il formato e la richiesta lo consentono (`functionalCount` non esplicitato dall'utente), rispettando tutte le altre opzioni e i vincoli hard e registrando l'adattamento nella spiegazione.
+  - **Livello 2 (L2) — Ammissione di varianti `conditional`:** consentire varianti marcate `conditional` **solo** quando `allowConditional` non è esplicitato come `false` e tutte le condizioni specifiche di eleggibilità (`eligibilityRestrictions`, `allowedFormats`, livello tecnico, attrezzatura, assenza di limitazioni incompatibili) sono soddisfatte; mai utilizzare `allowConditional` come sblocco indiscriminato.
+  - **Gestione delle preferenze soft (nessun Livello 3):** non esiste un terzo livello di rilassamento delle penalizzazioni soft. I compromessi sulle preferenze soft vengono negoziati direttamente dalla selezione Pareto multidimensionale, mantenendo attive tutte le dimensioni previste dal contratto in ogni livello di fallback (`L0`, `L1`, `L2`) senza rimuoverle o disattivarle e senza introdurre soglie di accettabilità o punteggi compositi ponderati.
+  - **Dati non valutabili e assenza di fallback artificiali:** l'assenza di dati valutabili (`not_evaluable` / `not_applicable` / `null`) non equivale mai a punteggio `0` e non determina automaticamente il fallimento della generazione se esistono composizioni hard-valide.
+  - **Condizioni di fallimento:** se nessuna composizione valida rimane disponibile dopo L0 e i livelli ammessi (L1, L2), restituire uno stato incompleto esplicito indicando i vincoli che hanno esaurito il pool e i livelli di degradazione tentati; **non** inventare movimenti o prescrizioni, **non** sostituire automaticamente il formato richiesto, **non** rimuovere uno slot cardio obbligatorio e **non** presentare una composizione non validata come WOD completo.
 - **Alternative considerate:**
   - *Fallimento immediato senza alcun adattamento:* aumenta i vicoli ciechi anche quando un WOD valido a 2 movimenti o con una variante `conditional` idonea è disponibile.
   - *Fallback silenzioso su movimenti estranei o cambio formato automatico:* viola trasparenza e controllo utente.
-- **Conseguenze positive:** Alta affidabilità operativa in contesti vincolati senza sacrificare integrità e tracciabilità.
-- **Compromessi e rischi:** Aumenta la complessità della logica di composizione e richiede test espliciti su ogni livello di degradazione e sul caso di fallimento totale.
-- **Invarianti:** Ogni degradazione applicata è visibile e tracciabile; gli hard constraints restano invalicabili in ogni livello.
-- **Fasi future interessate:** `M.3.2.2`, `M.3.2.4`, `M.3.2.5`, `M.3.2.6`.
+  - *Terzo livello di riduzione delle penalizzazioni soft (scartato in `M.3.2.9.3.7`):* richiederebbe soglie minime, priorità o coefficienti di attenuazione arbitrari incompatibili con la selezione Pareto pura (`totalScore === null`), oppure si ridurrebbe alla rimozione impropria di dimensioni dalla frontiera Pareto.
+- **Conseguenze positive:** Alta affidabilità operativa in contesti vincolati, piena coerenza con la selezione Pareto multidimensionale pura, assenza di rivalidazioni ridondanti e tracciabilità esplicita.
+- **Compromessi e rischi:** La qualità relativa tra composizioni hard-valide resta affidata interamente alle dimensioni Pareto esistenti e al tie-break deterministico seedato, senza filtri di soglia minima sulle dimensioni soft.
+- **Invarianti:** Ogni degradazione applicata (L1, L2) è visibile e tracciabile; gli hard constraints e le opzioni esplicite utente restano invalicabili in ogni livello; tutte le dimensioni Pareto restano sempre attive.
+- **Fasi future interessate:** `M.3.2.2`, `M.3.2.4`, `M.3.2.5`, `M.3.2.6`, `M.3.2.9.3.7`.
 
 ---
 

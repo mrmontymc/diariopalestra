@@ -818,7 +818,7 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
   });
 
   describe('T9 — Vincoli rigidi inviolabili su tutti i livelli di fallback', () => {
-    it('non rilassa mai attrezzatura, ambiente, loadMode, allowedFormats, userLevel o restrizioni contestuali nemmeno a Livello 3', () => {
+    it('non rilassa mai attrezzatura, ambiente, loadMode, allowedFormats, userLevel o restrizioni contestuali su tutti i livelli di fallback (L0, L1, L2)', () => {
       const limitedInv = customizeMetconInventory(bwOnly, {
         availableEquipment: ['kettlebell'],
         availableEnvironment: []
