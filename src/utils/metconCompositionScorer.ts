@@ -135,13 +135,14 @@ function getCanonicalFunctionals(tuple: CandidateTuple): readonly MetconCandidat
 /**
  * Dimension A: Motor pattern distribution and complementarity.
  *
- * Evaluates functional movements strictly:
+ * Evaluates functional movements strictly on biomechanical patterns (DA-02):
  * - Cardio movements are NOT conflated into functional pattern variety.
+ * - Profile pattern matching is delegated exclusively to `scoreProfileAffinity()` to avoid double weighting.
+ * - Evaluates both primary pattern duplication and primary-secondary / secondary-secondary overlaps.
  * - Missing pattern data is explicitly warned and impacts evaluability.
  */
 function scoreMotorPattern(
-  functionals: readonly MetconCandidate[],
-  profile?: ConditioningProfileRuleSet | null
+  functionals: readonly MetconCandidate[]
 ): DimensionScoreDetail {
   if (functionals.length === 0) {
     return {
@@ -198,8 +199,7 @@ function scoreMotorPattern(
   }
 
   const distinctPrimaryCount = patternCounts.size;
-  const varietyRatio = distinctPrimaryCount / validFunctionals.length;
-  let baseScore = varietyRatio;
+  let baseScore = distinctPrimaryCount / validFunctionals.length;
 
   if (duplicatedPatterns.length === 0) {
     rationale.push(
@@ -215,16 +215,19 @@ function scoreMotorPattern(
     );
   }
 
-  // 2. Functional complementary pairings (Push/Pull, Upper/Lower)
+  // 2. Functional complementary pairings (Push/Pull, Upper/Lower, Core/Locomotion)
   const allPatterns = new Set<MovementPattern>();
-  for (const m of validFunctionals) {
+  const normalizedSecondaryByCandidate = validFunctionals.map(m => {
     allPatterns.add(m.primaryPattern);
+    const secSet = new Set<MovementPattern>();
     for (const sp of m.secondaryPatterns) {
-      if (VALID_MOVEMENT_PATTERN_SET.has(sp)) {
+      if (VALID_MOVEMENT_PATTERN_SET.has(sp) && sp !== m.primaryPattern) {
+        secSet.add(sp);
         allPatterns.add(sp);
       }
     }
-  }
+    return secSet;
+  });
 
   const hasUpperPush =
     allPatterns.has('push_horizontal') || allPatterns.has('push_vertical');
@@ -252,24 +255,46 @@ function scoreMotorPattern(
     rationale.push('Inclusione di componente funzionale tronco/locomozione.');
   }
 
-  // 3. Profile pattern alignment (if provided)
-  if (profile) {
-    const preferredSet = new Set(profile.preferredPatterns);
-    const secondarySet = new Set(profile.secondaryPatterns);
-    let matchedPreferred = 0;
-    for (const p of primaryPatterns) {
-      if (preferredSet.has(p)) {
-        matchedPreferred++;
-      } else if (secondarySet.has(p)) {
-        matchedPreferred += 0.5;
+  // 3. Pair-wise secondary pattern overlap detection (checks each pair {i, j} once, order-independent)
+  let primarySecondaryPatternOverlaps = 0;
+  let secondarySecondaryPatternOverlaps = 0;
+
+  for (let i = 0; i < validFunctionals.length; i++) {
+    for (let j = i + 1; j < validFunctionals.length; j++) {
+      const a = validFunctionals[i];
+      const b = validFunctionals[j];
+      const secA = normalizedSecondaryByCandidate[i];
+      const secB = normalizedSecondaryByCandidate[j];
+
+      if (a.primaryPattern !== b.primaryPattern) {
+        if (secB.has(a.primaryPattern)) {
+          primarySecondaryPatternOverlaps++;
+        }
+        if (secA.has(b.primaryPattern)) {
+          primarySecondaryPatternOverlaps++;
+        }
+      }
+
+      for (const spA of secA) {
+        if (spA !== b.primaryPattern && secB.has(spA)) {
+          secondarySecondaryPatternOverlaps++;
+        }
       }
     }
-    const profilePatternRatio = matchedPreferred / validFunctionals.length;
-    baseScore = baseScore * 0.70 + profilePatternRatio * 0.30;
+  }
+
+  // Cap complementarity headroom before subtracting secondary overlaps so primary-secondary redundancies remain observable
+  let finalScore = clamp(baseScore);
+  if (primarySecondaryPatternOverlaps > 0) {
+    finalScore -= Math.min(0.24, primarySecondaryPatternOverlaps * 0.08);
     rationale.push(
-      `Allineamento pattern funzionali con profilo "${profile.id}": ${matchedPreferred.toFixed(
-        1
-      )}/${validFunctionals.length} movimenti su pattern target.`
+      `Sovrapposizioni pattern primario/secondario tra movimenti: ${primarySecondaryPatternOverlaps}.`
+    );
+  }
+  if (secondarySecondaryPatternOverlaps > 0) {
+    finalScore -= Math.min(0.12, secondarySecondaryPatternOverlaps * 0.03);
+    rationale.push(
+      `Sovrapposizioni pattern secondario/secondario tra movimenti: ${secondarySecondaryPatternOverlaps}.`
     );
   }
 
@@ -278,7 +303,7 @@ function scoreMotorPattern(
 
   return {
     evaluability,
-    score: clamp(baseScore),
+    score: clamp(finalScore),
     rationale: Object.freeze(rationale),
     missingDataWarnings: Object.freeze(missingDataWarnings),
   };
@@ -368,7 +393,16 @@ function scoreMuscleDistribution(
   }
 
   // Canonical pair-wise overlap evaluation (checks each pair {i, j} once, order-independent)
-  let primaryPrimaryOverlaps = 0;
+  const normalizedSecondaryMuscles = validFunctionals.map(m => {
+    const set = new Set<MuscleGroup>();
+    for (const sm of m.secondaryMuscles) {
+      if (VALID_MUSCLE_GROUP_SET.has(sm) && sm !== m.primaryMuscleGroup) {
+        set.add(sm);
+      }
+    }
+    return set;
+  });
+
   let primarySecondaryOverlaps = 0;
   let secondarySecondaryOverlaps = 0;
 
@@ -376,28 +410,21 @@ function scoreMuscleDistribution(
     for (let j = i + 1; j < validFunctionals.length; j++) {
       const a = validFunctionals[i];
       const b = validFunctionals[j];
+      const secA = normalizedSecondaryMuscles[i];
+      const secB = normalizedSecondaryMuscles[j];
 
-      // Primary-primary
-      if (a.primaryMuscleGroup === b.primaryMuscleGroup) {
-        primaryPrimaryOverlaps++;
-      } else {
-        // Primary-secondary
-        if (b.secondaryMuscles.includes(a.primaryMuscleGroup)) {
+      if (a.primaryMuscleGroup !== b.primaryMuscleGroup) {
+        if (secB.has(a.primaryMuscleGroup)) {
           primarySecondaryOverlaps++;
         }
-        if (a.secondaryMuscles.includes(b.primaryMuscleGroup)) {
+        if (secA.has(b.primaryMuscleGroup)) {
           primarySecondaryOverlaps++;
         }
       }
 
-      // Secondary-secondary (excluding already counted primary matches)
-      for (const smA of a.secondaryMuscles) {
-        if (
-          VALID_MUSCLE_GROUP_SET.has(smA) &&
-          smA !== a.primaryMuscleGroup &&
-          smA !== b.primaryMuscleGroup &&
-          b.secondaryMuscles.includes(smA)
-        ) {
+      // Secondary-secondary (excluding primary matches and deduplicated per candidate)
+      for (const smA of secA) {
+        if (smA !== b.primaryMuscleGroup && secB.has(smA)) {
           secondarySecondaryOverlaps++;
         }
       }
@@ -417,9 +444,24 @@ function scoreMuscleDistribution(
     );
   }
 
-  // Profile muscleFocusHint: handle all 5 canonical hint values
+  // Profile muscleFocusHint: handle all 5 canonical hint values (recognizing 'full' and secondary muscle involvement without synthetic expansion)
   if (profile) {
     const hint = profile.muscleFocusHint;
+    const fullCount = validFunctionals.filter(m => m.primaryMuscleGroup === 'full').length;
+    const hasFullBody = fullCount > 0;
+    const upperCount = validFunctionals.filter(
+      m =>
+        UPPER_BODY_MUSCLES.has(m.primaryMuscleGroup) ||
+        m.secondaryMuscles.some(sm => UPPER_BODY_MUSCLES.has(sm))
+    ).length;
+    const lowerCount = validFunctionals.filter(
+      m =>
+        LOWER_BODY_MUSCLES.has(m.primaryMuscleGroup) ||
+        m.secondaryMuscles.some(sm => LOWER_BODY_MUSCLES.has(sm))
+    ).length;
+    const hasUpper = upperCount > 0;
+    const hasLower = lowerCount > 0;
+
     switch (hint) {
       case 'posterior_and_conditioning': {
         const hasPosterior = validFunctionals.some(
@@ -434,14 +476,12 @@ function scoreMuscleDistribution(
         break;
       }
       case 'distributed': {
-        const hasUpper = validFunctionals.some(m => UPPER_BODY_MUSCLES.has(m.primaryMuscleGroup));
-        const hasLower = validFunctionals.some(m => LOWER_BODY_MUSCLES.has(m.primaryMuscleGroup));
         const hasCore = validFunctionals.some(
           m =>
             CORE_MUSCLES.has(m.primaryMuscleGroup) ||
             m.secondaryMuscles.some(sm => CORE_MUSCLES.has(sm))
         );
-        if (hasUpper && hasLower) {
+        if ((hasUpper && hasLower) || (hasFullBody && validFunctionals.length >= 2)) {
           baseScore += 0.08;
           rationale.push('Distribuzione equilibrata superiore/inferiore coerente con profilo "aerobic_endurance".');
         }
@@ -451,29 +491,26 @@ function scoreMuscleDistribution(
         break;
       }
       case 'low_impact_distributed': {
-        const hasUpper = validFunctionals.some(m => UPPER_BODY_MUSCLES.has(m.primaryMuscleGroup));
-        const hasLower = validFunctionals.some(m => LOWER_BODY_MUSCLES.has(m.primaryMuscleGroup));
-        if (hasUpper && hasLower) {
+        if ((hasUpper && hasLower) || (hasFullBody && validFunctionals.length >= 2)) {
           baseScore += 0.08;
           rationale.push('Distribuzione equilibrata a basso impatto coerente con "low_impact_aerobic".');
         }
         break;
       }
       case 'local_muscular_endurance': {
-        // Strength endurance: rewards presence of both pushing/pulling or upper/lower resistance movements
-        const upperCount = validFunctionals.filter(m => UPPER_BODY_MUSCLES.has(m.primaryMuscleGroup)).length;
-        const lowerCount = validFunctionals.filter(m => LOWER_BODY_MUSCLES.has(m.primaryMuscleGroup)).length;
-        if (upperCount >= 1 && lowerCount >= 1) {
+        // Strength endurance: rewards presence of upper/lower resistance movements or complementary full-body stimulus
+        if (
+          (upperCount >= 1 && lowerCount >= 1) ||
+          (hasFullBody && (upperCount >= 1 || lowerCount >= 1 || fullCount >= 2))
+        ) {
           baseScore += 0.08;
           rationale.push('Distribuzione mirata a resistenza muscolare locale ("strength_endurance").');
         }
         break;
       }
       case 'explosive_full_body': {
-        // Power sprint: rewards full-body involvement
-        const hasUpper = validFunctionals.some(m => UPPER_BODY_MUSCLES.has(m.primaryMuscleGroup));
-        const hasLower = validFunctionals.some(m => LOWER_BODY_MUSCLES.has(m.primaryMuscleGroup));
-        if (hasUpper && hasLower) {
+        // Power sprint: rewards explicit 'full' body movements as well as upper + lower combinations
+        if (hasFullBody || (hasUpper && hasLower)) {
           baseScore += 0.08;
           rationale.push('Coinvolgimento full-body coerente con "power_sprint".');
         }
@@ -735,10 +772,20 @@ function scoreProfileAffinity(
       );
     } else {
       validPatternCount++;
+      const validSecondary = m.secondaryPatterns.filter(
+        sp => VALID_MOVEMENT_PATTERN_SET.has(sp) && sp !== m.primaryPattern
+      );
+      const secMatchesPreferred = validSecondary.some(sp => preferredSet.has(sp));
+      const secMatchesSecondary = validSecondary.some(sp => secondarySet.has(sp));
+
       if (preferredSet.has(m.primaryPattern)) {
         patternScoreSum += 1.0;
       } else if (secondarySet.has(m.primaryPattern)) {
-        patternScoreSum += 0.65;
+        patternScoreSum += secMatchesPreferred ? 0.70 : 0.65;
+      } else if (secMatchesPreferred) {
+        patternScoreSum += 0.45;
+      } else if (secMatchesSecondary) {
+        patternScoreSum += 0.35;
       } else {
         patternScoreSum += 0.25;
       }
@@ -853,11 +900,66 @@ function scoreProfileAffinity(
   };
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/**
+ * Computes a bounded exposure severity in [0, 1] from primary (1.0x) and secondary (0.5x)
+ * set counts without coercing null/missing counts into zero.
+ */
+function resolveExposureSeverity(params: {
+  primaryExerciseCount: number;
+  secondaryExerciseCount: number;
+  primarySets: number | null;
+  secondarySets: number | null;
+}): { severity: number; hasMissingQuantData: boolean } {
+  const { primaryExerciseCount, secondaryExerciseCount, primarySets, secondarySets } = params;
+  const hasPrimaryNumeric = isFiniteNumber(primarySets);
+  const hasSecondaryNumeric = isFiniteNumber(secondarySets);
+
+  const missingPrimary = primaryExerciseCount > 0 && !hasPrimaryNumeric;
+  const missingSecondary = secondaryExerciseCount > 0 && !hasSecondaryNumeric;
+  const hasMissingQuantData =
+    missingPrimary ||
+    missingSecondary ||
+    (primaryExerciseCount === 0 && secondaryExerciseCount === 0 && !hasPrimaryNumeric && !hasSecondaryNumeric);
+
+  if (!hasPrimaryNumeric && !hasSecondaryNumeric) {
+    // Structural count fallback strictly when counts are known without synthesizing set numbers
+    if (primaryExerciseCount >= 2) {
+      return { severity: 0.75, hasMissingQuantData };
+    }
+    if (primaryExerciseCount === 1 && secondaryExerciseCount >= 2) {
+      return { severity: 0.45, hasMissingQuantData };
+    }
+    return { severity: 0, hasMissingQuantData };
+  }
+
+  const weightedSets =
+    (hasPrimaryNumeric ? Math.max(0, primarySets) : 0) * 1.0 +
+    (hasSecondaryNumeric ? Math.max(0, secondarySets) : 0) * 0.5;
+
+  let severity = 0;
+  if (weightedSets >= 6 || primaryExerciseCount >= 2) {
+    severity = 1.0;
+  } else if (weightedSets >= 3) {
+    severity = 0.75;
+  } else if (weightedSets > 1) {
+    severity = 0.50;
+  }
+
+  return { severity, hasMissingQuantData };
+}
+
 /**
  * Dimension E: Context synergy (executed or planned prior session work).
  *
  * Rules:
  * - Only resolved S1-R snapshots are evaluated. S1-U, S2, S3 are ignored.
+ * - Evaluates both primary and secondary patterns/muscles on context exposures and candidate movements.
+ * - Bounded per-movement penalties prevent composite movements from suffering disproportionate multi-hit stacks.
+ * - Never invents synthetic muscle mappings for muscleGroup: 'full'.
  * - Missing/standalone context is explicitly 'not_applicable' with score: null.
  * - Empty context without observable exposures is 'not_applicable' (or 'not_evaluable' when data quality gaps exist).
  * - Distinguishes executed (completed / started work) from planned (scheduled work).
@@ -894,116 +996,333 @@ function scoreContextSynergy(
   const isExecuted = mode === 'executed';
   let hasMissingExposureQuantData = false;
 
-  // 1. Check prior pattern exposures (never coerce null -> 0)
-  const heavilyExposedPatterns = new Set<MovementPattern>();
+  // 1. Check prior pattern exposures (primary + secondary, never coerce null -> 0)
+  const patternSeverityMap = new Map<MovementPattern, number>();
   for (const exp of context.patternExposures) {
-    const rawCount = isExecuted
-      ? exp.primaryCompletedSets ?? exp.completedSets
-      : exp.primaryPlannedSets ?? exp.plannedSets;
-    const hasNumericCount = typeof rawCount === 'number' && Number.isFinite(rawCount);
-    if (!hasNumericCount) {
+    const primarySets = isExecuted
+      ? exp.primaryCompletedSets ?? (exp.secondaryExerciseCount === 0 ? exp.completedSets : null)
+      : exp.primaryPlannedSets ?? (exp.secondaryExerciseCount === 0 ? exp.plannedSets : null);
+    const secondarySets = isExecuted ? exp.secondaryCompletedSets : exp.secondaryPlannedSets;
+
+    const { severity, hasMissingQuantData } = resolveExposureSeverity({
+      primaryExerciseCount: exp.primaryExerciseCount,
+      secondaryExerciseCount: exp.secondaryExerciseCount,
+      primarySets,
+      secondarySets,
+    });
+
+    if (hasMissingQuantData) {
       hasMissingExposureQuantData = true;
+      missingDataWarnings.push(
+        `Dati quantitativi incompleti nel contesto per pattern "${exp.pattern}": valori mancanti non convertiti in zero.`
+      );
     }
-    if ((hasNumericCount && rawCount >= 4) || exp.primaryExerciseCount >= 2) {
-      heavilyExposedPatterns.add(exp.pattern);
+    if (severity > 0) {
+      const prev = patternSeverityMap.get(exp.pattern) ?? 0;
+      if (severity > prev) {
+        patternSeverityMap.set(exp.pattern, severity);
+      }
     }
   }
 
-  let patternOverlapCount = 0;
+  let primaryPatternOverlapCount = 0;
+  let secondaryPatternOverlapCount = 0;
+  let totalPatternPenalty = 0;
+
   for (const m of movements) {
-    if (heavilyExposedPatterns.has(m.primaryPattern)) {
-      patternOverlapCount++;
+    const primarySeverity = VALID_MOVEMENT_PATTERN_SET.has(m.primaryPattern)
+      ? (patternSeverityMap.get(m.primaryPattern) ?? 0)
+      : 0;
+    if (primarySeverity > 0) {
+      primaryPatternOverlapCount++;
     }
+
+    const uniqueSecondary = new Set<MovementPattern>();
+    for (const sp of m.secondaryPatterns) {
+      if (VALID_MOVEMENT_PATTERN_SET.has(sp) && sp !== m.primaryPattern) {
+        uniqueSecondary.add(sp);
+      }
+    }
+
+    let secondaryContribution = 0;
+    let matchedSecondaryForMovement = false;
+    for (const sp of uniqueSecondary) {
+      const secSeverity = patternSeverityMap.get(sp) ?? 0;
+      if (secSeverity > 0) {
+        matchedSecondaryForMovement = true;
+        secondaryContribution += secSeverity * 0.06;
+      }
+    }
+    if (matchedSecondaryForMovement) {
+      secondaryPatternOverlapCount++;
+    }
+
+    const movementPatternPenalty = Math.min(
+      0.20,
+      primarySeverity * 0.15 + Math.min(0.09, secondaryContribution)
+    );
+    totalPatternPenalty += movementPatternPenalty;
   }
 
   if (context.patternExposures.length > 0) {
-    if (patternOverlapCount > 0) {
-      baseScore -= patternOverlapCount * 0.15;
-      if (isExecuted) {
-        rationale.push(
-          `Sovrapposizione di pattern con lavoro completato: ${patternOverlapCount} movimenti sollecitano pattern già eseguiti nella seduta.`
-        );
-      } else {
-        rationale.push(
-          `Sovrapposizione di pattern con lavoro programmato: ${patternOverlapCount} movimenti coincidono con pattern pianificati nella scheda.`
-        );
+    if (totalPatternPenalty > 0) {
+      baseScore -= totalPatternPenalty;
+      const details: string[] = [];
+      if (primaryPatternOverlapCount > 0) {
+        details.push(`${primaryPatternOverlapCount} su pattern primario`);
       }
+      if (secondaryPatternOverlapCount > 0) {
+        details.push(`${secondaryPatternOverlapCount} su pattern secondario`);
+      }
+      rationale.push(
+        isExecuted
+          ? `Sovrapposizione di pattern con lavoro completato (${details.join(', ')}).`
+          : `Sovrapposizione di pattern con lavoro programmato (${details.join(', ')}).`
+      );
     } else {
-      if (isExecuted) {
-        rationale.push('Nessuna sovrapposizione primaria con i pattern del lavoro completato.');
-      } else {
-        rationale.push('Nessuna sovrapposizione primaria con i pattern del lavoro pianificato.');
+      rationale.push(
+        isExecuted
+          ? 'Nessuna sovrapposizione di pattern (primari o secondari) con il lavoro completato.'
+          : 'Nessuna sovrapposizione di pattern (primari o secondari) con il lavoro pianificato.'
+      );
+    }
+  }
+
+  // 2. Check prior muscle exposures (primary + secondary, never coerce null -> 0, never expand 'full')
+  const muscleSeverityMap = new Map<MuscleGroup, number>();
+  for (const exp of context.muscleExposures) {
+    const primarySets = isExecuted ? exp.primaryCompletedSets : exp.primaryPlannedSets;
+    const secondarySets = isExecuted ? exp.secondaryCompletedSets : exp.secondaryPlannedSets;
+
+    const { severity, hasMissingQuantData } = resolveExposureSeverity({
+      primaryExerciseCount: exp.primaryExerciseCount,
+      secondaryExerciseCount: exp.secondaryExerciseCount,
+      primarySets,
+      secondarySets,
+    });
+
+    if (hasMissingQuantData) {
+      hasMissingExposureQuantData = true;
+      missingDataWarnings.push(
+        `Dati quantitativi incompleti nel contesto per distretto "${exp.muscleGroup}": valori mancanti non convertiti in zero.`
+      );
+    }
+    if (severity > 0) {
+      const prev = muscleSeverityMap.get(exp.muscleGroup) ?? 0;
+      if (severity > prev) {
+        muscleSeverityMap.set(exp.muscleGroup, severity);
       }
     }
   }
 
-  // 2. Check prior muscle exposures (never coerce null -> 0)
-  const heavilyExposedMuscles = new Set<MuscleGroup>();
-  for (const exp of context.muscleExposures) {
-    const rawCount = isExecuted ? exp.primaryCompletedSets : exp.primaryPlannedSets;
-    const hasNumericCount = typeof rawCount === 'number' && Number.isFinite(rawCount);
-    if (!hasNumericCount) {
-      hasMissingExposureQuantData = true;
-    }
-    if ((hasNumericCount && rawCount >= 4) || exp.primaryExerciseCount >= 2) {
-      heavilyExposedMuscles.add(exp.muscleGroup);
-    }
-  }
+  let primaryMuscleOverlapCount = 0;
+  let secondaryMuscleOverlapCount = 0;
+  let hasFullBodyMovementWithMuscleContext = false;
+  let totalMusclePenalty = 0;
 
-  let muscleOverlapCount = 0;
   for (const m of movements) {
-    if (heavilyExposedMuscles.has(m.primaryMuscleGroup)) {
-      muscleOverlapCount++;
+    if (m.primaryMuscleGroup === 'full') {
+      if (context.muscleExposures.length > 0) {
+        hasFullBodyMovementWithMuscleContext = true;
+      }
+      // Do NOT synthesize muscle groups for 'full'; only check explicit 'full' exposure if present
+      const explicitFullSeverity = muscleSeverityMap.get('full') ?? 0;
+      if (explicitFullSeverity > 0) {
+        primaryMuscleOverlapCount++;
+        totalMusclePenalty += Math.min(0.20, explicitFullSeverity * 0.15);
+      }
+      continue;
     }
+
+    const primarySeverity = VALID_MUSCLE_GROUP_SET.has(m.primaryMuscleGroup)
+      ? (muscleSeverityMap.get(m.primaryMuscleGroup) ?? 0)
+      : 0;
+    if (primarySeverity > 0) {
+      primaryMuscleOverlapCount++;
+    }
+
+    const uniqueSecondary = new Set<MuscleGroup>();
+    for (const sm of m.secondaryMuscles) {
+      if (
+        VALID_MUSCLE_GROUP_SET.has(sm) &&
+        sm !== 'full' &&
+        sm !== m.primaryMuscleGroup
+      ) {
+        uniqueSecondary.add(sm);
+      }
+    }
+
+    let secondaryContribution = 0;
+    let matchedSecondaryForMovement = false;
+    for (const sm of uniqueSecondary) {
+      const secSeverity = muscleSeverityMap.get(sm) ?? 0;
+      if (secSeverity > 0) {
+        matchedSecondaryForMovement = true;
+        secondaryContribution += secSeverity * 0.06;
+      }
+    }
+    if (matchedSecondaryForMovement) {
+      secondaryMuscleOverlapCount++;
+    }
+
+    const movementMusclePenalty = Math.min(
+      0.20,
+      primarySeverity * 0.15 + Math.min(0.09, secondaryContribution)
+    );
+    totalMusclePenalty += movementMusclePenalty;
   }
 
   if (context.muscleExposures.length > 0) {
-    if (muscleOverlapCount > 0) {
-      baseScore -= muscleOverlapCount * 0.15;
-      if (isExecuted) {
-        rationale.push(
-          `Sovrapposizione muscolare con lavoro completato: ${muscleOverlapCount} movimenti su distretti già stimolati.`
-        );
-      } else {
-        rationale.push(
-          `Sovrapposizione muscolare con lavoro programmato: ${muscleOverlapCount} movimenti su distretti pianificati.`
-        );
+    if (totalMusclePenalty > 0) {
+      baseScore -= totalMusclePenalty;
+      const details: string[] = [];
+      if (primaryMuscleOverlapCount > 0) {
+        details.push(`${primaryMuscleOverlapCount} su distretto primario`);
       }
+      if (secondaryMuscleOverlapCount > 0) {
+        details.push(`${secondaryMuscleOverlapCount} su distretto secondario`);
+      }
+      rationale.push(
+        isExecuted
+          ? `Sovrapposizione muscolare con lavoro completato (${details.join(', ')}).`
+          : `Sovrapposizione muscolare con lavoro programmato (${details.join(', ')}).`
+      );
     } else {
-      if (isExecuted) {
-        rationale.push('Distretti muscolari complementari rispetto al lavoro completato.');
-      } else {
-        rationale.push('Distretti muscolari complementari rispetto al lavoro pianificato.');
-      }
+      rationale.push(
+        isExecuted
+          ? 'Distretti muscolari complementari rispetto al lavoro completato.'
+          : 'Distretti muscolari complementari rispetto al lavoro pianificato.'
+      );
+    }
+    if (hasFullBodyMovementWithMuscleContext) {
+      rationale.push(
+        'Movimento classificato "full": valutato sui pattern motori reali senza espansione muscolare sintetica.'
+      );
     }
   }
 
-  // 3. Check resolved prior METCON movements (Strict S1-R only)
+  // 3. Check resolved prior METCON movements (Strict S1-R only: variant repeat + semantic pattern/muscle overlap)
   let resolvedMetconCount = 0;
   if (context.metcon && context.metcon.movements.length > 0) {
     const priorResolvedVariantIds = new Set<string>();
+    const priorS1RPrimaryPatterns = new Set<MovementPattern>();
+    const priorS1RSecondaryPatterns = new Set<MovementPattern>();
+    const priorS1RPrimaryMuscles = new Set<MuscleGroup>();
+    const priorS1RSecondaryMuscles = new Set<MuscleGroup>();
+
     for (const mov of context.metcon.movements) {
-      if (
-        mov.snapshotStatus === 'resolved' &&
-        mov.snapshotCategory === 'S1-R' &&
-        typeof mov.variantId === 'string'
-      ) {
-        priorResolvedVariantIds.add(mov.variantId);
+      if (mov.snapshotStatus === 'resolved' && mov.snapshotCategory === 'S1-R') {
         resolvedMetconCount++;
+        if (typeof mov.variantId === 'string') {
+          priorResolvedVariantIds.add(mov.variantId);
+        }
+        if (mov.primaryPattern && VALID_MOVEMENT_PATTERN_SET.has(mov.primaryPattern)) {
+          priorS1RPrimaryPatterns.add(mov.primaryPattern);
+        }
+        for (const sp of mov.secondaryPatterns) {
+          if (VALID_MOVEMENT_PATTERN_SET.has(sp)) {
+            priorS1RSecondaryPatterns.add(sp);
+          }
+        }
+        if (
+          mov.primaryMuscleGroup &&
+          VALID_MUSCLE_GROUP_SET.has(mov.primaryMuscleGroup) &&
+          mov.primaryMuscleGroup !== 'full'
+        ) {
+          priorS1RPrimaryMuscles.add(mov.primaryMuscleGroup);
+        }
+        for (const sm of mov.secondaryMuscles) {
+          if (VALID_MUSCLE_GROUP_SET.has(sm) && sm !== 'full') {
+            priorS1RSecondaryMuscles.add(sm);
+          }
+        }
       }
     }
 
     let repeatedVariantCount = 0;
+    let semanticOverlapCount = 0;
+    let metconS1RPenalty = 0;
+
     for (const m of movements) {
+      // Exact variant match takes precedence without stacking extra S1-R semantic penalties on the same item
       if (priorResolvedVariantIds.has(m.variantId)) {
         repeatedVariantCount++;
+        metconS1RPenalty += 0.25;
+        continue;
+      }
+
+      let patPenalty = 0;
+      if (VALID_MOVEMENT_PATTERN_SET.has(m.primaryPattern)) {
+        if (priorS1RPrimaryPatterns.has(m.primaryPattern)) {
+          patPenalty += 0.08;
+        } else if (priorS1RSecondaryPatterns.has(m.primaryPattern)) {
+          patPenalty += 0.04;
+        }
+      }
+      let secPatAcc = 0;
+      for (const sp of new Set(m.secondaryPatterns)) {
+        if (!VALID_MOVEMENT_PATTERN_SET.has(sp) || sp === m.primaryPattern) continue;
+        if (priorS1RPrimaryPatterns.has(sp)) {
+          secPatAcc += 0.04;
+        } else if (priorS1RSecondaryPatterns.has(sp)) {
+          secPatAcc += 0.02;
+        }
+      }
+      patPenalty = Math.min(0.10, patPenalty + Math.min(0.06, secPatAcc));
+
+      let musPenalty = 0;
+      if (m.primaryMuscleGroup !== 'full' && VALID_MUSCLE_GROUP_SET.has(m.primaryMuscleGroup)) {
+        if (priorS1RPrimaryMuscles.has(m.primaryMuscleGroup)) {
+          musPenalty += 0.08;
+        } else if (priorS1RSecondaryMuscles.has(m.primaryMuscleGroup)) {
+          musPenalty += 0.04;
+        }
+        let secMusAcc = 0;
+        for (const sm of new Set(m.secondaryMuscles)) {
+          if (!VALID_MUSCLE_GROUP_SET.has(sm) || sm === 'full' || sm === m.primaryMuscleGroup) continue;
+          if (priorS1RPrimaryMuscles.has(sm)) {
+            secMusAcc += 0.04;
+          } else if (priorS1RSecondaryMuscles.has(sm)) {
+            secMusAcc += 0.02;
+          }
+        }
+        musPenalty = Math.min(0.10, musPenalty + Math.min(0.06, secMusAcc));
+      }
+
+      const combinedSemanticPenalty = Math.min(0.18, patPenalty + musPenalty);
+      if (combinedSemanticPenalty > 0) {
+        semanticOverlapCount++;
+        metconS1RPenalty += combinedSemanticPenalty;
       }
     }
 
     if (repeatedVariantCount > 0) {
-      baseScore -= repeatedVariantCount * 0.25;
+      baseScore -= metconS1RPenalty;
       rationale.push(
-        `Ripetizione di varianti già presenti nel METCON precedente (S1-R): ${repeatedVariantCount}.`
+        isExecuted
+          ? `Ripetizione di varianti già presenti nel METCON precedente (S1-R): ${repeatedVariantCount}${
+              semanticOverlapCount > 0
+                ? `, più ${semanticOverlapCount} sovrapposizioni semantiche di pattern/distretto`
+                : ''
+            }.`
+          : `Ripetizione di varianti già presenti nel METCON programmato (S1-R): ${repeatedVariantCount}${
+              semanticOverlapCount > 0
+                ? `, più ${semanticOverlapCount} sovrapposizioni semantiche di pattern/distretto`
+                : ''
+            }.`
+      );
+    } else if (semanticOverlapCount > 0) {
+      baseScore -= metconS1RPenalty;
+      rationale.push(
+        isExecuted
+          ? `Sovrapposizione di pattern/distretti con movimenti risolti (S1-R) del METCON precedente: ${semanticOverlapCount}.`
+          : `Sovrapposizione di pattern/distretti con movimenti risolti (S1-R) del METCON programmato: ${semanticOverlapCount}.`
+      );
+    } else if (resolvedMetconCount > 0) {
+      rationale.push(
+        isExecuted
+          ? 'Nessuna sovrapposizione con i movimenti risolti (S1-R) del METCON precedente.'
+          : 'Nessuna sovrapposizione con i movimenti risolti (S1-R) del METCON programmato.'
       );
     }
   }
@@ -1146,14 +1465,14 @@ function scoreContextSynergy(
 /**
  * Pure multidimensional evaluator for complete candidate compositions.
  *
- * Guarantees in M.3.2.9.3.1-R / M.3.2.9.3.3 / M.3.2.9.3.4:
+ * Guarantees in M.3.2.9.3.1-R / M.3.2.9.3.3 / M.3.2.9.3.4 / M.4.1:
  * - NO premature ranking or arbitrary composite weighting (totalScore is explicitly null).
- * - 5 distinct, transparent dimensions with evaluability status.
+ * - 5 distinct, transparent dimensions without double-counting profile pattern matching inside motorPattern.
  * - Missing/invalid metadata explicitly warned and not treated as zero/favorable.
  * - Cardio evaluated according to actual profile role, not inflating functional pattern variety.
  * - Executed vs Planned context strictly separated (including completed/started/planned cardio).
  * - Zero arbitrary cardio duration/calorie thresholds and zero undocumented intensity score bonuses.
- * - S1-R strictly respected (S1-U/S2/S3 ignored without semantic guessing).
+ * - S1-R strictly respected (S1-U/S2/S3 ignored without semantic guessing; primary+secondary overlaps evaluated).
  * - Deterministic, order-independent.
  * - Zero input mutations, zero random, zero timestamp.
  */
@@ -1162,7 +1481,7 @@ export function scoreComposition(params: ScoreCompositionParams): ScoredComposit
   const canonicalAllMovements = getCanonicalMovements(tuple);
   const canonicalFunctionals = getCanonicalFunctionals(tuple);
 
-  const patternDetail = scoreMotorPattern(canonicalFunctionals, profile);
+  const patternDetail = scoreMotorPattern(canonicalFunctionals);
   const muscleDetail = scoreMuscleDistribution(canonicalFunctionals, profile);
   const stressDetail = scoreJointSpinalStress(canonicalAllMovements, profile);
   const profileDetail = scoreProfileAffinity(tuple, canonicalFunctionals, profile);

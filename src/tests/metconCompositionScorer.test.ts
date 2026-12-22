@@ -944,3 +944,473 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
     expect(resGapped.breakdown.contextSynergy.missingDataWarnings.length).toBeGreaterThan(0);
   });
 });
+
+describe('M.4.1 — Semantic Integrity, Context Synergy & Scoring Consistency Unit Tests', () => {
+  const airSquat = makeMockCandidate({
+    variantId: 'm41_air_squat',
+    primaryPattern: 'squat',
+    secondaryPatterns: [],
+    primaryMuscleGroup: 'gambe',
+    secondaryMuscles: ['glutei'],
+  });
+  const strictPress = makeMockCandidate({
+    variantId: 'm41_strict_press',
+    primaryPattern: 'push_vertical',
+    secondaryPatterns: [],
+    primaryMuscleGroup: 'spalle',
+    secondaryMuscles: ['braccia'],
+  });
+  const thrusterFull = makeMockCandidate({
+    variantId: 'm41_thruster',
+    primaryPattern: 'squat',
+    secondaryPatterns: ['push_vertical'],
+    primaryMuscleGroup: 'full',
+    secondaryMuscles: [],
+  });
+  const compositeManMaker = makeMockCandidate({
+    variantId: 'm41_man_maker',
+    primaryPattern: 'hinge',
+    secondaryPatterns: ['push_horizontal', 'pull_horizontal', 'squat'],
+    primaryMuscleGroup: 'full',
+    secondaryMuscles: [],
+  });
+  const cleanCore = makeMockCandidate({
+    variantId: 'm41_plank',
+    primaryPattern: 'core_stability',
+    secondaryPatterns: [],
+    primaryMuscleGroup: 'core',
+    secondaryMuscles: [],
+  });
+  const cleanPullup = makeMockCandidate({
+    variantId: 'm41_pull_up',
+    primaryPattern: 'pull_vertical',
+    secondaryPatterns: [],
+    primaryMuscleGroup: 'dorso',
+    secondaryMuscles: ['braccia'],
+  });
+  const rowUpper = makeMockCandidate({
+    variantId: 'm41_row',
+    primaryPattern: 'pull_horizontal',
+    secondaryPatterns: [],
+    primaryMuscleGroup: 'dorso',
+    secondaryMuscles: ['braccia'],
+  });
+  const swingPosterior = makeMockCandidate({
+    variantId: 'm41_kb_swing',
+    primaryPattern: 'hinge',
+    secondaryPatterns: ['ballistic_power'],
+    primaryMuscleGroup: 'catena_posteriore',
+    secondaryMuscles: ['glutei', 'dorso'],
+  });
+  const tricepsFocus = makeMockCandidate({
+    variantId: 'm41_dips',
+    primaryPattern: 'push_vertical',
+    secondaryPatterns: ['push_horizontal'],
+    primaryMuscleGroup: 'braccia',
+    secondaryMuscles: ['petto', 'spalle'],
+  });
+
+  // G1a. Context synergy: secondary pattern & muscle exposures + candidate secondaryPatterns/secondaryMuscles
+  it('G1a. detects secondary pattern and secondary muscle overlaps in both context exposures and candidate movements', () => {
+    // Session had Military Press (push_vertical 3x8) + Bench Press (push_horizontal 4x8) -> heavy push_vertical + secondary braccia (7 sets)
+    const ctxUpperPush = makeMockContext({
+      requestedMode: 'executed',
+      patternExposures: [
+        {
+          pattern: 'push_vertical',
+          exerciseCount: 1,
+          primaryExerciseCount: 1,
+          secondaryExerciseCount: 0,
+          completedSets: 3,
+          plannedSets: null,
+          primaryCompletedSets: 3,
+          secondaryCompletedSets: null,
+          primaryPlannedSets: null,
+          secondaryPlannedSets: null,
+        },
+        {
+          pattern: 'push_horizontal',
+          exerciseCount: 1,
+          primaryExerciseCount: 1,
+          secondaryExerciseCount: 0,
+          completedSets: 4,
+          plannedSets: null,
+          primaryCompletedSets: 4,
+          secondaryCompletedSets: null,
+          primaryPlannedSets: null,
+          secondaryPlannedSets: null,
+        },
+      ],
+      muscleExposures: [
+        {
+          muscleGroup: 'braccia',
+          exerciseCount: 2,
+          primaryExerciseCount: 0,
+          secondaryExerciseCount: 2,
+          primaryCompletedSets: 0,
+          secondaryCompletedSets: 7,
+          primaryPlannedSets: null,
+          secondaryPlannedSets: null,
+          loadKgTonnage: null,
+          loadKgPerSideTonnage: null,
+        },
+      ],
+    });
+
+    // Thruster hits push_vertical via secondaryPatterns; Strict Press hits push_vertical via primaryPattern; Swing+Core hits neither
+    const resClean = scoreComposition({
+      tuple: { functionals: [swingPosterior, cleanCore] },
+      context: ctxUpperPush,
+    });
+    const resSecPat = scoreComposition({
+      tuple: { functionals: [thrusterFull, swingPosterior] },
+      context: ctxUpperPush,
+    });
+    const resPrimPat = scoreComposition({
+      tuple: { functionals: [strictPress, swingPosterior] },
+      context: ctxUpperPush,
+    });
+    const resSecMuscle = scoreComposition({
+      tuple: { functionals: [tricepsFocus, swingPosterior] },
+      context: ctxUpperPush,
+    });
+
+    // Secondary pattern hit on thruster is penalized vs clean hinge+core, and primary pattern hit on strictPress is penalized even more
+    expect(resSecPat.breakdown.contextSynergy.score!).toBeLessThan(
+      resClean.breakdown.contextSynergy.score!
+    );
+    expect(resPrimPat.breakdown.contextSynergy.score!).toBeLessThan(
+      resSecPat.breakdown.contextSynergy.score!
+    );
+    // Secondary muscle exposure on braccia penalizes tricepsFocus (primary braccia + push_vertical)
+    expect(resSecMuscle.breakdown.contextSynergy.score!).toBeLessThan(
+      resClean.breakdown.contextSynergy.score!
+    );
+  });
+
+  // G1b. Composite bounding & no synthetic muscle expansion for 'full'
+  it('G1b. bounds composite penalties and never synthesizes fake muscles for primaryMuscleGroup "full"', () => {
+    const ctxBroad = makeMockContext({
+      requestedMode: 'executed',
+      patternExposures: [
+        {
+          pattern: 'push_horizontal',
+          exerciseCount: 2,
+          primaryExerciseCount: 2,
+          secondaryExerciseCount: 0,
+          completedSets: 6,
+          plannedSets: null,
+          primaryCompletedSets: 6,
+          secondaryCompletedSets: null,
+          primaryPlannedSets: null,
+          secondaryPlannedSets: null,
+        },
+        {
+          pattern: 'pull_horizontal',
+          exerciseCount: 2,
+          primaryExerciseCount: 2,
+          secondaryExerciseCount: 0,
+          completedSets: 6,
+          plannedSets: null,
+          primaryCompletedSets: 6,
+          secondaryCompletedSets: null,
+          primaryPlannedSets: null,
+          secondaryPlannedSets: null,
+        },
+        {
+          pattern: 'squat',
+          exerciseCount: 2,
+          primaryExerciseCount: 2,
+          secondaryExerciseCount: 0,
+          completedSets: 6,
+          plannedSets: null,
+          primaryCompletedSets: 6,
+          secondaryCompletedSets: null,
+          primaryPlannedSets: null,
+          secondaryPlannedSets: null,
+        },
+      ],
+      muscleExposures: [
+        {
+          muscleGroup: 'gambe',
+          exerciseCount: 2,
+          primaryExerciseCount: 2,
+          secondaryExerciseCount: 0,
+          primaryCompletedSets: 6,
+          secondaryCompletedSets: 0,
+          primaryPlannedSets: null,
+          secondaryPlannedSets: null,
+          loadKgTonnage: null,
+          loadKgPerSideTonnage: null,
+        },
+      ],
+    });
+
+    const resComposite = scoreComposition({
+      tuple: { functionals: [compositeManMaker, swingPosterior] },
+      context: ctxBroad,
+    });
+
+    // Pattern penalty is bounded per movement (<= 0.20, so >= 0.80) and no synthetic muscle penalty is added for 'full'
+    expect(resComposite.breakdown.contextSynergy.score).toBeGreaterThanOrEqual(0.8);
+    expect(resComposite.breakdown.contextSynergy.score).toBeLessThan(1.0);
+    expect(
+      resComposite.breakdown.contextSynergy.rationale.some(r =>
+        r.includes('senza espansione muscolare sintetica')
+      )
+    ).toBe(true);
+    expect(
+      resComposite.breakdown.contextSynergy.rationale.some(r =>
+        r.includes('Distretti muscolari complementari')
+      )
+    ).toBe(true);
+
+    // Also verify muscleDistribution handles 'full' in muscleFocusHint cleanly
+    const powerSprint = getConditioningProfile('power_sprint')!;
+    const resFullFocus = scoreComposition({
+      tuple: { functionals: [thrusterFull, cleanPullup] },
+      profile: powerSprint,
+    });
+    expect(
+      resFullFocus.breakdown.muscleDistribution.rationale.some(r => r.includes('power_sprint'))
+    ).toBe(true);
+  });
+
+  // G1c. Prior METCON S1-R semantic overlap (patterns + muscles) vs exact repeat vs S1-U/S2/S3
+  it('G1c. evaluates prior METCON S1-R semantic overlaps without double-penalizing exact repeats and strictly ignoring S1-U/S2/S3', () => {
+    const s1rPull: MetconBridgedMovementExposure = {
+      name: 'Pull-up Precedente',
+      repsOrDist: '10',
+      variantId: 'prior_pullup_id',
+      snapshotStatus: 'resolved',
+      snapshotCategory: 'S1-R',
+      primaryPattern: 'pull_vertical',
+      secondaryPatterns: ['pull_horizontal'],
+      primaryMuscleGroup: 'dorso',
+      secondaryMuscles: ['braccia'],
+      jointImpact: 'low',
+      lumbarLoad: 'none',
+      axialLoad: 'none',
+      technicalComplexity: 'intermediate',
+      eligibilityRestrictions: [],
+      isBodyweight: true,
+      isCardio: false,
+      snapshotError: null,
+    };
+    const s2LegacySquat: MetconBridgedMovementExposure = {
+      name: 'Legacy Squat',
+      repsOrDist: '15',
+      variantId: null,
+      snapshotStatus: 'legacy_missing',
+      snapshotCategory: 'S2',
+      primaryPattern: 'squat',
+      secondaryPatterns: [],
+      primaryMuscleGroup: 'gambe',
+      secondaryMuscles: [],
+      jointImpact: null,
+      lumbarLoad: null,
+      axialLoad: null,
+      technicalComplexity: null,
+      eligibilityRestrictions: [],
+      isBodyweight: null,
+      isCardio: null,
+      snapshotError: null,
+    };
+    const s3InvalidPress: MetconBridgedMovementExposure = {
+      name: 'Invalid Press',
+      repsOrDist: '12',
+      variantId: 'bad_id',
+      snapshotStatus: 'invalid',
+      snapshotCategory: 'S3',
+      primaryPattern: 'push_vertical',
+      secondaryPatterns: [],
+      primaryMuscleGroup: 'spalle',
+      secondaryMuscles: [],
+      jointImpact: null,
+      lumbarLoad: null,
+      axialLoad: null,
+      technicalComplexity: null,
+      eligibilityRestrictions: [],
+      isBodyweight: null,
+      isCardio: null,
+      snapshotError: 'corrupt',
+    };
+
+    const ctxMetcon = makeMockContext({
+      requestedMode: 'executed',
+      metcon: {
+        present: true,
+        executionState: 'executed',
+        executionStatus: 'completed',
+        semanticClassificationStatus: 'partial',
+        snapshotDistribution: {
+          total: 3,
+          resolvedCount: 1,
+          unresolvedCount: 0,
+          legacyMissingCount: 1,
+          invalidCount: 1,
+        },
+        movements: [s1rPull, s2LegacySquat, s3InvalidPress],
+        title: 'Prior WOD',
+        type: 'amrap',
+        movementsCount: 3,
+        roundsCompleted: 4,
+        partialReps: 0,
+        elapsedTimeSec: 600,
+        targetRounds: null,
+        timeCapSec: 600,
+      },
+      dataQuality: {
+        isSourceComplete: false,
+        warnings: [],
+        hasIncompleteOrUnresolvedSnapshots: true,
+        hasUnclassifiedExercises: false,
+        hasMissingQuantitativeData: false,
+        legacyCardioWithoutStatus: false,
+      },
+    });
+
+    const exactRepeatCand = makeMockCandidate({
+      variantId: 'prior_pullup_id',
+      primaryPattern: 'pull_vertical',
+      secondaryPatterns: ['pull_horizontal'],
+      primaryMuscleGroup: 'dorso',
+      secondaryMuscles: ['braccia'],
+    });
+
+    const resUnrelated = scoreComposition({
+      tuple: { functionals: [airSquat, cleanCore] },
+      context: ctxMetcon,
+    });
+    const resSemanticMatch = scoreComposition({
+      tuple: { functionals: [cleanPullup, airSquat] },
+      context: ctxMetcon,
+    });
+    const resExactRepeat = scoreComposition({
+      tuple: { functionals: [exactRepeatCand, airSquat] },
+      context: ctxMetcon,
+    });
+
+    // S2 (squat/gambe) and S3 (push_vertical/spalle) are NOT evaluated -> clean unrelated tuple keeps 1.0
+    expect(resUnrelated.breakdown.contextSynergy.score).toBe(1.0);
+    // Semantic match against S1-R (different variantId, same pull_vertical/dorso) is penalized
+    expect(resSemanticMatch.breakdown.contextSynergy.score!).toBeLessThan(1.0);
+    // Exact repeat is penalized strictly more (-0.25) than semantic substitute, without stacking extra semantic penalty on top
+    expect(resExactRepeat.breakdown.contextSynergy.score!).toBe(0.75);
+    expect(resExactRepeat.breakdown.contextSynergy.score!).toBeLessThan(
+      resSemanticMatch.breakdown.contextSynergy.score!
+    );
+  });
+
+  // G2. Data integrity: no null -> 0 coercion and distinction between explicit 0 vs null
+  it('G2. never coerces null sets into 0 and distinguishes explicit 0 sets from missing quantitative data', () => {
+    const ctxNullSets = makeMockContext({
+      requestedMode: 'executed',
+      patternExposures: [
+        {
+          pattern: 'squat',
+          exerciseCount: 1,
+          primaryExerciseCount: 1,
+          secondaryExerciseCount: 0,
+          completedSets: null,
+          plannedSets: null,
+          primaryCompletedSets: null,
+          secondaryCompletedSets: null,
+          primaryPlannedSets: null,
+          secondaryPlannedSets: null,
+        },
+      ],
+    });
+
+    const ctxExplicitZeroSets = makeMockContext({
+      requestedMode: 'executed',
+      patternExposures: [
+        {
+          pattern: 'squat',
+          exerciseCount: 1,
+          primaryExerciseCount: 1,
+          secondaryExerciseCount: 0,
+          completedSets: 0,
+          plannedSets: null,
+          primaryCompletedSets: 0,
+          secondaryCompletedSets: null,
+          primaryPlannedSets: null,
+          secondaryPlannedSets: null,
+        },
+      ],
+    });
+
+    const resNull = scoreComposition({
+      tuple: { functionals: [airSquat, cleanPullup] },
+      context: ctxNullSets,
+    });
+    const resZero = scoreComposition({
+      tuple: { functionals: [airSquat, cleanPullup] },
+      context: ctxExplicitZeroSets,
+    });
+
+    expect(resNull.breakdown.contextSynergy.evaluability).toBe('partially_evaluable');
+    expect(resNull.breakdown.contextSynergy.missingDataWarnings.length).toBeGreaterThan(0);
+
+    expect(resZero.breakdown.contextSynergy.evaluability).toBe('fully_evaluable');
+    expect(resZero.breakdown.contextSynergy.missingDataWarnings).toHaveLength(0);
+    expect(resZero.breakdown.contextSynergy.score).toBe(1.0);
+  });
+
+  // G3. Scoring consistency: motorPattern decoupled from profile + primary-secondary pattern overlap + profileAffinity secondaryPatterns
+  it('G3. decouples motorPattern from profile, detects primary-secondary pattern overlap, and recognizes secondaryPatterns in profileAffinity', () => {
+    const profiles = [
+      null,
+      getConditioningProfile('aerobic_endurance')!,
+      getConditioningProfile('metabolic_threshold')!,
+      getConditioningProfile('strength_endurance')!,
+      getConditioningProfile('power_sprint')!,
+      getConditioningProfile('low_impact_aerobic')!,
+    ];
+
+    const baselineScores = profiles.map(profile =>
+      scoreComposition({
+        tuple: { functionals: [airSquat, strictPress, cleanPullup] },
+        profile,
+      }).breakdown.motorPattern
+    );
+
+    for (let i = 1; i < baselineScores.length; i++) {
+      expect(baselineScores[i].score).toBe(baselineScores[0].score);
+      expect(baselineScores[i].rationale).toEqual(baselineScores[0].rationale);
+    }
+
+    // DA-02: Thruster (primary squat, secondary push_vertical) + Strict Press (primary push_vertical) overlaps more than Air Squat + Strict Press
+    const cleanPair = scoreComposition({
+      tuple: { functionals: [airSquat, strictPress] },
+    });
+    const overlappingPairAB = scoreComposition({
+      tuple: { functionals: [thrusterFull, strictPress] },
+    });
+    const overlappingPairBA = scoreComposition({
+      tuple: { functionals: [strictPress, thrusterFull] },
+    });
+
+    expect(overlappingPairAB.breakdown.motorPattern.score).toBe(
+      overlappingPairBA.breakdown.motorPattern.score
+    );
+    expect(overlappingPairAB.breakdown.motorPattern.score!).toBeLessThan(
+      cleanPair.breakdown.motorPattern.score!
+    );
+
+    // profileAffinity recognizes secondaryPatterns (swingPosterior has primary hinge, secondary ballistic_power -> favored by power_sprint over rowUpper pull_horizontal)
+    const powerSprint = getConditioningProfile('power_sprint')!;
+    const withSecPreferred = scoreComposition({
+      tuple: { functionals: [swingPosterior, airSquat] },
+      profile: powerSprint,
+    });
+    const withoutSecPreferred = scoreComposition({
+      tuple: { functionals: [rowUpper, airSquat] },
+      profile: powerSprint,
+    });
+    expect(withSecPreferred.breakdown.profileAffinity.score!).toBeGreaterThan(
+      withoutSecPreferred.breakdown.profileAffinity.score!
+    );
+  });
+});
+

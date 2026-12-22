@@ -25,6 +25,8 @@ import {
 } from '../utils/metconGenerator';
 import * as metconScorer from '../utils/metconCompositionScorer';
 import * as metconValidation from '../utils/metconValidation';
+import { adaptMetconCandidates } from '../utils/metconCandidateAdapter';
+import { bridgeMetconContextAnalysis } from '../utils/metconContextBridge';
 import { createMetconInventoryFromPreset } from '../utils/metconInventory';
 import { buildMetconMovementSemanticSnapshot } from '../utils/metconSemanticSnapshot';
 
@@ -1746,3 +1748,370 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     expect(seq1).toHaveLength(7);
   });
 });
+
+describe('M.4.1 — End-to-End Semantic Coherence, Instructions & Transparency Tests', () => {
+  const fullGym = createMetconInventoryFromPreset('full_gym');
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('G4. generates intensity-coherent instructions without hardcoded "RPE 8" across AMRAP, For Time, and both EMOM modes', () => {
+    const intensities: Array<MetconIntensityLevel | null> = [
+      'controlled',
+      'challenging',
+      'peak',
+      null,
+    ];
+    const formatCases: Array<{
+      preferredType: 'amrap' | 'for_time' | 'emom';
+      emomMode?: 'all_movements' | 'alternating_station';
+      durationMin: number;
+    }> = [
+      { preferredType: 'amrap', durationMin: 12 },
+      { preferredType: 'for_time', durationMin: 12 },
+      { preferredType: 'emom', emomMode: 'all_movements', durationMin: 12 },
+      { preferredType: 'emom', emomMode: 'alternating_station', durationMin: 12 },
+    ];
+
+    for (const fc of formatCases) {
+      const collectedInstructions = new Set<string>();
+      for (const intensity of intensities) {
+        const gen = generateRandomMetcon({
+          mode: 'standalone',
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGym,
+          preferredType: fc.preferredType,
+          emomMode: fc.emomMode,
+          durationMin: fc.durationMin,
+          intensity,
+          seed: `m41-inst-${fc.preferredType}-${fc.emomMode ?? 'std'}`,
+        });
+
+        expect(gen.status).toBe('complete');
+        expect(gen.instructions).not.toMatch(/\bRPE\b/i);
+        expect(gen.instructions).not.toContain('RPE 8');
+        if (fc.preferredType === 'emom') {
+          expect(gen.instructions).toContain(`${gen.durationMin}' effettivi`);
+          expect(gen.instructions).toContain(`${gen.emomTotalIntervals} intervalli`);
+        }
+        collectedInstructions.add(gen.instructions);
+      }
+      // Every intensity value (and null) produces distinct qualitative pacing instructions
+      expect(collectedInstructions.size).toBe(intensities.length);
+    }
+  });
+
+  it('G5. surfaces transparent diagnostics for filtered unsupported profile formats and standalone default profile resolution', () => {
+    // 1. Standalone without profileId -> applies aerobic_endurance default and surfaces profileSource + reasons
+    const standaloneDefault = generateRandomMetcon({
+      mode: 'standalone',
+      variants: INITIAL_EXERCISE_VARIANTS,
+      inventory: fullGym,
+      preferredType: 'random',
+      durationMin: 12,
+      seed: 'm41-default-profile-seed',
+    });
+
+    expect(standaloneDefault.status).toBe('complete');
+    expect(standaloneDefault.profileId).toBe('aerobic_endurance');
+    expect(standaloneDefault.profileSource).toBe('standalone_default');
+    expect(
+      standaloneDefault.reasons?.some(r =>
+        r.includes('Profilo applicato di default in modalità standalone')
+      )
+    ).toBe(true);
+    expect(standaloneDefault.selectionDiagnostics?.filteredUnsupportedProfileFormats).toEqual([
+      'rounds_cap',
+    ]);
+    expect(
+      standaloneDefault.reasons?.some(r => r.includes('rounds_cap'))
+    ).toBe(true);
+
+    // 2. Explicit power_sprint -> filters unsupported 'tabata' transparently without emitting tabata
+    const explicitPowerSprint = generateRandomMetcon({
+      mode: 'standalone',
+      profileId: 'power_sprint',
+      preferredType: 'random',
+      variants: INITIAL_EXERCISE_VARIANTS,
+      inventory: fullGym,
+      durationMin: 10,
+      seed: 'm41-power-sprint-seed',
+    });
+
+    expect(explicitPowerSprint.status).toBe('complete');
+    expect(explicitPowerSprint.profileId).toBe('power_sprint');
+    expect(explicitPowerSprint.profileSource).toBe('explicit_user');
+    expect(['amrap', 'for_time', 'emom']).toContain(explicitPowerSprint.type);
+    expect(explicitPowerSprint.selectionDiagnostics?.filteredUnsupportedProfileFormats).toEqual([
+      'tabata',
+    ]);
+    expect(
+      explicitPowerSprint.reasons?.some(r => r.includes('tabata'))
+    ).toBe(true);
+    expect(
+      explicitPowerSprint.reasons?.some(r => r.includes('standalone_default') || r.includes('applicato di default'))
+    ).toBe(false);
+
+    // 3. Executed without profileId -> profileId: null, profileSource: 'unspecified'
+    const execCtx = analyzeMetconContext(
+      {
+        mode: 'executed',
+        session: makeExecutedSession(),
+        context: {
+          inventory: fullGym,
+        },
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const execUnspecified = generateRandomMetcon({
+      mode: 'executed',
+      contextAnalysis: execCtx,
+      inventory: fullGym,
+      variants: INITIAL_EXERCISE_VARIANTS,
+      durationMin: 11,
+      seed: 'm41-exec-unspecified',
+    });
+    expect(execUnspecified.status).toBe('complete');
+    expect(execUnspecified.profileId).toBeNull();
+    expect(execUnspecified.profileSource).toBe('unspecified');
+  });
+
+  it('G6. preserves strict determinism and input variant-order invariance across all M.4.1 changes', () => {
+    const execCtx = analyzeMetconContext(
+      {
+        mode: 'executed',
+        session: makeExecutedSession(),
+        context: {
+          inventory: fullGym,
+        },
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const reversedVariants = [...INITIAL_EXERCISE_VARIANTS].reverse();
+
+    const genA = generateRandomMetcon({
+      mode: 'executed',
+      profileId: 'metabolic_threshold',
+      intensity: 'peak',
+      preferredType: 'random',
+      durationMin: 12,
+      contextAnalysis: execCtx,
+      inventory: fullGym,
+      variants: INITIAL_EXERCISE_VARIANTS,
+      seed: 'm41-order-invariance',
+    });
+    const genB = generateRandomMetcon({
+      mode: 'executed',
+      profileId: 'metabolic_threshold',
+      intensity: 'peak',
+      preferredType: 'random',
+      durationMin: 12,
+      contextAnalysis: execCtx,
+      inventory: fullGym,
+      variants: reversedVariants,
+      seed: 'm41-order-invariance',
+    });
+
+    expect(genA.status).toBe('complete');
+    expect(genB.status).toBe('complete');
+    expect(genA.type).toBe(genB.type);
+    expect(genA.instructions).toBe(genB.instructions);
+    expect(genA.profileSource).toBe(genB.profileSource);
+    expect(genA.reasons).toEqual(genB.reasons);
+    expect(genA.allMovements.map(m => m.variantId)).toEqual(
+      genB.allMovements.map(m => m.variantId)
+    );
+    expect(genA.selectionDiagnostics).toEqual(genB.selectionDiagnostics);
+  });
+
+  it('G7a. Scenario 4 regression: executed Back Squat 3x5 + Military Press 3x8 penalizes thruster (primary squat + secondary push_vertical) vs clean complement without inventing "full" muscles', () => {
+    const sessionS4 = makeExecutedSession({
+      exerciseLogs: [
+        {
+          variantId: 'back_squat',
+          variantName: 'Back Squat Bilanciere',
+          isFondamentale: true,
+          isStandalone: true,
+          sets: [
+            { setNumber: 1, targetWeight: 100, actualWeight: 100, targetReps: 5, actualReps: 5, completed: true },
+            { setNumber: 2, targetWeight: 100, actualWeight: 100, targetReps: 5, actualReps: 5, completed: true },
+            { setNumber: 3, targetWeight: 100, actualWeight: 100, targetReps: 5, actualReps: 5, completed: true },
+          ],
+        },
+        {
+          variantId: 'military_press',
+          variantName: 'Military Press (Shoulder Press)',
+          isFondamentale: false,
+          isStandalone: true,
+          sets: [
+            { setNumber: 1, targetWeight: 50, actualWeight: 50, targetReps: 8, actualReps: 8, completed: true },
+            { setNumber: 2, targetWeight: 50, actualWeight: 50, targetReps: 8, actualReps: 8, completed: true },
+            { setNumber: 3, targetWeight: 50, actualWeight: 50, targetReps: 8, actualReps: 8, completed: true },
+          ],
+        },
+      ],
+    });
+
+    const ctxAnalysis = analyzeMetconContext(
+      {
+        mode: 'executed',
+        session: sessionS4,
+        context: { inventory: fullGym },
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const bridged = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: ctxAnalysis,
+    });
+    const pools = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS);
+    const findCand = (id: string) =>
+      pools.functionalCandidates.find(c => c.variantId === id)!;
+
+    const thrusterCand = findCand('thruster_bilanciere');
+    const pullupCand = findCand('trazioni_sbarra');
+    const swingCand = findCand('kb_swing');
+    const vUpCand = findCand('v_up');
+    expect(thrusterCand).toBeDefined();
+    expect(thrusterCand.primaryMuscleGroup).toBe('full');
+    expect(thrusterCand.secondaryPatterns).toContain('push_vertical');
+
+    const resClean = metconScorer.scoreComposition({
+      tuple: { functionals: [pullupCand, vUpCand] },
+      context: bridged,
+    });
+    const resThruster = metconScorer.scoreComposition({
+      tuple: { functionals: [thrusterCand, pullupCand] },
+      context: bridged,
+    });
+
+    expect(resThruster.breakdown.contextSynergy.score!).toBeLessThan(
+      resClean.breakdown.contextSynergy.score!
+    );
+    expect(resThruster.breakdown.contextSynergy.score!).toBeLessThan(1.0);
+    expect(
+      resThruster.breakdown.contextSynergy.rationale.some(r =>
+        r.includes('senza espansione muscolare sintetica')
+      )
+    ).toBe(true);
+    expect(
+      resThruster.breakdown.contextSynergy.rationale.some(
+        r => r.includes('primario') && r.includes('secondario')
+      )
+    ).toBe(true);
+
+    const endToEnd = generateRandomMetcon({
+      mode: 'executed',
+      contextAnalysis: ctxAnalysis,
+      inventory: fullGym,
+      profileId: 'metabolic_threshold',
+      durationMin: 12,
+      seed: 'm41-scenario4-e2e',
+    });
+    expect(endToEnd.status).toBe('complete');
+    expect(endToEnd.profileSource).toBe('explicit_user');
+    void swingCand;
+  });
+
+  it('G7b. Scenario 5 regression: mixed S1-R/S1-U/S2/S3 prior metcon and incomplete quantitative data stay transparent and safe end-to-end', () => {
+    const s1rSnap = buildMetconMovementSemanticSnapshot({
+      variantId: 'kb_swing',
+      name: 'Kettlebell Swing',
+      variants: INITIAL_EXERCISE_VARIANTS,
+    });
+
+    const sessionS5 = makeExecutedSession({
+      exerciseLogs: [
+        {
+          variantId: 'unclassified_custom_id',
+          variantName: 'Custom Unclassified Movement',
+          isFondamentale: false,
+          isStandalone: true,
+          sets: [
+            { setNumber: 1, targetWeight: 0, actualWeight: null as unknown as number, targetReps: 10, actualReps: null as unknown as number, completed: false },
+          ],
+        },
+      ],
+      metconLog: {
+        title: 'Mixed Snapshot WOD',
+        type: 'amrap',
+        roundsCompleted: 3,
+        partialReps: 4,
+        elapsedTimeSec: 600,
+        sensations: '',
+        movements: [
+          {
+            variantId: 'kb_swing',
+            name: 'Kettlebell Swing',
+            repsOrDist: '15 ripetizioni',
+            repsNum: 15,
+            semanticSnapshot: s1rSnap,
+          },
+          {
+            variantId: 'unknown_unresolved_id',
+            name: 'Custom Bar Dip',
+            repsOrDist: '10 ripetizioni',
+            repsNum: 10,
+          },
+          {
+            name: 'Legacy Air Squat Without Snapshot',
+            repsOrDist: '20 ripetizioni',
+            repsNum: 20,
+          },
+        ],
+      },
+    });
+
+    const ctxAnalysis = analyzeMetconContext(
+      {
+        mode: 'executed',
+        session: sessionS5,
+        context: { inventory: fullGym },
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const bridged = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: ctxAnalysis,
+    });
+    const pools = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS);
+    const kbSwing = pools.functionalCandidates.find(c => c.variantId === 'kb_swing')!;
+    const kbSwingUsa = pools.functionalCandidates.find(c => c.variantId === 'kb_swing_usa')!;
+    const pushUp = pools.functionalCandidates.find(c => c.variantId === 'push_up')!;
+    const sitUp = pools.functionalCandidates.find(c => c.variantId === 'sit_up')!;
+
+    const resUnrelated = metconScorer.scoreComposition({
+      tuple: { functionals: [pushUp, sitUp] },
+      context: bridged,
+    });
+    const resSemanticHinge = metconScorer.scoreComposition({
+      tuple: { functionals: [kbSwingUsa, pushUp] },
+      context: bridged,
+    });
+    const resExactRepeat = metconScorer.scoreComposition({
+      tuple: { functionals: [kbSwing, pushUp] },
+      context: bridged,
+    });
+
+    expect(resUnrelated.breakdown.contextSynergy.evaluability).toBe('partially_evaluable');
+    expect(resSemanticHinge.breakdown.contextSynergy.score!).toBeLessThan(
+      resUnrelated.breakdown.contextSynergy.score!
+    );
+    expect(resExactRepeat.breakdown.contextSynergy.score!).toBeLessThan(
+      resSemanticHinge.breakdown.contextSynergy.score!
+    );
+
+    const endToEnd = generateRandomMetcon({
+      mode: 'executed',
+      contextAnalysis: ctxAnalysis,
+      inventory: fullGym,
+      durationMin: 12,
+      seed: 'm41-scenario5-e2e',
+    });
+    expect(endToEnd.status).toBe('complete');
+    expect(endToEnd.profileSource).toBe('unspecified');
+    expect(endToEnd.instructions).not.toMatch(/\bRPE\b/i);
+  });
+});
+

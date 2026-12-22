@@ -18,8 +18,10 @@ import type {
   ConditioningProfileRuleSet,
   MetconConstraintSet,
   MetconEngineContext,
+  MetconEngineSupportedProfileFormat,
   MetconIntensityInput,
   MetconIntensityLevel,
+  MetconProfileSource,
   NormalizedMetconGenerationRequest
 } from '../types/metconEngine';
 import {
@@ -121,6 +123,7 @@ export interface MetconRuntimeSelectionDiagnostics extends MetconSelectionDiagno
   readonly validationCacheMisses?: number;
   readonly validationUniqueInputs?: number;
   readonly validationDuplicateInputsSkipped?: number;
+  readonly filteredUnsupportedProfileFormats?: readonly MetconEngineSupportedProfileFormat[];
 }
 
 export interface GeneratedMetcon {
@@ -150,6 +153,7 @@ export interface GeneratedMetcon {
   catalogFingerprint?: string;
   generationMetadata?: MetconGenerationMetadata;
   profileId?: ConditioningProfileId | null;
+  profileSource?: MetconProfileSource;
   intensity?: MetconIntensityLevel | null;
   selectionDiagnostics?: MetconRuntimeSelectionDiagnostics;
   spaceDiagnostics?: MetconSpaceGenerationDiagnostics;
@@ -788,11 +792,19 @@ type FormatAttemptResult = FormatAttemptSuccess | FormatAttemptFailure;
 function selectCandidateFormatOrder(params: {
   profile: ConditioningProfileRuleSet | null;
   prng: () => number;
-}): MetconSupportedGeneratorFormat[] {
+}): {
+  order: MetconSupportedGeneratorFormat[];
+  excludedUnsupportedFormats: MetconEngineSupportedProfileFormat[];
+} {
   const { profile, prng } = params;
   const profilePreferredSupported = profile
     ? profile.preferredFormats.filter((fmt): fmt is MetconSupportedGeneratorFormat =>
         isSupportedGeneratorFormat(fmt)
+      )
+    : [];
+  const excludedUnsupportedFormats: MetconEngineSupportedProfileFormat[] = profile
+    ? profile.preferredFormats.filter(
+        (fmt): fmt is MetconEngineSupportedProfileFormat => !isSupportedGeneratorFormat(fmt)
       )
     : [];
 
@@ -818,7 +830,10 @@ function selectCandidateFormatOrder(params: {
       ? [remaining[1], remaining[0]]
       : remaining;
 
-  return [primary, ...orderedRemaining];
+  return {
+    order: [primary, ...orderedRemaining],
+    excludedUnsupportedFormats
+  };
 }
 
 function prefilterBuildableCandidates(params: {
@@ -1909,21 +1924,36 @@ function assembleAndValidateCandidate(params: {
     title += ' · Corpo libero';
   }
 
+  const formatIntensityPacingCue = (intensity: MetconIntensityLevel | null): string => {
+    if (intensity === 'controlled') {
+      return 'Ritmo controllato e sostenibile: privilegia tecnica pulita, respirazione regolare e transizioni ordinate senza andare fuori giri.';
+    }
+    if (intensity === 'challenging') {
+      return 'Ritmo impegnativo e costante: mantieni continuità tra le serie evitando partenze troppo aggressive nei primi minuti.';
+    }
+    if (intensity === 'peak') {
+      return 'Ritmo di picco ad alta densità: transizioni rapide e pause brevi mantenendo sempre il controllo esecutivo.';
+    }
+    return 'Gestisci il ritmo in modo progressivo e coerente con la durata prevista, curando la qualità tecnica di ogni movimento.';
+  };
+
+  const pacingCue = formatIntensityPacingCue(normalizedRequest.intensity);
+
   let instructions = '';
   if (type === 'amrap') {
     instructions = cardioMovement
-      ? `Esegui il massimo numero di giri completi in ${effectiveDurationMin} minuti. Gestisci il cardio (${cardioMovement.repsOrDist}) a ritmo sostenuto ma costante (RPE 8) per non bruciarti nei primi minuti.`
-      : `Esegui il massimo numero di giri completi in ${effectiveDurationMin} minuti. Allenamento funzionale senza stazione cardio: mantieni transizioni rapide e tecnica pulita tra i ${functionalMovements.length} movimenti.`;
+      ? `Esegui il massimo numero di giri completi in ${effectiveDurationMin} minuti. Gestisci la stazione cardio (${cardioMovement.repsOrDist}) senza compromettere la continuità sui movimenti funzionali. ${pacingCue}`
+      : `Esegui il massimo numero di giri completi in ${effectiveDurationMin} minuti sui ${functionalMovements.length} movimenti funzionali. ${pacingCue}`;
   } else if (type === 'for_time') {
-    instructions = `Completa i ${targetRounds || 4} giri nel minor tempo possibile entro il time cap di ${effectiveDurationMin} minuti. Punta a completare ogni giro sotto i ${Math.floor(effectiveDurationMin / (targetRounds || 4))} minuti.`;
+    instructions = `Completa i ${targetRounds || 4} giri nel minor tempo possibile entro il time cap di ${effectiveDurationMin} minuti (riferimento indicativo sotto i ${Math.floor(effectiveDurationMin / (targetRounds || 4))} minuti a giro). ${pacingCue}`;
   } else if (emomMode === 'all_movements') {
     instructions = cardioMovement
-      ? `EMOM All Movements (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s): in ogni intervallo esegui ${cardioMovement.repsOrDist} e tutti i ${functionalMovements.length} movimenti funzionali per ${effectiveDurationMin} minuti totali.`
-      : `EMOM All Movements (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s): in ogni intervallo esegui tutti i ${allMovements.length} movimenti funzionali per ${effectiveDurationMin} minuti totali.`;
+      ? `EMOM All Movements (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s): in ogni intervallo esegui ${cardioMovement.repsOrDist} e tutti i ${functionalMovements.length} movimenti funzionali per ${effectiveDurationMin} minuti totali. ${pacingCue}`
+      : `EMOM All Movements (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s): in ogni intervallo esegui tutti i ${allMovements.length} movimenti funzionali per ${effectiveDurationMin} minuti totali. ${pacingCue}`;
   } else {
     instructions = cardioMovement
-      ? `EMOM Alternating Station (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s · ${targetRounds} rotazioni): intervallo 1 cardio (${cardioMovement.repsOrDist}), intervalli successivi un esercizio funzionale a rotazione ciclica per ${effectiveDurationMin} minuti totali.`
-      : `EMOM Alternating Station (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s · ${targetRounds} rotazioni): esegui un movimento funzionale per stazione a rotazione ciclica per ${effectiveDurationMin} minuti totali.`;
+      ? `EMOM Alternating Station (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s · ${targetRounds} rotazioni): intervallo 1 cardio (${cardioMovement.repsOrDist}), intervalli successivi un esercizio funzionale a rotazione ciclica per ${effectiveDurationMin} minuti totali. ${pacingCue}`
+      : `EMOM Alternating Station (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s · ${targetRounds} rotazioni): esegui un movimento funzionale per stazione a rotazione ciclica per ${effectiveDurationMin} minuti totali. ${pacingCue}`;
   }
 
   const reasons: string[] = [];
@@ -1971,6 +2001,7 @@ function assembleAndValidateCandidate(params: {
     catalogFingerprint,
     generationMetadata,
     profileId: normalizedRequest.profileId,
+    profileSource: normalizedRequest.profileSource,
     intensity: normalizedRequest.intensity,
     spaceDiagnostics,
     hardFilterReport,
@@ -2283,6 +2314,7 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
       isSeedAutoGenerated: seedResolution.isAutoGenerated,
       catalogFingerprint,
       profileId: normalizedRequest.profileId,
+      profileSource: normalizedRequest.profileSource,
       intensity: normalizedRequest.intensity,
       hardFilterReport: blockedFilterRes.report,
       reasons: [...inventoryResolution.reasons]
@@ -2304,10 +2336,15 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
     options.functionalCount ?? (prng() > 0.45 ? 3 : 2);
 
   // 3. Determine format order (explicit or single-pass weighted format selection with fallback only if primary fails)
-  const candidateFormats: MetconSupportedGeneratorFormat[] =
+  const formatSelection =
     options.preferredType && options.preferredType !== 'random'
-      ? [options.preferredType]
+      ? {
+          order: [options.preferredType] as MetconSupportedGeneratorFormat[],
+          excludedUnsupportedFormats: [] as MetconEngineSupportedProfileFormat[]
+        }
       : selectCandidateFormatOrder({ profile, prng });
+  const candidateFormats = formatSelection.order;
+  const filteredUnsupportedProfileFormats = formatSelection.excludedUnsupportedFormats;
 
   let chosenType: MetconSupportedGeneratorFormat = candidateFormats[0];
   let firstFailure: {
@@ -2383,16 +2420,42 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
   );
 
   if (validatedMetcon) {
+    const transparencyReasons: string[] = [...(validatedMetcon.reasons ?? [])];
+    if (
+      normalizedRequest.profileSource === 'standalone_default' &&
+      normalizedRequest.profileId !== null
+    ) {
+      transparencyReasons.push(
+        `Profilo applicato di default in modalità standalone (${normalizedRequest.profileId}): nessun profilo esplicito specificato dall'utente.`
+      );
+    }
+    if (filteredUnsupportedProfileFormats.length > 0 && normalizedRequest.profileId !== null) {
+      transparencyReasons.push(
+        `Coerenza formati profilo "${normalizedRequest.profileId}": formati preferiti non supportati dal generatore corrente (${filteredUnsupportedProfileFormats.join(', ')}) esclusi dalla selezione; utilizzati solo formati supportati (${SUPPORTED_GENERATOR_FORMATS.join(', ')}).`
+      );
+    }
+
     const updatedSelectionDiag: MetconRuntimeSelectionDiagnostics | undefined =
       validatedMetcon.selectionDiagnostics
         ? {
             ...validatedMetcon.selectionDiagnostics,
-            ...globalBudgetFields
+            ...globalBudgetFields,
+            ...(filteredUnsupportedProfileFormats.length > 0
+              ? {
+                  filteredUnsupportedProfileFormats: Object.freeze([
+                    ...filteredUnsupportedProfileFormats
+                  ])
+                }
+              : {})
           }
         : undefined;
-    return updatedSelectionDiag
-      ? { ...validatedMetcon, selectionDiagnostics: updatedSelectionDiag }
-      : validatedMetcon;
+
+    return {
+      ...validatedMetcon,
+      profileSource: normalizedRequest.profileSource,
+      reasons: transparencyReasons,
+      ...(updatedSelectionDiag ? { selectionDiagnostics: updatedSelectionDiag } : {})
+    };
   }
 
   const failureType = firstFailure?.type ?? chosenType;
@@ -2416,10 +2479,19 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
     base: MetconRuntimeSelectionDiagnostics | undefined,
     errorMsg: string
   ): MetconRuntimeSelectionDiagnostics | undefined => {
+    const formatFilterField =
+      filteredUnsupportedProfileFormats.length > 0
+        ? {
+            filteredUnsupportedProfileFormats: Object.freeze([
+              ...filteredUnsupportedProfileFormats
+            ])
+          }
+        : {};
     if (base) {
       return {
         ...base,
-        ...globalBudgetFields
+        ...globalBudgetFields,
+        ...formatFilterField
       };
     }
     const cacheStats = globalValidationCache.getStats();
@@ -2427,7 +2499,8 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
       globalValidationBudget.used > 0 ||
       cacheStats.hits > 0 ||
       globalValidationBudget.exhausted ||
-      globalValidationBudget.skippedFormatsDueToBudget.length > 0
+      globalValidationBudget.skippedFormatsDueToBudget.length > 0 ||
+      filteredUnsupportedProfileFormats.length > 0
     ) {
       return {
         evaluatedCount: 0,
@@ -2448,6 +2521,7 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
         selectedVariantIds: [],
         selectionReasons: [errorMsg],
         ...globalBudgetFields,
+        ...formatFilterField,
         ...(failureAttempt?.spaceDiagnostics
           ? { spaceDiagnostics: failureAttempt.spaceDiagnostics }
           : {})
@@ -2481,6 +2555,7 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
       isSeedAutoGenerated: seedResolution.isAutoGenerated,
       catalogFingerprint,
       profileId: normalizedRequest.profileId,
+      profileSource: normalizedRequest.profileSource,
       intensity: normalizedRequest.intensity,
       hardFilterReport: failureAttempt.hardFilterReport,
       ...(finalSelDiag ? { selectionDiagnostics: finalSelDiag } : {}),
@@ -2535,6 +2610,7 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
     isSeedAutoGenerated: seedResolution.isAutoGenerated,
     catalogFingerprint,
     profileId: normalizedRequest.profileId,
+    profileSource: normalizedRequest.profileSource,
     intensity: normalizedRequest.intensity,
     ...(finalSelDiag ? { selectionDiagnostics: finalSelDiag } : {}),
     ...(failureAttempt?.spaceDiagnostics
