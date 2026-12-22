@@ -9,6 +9,16 @@ import {
 import { MetconResultLog, MetconUserInventory } from '../types/workout';
 import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
 import { formatMetconGenerationFeedback } from '../utils/metconFeedback';
+import {
+  createDefaultMetconUiOptions,
+  extractMetconUiDiagnostics,
+  hasCustomMetconUiOptions,
+  type MetconGenerationUiOptions
+} from '../utils/metconUiOptions';
+import {
+  MetconGenerationDiagnosticsBanner,
+  MetconGenerationOptionsPanel
+} from './MetconGenerationOptionsPanel';
 import { MetconInventoryModal } from './MetconInventoryModal';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import {
@@ -82,6 +92,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   const [functionalCountFilter, setFunctionalCountFilter] = useState<2 | 3 | 'random'>('random');
   const [typeFilter, setTypeFilter] = useState<'amrap' | 'for_time' | 'emom' | 'random'>('random');
   const [bodyweightOnlyFilter, setBodyweightOnlyFilter] = useState(false);
+  const [generationOptions, setGenerationOptions] = useState<MetconGenerationUiOptions>(() =>
+    createDefaultMetconUiOptions()
+  );
   const [showFilters, setShowFilters] = useState(false);
 
   const isInventorySpecified =
@@ -103,7 +116,10 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
         mode: 'standalone',
         variants,
         inventory: metconInventory,
-        contextAnalysis
+        contextAnalysis,
+        profileId: generationOptions.profileId,
+        intensity: generationOptions.intensity,
+        userLevel: generationOptions.userLevel
       });
     }
     return createInitialUnconfiguredMetcon(metconInventory);
@@ -170,7 +186,10 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
             durationMin: durationFilter === 'random' ? undefined : durationFilter,
             functionalCount: functionalCountFilter === 'random' ? undefined : functionalCountFilter,
             preferredType: typeFilter,
-            bodyweightOnly: bodyweightOnlyFilter
+            bodyweightOnly: bodyweightOnlyFilter,
+            profileId: generationOptions.profileId,
+            intensity: generationOptions.intensity,
+            userLevel: generationOptions.userLevel
           })
         );
       } else {
@@ -185,7 +204,10 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
     durationFilter,
     functionalCountFilter,
     typeFilter,
-    bodyweightOnlyFilter
+    bodyweightOnlyFilter,
+    generationOptions.profileId,
+    generationOptions.intensity,
+    generationOptions.userLevel
   ]);
 
   const effectiveSelectedRoutineId = routines.some(r => r.id === selectedRoutineId)
@@ -216,7 +238,10 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
         durationMin: durationFilter === 'random' ? undefined : durationFilter,
         functionalCount: functionalCountFilter === 'random' ? undefined : functionalCountFilter,
         preferredType: typeFilter,
-        bodyweightOnly: bw
+        bodyweightOnly: bw,
+        profileId: generationOptions.profileId,
+        intensity: generationOptions.intensity,
+        userLevel: generationOptions.userLevel
       });
       setCurrentMetcon(generated);
       setIsRolling(false);
@@ -228,6 +253,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   const generationFeedback = !isComplete
     ? formatMetconGenerationFeedback(currentMetcon.status)
     : null;
+  const generatorDiagnostics = isRolling
+    ? null
+    : extractMetconUiDiagnostics(currentMetcon);
 
   const handleApplyToRoutine = () => {
     if (!isComplete || !effectiveSelectedRoutineId) return;
@@ -316,7 +344,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
               type="button"
               onClick={() => setShowFilters(!showFilters)}
               className={`p-2.5 rounded-xl border transition-all flex items-center gap-1 text-xs font-bold shrink-0 ${
-                showFilters || bodyweightOnlyFilter
+                showFilters || bodyweightOnlyFilter || hasCustomMetconUiOptions(generationOptions)
                   ? 'bg-zinc-800 text-orange-300 border-orange-500/40'
                   : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-white'
               }`}
@@ -324,7 +352,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
             >
               <Sliders className="w-3.5 h-3.5" />
               <span className="text-[11px]">Filtri</span>
-              {bodyweightOnlyFilter && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+              {(bodyweightOnlyFilter || hasCustomMetconUiOptions(generationOptions)) && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              )}
               {showFilters ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
             </button>
           </div>
@@ -462,6 +492,14 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              <div className="pt-2 border-t border-zinc-800">
+                <MetconGenerationOptionsPanel
+                  value={generationOptions}
+                  onChange={setGenerationOptions}
+                  modeContext="standalone"
+                />
+              </div>
             </div>
           )}
 
@@ -558,6 +596,10 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
               </div>
             ) : (
               <>
+                <MetconGenerationDiagnosticsBanner
+                  diagnostics={generatorDiagnostics}
+                  testIdPrefix="generator"
+                />
                 {/* Sequence of Exercises - Perfectly Balanced Row Layout (No Horizontal Overflow) */}
                 <div className="space-y-2">
                   <div className="text-[10px] font-black uppercase tracking-wider text-zinc-400 flex items-center justify-between">

@@ -1,0 +1,218 @@
+import React, { useId } from 'react';
+import { AlertTriangle, Info, Sliders } from 'lucide-react';
+import type { ConditioningProfileId, MetconIntensityLevel } from '../types/metconEngine';
+import type { TechnicalComplexityLevel } from '../types/workout';
+import {
+  CONDITIONING_PROFILE_REGISTRY,
+  listConditioningProfiles
+} from '../utils/metconProfiles';
+import {
+  formatProfileSourcePresentation,
+  formatUnsupportedProfileFormatsMessage,
+  getModeAutomaticProfileHint,
+  METCON_INTENSITY_OPTIONS,
+  METCON_USER_LEVEL_OPTIONS,
+  type MetconGenerationUiOptions,
+  type MetconUiDiagnosticsState,
+  type MetconUiModeContext
+} from '../utils/metconUiOptions';
+
+interface MetconGenerationOptionsPanelProps {
+  value: MetconGenerationUiOptions;
+  onChange: (next: MetconGenerationUiOptions) => void;
+  modeContext: MetconUiModeContext;
+  disabled?: boolean;
+  compact?: boolean;
+}
+
+export const MetconGenerationOptionsPanel: React.FC<MetconGenerationOptionsPanelProps> = ({
+  value,
+  onChange,
+  modeContext,
+  disabled = false,
+  compact = false
+}) => {
+  const profileSelectId = useId();
+  const intensitySelectId = useId();
+  const userLevelSelectId = useId();
+
+  const profiles = listConditioningProfiles();
+  const selectedProfile = value.profileId
+    ? CONDITIONING_PROFILE_REGISTRY[value.profileId]
+    : undefined;
+
+  return (
+    <div
+      data-testid="metcon-generation-options-panel"
+      className={
+        compact
+          ? 'bg-zinc-900/75 border border-zinc-800 rounded-xl p-2.5 space-y-2'
+          : 'space-y-2.5'
+      }
+    >
+      {compact && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-300 flex items-center gap-1.5">
+            <Sliders className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+            <span>Opzioni Generazione</span>
+          </span>
+        </div>
+      )}
+
+      <div>
+        <label
+          htmlFor={profileSelectId}
+          className="block text-[10px] text-zinc-400 font-semibold mb-1"
+        >
+          Profilo di condizionamento
+        </label>
+        <select
+          id={profileSelectId}
+          aria-label="Profilo di condizionamento"
+          disabled={disabled}
+          value={value.profileId ?? ''}
+          onChange={e =>
+            onChange({
+              ...value,
+              profileId: e.target.value
+                ? (e.target.value as ConditioningProfileId)
+                : undefined
+            })
+          }
+          className="w-full min-h-[44px] bg-zinc-950 border border-zinc-700/80 rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:border-orange-500 disabled:opacity-50"
+        >
+          <option value="">Automatico</option>
+          {profiles.map(profile => (
+            <option key={profile.id} value={profile.id}>
+              {profile.label}
+            </option>
+          ))}
+        </select>
+        <p className="mt-1 text-[10px] text-zinc-400 leading-snug">
+          {selectedProfile
+            ? selectedProfile.targetStimulus
+            : getModeAutomaticProfileHint(modeContext)}
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div>
+          <label
+            htmlFor={intensitySelectId}
+            className="block text-[10px] text-zinc-400 font-semibold mb-1"
+          >
+            Intensità
+          </label>
+          <select
+            id={intensitySelectId}
+            aria-label="Intensità generatore"
+            disabled={disabled}
+            value={value.intensity ?? ''}
+            onChange={e =>
+              onChange({
+                ...value,
+                intensity: e.target.value
+                  ? (e.target.value as MetconIntensityLevel)
+                  : undefined
+              })
+            }
+            className="w-full min-h-[44px] bg-zinc-950 border border-zinc-700/80 rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:border-orange-500 disabled:opacity-50"
+          >
+            {METCON_INTENSITY_OPTIONS.map(opt => (
+              <option key={opt.value || 'unspecified'} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label
+            htmlFor={userLevelSelectId}
+            className="block text-[10px] text-zinc-400 font-semibold mb-1"
+          >
+            Livello utente
+          </label>
+          <select
+            id={userLevelSelectId}
+            aria-label="Livello utente generatore"
+            disabled={disabled}
+            value={value.userLevel}
+            onChange={e =>
+              onChange({
+                ...value,
+                userLevel: e.target.value as TechnicalComplexityLevel
+              })
+            }
+            className="w-full min-h-[44px] bg-zinc-950 border border-zinc-700/80 rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:border-orange-500 disabled:opacity-50"
+          >
+            {METCON_USER_LEVEL_OPTIONS.map(opt => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface MetconGenerationDiagnosticsBannerProps {
+  diagnostics: MetconUiDiagnosticsState | null;
+  testIdPrefix?: string;
+}
+
+export const MetconGenerationDiagnosticsBanner: React.FC<
+  MetconGenerationDiagnosticsBannerProps
+> = ({ diagnostics, testIdPrefix = 'metcon' }) => {
+  if (!diagnostics) return null;
+
+  const profilePresentation = formatProfileSourcePresentation(diagnostics);
+  const unsupportedFormatsMessage = formatUnsupportedProfileFormatsMessage(
+    diagnostics.filteredUnsupportedProfileFormats
+  );
+
+  if (!profilePresentation && !unsupportedFormatsMessage) {
+    return null;
+  }
+
+  return (
+    <div
+      data-testid={`${testIdPrefix}-generation-diagnostics`}
+      className="space-y-1.5"
+    >
+      {profilePresentation && (
+        <div
+          data-testid={`${testIdPrefix}-profile-source`}
+          data-profile-source={diagnostics.profileSource}
+          className={`px-2.5 py-2 rounded-xl border text-[11px] flex items-start gap-2 ${
+            profilePresentation.tone === 'explicit'
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+              : profilePresentation.tone === 'default'
+              ? 'bg-sky-500/10 border-sky-500/30 text-sky-200'
+              : 'bg-zinc-900/90 border-zinc-700/80 text-zinc-300'
+          }`}
+        >
+          <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 opacity-85" />
+          <div className="min-w-0 space-y-0.5">
+            <span className="block text-[10px] font-bold uppercase tracking-wider opacity-90">
+              {profilePresentation.badgeLabel}
+            </span>
+            <p className="leading-snug">{profilePresentation.message}</p>
+          </div>
+        </div>
+      )}
+
+      {unsupportedFormatsMessage && (
+        <div
+          data-testid={`${testIdPrefix}-unsupported-formats-notice`}
+          className="px-2.5 py-2 rounded-xl border bg-amber-500/10 border-amber-500/30 text-amber-200 text-[11px] flex items-start gap-2"
+        >
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+          <p className="leading-snug">{unsupportedFormatsMessage}</p>
+        </div>
+      )}
+    </div>
+  );
+};

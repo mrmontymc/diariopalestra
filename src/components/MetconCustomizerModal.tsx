@@ -14,6 +14,16 @@ import {
   type MetconGeneratorStatus
 } from '../utils/metconFeedback';
 import { normalizeMetconUserInventory } from '../utils/metconInventory';
+import {
+  createDefaultMetconUiOptions,
+  extractMetconUiDiagnostics,
+  type MetconGenerationUiOptions,
+  type MetconUiDiagnosticsState
+} from '../utils/metconUiOptions';
+import {
+  MetconGenerationDiagnosticsBanner,
+  MetconGenerationOptionsPanel
+} from './MetconGenerationOptionsPanel';
 import { MetconInventoryModal } from './MetconInventoryModal';
 import { classifyExerciseSemantics, isVariantArchived } from '../utils/exerciseSemantics';
 import {
@@ -119,6 +129,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   const [generatorFeedbackStatus, setGeneratorFeedbackStatus] =
     useState<MetconGeneratorStatus | null>(null);
   const [executionProtectionAlert, setExecutionProtectionAlert] = useState<string | null>(null);
+  const [metconGenOptions, setMetconGenOptions] = useState<MetconGenerationUiOptions>(() =>
+    createDefaultMetconUiOptions()
+  );
+  const [metconUiDiagnostics, setMetconUiDiagnostics] =
+    useState<MetconUiDiagnosticsState | null>(null);
   const prevMetconInventoryRef = useRef(metconInventory);
   const [showInventoryModal, setShowInventoryModal] = useState(false);
 
@@ -127,7 +142,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     : null;
 
   const DEFAULT_CUSTOMIZER_INSTRUCTIONS =
-    'Lavoro metabolico costante a RPE 8. Gestisci il ritmo senza andare a cedimento nei primi giri.';
+    'Gestisci il ritmo in modo progressivo e sostenibile, mantenendo una qualità esecutiva costante.';
   const DEFAULT_CUSTOMIZER_MOVEMENTS: MetconMovementItem[] = [
     {
       variantId: 'thruster_bilanciere',
@@ -226,10 +241,14 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       setGeneratorFeedbackStatus(null);
       setExecutionProtectionAlert(null);
       setShowInventoryModal(false);
+      setMetconGenOptions(createDefaultMetconUiOptions());
+      setMetconUiDiagnostics(null);
     }
     if (isOpen && !wasOpenRef.current) {
       setGeneratorFeedbackStatus(null);
       setExecutionProtectionAlert(null);
+      setMetconGenOptions(createDefaultMetconUiOptions());
+      setMetconUiDiagnostics(null);
       if (currentMetcon) {
         setTitle(currentMetcon.title || "AMRAP 10' Funzionale");
         setType(currentMetcon.type || 'amrap');
@@ -538,6 +557,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   const applyPreset = (presetKey: 'pdf_amrap8' | 'thruster_airbike' | 'core_cardio' | 'tabata_speed') => {
     setGeneratorFeedbackStatus(null);
     setExecutionProtectionAlert(null);
+    setMetconUiDiagnostics(null);
     setGenerationMetadata(undefined);
     setEmomMode(presetKey === 'tabata_speed' ? 'alternating_station' : undefined);
     setHasForTimeCap(false);
@@ -547,6 +567,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       setTimeCapMin(8);
       setRoundsCapRefRounds(0);
       setEmomIntervalSec(undefined);
+      setInstructions(
+        'AMRAP 8 minuti: alterna i tre movimenti mantenendo ritmo fluido, respirazione regolare e transizioni ordinate.'
+      );
       setMovements([
         { variantId: 'goblet_squat_pausa', name: 'Goblet squat con KB', repsOrDist: '10 ripetizioni', weightKg: 16 },
         { variantId: 'push_up', name: 'Push-up a terra', repsOrDist: '8 ripetizioni' },
@@ -561,6 +584,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       setRoundsCapRefRounds(3);
       setTimeCapMin(10);
       setEmomIntervalSec(undefined);
+      setInstructions(
+        "3 giri entro il time cap di 10 minuti: gestisci il carico sui thruster e il ritmo su air bike per mantenere continuità fino all'ultimo giro."
+      );
       setMovements([
         { variantId: 'thruster_bilanciere', name: 'Thruster con bilanciere', repsOrDist: '12 ripetizioni', weightKg: 35 },
         { variantId: 'air_bike', name: 'Air bike (Echo / Assault Bike)', repsOrDist: '15 calorie', caloriesKcal: 15 },
@@ -575,6 +601,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       setTimeCapMin(10);
       setRoundsCapRefRounds(0);
       setEmomIntervalSec(undefined);
+      setInstructions(
+        'AMRAP 10 minuti: mantieni controllo posturale su Pallof press e plank, usando lo SkiErg per stabilizzare il ritmo tra i round.'
+      );
       setMovements([
         { variantId: 'skierg', name: 'SkiErg Concept2', repsOrDist: '150 metri', distanceMeters: 150 },
         { variantId: 'pallof_press', name: 'Pallof press ai cavi / elastico', repsOrDist: '12 per lato', weightKg: 15 },
@@ -591,6 +620,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       setTargetRounds(5);
       setRoundsCapRefRounds(0);
       setEmomIntervalSec(60);
+      setInstructions(
+        "EMOM 10 minuti (5 rotazioni a stazioni alternate): completa la stazione entro l'intervallo lasciando recupero utile prima del minuto successivo."
+      );
       setMovements([
         { name: 'Min 1: Air bike o Vogatore', repsOrDist: '12-15 calorie', caloriesKcal: 14 },
         { variantId: 'devil_press', name: 'Min 2: Devil press con manubri', repsOrDist: '8 ripetizioni', weightKg: 14 }
@@ -614,6 +646,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     }
 
     setExecutionProtectionAlert(null);
+    const prevDiagnostics = metconUiDiagnostics;
     const contextAnalysis = session
       ? analyzeMetconContext(
           {
@@ -634,15 +667,20 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       mode: session ? 'executed' : 'standalone',
       variants,
       inventory: metconInventory,
-      contextAnalysis
+      contextAnalysis,
+      profileId: metconGenOptions.profileId,
+      intensity: metconGenOptions.intensity,
+      userLevel: metconGenOptions.userLevel
     });
     if (gen.status !== 'complete' || gen.allMovements.length === 0) {
+      setMetconUiDiagnostics(prevDiagnostics);
       setGeneratorFeedbackStatus(
         gen.status === 'complete' ? 'insufficient_candidates' : gen.status
       );
       return;
     }
     setGeneratorFeedbackStatus(null);
+    setMetconUiDiagnostics(extractMetconUiDiagnostics(gen));
     setTitle(gen.title);
     setType(gen.type);
     setTimeCapMin(gen.durationMin);
@@ -664,6 +702,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     if (!wod) return;
     setGeneratorFeedbackStatus(null);
     setExecutionProtectionAlert(null);
+    setMetconUiDiagnostics(null);
     const log = toNavySealMetconResultLog(wod);
     setGenerationMetadata(undefined);
     setEmomMode(log.emomMode);
@@ -764,6 +803,15 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
               </button>
             </div>
 
+            <div className="mt-2">
+              <MetconGenerationOptionsPanel
+                value={metconGenOptions}
+                onChange={setMetconGenOptions}
+                modeContext={session ? 'executed' : 'standalone'}
+                compact
+              />
+            </div>
+
             {executionProtectionAlert && (
               <div
                 data-testid="customizer-metcon-execution-protection"
@@ -819,6 +867,15 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                     Configura inventario
                   </button>
                 )}
+              </div>
+            )}
+
+            {metconUiDiagnostics && (
+              <div className="mt-2">
+                <MetconGenerationDiagnosticsBanner
+                  diagnostics={metconUiDiagnostics}
+                  testIdPrefix="customizer-metcon"
+                />
               </div>
             )}
 

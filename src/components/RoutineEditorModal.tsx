@@ -34,6 +34,16 @@ import { ExerciseFormModal, ExerciseFormPayload } from './ExerciseFormModal';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { MetconInventoryModal } from './MetconInventoryModal';
+import {
+  MetconGenerationDiagnosticsBanner,
+  MetconGenerationOptionsPanel
+} from './MetconGenerationOptionsPanel';
+import {
+  createDefaultMetconUiOptions,
+  extractMetconUiDiagnostics,
+  type MetconGenerationUiOptions,
+  type MetconUiDiagnosticsState
+} from '../utils/metconUiOptions';
 import { METRIC_LIMITS } from '../utils/numericInputRules';
 import {
   TABATA_CYCLE_SEC,
@@ -105,6 +115,11 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   const [showInventoryModal, setShowInventoryModal] = useState(false);
   const [metconFeedbackStatus, setMetconFeedbackStatus] =
     useState<MetconGeneratorStatus | null>(null);
+  const [metconGenOptions, setMetconGenOptions] = useState<MetconGenerationUiOptions>(() =>
+    createDefaultMetconUiOptions()
+  );
+  const [metconUiDiagnostics, setMetconUiDiagnostics] =
+    useState<MetconUiDiagnosticsState | null>(null);
   const prevMetconInventoryRef = useRef(metconInventory);
   const [exercisePickerTarget, setExercisePickerTarget] = useState<{
     isOpen: boolean;
@@ -128,6 +143,8 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     setShowTemplateReplacePicker(false);
     setShowInventoryModal(false);
     setMetconFeedbackStatus(null);
+    setMetconGenOptions(createDefaultMetconUiOptions());
+    setMetconUiDiagnostics(null);
   }, [routine, isOpen]);
 
   useEffect(() => {
@@ -242,6 +259,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     }));
 
     setShowTemplateReplacePicker(false);
+    setMetconUiDiagnostics(null);
     notifyBanner(`Struttura "${tpl.name}" caricata! Personalizzala liberamente.`);
   };
 
@@ -629,7 +647,10 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
       mode: 'planned',
       variants,
       inventory: metconInventory,
-      contextAnalysis
+      contextAnalysis,
+      profileId: metconGenOptions.profileId,
+      intensity: metconGenOptions.intensity,
+      userLevel: metconGenOptions.userLevel
     });
   };
 
@@ -640,16 +661,20 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
 
   const handleToggleMetcon = (enabled: boolean) => {
     if (enabled && !editedRoutine.metcon) {
+      const prevDiagnostics = metconUiDiagnostics;
       const gen = generateRoutineMetcon();
       if (gen.status === 'complete') {
         setMetconFeedbackStatus(null);
+        setMetconUiDiagnostics(extractMetconUiDiagnostics(gen));
         setBannerState(prev => (prev && prev.tone !== 'success' ? null : prev));
         setEditedRoutine(prev => ({ ...prev, isRestDay: false, metcon: toMetconConfig(gen, variants) }));
       } else {
+        setMetconUiDiagnostics(prevDiagnostics);
         handleMetconGenerationFailure(gen.status);
       }
     } else if (!enabled) {
       setMetconFeedbackStatus(null);
+      setMetconUiDiagnostics(null);
       setBannerState(prev => (prev && prev.tone !== 'success' ? null : prev));
       setEditedRoutine(prev => ({ ...prev, metcon: undefined }));
     }
@@ -667,6 +692,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     const wod = ALL_CROSSFIT_WODS.find(w => w.id === activeEditorWodId);
     if (!wod) return;
     setMetconFeedbackStatus(null);
+    setMetconUiDiagnostics(null);
     setEditedRoutine(prev => ({
       ...prev,
       isRestDay: false,
@@ -1511,16 +1537,26 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                   />
                 </label>
 
+                <MetconGenerationOptionsPanel
+                  value={metconGenOptions}
+                  onChange={setMetconGenOptions}
+                  modeContext="planned"
+                  compact
+                />
+
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => {
+                      const prevDiagnostics = metconUiDiagnostics;
                       const gen = generateRoutineMetcon();
                       if (gen.status !== 'complete') {
+                        setMetconUiDiagnostics(prevDiagnostics);
                         handleMetconGenerationFailure(gen.status);
                         return;
                       }
                       setMetconFeedbackStatus(null);
+                      setMetconUiDiagnostics(extractMetconUiDiagnostics(gen));
                       setEditedRoutine(prev => ({
                         ...prev,
                         isRestDay: false,
@@ -1660,6 +1696,10 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
 
               {editedRoutine.metcon ? (
                 <div className="bg-zinc-800/50 border border-zinc-700/60 rounded-2xl p-3 space-y-3">
+                  <MetconGenerationDiagnosticsBanner
+                    diagnostics={metconUiDiagnostics}
+                    testIdPrefix="routine-metcon"
+                  />
                   <div>
                     <label className="block text-[10px] text-zinc-400 mb-0.5">Titolo Metcon</label>
                     <input
