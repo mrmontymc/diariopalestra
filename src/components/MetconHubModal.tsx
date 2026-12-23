@@ -6,9 +6,16 @@ import { useWorkout } from '../context/WorkoutContext';
 import { formatMetconInventorySummary } from '../utils/metconInventoryLabels';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import { NavySealWodsModal } from './NavySealWodsModal';
-import { MetconGeneratorModal } from './MetconGeneratorModal';
+import {
+  MetconGeneratorModal,
+  type MetconGeneratorCustomizePayload
+} from './MetconGeneratorModal';
 import { MetconCustomizerModal } from './MetconCustomizerModal';
 import { MetconInventoryModal } from './MetconInventoryModal';
+import type {
+  MetconGenerationOptionsSnapshot,
+  MetconUiDiagnosticsState
+} from '../utils/metconUiOptions';
 
 interface MetconHubModalProps {
   isOpen: boolean;
@@ -30,6 +37,9 @@ export const MetconHubModal: React.FC<MetconHubModalProps> = ({
   const [customizerState, setCustomizerState] = useState<{
     isOpen: boolean;
     initialMetcon?: MetconResultLog;
+    initialDiagnostics?: MetconUiDiagnosticsState | null;
+    initialGenerationOptionsSnapshot?: MetconGenerationOptionsSnapshot | null;
+    initialCurrentGenerationOptions?: MetconGenerationOptionsSnapshot | null;
   }>({ isOpen: false });
 
   useEffect(() => {
@@ -157,7 +167,15 @@ export const MetconHubModal: React.FC<MetconHubModalProps> = ({
 
           <button
             type="button"
-            onClick={() => setCustomizerState({ isOpen: true, initialMetcon: undefined })}
+            onClick={() =>
+              setCustomizerState({
+                isOpen: true,
+                initialMetcon: undefined,
+                initialDiagnostics: null,
+                initialGenerationOptionsSnapshot: null,
+                initialCurrentGenerationOptions: null
+              })
+            }
             className="w-full min-h-[44px] p-3.5 rounded-2xl bg-zinc-900 hover:bg-zinc-800/90 border border-emerald-500/35 text-left flex items-center justify-between gap-3 transition-colors"
           >
             <div className="flex items-center gap-3 min-w-0">
@@ -181,7 +199,13 @@ export const MetconHubModal: React.FC<MetconHubModalProps> = ({
         onClose={() => setActiveTool(null)}
         onStartSession={closeAllAndStartSession}
         onCustomize={metconLog =>
-          setCustomizerState({ isOpen: true, initialMetcon: metconLog })
+          setCustomizerState({
+            isOpen: true,
+            initialMetcon: metconLog,
+            initialDiagnostics: null,
+            initialGenerationOptionsSnapshot: null,
+            initialCurrentGenerationOptions: null
+          })
         }
       />
 
@@ -189,8 +213,21 @@ export const MetconHubModal: React.FC<MetconHubModalProps> = ({
         isOpen={isOpen && activeTool === 'generator'}
         onClose={() => setActiveTool(null)}
         onStartSession={closeAllAndStartSession}
-        onCustomize={metconLog =>
-          setCustomizerState({ isOpen: true, initialMetcon: metconLog })
+        onCustomize={(
+          metconLog: MetconResultLog,
+          payload?: MetconGeneratorCustomizePayload
+        ) =>
+          setCustomizerState({
+            isOpen: true,
+            initialMetcon: payload?.metconLog ?? metconLog,
+            initialDiagnostics: payload ? payload.diagnostics : null,
+            initialGenerationOptionsSnapshot: payload
+              ? payload.generationOptionsSnapshot
+              : null,
+            initialCurrentGenerationOptions: payload
+              ? payload.currentGenerationOptions
+              : null
+          })
         }
       />
 
@@ -198,6 +235,13 @@ export const MetconHubModal: React.FC<MetconHubModalProps> = ({
         <MetconCustomizerModal
           isOpen={true}
           currentMetcon={customizerState.initialMetcon}
+          initialDiagnostics={customizerState.initialDiagnostics ?? null}
+          initialGenerationOptionsSnapshot={
+            customizerState.initialGenerationOptionsSnapshot ?? null
+          }
+          initialCurrentGenerationOptions={
+            customizerState.initialCurrentGenerationOptions ?? null
+          }
           onClose={() => setCustomizerState({ isOpen: false })}
           onApply={finalMetcon => {
             startMetconWorkout(finalMetcon);

@@ -1,10 +1,20 @@
-import React, { useState, useEffect, useId, useRef } from 'react';
+import React, { useState, useEffect, useId, useMemo, useRef } from 'react';
 import {
   WorkoutRoutine,
   SuperSetPair,
   RoutineStandaloneBlock,
   MetconMovementItem,
-  ExerciseVariant
+  ExerciseVariant,
+  MetconConfig,
+  MetconEquipmentToken,
+  MetconEnvironmentRequirement,
+  MetconInventoryAvailabilityState,
+  MetconInventoryPresetId,
+  MetconEligibilityRestriction,
+  MetconExerciseMetadata,
+  MetconPrescriptionRange,
+  MovementPattern,
+  MuscleGroup
 } from '../types/workout';
 import { isVariantArchived } from '../utils/exerciseSemantics';
 import { useWorkout } from '../context/WorkoutContext';
@@ -39,8 +49,11 @@ import {
   MetconGenerationOptionsPanel
 } from './MetconGenerationOptionsPanel';
 import {
+  areMetconGenerationOptionsSnapshotsEqual,
   createDefaultMetconUiOptions,
+  createMetconGenerationOptionsSnapshot,
   extractMetconUiDiagnostics,
+  type MetconGenerationOptionsSnapshot,
   type MetconGenerationUiOptions,
   type MetconUiDiagnosticsState
 } from '../utils/metconUiOptions';
@@ -86,6 +99,440 @@ type PendingCreateTarget =
   | { placement: 'existing_pair_primary'; targetPairId: string }
   | { placement: 'existing_pair_secondary'; targetPairId: string };
 
+interface RoutineInventoryContextSnapshot {
+  readonly availabilityState: MetconInventoryAvailabilityState;
+  readonly availableEquipment: readonly MetconEquipmentToken[] | null;
+  readonly availableEnvironment: readonly MetconEnvironmentRequirement[] | null;
+  readonly presetId: MetconInventoryPresetId | null;
+  readonly isCustomized: boolean;
+  readonly hadInvalidFields: boolean;
+  readonly invalidEquipmentTokens: readonly string[];
+  readonly invalidEnvironmentTokens: readonly string[];
+}
+
+interface RoutineExerciseSlotContextSnapshot {
+  readonly variantId: string | null | undefined;
+  readonly targetSets: number | null | undefined;
+  readonly targetRepsNum: number | null | undefined;
+}
+
+interface RoutineSuperSetContextSnapshot {
+  readonly targetRounds: number | null | undefined;
+  readonly primary: RoutineExerciseSlotContextSnapshot | null;
+  readonly secondary: RoutineExerciseSlotContextSnapshot | null;
+}
+
+interface RoutineCardioContextSnapshot {
+  readonly equipment: string | null;
+  readonly durationMin: number | null | undefined;
+  readonly distanceMeters: number | null | undefined;
+  readonly caloriesKcal: number | null | undefined;
+}
+
+interface RoutineMetconMetadataSnapshot {
+  readonly jointImpact: MetconExerciseMetadata['jointImpact'];
+  readonly lumbarLoad: MetconExerciseMetadata['lumbarLoad'];
+  readonly axialLoad: MetconExerciseMetadata['axialLoad'];
+  readonly technicalComplexity: MetconExerciseMetadata['technicalComplexity'];
+  readonly eligibility: MetconExerciseMetadata['eligibility'];
+  readonly eligibilityRestrictions: readonly MetconEligibilityRestriction[] | undefined;
+  readonly allowedFormats: readonly MetconConfig['type'][] | undefined;
+  readonly prescriptions: readonly Readonly<MetconPrescriptionRange>[] | undefined;
+  readonly loadMode: MetconExerciseMetadata['loadMode'] | undefined;
+  readonly equipmentRequirements: readonly (readonly MetconEquipmentToken[])[] | undefined;
+  readonly environmentRequirements: readonly MetconEnvironmentRequirement[] | undefined;
+  readonly redundancyGroup: string | undefined;
+}
+
+interface RoutineVariantContextSnapshot {
+  readonly id: string;
+  readonly category: ExerciseVariant['category'];
+  readonly muscleGroup: MuscleGroup;
+  readonly equipment: ExerciseVariant['equipment'];
+  readonly defaultUnit: ExerciseVariant['defaultUnit'];
+  readonly isArchived: boolean | undefined;
+  readonly primaryPattern: MovementPattern | undefined;
+  readonly secondaryPatterns: readonly MovementPattern[] | undefined;
+  readonly secondaryMuscles: readonly MuscleGroup[] | undefined;
+  readonly metconMetadata: RoutineMetconMetadataSnapshot | undefined;
+}
+
+export interface RoutineMetconContextSnapshot {
+  readonly options: MetconGenerationOptionsSnapshot;
+  readonly inventory: RoutineInventoryContextSnapshot;
+  readonly playedVolleyballFriday: boolean;
+  readonly superSets: readonly RoutineSuperSetContextSnapshot[];
+  readonly standaloneExercises: readonly RoutineExerciseSlotContextSnapshot[];
+  readonly cardio: RoutineCardioContextSnapshot | null;
+  readonly variants: readonly RoutineVariantContextSnapshot[];
+}
+
+function normalizeOptionalFiniteNumber(value: unknown): number | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value === 0 ? 0 : value;
+  }
+  return undefined;
+}
+
+function normalizeOptionalVariantId(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value === 'string') return value.trim();
+  return undefined;
+}
+
+function normalizeTrimmedStringOrNull(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function sortUniqueStrings<T extends string>(items: readonly T[]): readonly T[] {
+  return Object.freeze(Array.from(new Set(items)).sort((a, b) => a.localeCompare(b)));
+}
+
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!Object.is(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+function optionalStringArraysEqual(
+  a: readonly string[] | null | undefined,
+  b: readonly string[] | null | undefined
+): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a === null || b === null) return a === b;
+  return stringArraysEqual(a, b);
+}
+
+function createNormalizedInventorySnapshot(inventory: unknown): RoutineInventoryContextSnapshot {
+  const norm = normalizeMetconUserInventory(inventory);
+  return Object.freeze({
+    availabilityState: norm.inventory.availabilityState,
+    availableEquipment:
+      norm.inventory.availableEquipment !== null
+        ? sortUniqueStrings(norm.inventory.availableEquipment)
+        : null,
+    availableEnvironment:
+      norm.inventory.availableEnvironment !== null
+        ? sortUniqueStrings(norm.inventory.availableEnvironment)
+        : null,
+    presetId: norm.inventory.presetId,
+    isCustomized: norm.inventory.isCustomized,
+    hadInvalidFields: norm.hadInvalidFields,
+    invalidEquipmentTokens: sortUniqueStrings(norm.invalidEquipmentTokens),
+    invalidEnvironmentTokens: sortUniqueStrings(norm.invalidEnvironmentTokens)
+  });
+}
+
+function createExerciseSlotSnapshot(slot: {
+  variantId?: unknown;
+  targetSets?: unknown;
+  targetRepsNum?: unknown;
+}): RoutineExerciseSlotContextSnapshot {
+  return Object.freeze({
+    variantId: normalizeOptionalVariantId(slot.variantId),
+    targetSets: normalizeOptionalFiniteNumber(slot.targetSets),
+    targetRepsNum: normalizeOptionalFiniteNumber(slot.targetRepsNum)
+  });
+}
+
+function createSuperSetSnapshot(pair: SuperSetPair): RoutineSuperSetContextSnapshot {
+  return Object.freeze({
+    targetRounds: normalizeOptionalFiniteNumber(pair.targetRounds),
+    primary: pair.primary ? createExerciseSlotSnapshot(pair.primary) : null,
+    secondary: pair.secondary ? createExerciseSlotSnapshot(pair.secondary) : null
+  });
+}
+
+function createCardioSnapshot(
+  cardio: WorkoutRoutine['cardio']
+): RoutineCardioContextSnapshot | null {
+  if (!cardio) return null;
+  return Object.freeze({
+    equipment: normalizeTrimmedStringOrNull(cardio.equipment),
+    durationMin: normalizeOptionalFiniteNumber(cardio.durationMin),
+    distanceMeters: normalizeOptionalFiniteNumber(cardio.distanceMeters),
+    caloriesKcal: normalizeOptionalFiniteNumber(cardio.caloriesKcal)
+  });
+}
+
+function createMetconMetadataSnapshot(
+  metadata: MetconExerciseMetadata | undefined
+): RoutineMetconMetadataSnapshot | undefined {
+  if (!metadata) return undefined;
+  const prescriptions = Array.isArray(metadata.prescriptions)
+    ? Object.freeze(
+        [...metadata.prescriptions]
+          .map(p =>
+            Object.freeze({
+              unit: p.unit,
+              min: p.min === 0 ? 0 : p.min,
+              max: p.max === 0 ? 0 : p.max
+            })
+          )
+          .sort((a, b) => {
+            const unitCmp = a.unit.localeCompare(b.unit);
+            if (unitCmp !== 0) return unitCmp;
+            if (a.min !== b.min) return a.min - b.min;
+            return a.max - b.max;
+          })
+      )
+    : undefined;
+  const equipmentRequirements = Array.isArray(metadata.equipmentRequirements)
+    ? Object.freeze(
+        metadata.equipmentRequirements
+          .map(group => sortUniqueStrings(group))
+          .sort((a, b) => a.join('|').localeCompare(b.join('|')))
+      )
+    : undefined;
+
+  return Object.freeze({
+    jointImpact: metadata.jointImpact,
+    lumbarLoad: metadata.lumbarLoad,
+    axialLoad: metadata.axialLoad,
+    technicalComplexity: metadata.technicalComplexity,
+    eligibility: metadata.eligibility,
+    eligibilityRestrictions: Array.isArray(metadata.eligibilityRestrictions)
+      ? sortUniqueStrings(metadata.eligibilityRestrictions)
+      : undefined,
+    allowedFormats: Array.isArray(metadata.allowedFormats)
+      ? sortUniqueStrings(metadata.allowedFormats)
+      : undefined,
+    prescriptions,
+    loadMode: metadata.loadMode,
+    equipmentRequirements,
+    environmentRequirements: Array.isArray(metadata.environmentRequirements)
+      ? sortUniqueStrings(metadata.environmentRequirements)
+      : undefined,
+    redundancyGroup: metadata.redundancyGroup
+  });
+}
+
+function createCatalogVariantsSnapshot(
+  variants: readonly ExerciseVariant[]
+): readonly RoutineVariantContextSnapshot[] {
+  return Object.freeze(
+    variants
+      .filter(v => v && typeof v.id === 'string' && v.id.trim().length > 0)
+      .map(v =>
+        Object.freeze({
+          id: v.id.trim(),
+          category: v.category,
+          muscleGroup: v.muscleGroup,
+          equipment: v.equipment,
+          defaultUnit: v.defaultUnit,
+          isArchived: v.isArchived,
+          primaryPattern: v.primaryPattern,
+          secondaryPatterns: Array.isArray(v.secondaryPatterns)
+            ? sortUniqueStrings(v.secondaryPatterns)
+            : undefined,
+          secondaryMuscles: Array.isArray(v.secondaryMuscles)
+            ? sortUniqueStrings(v.secondaryMuscles)
+            : undefined,
+          metconMetadata: createMetconMetadataSnapshot(v.metconMetadata)
+        })
+      )
+      .sort((a, b) => a.id.localeCompare(b.id))
+  );
+}
+
+export function createRoutineMetconContextSnapshot(params: {
+  routine: WorkoutRoutine;
+  genOptions: MetconGenerationUiOptions;
+  inventory: unknown;
+  playedVolleyballFriday: boolean;
+  variants: readonly ExerciseVariant[];
+}): RoutineMetconContextSnapshot {
+  const { routine, genOptions, inventory, playedVolleyballFriday, variants } = params;
+  return Object.freeze({
+    options: createMetconGenerationOptionsSnapshot({
+      profileId: genOptions.profileId,
+      intensity: genOptions.intensity,
+      userLevel: genOptions.userLevel
+    }),
+    inventory: createNormalizedInventorySnapshot(inventory),
+    playedVolleyballFriday: Boolean(playedVolleyballFriday),
+    superSets: Object.freeze(
+      (routine.superSets ?? [])
+        .filter((pair): pair is SuperSetPair => pair != null)
+        .map(createSuperSetSnapshot)
+    ),
+    standaloneExercises: Object.freeze(
+      (routine.standaloneExercises ?? [])
+        .filter((block): block is RoutineStandaloneBlock => block != null)
+        .map(createExerciseSlotSnapshot)
+    ),
+    cardio: createCardioSnapshot(routine.cardio),
+    variants: createCatalogVariantsSnapshot(variants)
+  });
+}
+
+function areExerciseSlotsEqual(
+  a: RoutineExerciseSlotContextSnapshot | null,
+  b: RoutineExerciseSlotContextSnapshot | null
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    Object.is(a.variantId, b.variantId) &&
+    Object.is(a.targetSets, b.targetSets) &&
+    Object.is(a.targetRepsNum, b.targetRepsNum)
+  );
+}
+
+function areSuperSetsEqual(
+  a: readonly RoutineSuperSetContextSnapshot[],
+  b: readonly RoutineSuperSetContextSnapshot[]
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      !Object.is(a[i].targetRounds, b[i].targetRounds) ||
+      !areExerciseSlotsEqual(a[i].primary, b[i].primary) ||
+      !areExerciseSlotsEqual(a[i].secondary, b[i].secondary)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areStandaloneListsEqual(
+  a: readonly RoutineExerciseSlotContextSnapshot[],
+  b: readonly RoutineExerciseSlotContextSnapshot[]
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!areExerciseSlotsEqual(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+function areCardioSnapshotsEqual(
+  a: RoutineCardioContextSnapshot | null,
+  b: RoutineCardioContextSnapshot | null
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    Object.is(a.equipment, b.equipment) &&
+    Object.is(a.durationMin, b.durationMin) &&
+    Object.is(a.distanceMeters, b.distanceMeters) &&
+    Object.is(a.caloriesKcal, b.caloriesKcal)
+  );
+}
+
+function areInventorySnapshotsEqual(
+  a: RoutineInventoryContextSnapshot,
+  b: RoutineInventoryContextSnapshot
+): boolean {
+  return (
+    Object.is(a.availabilityState, b.availabilityState) &&
+    optionalStringArraysEqual(a.availableEquipment, b.availableEquipment) &&
+    optionalStringArraysEqual(a.availableEnvironment, b.availableEnvironment) &&
+    Object.is(a.presetId, b.presetId) &&
+    Object.is(a.isCustomized, b.isCustomized) &&
+    Object.is(a.hadInvalidFields, b.hadInvalidFields) &&
+    stringArraysEqual(a.invalidEquipmentTokens, b.invalidEquipmentTokens) &&
+    stringArraysEqual(a.invalidEnvironmentTokens, b.invalidEnvironmentTokens)
+  );
+}
+
+function areMetconMetadataSnapshotsEqual(
+  a: RoutineMetconMetadataSnapshot | undefined,
+  b: RoutineMetconMetadataSnapshot | undefined
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  if (
+    !Object.is(a.jointImpact, b.jointImpact) ||
+    !Object.is(a.lumbarLoad, b.lumbarLoad) ||
+    !Object.is(a.axialLoad, b.axialLoad) ||
+    !Object.is(a.technicalComplexity, b.technicalComplexity) ||
+    !Object.is(a.eligibility, b.eligibility) ||
+    !Object.is(a.loadMode, b.loadMode) ||
+    !Object.is(a.redundancyGroup, b.redundancyGroup) ||
+    !optionalStringArraysEqual(a.eligibilityRestrictions, b.eligibilityRestrictions) ||
+    !optionalStringArraysEqual(a.allowedFormats, b.allowedFormats) ||
+    !optionalStringArraysEqual(a.environmentRequirements, b.environmentRequirements)
+  ) {
+    return false;
+  }
+
+  if (a.prescriptions === undefined || b.prescriptions === undefined) {
+    if (a.prescriptions !== b.prescriptions) return false;
+  } else {
+    if (a.prescriptions.length !== b.prescriptions.length) return false;
+    for (let i = 0; i < a.prescriptions.length; i += 1) {
+      if (
+        !Object.is(a.prescriptions[i].unit, b.prescriptions[i].unit) ||
+        !Object.is(a.prescriptions[i].min, b.prescriptions[i].min) ||
+        !Object.is(a.prescriptions[i].max, b.prescriptions[i].max)
+      ) {
+        return false;
+      }
+    }
+  }
+
+  if (a.equipmentRequirements === undefined || b.equipmentRequirements === undefined) {
+    if (a.equipmentRequirements !== b.equipmentRequirements) return false;
+  } else {
+    if (a.equipmentRequirements.length !== b.equipmentRequirements.length) return false;
+    for (let i = 0; i < a.equipmentRequirements.length; i += 1) {
+      if (!stringArraysEqual(a.equipmentRequirements[i], b.equipmentRequirements[i])) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+function areCatalogVariantsSnapshotsEqual(
+  a: readonly RoutineVariantContextSnapshot[],
+  b: readonly RoutineVariantContextSnapshot[]
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      !Object.is(a[i].id, b[i].id) ||
+      !Object.is(a[i].category, b[i].category) ||
+      !Object.is(a[i].muscleGroup, b[i].muscleGroup) ||
+      !Object.is(a[i].equipment, b[i].equipment) ||
+      !Object.is(a[i].defaultUnit, b[i].defaultUnit) ||
+      !Object.is(a[i].isArchived, b[i].isArchived) ||
+      !Object.is(a[i].primaryPattern, b[i].primaryPattern) ||
+      !optionalStringArraysEqual(a[i].secondaryPatterns, b[i].secondaryPatterns) ||
+      !optionalStringArraysEqual(a[i].secondaryMuscles, b[i].secondaryMuscles) ||
+      !areMetconMetadataSnapshotsEqual(a[i].metconMetadata, b[i].metconMetadata)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function areRoutineMetconContextSnapshotsEqual(
+  a: RoutineMetconContextSnapshot,
+  b: RoutineMetconContextSnapshot
+): boolean {
+  return (
+    areMetconGenerationOptionsSnapshotsEqual(a.options, b.options) &&
+    areInventorySnapshotsEqual(a.inventory, b.inventory) &&
+    Object.is(a.playedVolleyballFriday, b.playedVolleyballFriday) &&
+    areSuperSetsEqual(a.superSets, b.superSets) &&
+    areStandaloneListsEqual(a.standaloneExercises, b.standaloneExercises) &&
+    areCardioSnapshotsEqual(a.cardio, b.cardio) &&
+    areCatalogVariantsSnapshotsEqual(a.variants, b.variants)
+  );
+}
+
 export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   routine,
   isOpen,
@@ -120,6 +567,9 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   );
   const [metconUiDiagnostics, setMetconUiDiagnostics] =
     useState<MetconUiDiagnosticsState | null>(null);
+  const [metconContextSnapshot, setMetconContextSnapshot] =
+    useState<RoutineMetconContextSnapshot | null>(null);
+  const [metconProposalRevision, setMetconProposalRevision] = useState<number>(0);
   const prevMetconInventoryRef = useRef(metconInventory);
   const [exercisePickerTarget, setExercisePickerTarget] = useState<{
     isOpen: boolean;
@@ -145,6 +595,8 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     setMetconFeedbackStatus(null);
     setMetconGenOptions(createDefaultMetconUiOptions());
     setMetconUiDiagnostics(null);
+    setMetconContextSnapshot(null);
+    setMetconProposalRevision(prev => prev + 1);
   }, [routine, isOpen]);
 
   useEffect(() => {
@@ -259,7 +711,12 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     }));
 
     setShowTemplateReplacePicker(false);
-    setMetconUiDiagnostics(null);
+    if (tpl.metcon) {
+      setMetconFeedbackStatus(null);
+      setMetconUiDiagnostics(null);
+      setMetconContextSnapshot(null);
+      setMetconProposalRevision(prev => prev + 1);
+    }
     notifyBanner(`Struttura "${tpl.name}" caricata! Personalizzala liberamente.`);
   };
 
@@ -630,11 +1087,44 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   };
 
   // --- Metcon Editing Helpers ---
+  const currentContextSnapshot = useMemo(
+    () =>
+      createRoutineMetconContextSnapshot({
+        routine: editedRoutine,
+        genOptions: metconGenOptions,
+        inventory: metconInventory,
+        playedVolleyballFriday,
+        variants
+      }),
+    [
+      editedRoutine.superSets,
+      editedRoutine.standaloneExercises,
+      editedRoutine.cardio,
+      metconGenOptions,
+      metconInventory,
+      playedVolleyballFriday,
+      variants
+    ]
+  );
+
+  const hasStaleGenerationOptions = Boolean(
+    editedRoutine.metcon &&
+      metconContextSnapshot !== null &&
+      !areRoutineMetconContextSnapshotsEqual(metconContextSnapshot, currentContextSnapshot)
+  );
+
   const generateRoutineMetcon = () => {
     const routineWithoutMetcon: WorkoutRoutine = {
       ...editedRoutine,
       metcon: undefined
     };
+    const snapshot = createRoutineMetconContextSnapshot({
+      routine: routineWithoutMetcon,
+      genOptions: metconGenOptions,
+      inventory: metconInventory,
+      playedVolleyballFriday,
+      variants
+    });
     const contextAnalysis = analyzeMetconContext(
       {
         mode: 'planned',
@@ -643,7 +1133,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
       },
       variants
     );
-    return generateRandomMetcon({
+    const result = generateRandomMetcon({
       mode: 'planned',
       variants,
       inventory: metconInventory,
@@ -652,6 +1142,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
       intensity: metconGenOptions.intensity,
       userLevel: metconGenOptions.userLevel
     });
+    return { result, snapshot };
   };
 
   const handleMetconGenerationFailure = (status: MetconGeneratorStatus) => {
@@ -659,22 +1150,41 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     setBannerState(null);
   };
 
+  const commitGeneratedMetcon = (
+    gen: ReturnType<typeof generateRandomMetcon>,
+    snapshot: RoutineMetconContextSnapshot,
+    options?: { clearWarningBanner?: boolean; successMessage?: string }
+  ) => {
+    if (gen.status !== 'complete') {
+      handleMetconGenerationFailure(gen.status);
+      return;
+    }
+    setMetconFeedbackStatus(null);
+    setMetconUiDiagnostics(extractMetconUiDiagnostics(gen));
+    setMetconContextSnapshot(snapshot);
+    setMetconProposalRevision(prev => prev + 1);
+    if (options?.clearWarningBanner) {
+      setBannerState(prev => (prev && prev.tone !== 'success' ? null : prev));
+    }
+    setEditedRoutine(prev => ({
+      ...prev,
+      isRestDay: false,
+      metcon: toMetconConfig(gen, variants)
+    }));
+    if (options?.successMessage) {
+      notifyBanner(options.successMessage);
+    }
+  };
+
   const handleToggleMetcon = (enabled: boolean) => {
     if (enabled && !editedRoutine.metcon) {
-      const prevDiagnostics = metconUiDiagnostics;
-      const gen = generateRoutineMetcon();
-      if (gen.status === 'complete') {
-        setMetconFeedbackStatus(null);
-        setMetconUiDiagnostics(extractMetconUiDiagnostics(gen));
-        setBannerState(prev => (prev && prev.tone !== 'success' ? null : prev));
-        setEditedRoutine(prev => ({ ...prev, isRestDay: false, metcon: toMetconConfig(gen, variants) }));
-      } else {
-        setMetconUiDiagnostics(prevDiagnostics);
-        handleMetconGenerationFailure(gen.status);
-      }
+      const { result, snapshot } = generateRoutineMetcon();
+      commitGeneratedMetcon(result, snapshot, { clearWarningBanner: true });
     } else if (!enabled) {
       setMetconFeedbackStatus(null);
       setMetconUiDiagnostics(null);
+      setMetconContextSnapshot(null);
+      setMetconProposalRevision(prev => prev + 1);
       setBannerState(prev => (prev && prev.tone !== 'success' ? null : prev));
       setEditedRoutine(prev => ({ ...prev, metcon: undefined }));
     }
@@ -693,6 +1203,8 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     if (!wod) return;
     setMetconFeedbackStatus(null);
     setMetconUiDiagnostics(null);
+    setMetconContextSnapshot(null);
+    setMetconProposalRevision(prev => prev + 1);
     setEditedRoutine(prev => ({
       ...prev,
       isRestDay: false,
@@ -1548,21 +2060,13 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const prevDiagnostics = metconUiDiagnostics;
-                      const gen = generateRoutineMetcon();
-                      if (gen.status !== 'complete') {
-                        setMetconUiDiagnostics(prevDiagnostics);
-                        handleMetconGenerationFailure(gen.status);
-                        return;
-                      }
-                      setMetconFeedbackStatus(null);
-                      setMetconUiDiagnostics(extractMetconUiDiagnostics(gen));
-                      setEditedRoutine(prev => ({
-                        ...prev,
-                        isRestDay: false,
-                        metcon: toMetconConfig(gen, variants)
-                      }));
-                      notifyBanner(`Nuovo Metcon casuale: ${gen.title}!`);
+                      const { result, snapshot } = generateRoutineMetcon();
+                      commitGeneratedMetcon(result, snapshot, {
+                        successMessage:
+                          result.status === 'complete'
+                            ? `Nuovo Metcon casuale: ${result.title}!`
+                            : undefined
+                      });
                     }}
                     className="flex-1 min-h-[44px] py-2.5 px-3 bg-orange-500/20 hover:bg-orange-500/30 text-orange-300 border border-orange-500/40 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5"
                   >
@@ -1698,6 +2202,8 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                 <div className="bg-zinc-800/50 border border-zinc-700/60 rounded-2xl p-3 space-y-3">
                   <MetconGenerationDiagnosticsBanner
                     diagnostics={metconUiDiagnostics}
+                    hasStaleGenerationOptions={hasStaleGenerationOptions}
+                    proposalRevision={metconProposalRevision}
                     testIdPrefix="routine-metcon"
                   />
                   <div>

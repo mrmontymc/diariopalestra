@@ -78,12 +78,13 @@ function makeFailedProposal(
 const ContextMutator: React.FC<{
   onReady: (api: {
     setPlayedVolleyballFriday: (v: boolean) => void;
+    resetMetconInventory: () => void;
   }) => void;
 }> = ({ onReady }) => {
-  const { setPlayedVolleyballFriday } = useWorkout();
+  const { setPlayedVolleyballFriday, resetMetconInventory } = useWorkout();
   React.useEffect(() => {
-    onReady({ setPlayedVolleyballFriday });
-  }, [onReady, setPlayedVolleyballFriday]);
+    onReady({ setPlayedVolleyballFriday, resetMetconInventory });
+  }, [onReady, setPlayedVolleyballFriday, resetMetconInventory]);
   return null;
 };
 
@@ -528,5 +529,268 @@ describe('FASE M.4.3.3.7-B2 — MetconGeneratorModal Proposal Lifecycle', () => 
     expect(
       screen.getByTestId('generator-diagnostics-details-toggle')
     ).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('B2-R2: invalidazione inventario durante timer pendente da 120ms cancella il reroll, resetta proposta/diagnostiche/snapshot/D3 e sblocca isRolling', () => {
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
+    let ctxApi: {
+      setPlayedVolleyballFriday: (v: boolean) => void;
+      resetMetconInventory: () => void;
+    } | null = null;
+    const onCustomize = vi.fn();
+
+    const spy = vi
+      .spyOn(metconGeneratorModule, 'generateRandomMetcon')
+      .mockReturnValueOnce(
+        makeCompleteProposal({
+          id: 'p_inv_init',
+          title: 'Proposta Prima di Reset Inventario',
+          profileId: 'aerobic_endurance',
+          profileSource: 'standalone_default'
+        })
+      )
+      .mockImplementation(() =>
+        makeCompleteProposal({
+          id: 'p_inv_stale',
+          title: 'Proposta Obsoleta Post Reset'
+        })
+      );
+
+    renderWithProviders(
+      <>
+        <ContextMutator
+          onReady={api => {
+            ctxApi = api;
+          }}
+        />
+        <MetconGeneratorModal
+          isOpen={true}
+          onClose={vi.fn()}
+          onCustomize={onCustomize}
+        />
+      </>
+    );
+
+    // 1. Proposta iniziale valida con diagnostiche presenti
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Proposta Prima di Reset Inventario')).toBeInTheDocument();
+    expect(screen.getByTestId('generator-profile-source')).toBeInTheDocument();
+
+    // Divergenza opzione -> D3 attivo prima del reroll
+    fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+    fireEvent.click(screen.getByRole('button', { name: "12'" }));
+    expect(screen.getByTestId('generator-stale-options-notice')).toBeInTheDocument();
+
+    // 2. Avvia reroll con timer pendente da 120ms
+    spy.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+    expect(screen.getByRole('button', { name: /Genera Nuovo Metcon/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Rigenera Metcon/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Solo Corpo libero/i })).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: /Qualsiasi \(Pesi \+ Ergometri\)/i })
+    ).toBeDisabled();
+
+    // Avanzamento parziale: il timer non è ancora scaduto
+    act(() => {
+      vi.advanceTimersByTime(50);
+    });
+    expect(spy).not.toHaveBeenCalled();
+
+    // 3. Invalidazione inventario -> unspecified prima dei 120ms
+    act(() => {
+      ctxApi!.resetMetconInventory();
+    });
+
+    // 4 & 7-10. Stato unconfigured immediato, diagnostiche/D3/snapshot assenti, isRolling sbloccato
+    expect(screen.getByText('Circuito non generabile')).toBeInTheDocument();
+    expect(screen.getByText('Inventario non configurato')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Configura inventario/i })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('Proposta Prima di Reset Inventario')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('generator-generation-diagnostics')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('generator-profile-source')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('generator-stale-options-notice')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('generator-generation-error')
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Genera Nuovo Metcon/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Rigenera Metcon/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Solo Corpo libero/i })).toBeEnabled();
+    expect(
+      screen.getByRole('button', { name: /Qualsiasi \(Pesi \+ Ergometri\)/i })
+    ).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Personalizza/i })).toBeDisabled();
+
+    // 5-6. Avanzando oltre i 120ms la generazione obsoleta NON viene eseguita né sovrascrive il reset
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(spy).not.toHaveBeenCalled();
+    expect(screen.getByText('Circuito non generabile')).toBeInTheDocument();
+    expect(
+      screen.queryByText('Proposta Obsoleta Post Reset')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('Proposta Prima di Reset Inventario')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('generator-generation-diagnostics')
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('generator-stale-options-notice')
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Genera Nuovo Metcon/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Rigenera Metcon/i })).toBeEnabled();
+
+    // Nessuno snapshot residuo: variare ancora un filtro non fa ricomparire D3
+    fireEvent.click(screen.getByRole('button', { name: "15'" }));
+    expect(
+      screen.queryByTestId('generator-stale-options-notice')
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Personalizza/i })).toBeDisabled();
+    expect(onCustomize).not.toHaveBeenCalled();
+  });
+
+  it('B2-R2: chiusura (isOpen=false) e riapertura (isOpen=true) senza unmount annullano il reroll pendente, sbloccano isRolling e preservano proposta/snapshot coerenti', () => {
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
+    const onClose = vi.fn();
+    const onCustomize = vi.fn<
+      (metcon: unknown, payload?: MetconGeneratorCustomizePayload) => void
+    >();
+
+    const spy = vi
+      .spyOn(metconGeneratorModule, 'generateRandomMetcon')
+      .mockReturnValueOnce(
+        makeCompleteProposal({
+          id: 'p_open_init',
+          title: 'Proposta Iniziale Chiusura',
+          durationMin: 12,
+          timeCapSec: 720,
+          profileId: 'aerobic_endurance',
+          profileSource: 'standalone_default',
+          reasons: ['Nota proposta iniziale.']
+        })
+      )
+      .mockImplementationOnce(() =>
+        makeCompleteProposal({
+          id: 'p_reopen_fresh',
+          title: 'Proposta Nuova Post Riapertura',
+          durationMin: 12,
+          timeCapSec: 720,
+          profileId: 'aerobic_endurance',
+          profileSource: 'explicit_user'
+        })
+      );
+
+    const buildTree = (isOpen: boolean) => (
+      <ThemeProvider>
+        <ToastProvider>
+          <TabUiStateProvider>
+            <WorkoutProvider>
+              <HeartRateProvider>
+                <MetconGeneratorModal
+                  isOpen={isOpen}
+                  onClose={onClose}
+                  onCustomize={onCustomize}
+                />
+              </HeartRateProvider>
+            </WorkoutProvider>
+          </TabUiStateProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    // 1. Apertura iniziale
+    const { rerender } = render(buildTree(true));
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Proposta Iniziale Chiusura')).toBeInTheDocument();
+    expect(screen.getByTestId('generator-profile-source')).toBeInTheDocument();
+
+    // Cambio filtro per verificare la coerenza dello snapshot preservato alla riapertura
+    fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+    fireEvent.click(screen.getByRole('button', { name: "12'" }));
+    const d3BeforeClose = screen.getByTestId('generator-stale-options-notice');
+    expect(d3BeforeClose).toHaveAttribute('role', 'note');
+
+    // 2. Avvia reroll con timer pendente da 120ms
+    spy.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+    expect(screen.getByRole('button', { name: /Genera Nuovo Metcon/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Rigenera Metcon/i })).toBeDisabled();
+    expect(
+      screen.queryByTestId('generator-stale-options-notice')
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(50);
+    });
+    expect(spy).not.toHaveBeenCalled();
+
+    // 3. Chiusura senza smontare il componente (come fa MetconHubModal)
+    rerender(buildTree(false));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // 4-5. Avanzamento oltre i 120ms a modal chiuso: la richiesta precedente non deve scattare
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(spy).not.toHaveBeenCalled();
+
+    // 6-9. Riapertura con isOpen=true: nessuna contaminazione, isRolling=false, proposta/diagnostiche/snapshot coerenti
+    rerender(buildTree(true));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(spy).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /Genera Nuovo Metcon/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Rigenera Metcon/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Solo Corpo libero/i })).toBeEnabled();
+    expect(
+      screen.getByRole('button', { name: /Qualsiasi \(Pesi \+ Ergometri\)/i })
+    ).toBeEnabled();
+    expect(screen.getByText('Proposta Iniziale Chiusura')).toBeInTheDocument();
+    expect(
+      screen.queryByText('Proposta Nuova Post Riapertura')
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('generator-profile-source')).toBeInTheDocument();
+    const d3AfterReopen = screen.getByTestId('generator-stale-options-notice');
+    expect(d3AfterReopen).toHaveAttribute('role', 'note');
+    expect(d3AfterReopen).toHaveTextContent(METCON_STALE_OPTIONS_MESSAGE);
+
+    // Verifica payload onCustomize coerente: snapshot originario 'random', opzione corrente 12
+    fireEvent.click(screen.getByRole('button', { name: /Personalizza/i }));
+    expect(onCustomize).toHaveBeenCalledTimes(1);
+    const payload = onCustomize.mock.calls[0][1]!;
+    expect(payload.generationOptionsSnapshot.durationFilter).toBe('random');
+    expect(payload.currentGenerationOptions.durationFilter).toBe(12);
+    expect(payload.diagnostics?.profileId).toBe('aerobic_endurance');
+
+    // Ulteriore avanzamento timer dopo la riapertura: nessuna callback tardiva
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(spy).not.toHaveBeenCalled();
+
+    // Un nuovo reroll avviato dopo la riapertura funziona normalmente e riallinea lo snapshot
+    fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+    act(() => {
+      vi.advanceTimersByTime(120);
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0]).toMatchObject({ durationMin: 12 });
+    expect(screen.getByText('Proposta Nuova Post Riapertura')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('generator-stale-options-notice')
+    ).not.toBeInTheDocument();
   });
 });

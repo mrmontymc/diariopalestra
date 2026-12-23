@@ -15,8 +15,11 @@ import {
 } from '../utils/metconFeedback';
 import { normalizeMetconUserInventory } from '../utils/metconInventory';
 import {
+  areMetconGenerationOptionsSnapshotsEqual,
   createDefaultMetconUiOptions,
+  createMetconGenerationOptionsSnapshot,
   extractMetconUiDiagnostics,
+  type MetconGenerationOptionsSnapshot,
   type MetconGenerationUiOptions,
   type MetconUiDiagnosticsState
 } from '../utils/metconUiOptions';
@@ -73,8 +76,56 @@ interface MetconCustomizerModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentMetcon?: MetconResultLog;
+  initialDiagnostics?: MetconUiDiagnosticsState | null;
+  initialGenerationOptionsSnapshot?: MetconGenerationOptionsSnapshot | null;
+  initialCurrentGenerationOptions?: MetconGenerationOptionsSnapshot | null;
   session?: WorkoutSessionLog;
   onApply: (metcon: MetconResultLog) => void;
+}
+
+function toComparableCustomizerSnapshot(
+  source: Pick<MetconGenerationOptionsSnapshot, 'profileId' | 'intensity' | 'userLevel'>
+): MetconGenerationOptionsSnapshot {
+  return createMetconGenerationOptionsSnapshot({
+    profileId: source.profileId,
+    intensity: source.intensity,
+    userLevel: source.userLevel
+  });
+}
+
+function deriveInitialCustomizerGenOptions(
+  currentOptions?: MetconGenerationOptionsSnapshot | null,
+  snapshotOptions?: MetconGenerationOptionsSnapshot | null
+): MetconGenerationUiOptions {
+  const source = currentOptions ?? snapshotOptions;
+  if (!source) {
+    return createDefaultMetconUiOptions();
+  }
+  return {
+    profileId: source.profileId,
+    intensity: source.intensity,
+    userLevel: source.userLevel
+  };
+}
+
+function normalizeEffectivePositiveMetric(value: number | undefined): number | undefined {
+  return typeof value === 'number' && value > 0 ? value : undefined;
+}
+
+function hasStructuralMovementChange(
+  prevMov: MetconMovementItem,
+  nextMov: MetconMovementItem
+): boolean {
+  return (
+    !Object.is(prevMov.name, nextMov.name) ||
+    !Object.is(prevMov.repsOrDist, nextMov.repsOrDist) ||
+    !Object.is(prevMov.weightKg, nextMov.weightKg) ||
+    !Object.is(prevMov.caloriesKcal, nextMov.caloriesKcal) ||
+    !Object.is(
+      normalizeEffectivePositiveMetric(prevMov.distanceMeters),
+      normalizeEffectivePositiveMetric(nextMov.distanceMeters)
+    )
+  );
 }
 
 function hasMetconExecutionEvidence(metcon?: MetconResultLog): boolean {
@@ -120,22 +171,44 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   isOpen,
   onClose,
   currentMetcon,
+  initialDiagnostics,
+  initialGenerationOptionsSnapshot,
+  initialCurrentGenerationOptions,
   session,
   onApply
 }) => {
   const { variants, metconInventory, playedVolleyballFriday } = useWorkout();
   const titleId = useId();
   const wasOpenRef = useRef(false);
+  const hasInitialProposalContext =
+    initialDiagnostics != null || initialGenerationOptionsSnapshot != null;
+  const proposalRevisionCounterRef = useRef(hasInitialProposalContext ? 1 : 0);
   const [generatorFeedbackStatus, setGeneratorFeedbackStatus] =
     useState<MetconGeneratorStatus | null>(null);
   const [executionProtectionAlert, setExecutionProtectionAlert] = useState<string | null>(null);
   const [metconGenOptions, setMetconGenOptions] = useState<MetconGenerationUiOptions>(() =>
-    createDefaultMetconUiOptions()
+    deriveInitialCustomizerGenOptions(
+      initialCurrentGenerationOptions,
+      initialGenerationOptionsSnapshot
+    )
   );
   const [metconUiDiagnostics, setMetconUiDiagnostics] =
-    useState<MetconUiDiagnosticsState | null>(null);
+    useState<MetconUiDiagnosticsState | null>(() => initialDiagnostics ?? null);
+  const [proposalOptionsSnapshot, setProposalOptionsSnapshot] =
+    useState<MetconGenerationOptionsSnapshot | null>(
+      () => initialGenerationOptionsSnapshot ?? null
+    );
+  const [proposalRevision, setProposalRevision] = useState<number | null>(() =>
+    hasInitialProposalContext ? 1 : null
+  );
   const prevMetconInventoryRef = useRef(metconInventory);
   const [showInventoryModal, setShowInventoryModal] = useState(false);
+
+  const invalidateMetconDiagnostics = () => {
+    setMetconUiDiagnostics(prev => (prev === null ? prev : null));
+    setProposalOptionsSnapshot(prev => (prev === null ? prev : null));
+    setProposalRevision(prev => (prev === null ? prev : null));
+  };
 
   const generatorFeedback = generatorFeedbackStatus
     ? formatMetconGenerationFeedback(generatorFeedbackStatus)
@@ -243,12 +316,27 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       setShowInventoryModal(false);
       setMetconGenOptions(createDefaultMetconUiOptions());
       setMetconUiDiagnostics(null);
+      setProposalOptionsSnapshot(null);
+      setProposalRevision(null);
     }
     if (isOpen && !wasOpenRef.current) {
       setGeneratorFeedbackStatus(null);
       setExecutionProtectionAlert(null);
-      setMetconGenOptions(createDefaultMetconUiOptions());
-      setMetconUiDiagnostics(null);
+      setMetconGenOptions(
+        deriveInitialCustomizerGenOptions(
+          initialCurrentGenerationOptions,
+          initialGenerationOptionsSnapshot
+        )
+      );
+      setMetconUiDiagnostics(initialDiagnostics ?? null);
+      setProposalOptionsSnapshot(initialGenerationOptionsSnapshot ?? null);
+      if (initialDiagnostics != null || initialGenerationOptionsSnapshot != null) {
+        const nextRevision = proposalRevisionCounterRef.current + 1;
+        proposalRevisionCounterRef.current = nextRevision;
+        setProposalRevision(nextRevision);
+      } else {
+        setProposalRevision(null);
+      }
       if (currentMetcon) {
         setTitle(currentMetcon.title || "AMRAP 10' Funzionale");
         setType(currentMetcon.type || 'amrap');
@@ -302,7 +390,13 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       }
     }
     wasOpenRef.current = isOpen;
-  }, [isOpen, currentMetcon]);
+  }, [
+    isOpen,
+    currentMetcon,
+    initialDiagnostics,
+    initialGenerationOptionsSnapshot,
+    initialCurrentGenerationOptions
+  ]);
 
   useEffect(() => {
     if (prevMetconInventoryRef.current !== metconInventory) {
@@ -390,6 +484,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       })
     };
 
+    invalidateMetconDiagnostics();
     setMovements(prev => [...prev, newMov]);
     // Reset inputs
     setRepsOrDistInput('10 ripetizioni');
@@ -398,59 +493,75 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     setDistanceInput(0);
   };
 
-  const handleUpdateMovement = (index: number, patch: Partial<MetconMovementItem>) => {
-    setMovements(prev =>
-      prev.map((m, i) => {
-        if (i !== index) return m;
-        const next: MetconMovementItem = { ...m, ...patch };
-        if ('weightKg' in patch && !('repsOrDist' in patch)) {
-          next.repsOrDist = syncMovementWeightInRepsText(m, patch.weightKg);
+  const computeNextMovement = (
+    m: MetconMovementItem,
+    patch: Partial<MetconMovementItem>
+  ): MetconMovementItem => {
+    const next: MetconMovementItem = { ...m, ...patch };
+    if (
+      'weightKg' in patch &&
+      !('repsOrDist' in patch) &&
+      !Object.is(m.weightKg, patch.weightKg)
+    ) {
+      next.repsOrDist = syncMovementWeightInRepsText(m, patch.weightKg);
+    }
+    if (patch.name !== undefined) {
+      const classification = classifyMetconMovementSemanticSnapshot(m.semanticSnapshot);
+      const normalizedNewName = patch.name.trim().toLowerCase();
+      if (classification.status === 'resolved') {
+        const linkedVariant = m.variantId
+          ? variants.find(v => v.id === m.variantId)
+          : undefined;
+        const expectedName = (
+          linkedVariant?.name ??
+          classification.snapshot.originalName ??
+          m.name
+        )
+          .trim()
+          .toLowerCase();
+        if (normalizedNewName !== expectedName) {
+          next.variantId = undefined;
+          next.semanticSnapshot = buildUnresolvedMetconMovementSnapshot({
+            originalVariantId: m.variantId ?? classification.snapshot.resolvedVariantId,
+            originalName: patch.name.trim() || undefined
+          });
         }
-        if (patch.name !== undefined) {
-          const classification = classifyMetconMovementSemanticSnapshot(m.semanticSnapshot);
-          const normalizedNewName = patch.name.trim().toLowerCase();
-          if (classification.status === 'resolved') {
-            const linkedVariant = m.variantId
-              ? variants.find(v => v.id === m.variantId)
-              : undefined;
-            const expectedName = (
-              linkedVariant?.name ??
-              classification.snapshot.originalName ??
-              m.name
-            )
-              .trim()
-              .toLowerCase();
-            if (normalizedNewName !== expectedName) {
-              next.variantId = undefined;
-              next.semanticSnapshot = buildUnresolvedMetconMovementSnapshot({
-                originalVariantId: m.variantId ?? classification.snapshot.resolvedVariantId,
-                originalName: patch.name.trim() || undefined
-              });
-            }
-          } else if (classification.status === 'unresolved') {
+      } else if (classification.status === 'unresolved') {
+        next.variantId = undefined;
+        if (normalizedNewName !== m.name.trim().toLowerCase()) {
+          next.semanticSnapshot = buildUnresolvedMetconMovementSnapshot({
+            originalVariantId: classification.snapshot.originalVariantId ?? m.variantId,
+            originalName: patch.name.trim() || undefined
+          });
+        }
+      } else {
+        if (m.variantId) {
+          const linkedVariant = variants.find(v => v.id === m.variantId);
+          const expectedName = (linkedVariant?.name ?? m.name).trim().toLowerCase();
+          if (normalizedNewName !== expectedName) {
             next.variantId = undefined;
-            if (normalizedNewName !== m.name.trim().toLowerCase()) {
-              next.semanticSnapshot = buildUnresolvedMetconMovementSnapshot({
-                originalVariantId: classification.snapshot.originalVariantId ?? m.variantId,
-                originalName: patch.name.trim() || undefined
-              });
-            }
-          } else {
-            if (m.variantId) {
-              const linkedVariant = variants.find(v => v.id === m.variantId);
-              const expectedName = (linkedVariant?.name ?? m.name).trim().toLowerCase();
-              if (normalizedNewName !== expectedName) {
-                next.variantId = undefined;
-              }
-            }
           }
         }
-        return next;
-      })
+      }
+    }
+    return next;
+  };
+
+  const handleUpdateMovement = (index: number, patch: Partial<MetconMovementItem>) => {
+    const prevMov = movements[index];
+    if (!prevMov) return;
+    const computedNext = computeNextMovement(prevMov, patch);
+    if (hasStructuralMovementChange(prevMov, computedNext)) {
+      invalidateMetconDiagnostics();
+    }
+    setMovements(prev =>
+      prev.map((m, i) => (i !== index ? m : computeNextMovement(m, patch)))
     );
   };
 
   const handleRemoveMovement = (index: number) => {
+    if (index < 0 || index >= movements.length) return;
+    invalidateMetconDiagnostics();
     setMovements(prev => prev.filter((_, i) => i !== index));
   };
 
@@ -557,7 +668,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   const applyPreset = (presetKey: 'pdf_amrap8' | 'thruster_airbike' | 'core_cardio' | 'tabata_speed') => {
     setGeneratorFeedbackStatus(null);
     setExecutionProtectionAlert(null);
-    setMetconUiDiagnostics(null);
+    invalidateMetconDiagnostics();
     setGenerationMetadata(undefined);
     setEmomMode(presetKey === 'tabata_speed' ? 'alternating_station' : undefined);
     setHasForTimeCap(false);
@@ -679,8 +790,17 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       );
       return;
     }
+    const usedSnapshot = createMetconGenerationOptionsSnapshot({
+      profileId: metconGenOptions.profileId,
+      intensity: metconGenOptions.intensity,
+      userLevel: metconGenOptions.userLevel
+    });
+    const nextRevision = proposalRevisionCounterRef.current + 1;
+    proposalRevisionCounterRef.current = nextRevision;
     setGeneratorFeedbackStatus(null);
     setMetconUiDiagnostics(extractMetconUiDiagnostics(gen));
+    setProposalOptionsSnapshot(usedSnapshot);
+    setProposalRevision(nextRevision);
     setTitle(gen.title);
     setType(gen.type);
     setTimeCapMin(gen.durationMin);
@@ -702,7 +822,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     if (!wod) return;
     setGeneratorFeedbackStatus(null);
     setExecutionProtectionAlert(null);
-    setMetconUiDiagnostics(null);
+    invalidateMetconDiagnostics();
     const log = toNavySealMetconResultLog(wod);
     setGenerationMetadata(undefined);
     setEmomMode(log.emomMode);
@@ -870,14 +990,28 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
               </div>
             )}
 
-            {metconUiDiagnostics && (
-              <div className="mt-2">
-                <MetconGenerationDiagnosticsBanner
-                  diagnostics={metconUiDiagnostics}
-                  testIdPrefix="customizer-metcon"
-                />
-              </div>
-            )}
+            {(() => {
+              const hasStaleGenerationOptions = Boolean(
+                proposalOptionsSnapshot !== null &&
+                  !areMetconGenerationOptionsSnapshotsEqual(
+                    toComparableCustomizerSnapshot(proposalOptionsSnapshot),
+                    toComparableCustomizerSnapshot(metconGenOptions)
+                  )
+              );
+              if (!metconUiDiagnostics && !hasStaleGenerationOptions) {
+                return null;
+              }
+              return (
+                <div className="mt-2">
+                  <MetconGenerationDiagnosticsBanner
+                    diagnostics={metconUiDiagnostics}
+                    hasStaleGenerationOptions={hasStaleGenerationOptions}
+                    proposalRevision={proposalRevision}
+                    testIdPrefix="customizer-metcon"
+                  />
+                </div>
+              );
+            })()}
 
             {/* CrossFit & Navy SEAL WOD Loader */}
             <div className="mt-2 p-2.5 bg-sky-950/25 border border-sky-500/30 rounded-xl space-y-2">
@@ -974,6 +1108,8 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 value={type}
                 onChange={e => {
                   const nextType = e.target.value as typeof type;
+                  if (nextType === type) return;
+                  invalidateMetconDiagnostics();
                   setType(nextType);
                   if (nextType === 'tabata' && type !== 'tabata') {
                     setTabataRounds(deriveInitialTabataRounds(currentMetcon));
@@ -1026,7 +1162,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                   max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
                   fallbackValue={type === 'amrap' ? 8 : 10}
                   value={timeCapMin}
-                  onChange={val => setTimeCapMin(val)}
+                  onChange={val => {
+                    if (Object.is(val, timeCapMin)) return;
+                    invalidateMetconDiagnostics();
+                    setTimeCapMin(val);
+                  }}
                   ariaLabel="Durata o Time Cap in minuti"
                   className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold focus:outline-none focus:border-orange-500"
                 />
@@ -1041,7 +1181,12 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                     <input
                       type="checkbox"
                       checked={hasForTimeCap}
-                      onChange={e => setHasForTimeCap(e.target.checked)}
+                      onChange={e => {
+                        const nextHasCap = e.target.checked;
+                        if (nextHasCap === hasForTimeCap) return;
+                        invalidateMetconDiagnostics();
+                        setHasForTimeCap(nextHasCap);
+                      }}
                       aria-label="Attiva Time Cap For Time"
                       className="rounded text-orange-500 bg-zinc-800 border-zinc-700"
                     />
@@ -1054,7 +1199,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                     max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
                     fallbackValue={10}
                     value={timeCapMin}
-                    onChange={val => setTimeCapMin(val)}
+                    onChange={val => {
+                      if (Object.is(val, timeCapMin)) return;
+                      invalidateMetconDiagnostics();
+                      setTimeCapMin(val);
+                    }}
                     ariaLabel="Durata o Time Cap in minuti"
                     className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold focus:outline-none focus:border-orange-500"
                   />
@@ -1084,7 +1233,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                   max={METRIC_LIMITS.METCON_ROUNDS_MAX}
                   fallbackValue={TABATA_DEFAULT_ROUNDS}
                   value={tabataRounds}
-                  onChange={val => setTabataRounds(val)}
+                  onChange={val => {
+                    if (Object.is(val, tabataRounds)) return;
+                    invalidateMetconDiagnostics();
+                    setTabataRounds(val);
+                  }}
                   ariaLabel="Round Tabata"
                   className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold focus:outline-none focus:border-orange-500"
                 />
@@ -1101,9 +1254,12 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 </label>
                 <select
                   value={emomIntervalSec ?? ''}
-                  onChange={e =>
-                    setEmomIntervalSec(e.target.value ? Number(e.target.value) : undefined)
-                  }
+                  onChange={e => {
+                    const nextInterval = e.target.value ? Number(e.target.value) : undefined;
+                    if (Object.is(nextInterval, emomIntervalSec)) return;
+                    invalidateMetconDiagnostics();
+                    setEmomIntervalSec(nextInterval);
+                  }}
                   aria-label="Frazione Intervallo EMOM"
                   className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-2.5 py-2 text-xs text-white font-mono"
                 >
@@ -1134,7 +1290,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                   allowEmptyZero={true}
                   placeholder="Nessuno"
                   value={roundsCapRefRounds}
-                  onChange={val => setRoundsCapRefRounds(val)}
+                  onChange={val => {
+                    if (Object.is(val, roundsCapRefRounds)) return;
+                    invalidateMetconDiagnostics();
+                    setRoundsCapRefRounds(val);
+                  }}
                   ariaLabel="Giri riferimento Rounds Cap"
                   className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white text-center font-mono font-bold focus:outline-none focus:border-orange-500"
                 />
@@ -1159,7 +1319,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                       <button
                         type="button"
                         aria-pressed={resolveEffectiveEmomMode(emomMode) === 'alternating_station'}
-                        onClick={() => setEmomMode('alternating_station')}
+                        onClick={() => {
+                          if (resolveEffectiveEmomMode(emomMode) === 'alternating_station') return;
+                          invalidateMetconDiagnostics();
+                          setEmomMode('alternating_station');
+                        }}
                         className={`px-2.5 py-2 rounded-xl border text-left transition-all ${
                           resolveEffectiveEmomMode(emomMode) === 'alternating_station'
                             ? 'bg-orange-500/20 border-orange-500/50 text-orange-200'
@@ -1174,7 +1338,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                       <button
                         type="button"
                         aria-pressed={resolveEffectiveEmomMode(emomMode) === 'all_movements'}
-                        onClick={() => setEmomMode('all_movements')}
+                        onClick={() => {
+                          if (resolveEffectiveEmomMode(emomMode) === 'all_movements') return;
+                          invalidateMetconDiagnostics();
+                          setEmomMode('all_movements');
+                        }}
                         className={`px-2.5 py-2 rounded-xl border text-left transition-all ${
                           resolveEffectiveEmomMode(emomMode) === 'all_movements'
                             ? 'bg-orange-500/20 border-orange-500/50 text-orange-200'
@@ -1220,7 +1388,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                     max={METRIC_LIMITS.METCON_ROUNDS_MAX}
                     fallbackValue={3}
                     value={targetRounds}
-                    onChange={val => setTargetRounds(val)}
+                    onChange={val => {
+                      if (Object.is(val, targetRounds)) return;
+                      invalidateMetconDiagnostics();
+                      setTargetRounds(val);
+                    }}
                     ariaLabel={
                       type === 'emom'
                         ? resolveEffectiveEmomMode(emomMode) === 'alternating_station'
