@@ -3,10 +3,11 @@
 - **Identificativo:** ADR 003
 - **Titolo:** Contratti canonici del motore METCON, 5 profili di condizionamento, `ContextBridge` e `ConstraintBuilder`
 - **Data:** 2026-12-20 (riallineamento `M.4.3.2` e specifica `M.4.3.3.2`: 2026-12-22)
-- **Stato:** `accepted` (la nuova sezione `§7` formalizza proposte progettuali `M.4.3.3.2` **non ancora implementate**)
-- **Fase di adozione:** `M.3.2.9.2` (allineamento: `M.4.3.2`; specifica *Protocol & Timing Contracts*: `M.4.3.3.2`)
+- **Stato:** `accepted` (contratti P0 di `§7` implementati in `M.4.3.3.3` e rifiniti in `M.4.3.3.3-R2`; restano future le estensioni `workSec`/`restSec` dedicato, Duration Engine completo e rendering UI diagnostico)
+- **Fase di adozione:** `M.3.2.9.2` (allineamento: `M.4.3.2`; specifica *Protocol & Timing Contracts*: `M.4.3.3.2`; implementazione P0 e correzioni post-audit: `M.4.3.3.3` / `M.4.3.3.3-R2`)
 - **Baseline applicativa storica (`M.3.2.9.2`):** `METCON_GENERATOR_RULES_VERSION = '1.0.2'` (all'epoca della stesura originaria, prima dell'integrazione nel generatore)
-- **Baseline applicativa corrente verificata (`M.4.3.2` / `M.4.3.3.2`):** `METCON_GENERATOR_RULES_VERSION = '2.0.0'` (`src/utils/metconGenerator.ts:91`), con moduli integrati nel generatore e nella UI (`M.4.2`). **Le fasi `M.4.3.2` e `M.4.3.3.2` sono esclusivamente documentali e non modificano la versione né il codice.**
+- **Baseline applicativa precedente (`M.4.1`–`M.4.3.3.2` / `M.4.3.3.3`):** `'2.0.0'` (fino a `M.4.3.3.2`), poi `'2.1.0'` (`M.4.3.3.3`).
+- **Baseline applicativa corrente (`M.4.3.3.3-R2`):** `METCON_GENERATOR_RULES_VERSION = '2.2.0'` (`src/utils/metconGenerator.ts:97`), con disaccoppiamento dell'intensità dalle prescrizioni `for_time`, valutazione temporale EMOM e diagnostica `protocolCoherence` / `temporalFeasibility` in memoria.
 - **Ambito originario (`M.3.2.9.2`):**
   - `src/types/metconEngine.ts`
   - `src/utils/metconProfiles.ts`
@@ -43,8 +44,8 @@ I tipi canonici riutilizzano direttamente le unioni esistenti in `src/types/work
 2. **Solo preferenze dichiarative:** nessun peso numerico di scoring nel registry, nessuna soglia fisiologica, nessuna esclusione hard derivata dal profilo da solo, nessun override del formato esplicito, nessuna inferenza del livello tecnico o dell'intensità.
 3. **Supporto dichiarativo vs runtime ai formati:** `rounds_cap` e `tabata` sono ammessi in `preferredFormats` e nella normalizzazione, ma **non sono generati da `metconGenerator.ts`**, il quale supporta esclusivamente `SUPPORTED_GENERATOR_FORMATS = ['amrap', 'for_time', 'emom']` (`src/utils/metconGenerator.ts:188-192`). I formati preferiti non supportati vengono esclusi dalla selezione e riportati in `filteredUnsupportedProfileFormats`. *(Nota: `src/utils/metconTiming.ts` dispone già di helper di timer runtime per `tabata` 20"/10" e `rounds_cap`, ma ciò non equivale a generazione automatica nel motore).*
 4. **Limiti attuali su durata, `power_sprint` e Tabata:**
-   - Per i formati non-EMOM, `scalePrescriptionForDuration()` (`src/utils/metconCandidateAdapter.ts:285`) comprime la scalatura nella finestra **9–15 min**.
-   - `power_sprint` dichiara `workRestCharacter: 'short_burst_high_rest'` e `preferredFormats: ['tabata', 'emom', 'for_time']`. **Oggi il motore non garantisce recuperi alattacidi adeguati** né un modello esplicito work/rest; inoltre **Tabata 20"/10" non è un protocollo alattacido**. La sua corretta collocazione è rimandata a `M.4.3.3`.
+   - Dalla versione `'2.1.0'`, per i formati non-EMOM `scalePrescriptionForDuration()` (`src/utils/metconCandidateAdapter.ts`) è disaccoppiata da `durationMin` (usa baseline neutra `0.5`); dalla `'2.2.0'`, `for_time` è disaccoppiato anche da `intensity`.
+   - `power_sprint` dichiara `workRestCharacter: 'short_burst_high_rest'` e `preferredFormats: ['tabata', 'emom', 'for_time']`. **Oggi il motore non garantisce recuperi alattacidi adeguati** né un modello esplicito work/rest; EMOM rappresenta soltanto una `partial_approximation` (`satisfiesWorkRestCharacter: false`) e **Tabata 20"/10" non è un protocollo alattacido**.
 5. **Distinzione tra proprietà dichiarative e proprietà effettivamente lette a runtime (`M.4.3.2`):**
 
 | Proprietà / Input | Stato operativo verificato nel codice | Riferimenti verificati |
@@ -52,14 +53,14 @@ I tipi canonici riutilizzano direttamente le unioni esistenti in `src/types/work
 | `id` | **Operativa:** identità, lookup, diagnostica, label rationale | `metconProfiles.ts`, `metconGenerator.ts`, `metconCompositionScorer.ts`, `metconCompositionSelector.ts` |
 | `label`, `targetStimulus` | **Solo UI** (nessun effetto sul motore) | `metconUiOptions.ts`, `MetconGenerationOptionsPanel.tsx` |
 | `notes` | **Puramente dichiarativa** (non letta a runtime) | `metconProfiles.ts` |
-| `workRestCharacter` | **Puramente dichiarativa / non operativa:** impacchettata in `softPreferences`, mai letta da generatore, scorer, selector, adapter, timing o validator | `metconConstraintBuilder.ts:554-560` |
-| `preferredFormats` | **Operativa (soft):** peso doppio per formati supportati (`amrap`, `for_time`, `emom`); `rounds_cap` e `tabata` esclusi e segnalati | `metconGenerator.ts:800-820`, `metconConstraintBuilder.ts:552,614` |
+| `workRestCharacter` | **Operativa (priorità formato e diagnostica, non scoring composizione):** letta da `evaluateWorkRestCharacterFormatCoherence()`, `evaluateProtocolProfileCoherence()` e `selectCandidateFormatOrder()`. Non usata in `metconCompositionScorer.ts`/`metconCompositionSelector.ts`. EMOM è solo `partial_approximation` per `short_burst_high_rest` | `metconTiming.ts`, `metconGenerator.ts`, `metconConstraintBuilder.ts:554-560` |
+| `preferredFormats` | **Operativa (soft):** peso maggiore per formati supportati (`amrap`, `for_time`, `emom`) coerenti col profilo; `rounds_cap` e `tabata` esclusi e segnalati | `metconGenerator.ts:800-881`, `metconConstraintBuilder.ts:552,614` |
 | `preferredPatterns`, `secondaryPatterns` | **Operativa (soft):** 50% di Dimensione D (`scoreProfileAffinity`) | `metconCompositionScorer.ts:761-791` |
 | `prefersCyclicCardio`, `cyclicCardioRole` | **Operativa (soft):** mappata in `metconSpaceGenerator.ts` e 30% di Dimensione D. **Nota:** il ramo `else` (`prefersCyclicCardio === false`) a `L866-874` è **irraggiungibile** perché `strength_endurance` usa `cyclicCardioRole: 'optional'` | `metconSpaceGenerator.ts:799-808`, `metconCompositionScorer.ts:842-874` |
 | `complexityPreference` | **Operativa (soft):** 20% di Dimensione D | `metconCompositionScorer.ts:877-890` |
 | `stressPreferences` | **Operativa (soft):** penalità `-0.08` per violazione in Dimensione C (`scoreJointSpinalStress`) | `metconCompositionScorer.ts:570-643, 703-710` |
 | `muscleFocusHint` | **Operativa (soft):** bonus in Dimensione B; solo `posterior_and_conditioning` usa `POSTERIOR_CHAIN_MUSCLES`, mentre gli altri 4 hint si sovrappongono su combinazioni upper+lower/full-body | `metconCompositionScorer.ts:448-520` |
-| `intensity` | **Operativa (non da profilo):** offset scalatura prescrizioni (`controlled` `-0.20`, `peak` `+0.20`), round base For Time e nota di pacing | `metconCandidateAdapter.ts:220-225,241,287`, `metconGenerator.ts:1871-1874, 1927-1940` |
+| `intensity` | **Operativa (non da profilo):** su `amrap`/default/EMOM modula la prescrizione (`controlled` `-0.20`, `peak` `+0.20`); su `for_time` (`2.2.0`) modula **solo** i round (`3 / 4 / 5`) senza alterare la prescrizione per movimento; aggiorna la nota di pacing | `metconCandidateAdapter.ts:222-227,289-294`, `metconGenerator.ts:1911-1920,1970-1983` |
 
 6. **Regole di normalizzazione:**
    - `userLevel` omesso -> `'intermediate'` (`source: 'default_intermediate'`); valore esplicito non valido -> errore strutturato.
@@ -103,14 +104,15 @@ I tipi canonici riutilizzano direttamente le unioni esistenti in `src/types/work
 
 ## 6. Stato implementativo vs fasi future / questioni aperte (aggiornato in M.4.3.2)
 
-### Implementato e integrato dopo `M.3.2.9.2` (fino a `M.4.2`)
-- Collegamento dei contratti `metconProfiles`, `metconContextBridge`, `metconConstraintBuilder` dentro `metconGenerator.ts` (`METCON_GENERATOR_RULES_VERSION = '2.0.0'`).
+### Implementato e integrato dopo `M.3.2.9.2` (fino a `M.4.3.3.3-R2`)
+- Collegamento dei contratti `metconProfiles`, `metconContextBridge`, `metconConstraintBuilder` dentro `metconGenerator.ts` (`METCON_GENERATOR_RULES_VERSION = '2.2.0'`).
 - Scoring multidimensionale e selezione **Pareto pura** (`totalScore === null`) con degradazione controllata a **soli due livelli di fallback oltre a `L0` (`L1`, `L2`)**. **Il vecchio Livello 3 (`L3`) è stato rimosso definitivamente in `M.3.2.9.3.7` (`ADR 002` D-06).**
 - Deduplicazione semantica delle validazioni tra `L0`/`L1`/`L2` (`M.3.2.9.3.8`), coerenza semantica e sinergia contesto (`M.4.1`).
 - Integrazione UI delle opzioni core (`profileId`, `intensity`, `userLevel`), trasparenza di `profileSource` e diagnostica `filteredUnsupportedProfileFormats` (`M.4.2`: `metconUiOptions.ts`, `MetconGenerationOptionsPanel.tsx`, `MetconGeneratorModal.tsx`, `RoutineEditorModal.tsx`, `MetconCustomizerModal.tsx`).
+- Implementazione dei contratti P0 Protocol & Timing (`M.4.3.3.3` e `M.4.3.3.3-R2`): `evaluateEmomTemporalFeasibility()`, `evaluateContinuousTemporalFeasibility()`, `evaluateWorkRestCharacterFormatCoherence()`, `evaluateProtocolProfileCoherence()`, blocco violazioni hard EMOM in `validateGeneratedMetcon()`, disaccoppiamento `amrap`/`for_time` da `durationMin`, singola leva `intensity` sui round `for_time` (3/4/5) e segnalazione esplicita delle violazioni hard in `rationale`.
 
 ### Non ancora implementato — direzione futura e questioni aperte
-- **`M.4.3.3` — Protocol Semantics & Timing Contracts:** semantica operativa di `workRestCharacter`, distinzione tra lavoro continuo e intervallato, intervalli work/rest espliciti, semantica e generazione di `rounds_cap` e `tabata` (inclusa la corretta collocazione di Tabata rispetto a `power_sprint`), recuperi adeguati per protocolli esplosivi, durate coerenti oltre il range 9–15 min.
+- **Estensioni `M.4.3.3` residue:** protocollo intervallato `workSec`/`restSec` dedicato per `power_sprint`, decisione definitiva su `rounds_cap` e `tabata`, durate coerenti oltre il range 9–15 min e visualizzazione UI dei campi diagnostici (`reasons`, `temporalFeasibility`, `protocolCoherence`, `engineCapabilityLimit`).
 - **Duration Engine:** motore deterministico per valutare la fattibilità temporale reale delle composizioni (senza assumere che durata nominale e durata reale coincidano).
 - **Low Impact Modifier:** contratto trasversale `low_impact` combinabile coi profili principali, compatibilità transitoria con `low_impact_aerobic`, distinzione tra preferenza soft e limitazione esplicitamente dichiarata (senza soglie fisiologiche/cliniche arbitrarie).
 - **Generation Metadata Persistence (questione aperta):** valutazione della persistenza opzionale retrocompatibile di `profileId`, `profileSource` e `intensity` in `MetconGenerationMetadata` (storico, backup, PDF).
@@ -118,9 +120,9 @@ I tipi canonici riutilizzano direttamente le unioni esistenti in `src/types/work
 
 ---
 
-## 7. Specifica Protocol & Timing Contracts (M.4.3.3.2 — 2026-12-22, solo documentazione, non implementata)
+## 7. Specifica Protocol & Timing Contracts (`M.4.3.3.2`, aggiornata a stato implementativo `M.4.3.3.3-R2`)
 
-> **Avvertenza:** quanto segue descrive contratti concettuali, **proposte progettuali** e **decisioni sospese** derivate dall'audit `M.4.3.3.1`. Nessun nuovo tipo TypeScript, campo persistito, formula o comportamento runtime è stato introdotto.
+> **Stato aggiornato:** i contratti P0 descritti in `§7.3–§7.6` sono ora implementati in `metconTiming.ts`, `metconCandidateAdapter.ts`, `metconValidation.ts` e `metconGenerator.ts` (`METCON_GENERATOR_RULES_VERSION = '2.2.0'`). Restano proposte future il protocollo dedicato `workSec`/`restSec`, la risoluzione di `rounds_cap`, il Duration Engine esteso e l'esposizione UI della diagnostica.
 
 ### 7.1 Verifica baseline e chiarimento dei quattro livelli di durata / `timeCapSec` / `durationSec`
 
@@ -150,26 +152,23 @@ L'analisi incrociata di `metconTiming.ts`, `metconGenerator.ts`, `metconValidati
    - *Informazioni concettuali opzionali:* organizzazione in blocchi, numero di intervalli per blocco, recupero tra blocchi (`interBlockRestSec`), eventuale recupero finale previsto dal protocollo.
    - *Scelta architetturale proposta rispetto a `CardioIntervalConfig` (`src/types/workout.ts:360-366`):* **definire un contratto temporale METCON autonomo**, anziché riutilizzare direttamente `CardioIntervalConfig` (che appartiene al dominio cardio continuo/intervallato con campi specifici `warmupSec`/`cooldownSec` e accoppiamento con `CardioSessionConfig`). Una futura condivisione potrà eventualmente avvenire solo tramite primitive pure di dominio prive di dipendenze React/UI e senza accoppiare i due moduli.
 
-### 7.3 Contratto operativo futuro per `workRestCharacter`
+### 7.3 Contratto operativo per `workRestCharacter`
 
-*(Stato attuale: metadato descrittivo / preferenza soft non letta a runtime. Quanto segue è la proposta operativa futura.)*
+*(Stato attuale `M.4.3.3.3-R2`: operativo in `evaluateWorkRestCharacterFormatCoherence()`, `evaluateProtocolProfileCoherence()` e `selectCandidateFormatOrder()`; non ancora usato nello scoring di composizione né renderizzato in UI. Per `short_burst_high_rest`, EMOM è solo `partial_approximation` e i formati continui restano `incompatible`.)*
 
 | Valore | Famiglie compatibili | Famiglie potenzialmente incoerenti | Tipo di preferenza (futuro) | Note / conflitti / dati insufficienti |
 |---|---|---|---|---|
 | `continuous_sustainable` | Continuo sostenibile (AMRAP, For Time a ritmo gestibile, EMOM ampio/alternato) | Intervalli esplosivi brevi ad alto recupero; densità estrema | Preferenza *soft* (non override di formato esplicito) | Se la durata o il formato esplicito dell'utente contrasta, preservare la scelta esplicita e segnalare disallineamento soft. |
 | `high_density_minimal_rest` | For Time / AMRAP intensi, intervalli brevi a recupero incompleto | Lavoro esplosivo puro ad ampio recupero; continuo prolungato a bassa densità | Preferenza *soft* | Nessuna soglia fisiologica o di lattato implicita; la densità dipende anche dal livello tecnico. |
 | `volume_controlled_transitions` | EMOM strutturato, blocchi con transizioni ordinate, For Time/circuiti controllati | Sprint massimali continui o transizioni frenetiche su carichi pesanti | Preferenza *soft* | Senza tempi di transizione noti, valutare solo vincoli strutturali/dichiarativi (stato `not_evaluable` sul piano temporale). |
-| `short_burst_high_rest` | **Lavoro intervallato esplicito** con sforzi brevi e recuperi adeguati | **WOD continui 9–15 min** (AMRAP/For Time sostenuti) e **Tabata 20"/10"** (non alattacido) | Preferenza *soft* verso protocollo dedicato; **mai** dichiarare `power_sprint` alattacido senza tale protocollo | **Gap critico attuale:** oggi `power_sprint` genera formati continui 9–15'. In assenza di protocollo intervallato adeguato, il motore dovrà segnalare esplicitamente la limitazione senza inventare rapporti work/rest. |
+| `short_burst_high_rest` | **Lavoro intervallato esplicito** con sforzi brevi e recuperi adeguati | **WOD continui 9–15 min** (AMRAP/For Time sostenuti) e **Tabata 20"/10"** (non alattacido) | Preferenza *soft* verso protocollo dedicato; **mai** dichiarare `power_sprint` alattacido senza tale protocollo | **Gap critico attuale:** EMOM è la sola approssimazione intervallata (`partial_approximation`, `satisfiesWorkRestCharacter: false`); in fallback continuo il risultato è `incompatible`. |
 | `controlled_low_impact_steady` | Continuo controllato / EMOM sostenibile (in continuità transitoria con `low_impact_aerobic`) | Intervalli esplosivi ad alto impatto/alta densità | Preferenza *soft* (distinta da limitazione dichiarata hard) | In futura evoluzione verso modificatore trasversale `low_impact` (`ADR 002` D-05 amendment `M.4.3.2`). |
 
 ### 7.4 Contratti distinti AMRAP vs For Time e nota di pacing
 
-- **AMRAP:** la **durata è il vincolo temporale principale**; i round completati dipendono dal lavoro effettivamente svolto dall'atleta. La prescrizione deve restare coerente con la finestra disponibile: **aumentare `durationMin` non deve implicare automaticamente l'aumento delle ripetizioni di ogni movimento** (nessuna formula o velocità media fissata qui).
-- **For Time:** il **volume totale è prescritto**; il `timeCapSec` è un limite massimo, **non una garanzia di completabilità**. Occorre distinguere: volume totale prescritto, round prescritti, eventuale `timeCapSec`, fattibilità temporale nota e completamento effettivo.
-- **Requisiti futuri della nota di pacing** (attualmente `Math.floor(effectiveDurationMin / targetRounds)` in `metconGenerator.ts:1948`):
-  - *Mostrabile come ritmo realistico:* **solo** se supportata da stime temporali affidabili (`evaluable`).
-  - *Qualificata esplicitamente come riferimento puramente aritmetico:* quando deriva dal solo rapporto `cap / round` senza conoscenza dei tempi movimento (es. indicando eventuali resti in secondi anziché troncare con `Math.floor`).
-  - *Omessa:* quando `timeCapSec` è assente o il numero di round non è determinato/valido.
+- **AMRAP:** la **durata è il vincolo temporale principale**; i round completati dipendono dal lavoro effettivamente svolto dall'atleta. `durationMin` non aumenta automaticamente le ripetizioni per movimento; `intensity` modula le prescrizioni su baseline neutra `0.5` (`-0.20 / 0 / +0.20`).
+- **For Time (decisione `M.4.3.3.3-R2`, `rulesVersion = '2.2.0'`):** il **volume totale è prescritto**; `timeCapSec` è un limite massimo, **non una garanzia di completabilità**. `intensity` modula esclusivamente i round (`controlled: 3`, `challenging: 4`, `peak: 5`), mentre la quantità prescritta per movimento resta indipendente sia da `intensity` sia da `durationMin`.
+- **Requisiti della nota di pacing** (`metconGenerator.ts:1992-1994`): qualificata esplicitamente come riferimento puramente aritmetico del cap (`formatEmomDurationLabel(Math.round(timeCapSec / roundsForText))`), senza troncamento `Math.floor` e senza stime del tempo reale di completamento.
 
 ### 7.5 Contratto EMOM e recupero residuo esplicito
 
@@ -190,7 +189,9 @@ Separazione obbligatoria: *vincolo strutturale* (exactness matematica `totalDura
 | `partially_evaluable` | Alcuni vincoli temporali sono verificabili (es. prescrizioni in `secondi` o griglia EMOM), ma altri restano sconosciuti (es. rip/metri/calorie). | Segnalare esplicitamente le parti non verificate. |
 | `not_evaluable` | Dati disponibili insufficienti per una valutazione temporale attendibile. | **Mai** convertire assenza di dati in stima positiva o in `0`. |
 
-Struttura concettuale del risultato futuro *(nessun tipo TS introdotto ora)*: `status`, `verifiedConstraints`, `unverifiedConstraints`, `hardViolations`, `unsatisfiedSoftPreferences`, `missingData`, `rationale`. Separazione rigorosa tra **hard** (coerenza strutturale, `secondi <= finestra`, tempo minimo noto `<= cap`), **soft** (recupero desiderabile, coerenza `workRestCharacter`, distribuzione tra stazioni, transizioni) e **unknown** (tempo per rip/metri/calorie senza metadati, velocità individuale, fatica, transizioni reali). Una soft preference non compensa mai una violazione hard.
+> **Confine `isCertifiedFeasible` (`M.4.3.3.3-R2`):** `isCertifiedFeasible === true` attesta esclusivamente che tutte le prescrizioni EMOM hanno durata esplicita in `secondi` e rispettano la finestra temporale disponibile senza violazioni hard; **non** certifica l'adeguatezza fisiologica dello stimolo (`satisfiesWorkRestCharacter` può restare `false`, es. `power_sprint` su EMOM).
+
+Struttura implementata in `src/types/metconEngine.ts` (`MetconTemporalFeasibilityReport`): `status`, `temporalViolations`, `missingData`, `hasHardViolations`, `isCertifiedFeasible`, `rationale` (più il dettaglio per movimento su EMOM). Una soft preference non compensa mai una violazione hard.
 
 ### 7.7 Tabata, Rounds Cap e separazione concettuale di `targetRounds`
 
@@ -212,4 +213,4 @@ Il determinismo continua a basarsi esclusivamente su `src/utils/metconSeed.ts` (
 ### 7.9 Determinismo, versionamento e compatibilità legacy
 
 - Invarianti permanenti: stesso input + stessa `rulesVersion` + stesso `seed` = stesso output; nessuna dipendenza React nel motore; nessuna chiamata API/AI esterna; nessuna mutazione di sessioni attive o storico; preservazione integrale di `S1-R`/`S1-U`/`S2`/`S3`.
-- **Qualsiasi** modifica futura che alteri prescrizioni, composizione, selezione, compatibilità `workRestCharacter` o validazione temporale richiederà: bump di `METCON_GENERATOR_RULES_VERSION` oltre `'2.0.0'`, test di regressione, test di determinismo e verifica di compatibilità con backup/record legacy. **In `M.4.3.3.2` la versione resta invariata (`'2.0.0'`).**
+- **Stato versionale:** `METCON_GENERATOR_RULES_VERSION` è stato aggiornato da `'2.0.0'` a `'2.1.0'` in `M.4.3.3.3` e a **`'2.2.0'`** in `M.4.3.3.3-R2` (a seguito del disaccoppiamento dell'intensità dalle prescrizioni per movimento in `for_time`). Ogni ulteriore modifica che alteri prescrizioni, composizione, selezione, compatibilità `workRestCharacter` o validazione temporale richiederà un ulteriore bump controllato, test di regressione, determinismo e compatibilità legacy.

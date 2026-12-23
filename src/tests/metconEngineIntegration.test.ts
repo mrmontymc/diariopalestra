@@ -120,7 +120,7 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     vi.restoreAllMocks();
   });
 
-  it('1. standalone mode across all 3 inventory presets produces complete, rule-version 2.1.0 validated METCONs', () => {
+  it('1. standalone mode across all 3 inventory presets produces complete, rule-version 2.2.0 validated METCONs', () => {
     for (const [label, inventory] of [
       ['full_gym', fullGym],
       ['home_gym_essential', homeGym],
@@ -140,7 +140,7 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
 
       expect(gen.status).toBe('complete');
       expect(gen.generationMetadata?.rulesVersion).toBe(METCON_GENERATOR_RULES_VERSION);
-      expect(METCON_GENERATOR_RULES_VERSION).toBe('2.1.0');
+      expect(METCON_GENERATOR_RULES_VERSION).toBe('2.2.0');
       expect(['amrap', 'for_time', 'emom']).toContain(gen.type);
       expect(gen.selectionDiagnostics?.paretoFrontierCount).toBeGreaterThanOrEqual(1);
       expect(
@@ -351,7 +351,7 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     expect(gen.status).toBe('complete');
   });
 
-  it('6. intensity levels modulate volume/reps and for_time rounds within valid catalog prescription bounds', () => {
+  it('6. intensity levels modulate for_time rounds (3/4/5) while keeping per-movement prescriptions invariant within catalog bounds', () => {
     const ctx = analyzeMetconContext(
       { mode: 'standalone', context: { inventory: fullGym } },
       INITIAL_EXERCISE_VARIANTS
@@ -386,6 +386,20 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     expect(outputs[0].targetRounds).toBe(3);
     expect(outputs[1].targetRounds).toBe(4);
     expect(outputs[2].targetRounds).toBe(5);
+
+    // Per-movement prescriptions stay identical across controlled/challenging/peak in for_time
+    expect(outputs[0].allMovements.map(m => m.variantId)).toEqual(
+      outputs[1].allMovements.map(m => m.variantId)
+    );
+    expect(outputs[1].allMovements.map(m => m.variantId)).toEqual(
+      outputs[2].allMovements.map(m => m.variantId)
+    );
+    expect(outputs[0].allMovements.map(m => m.repsOrDist)).toEqual(
+      outputs[1].allMovements.map(m => m.repsOrDist)
+    );
+    expect(outputs[1].allMovements.map(m => m.repsOrDist)).toEqual(
+      outputs[2].allMovements.map(m => m.repsOrDist)
+    );
 
     // Legacy aliases map cleanly
     const legacyBeast = generateRandomMetcon({

@@ -367,8 +367,9 @@ Tutte le fasi M.3.2 restano vincolate alle seguenti invarianti già consolidate 
 | **M.4.3.1** | Audit del registry profili e analisi tassonomica read-only | Completata (solo analisi) |
 | **M.4.3.2** | Decision Gate: amendment `D-05`, separazione profili/modificatori e riallineamento ADR 001–003 e `docs/README.md` | Completata (solo documentazione) |
 | **M.4.3.3.1** | Protocol Semantics Audit read-only (temporizzazione, protocolli, `workRestCharacter`, prescrizione e fattibilità temporale) | Completata (solo analisi) |
-| **M.4.3.3.2** | Specifica architetturale *Protocol & Timing Contracts* (cfr. `§6` e `ADR 003` `§7`) | **Corrente (solo documentazione — proposte in attesa di approvazione)** |
-| **M.4.3.3.3** | Eventuale implementazione incrementale dei contratti approvati (version bump `> 2.0.0`, test determinismo/regressione) | Futura — **non approvata né avviata** |
+| **M.4.3.3.2** | Specifica architetturale *Protocol & Timing Contracts* (cfr. `§6` e `ADR 003` `§7`) | Completata (solo documentazione) |
+| **M.4.3.3.3** | Implementazione P0 dei contratti Protocol & Timing (`temporalFeasibility`, `protocolCoherence`, `workRestCharacter`, validazione temporale EMOM, disaccoppiamento AMRAP/For Time da `durationMin`, bump a `'2.1.0'`) | Implementata e verificata (auditata con riserve in `M.4.3.3.3-R1`) |
+| **M.4.3.3.3-R2** | Correzioni mirate post-audit: singola leva `intensity` su round `for_time` (3/4/5), diagnostica violazioni hard EMOM in `evaluateProtocolProfileCoherence()`, completamento test EMOM/Power Sprint, riallineamento ADR/`README` (`METCON_GENERATOR_RULES_VERSION = '2.2.0'`) | **Corrente — implementata** |
 | **Fase successiva — Duration Engine** | Motore deterministico di fattibilità temporale (durata reale vs nominale) | Direzione futura — **non implementata** |
 | **Fase successiva — Low Impact Modifier** | Contratto trasversale `low_impact`, compatibilità coi 5 ID esistenti, distinzione preferenza soft vs limitazione dichiarata | Direzione futura — **non implementata** |
 | **Fase successiva — Generation Metadata** | Valutazione persistenza opzionale retrocompatibile di `profileId`, `profileSource`, `intensity` (storico, backup, PDF) | Questione aperta — **non implementata** |
@@ -393,3 +394,11 @@ I dettagli tecnici completi (incluse tabelle operative, verifica `timeCapSec`/`d
 | Stati conservativi `Temporal Feasibility` (`evaluable` / `partially_evaluable` / `not_evaluable`) | **Proposta progettuale (da approvare)** | Assenza di dati = non valutabile (mai positiva, mai `null → 0`). |
 | Modello di intervalli `workSec`/`restSec` autonomo per METCON | **Proposta progettuale (da approvare)** | Separato da `CardioIntervalConfig`; nessuna durata/rapporto arbitrario introdotto ora. |
 | Risoluzione semantica `durationSec` / `timeCapSec` / `targetRounds` | **Questione aperta / compatibilità preservata** | Nessuna modifica retroattiva ai campi persistiti o ai preset `defaultProgram.ts` (`540` vs `600`). |
+
+### Aggiornamento implementativo `M.4.3.3.3` / `M.4.3.3.3-R2` (`rulesVersion = '2.2.0'`)
+
+- **Semantica `for_time` approvata (`R2`):** `intensity` modula esclusivamente il numero di round (`controlled -> 3`, `challenging -> 4`, `peak -> 5`), mentre la prescrizione quantitativa per movimento è indipendente sia da `intensity` sia da `durationMin`; `timeCapSec` conserva il ruolo esclusivo di limite temporale massimo.
+- **`workRestCharacter` operativo (diagnostica e priorità formato):** valutato a runtime da `evaluateWorkRestCharacterFormatCoherence()` e `evaluateProtocolProfileCoherence()` in `metconTiming.ts` e usato per ordinare i formati in `selectCandidateFormatOrder()` (`metconGenerator.ts`).
+- **`power_sprint` e EMOM:** per `short_burst_high_rest`, EMOM costituisce soltanto un'approssimazione strutturata (`partial_approximation`, `satisfiesWorkRestCharacter: false`); in assenza di un protocollo dedicato `workSec/restSec`, eventuali fallback continui (`for_time`/`amrap`) restano `incompatible`.
+- **`isCertifiedFeasible` vs stimolo fisiologico:** `isCertifiedFeasible` attesta esclusivamente la compatibilità temporale esplicita della griglia EMOM quando tutti i movimenti sono prescritti in `secondi` e senza violazioni hard; **non** certifica l'adeguatezza fisiologica dello stimolo.
+- **Esposizione UI ancora futura:** i metadati diagnostici (`reasons`, `temporalFeasibility`, `protocolCoherence`, `engineCapabilityLimit`) sono prodotti su `GeneratedMetcon` in memoria ma non ancora renderizzati dai componenti UI.

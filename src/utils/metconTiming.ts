@@ -1203,6 +1203,16 @@ export function evaluateProtocolProfileCoherence(params: {
   }
 
   if (
+    temporalFeasibility?.protocolType === 'emom' &&
+    temporalFeasibility.hasHardViolations
+  ) {
+    const violationCount = temporalFeasibility.temporalViolations.length;
+    rationale.push(
+      `Violazioni temporali EMOM hard rilevate (${violationCount}): la fattibilità temporale non è certificata (status "${temporalFeasibility.status}", isCertifiedFeasible = false).`
+    );
+  }
+
+  if (
     profile.workRestCharacter === 'short_burst_high_rest' &&
     format === 'emom' &&
     temporalFeasibility?.protocolType === 'emom' &&

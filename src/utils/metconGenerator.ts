@@ -94,7 +94,7 @@ import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 export { validateGeneratedMetcon } from './metconValidation';
 
 export const METCON_GENERATOR_ENGINE_ID = 'irontrack_metcon_generator' as const;
-export const METCON_GENERATOR_RULES_VERSION = '2.1.0' as const;
+export const METCON_GENERATOR_RULES_VERSION = '2.2.0' as const;
 export const METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS = 64 as const;
 
 export type MetconSupportedGeneratorFormat = 'amrap' | 'for_time' | 'emom';

@@ -36,7 +36,7 @@ afterEach(() => {
 
 describe('FASE M.4.3.3.3 — P0: Prescrizione, semantica temporale e coerenza dei protocolli METCON', () => {
   describe('Blocco A — Separazione prescrizione AMRAP/For Time da durata/timeCap e fix nota pacing', () => {
-    it('A1. scalePrescriptionForDuration disaccoppia amrap, for_time e default dalla durationMin 9..15 mantenendo modulazione per intensity e limiti catalogo', () => {
+    it('A1. scalePrescriptionForDuration disaccoppia amrap, for_time e default dalla durationMin 9..15, mantiene for_time indipendente da intensity e conserva la modulazione amrap', () => {
       const units = [
         { unit: 'ripetizioni' as const, min: 10, max: 30 },
         { unit: 'calorie' as const, min: 8, max: 20 },
@@ -60,7 +60,7 @@ describe('FASE M.4.3.3.3 — P0: Prescrizione, semantica temporale e coerenza de
         const undef15 = scalePrescriptionForDuration(range, 15);
         expect(undef9).toBe(undef15);
 
-        // Modulazione intensity rispettata ed entro [min, max], sempre invariante rispetto a durationMin
+        // Modulazione intensity su AMRAP rispettata ed entro [min, max], sempre invariante rispetto a durationMin
         const controlled9 = scalePrescriptionForDuration(range, 9, 'amrap', {
           intensity: 'controlled'
         });
@@ -79,6 +79,16 @@ describe('FASE M.4.3.3.3 — P0: Prescrizione, semantica temporale e coerenza de
         expect(amrap9!).toBeLessThan(peak9!);
         expect(controlled9!).toBeGreaterThanOrEqual(range.min);
         expect(peak9!).toBeLessThanOrEqual(range.max);
+
+        // For Time: prescrizione per movimento strettamente indipendente sia da durationMin sia da intensity
+        for (const intensity of ['controlled', 'challenging', 'peak'] as const) {
+          const ftInt9 = scalePrescriptionForDuration(range, 9, 'for_time', { intensity });
+          const ftInt12 = scalePrescriptionForDuration(range, 12, 'for_time', { intensity });
+          const ftInt15 = scalePrescriptionForDuration(range, 15, 'for_time', { intensity });
+          expect(ftInt9).toBe(ft9);
+          expect(ftInt12).toBe(ft9);
+          expect(ftInt15).toBe(ft9);
+        }
       }
     });
 
@@ -172,6 +182,120 @@ describe('FASE M.4.3.3.3 — P0: Prescrizione, semantica temporale e coerenza de
       });
       expect(ftControlled.targetRounds).toBe(3);
       expect(ftPeak.targetRounds).toBe(5);
+    });
+
+    it('A4. For Time elimina la doppia leva: intensity modula solo i round 3/4/5 e il volume totale scala esclusivamente con i round', () => {
+      const levels = [
+        { intensity: 'controlled' as const, expectedRounds: 3 },
+        { intensity: 'challenging' as const, expectedRounds: 4 },
+        { intensity: 'peak' as const, expectedRounds: 5 }
+      ];
+
+      const generatedByLevel = levels.map(spec =>
+        generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGymInventory,
+          preferredType: 'for_time',
+          durationMin: 12,
+          functionalCount: 3,
+          intensity: spec.intensity,
+          seed: 'm4333-r2-fortime-single-lever'
+        })
+      );
+
+      const getNumericQty = (m: MetconMovementItem): number => {
+        if (m.repsNum !== undefined) return m.repsNum;
+        if (m.caloriesKcal !== undefined) return m.caloriesKcal;
+        if (m.distanceMeters !== undefined) return m.distanceMeters;
+        const parsedSec = parsePrescribedSecondsValue(m.repsOrDist);
+        if (parsedSec !== null) return parsedSec;
+        throw new Error(`Quantità numerica assente su ${m.name} (${m.repsOrDist})`);
+      };
+
+      const baselineMovements = generatedByLevel[1].allMovements;
+      const baselinePerRoundByIndex = baselineMovements.map(getNumericQty);
+
+      for (let i = 0; i < levels.length; i++) {
+        const gen = generatedByLevel[i];
+        expect(gen.status).toBe('complete');
+        expect(gen.type).toBe('for_time');
+        expect(gen.targetRounds).toBe(levels[i].expectedRounds);
+        expect(gen.timeCapSec).toBe(720);
+
+        // Prescrizione per movimento IDENTICA tra controlled / challenging / peak
+        expect(gen.allMovements.map(m => m.variantId)).toEqual(
+          baselineMovements.map(m => m.variantId)
+        );
+        expect(gen.allMovements.map(m => m.prescriptionUnit)).toEqual(
+          baselineMovements.map(m => m.prescriptionUnit)
+        );
+        expect(gen.allMovements.map(m => m.repsOrDist)).toEqual(
+          baselineMovements.map(m => m.repsOrDist)
+        );
+
+        // Volume totale per movimento = quantità singola * targetRounds (nessun fattore nascosto)
+        gen.allMovements.forEach((m, idx) => {
+          const perRound = getNumericQty(m);
+          const totalVolume = perRound * gen.targetRounds!;
+          expect(perRound).toBe(baselinePerRoundByIndex[idx]);
+          expect(totalVolume).toBe(baselinePerRoundByIndex[idx] * levels[i].expectedRounds);
+        });
+      }
+
+      // Verifica che cambiare durationMin (9 vs 15) non alteri né round né prescrizioni For Time
+      const ftControlled9 = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+        preferredType: 'for_time',
+        durationMin: 9,
+        functionalCount: 3,
+        intensity: 'controlled',
+        seed: 'm4333-r2-fortime-single-lever'
+      });
+      const ftControlled15 = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+        preferredType: 'for_time',
+        durationMin: 15,
+        functionalCount: 3,
+        intensity: 'controlled',
+        seed: 'm4333-r2-fortime-single-lever'
+      });
+      expect(ftControlled9.targetRounds).toBe(3);
+      expect(ftControlled15.targetRounds).toBe(3);
+      expect(ftControlled9.timeCapSec).toBe(540);
+      expect(ftControlled15.timeCapSec).toBe(900);
+      expect(ftControlled9.allMovements.map(m => m.repsOrDist)).toEqual(
+        ftControlled15.allMovements.map(m => m.repsOrDist)
+      );
+
+      // Verifica che AMRAP conservi la modulazione di intensità sulle prescrizioni
+      const amrapControlled = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+        preferredType: 'amrap',
+        durationMin: 12,
+        functionalCount: 3,
+        intensity: 'controlled',
+        seed: 'm4333-r2-amrap-preserved'
+      });
+      const amrapPeak = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+        preferredType: 'amrap',
+        durationMin: 12,
+        functionalCount: 3,
+        intensity: 'peak',
+        seed: 'm4333-r2-amrap-preserved'
+      });
+      expect(amrapControlled.status).toBe('complete');
+      expect(amrapPeak.status).toBe('complete');
+      expect(amrapControlled.allMovements.map(m => m.variantId)).toEqual(
+        amrapPeak.allMovements.map(m => m.variantId)
+      );
+      expect(amrapControlled.allMovements.map(m => m.repsOrDist)).not.toEqual(
+        amrapPeak.allMovements.map(m => m.repsOrDist)
+      );
     });
   });
 
@@ -509,6 +633,155 @@ describe('FASE M.4.3.3.3 — P0: Prescrizione, semantica temporale e coerenza de
       expect('protocolCoherence' in cfg).toBe(false);
       expect('protocolCoherence' in log).toBe(false);
     });
+
+    it('B5. EMOM all_movements 60s con 3 movimenti (finestra 20s/mov): scenari 3×15s, 3×20s, 3×21s e 2/3 parsabili in secondi', () => {
+      const makeThreeSecondMovements = (labels: [string, string, string]): MetconMovementItem[] => [
+        { variantId: 'plank_isometrico', name: 'Plank Isometrico', repsOrDist: labels[0], prescriptionUnit: 'secondi' },
+        { variantId: 'air_squat_fermo', name: 'Air Squat Isom', repsOrDist: labels[1], prescriptionUnit: 'secondi' },
+        { variantId: 'wall_sit_r2', name: 'Wall Sit', repsOrDist: labels[2], prescriptionUnit: 'secondi' }
+      ];
+
+      // Scenario A — 3 × 15s (occupati 15s/mov, residuo 5s/mov; totale 45s/15s)
+      const scenarioA = evaluateEmomTemporalFeasibility({
+        movements: makeThreeSecondMovements(['15 sec', '15 sec', '15 sec']),
+        targetRounds: 10,
+        emomIntervalSec: 60,
+        emomMode: 'all_movements'
+      });
+      expect(scenarioA.status).toBe('evaluable');
+      expect(scenarioA.hasHardViolations).toBe(false);
+      expect(scenarioA.isCertifiedFeasible).toBe(true);
+      expect(scenarioA.availableWorkWindowSecPerMovement).toBe(20);
+      expect(scenarioA.intervalOccupiedWorkSec).toBe(45);
+      expect(scenarioA.intervalResidualRestSec).toBe(15);
+      expect(scenarioA.knownOccupiedWorkSecSum).toBe(45);
+      expect(scenarioA.temporalViolations).toEqual([]);
+      for (const m of scenarioA.movements) {
+        expect(m.occupiedWorkSec).toBe(15);
+        expect(m.residualRestSec).toBe(5);
+        expect(m.isWithinWindow).toBe(true);
+        expect(m.exceededBySec).toBeNull();
+      }
+
+      // Scenario B — 3 × 20s (fit esatto: residuo 0s per movimento e 0s complessivo)
+      const scenarioB = evaluateEmomTemporalFeasibility({
+        movements: makeThreeSecondMovements(['20 sec', '20 sec', '20 sec']),
+        targetRounds: 10,
+        emomIntervalSec: 60,
+        emomMode: 'all_movements'
+      });
+      expect(scenarioB.status).toBe('evaluable');
+      expect(scenarioB.hasHardViolations).toBe(false);
+      expect(scenarioB.isCertifiedFeasible).toBe(true);
+      expect(scenarioB.availableWorkWindowSecPerMovement).toBe(20);
+      expect(scenarioB.intervalOccupiedWorkSec).toBe(60);
+      expect(scenarioB.intervalResidualRestSec).toBe(0);
+      expect(scenarioB.knownOccupiedWorkSecSum).toBe(60);
+      expect(scenarioB.temporalViolations).toEqual([]);
+      for (const m of scenarioB.movements) {
+        expect(m.occupiedWorkSec).toBe(20);
+        expect(m.residualRestSec).toBe(0);
+        expect(m.isWithinWindow).toBe(true);
+        expect(m.exceededBySec).toBeNull();
+      }
+
+      // Scenario C — 3 × 21s (3 violazioni individuali + 1 violazione cumulativa 63s > 60s)
+      const exceededMovements = makeThreeSecondMovements(['21 sec', '21 sec', '21 sec']);
+      const scenarioC = evaluateEmomTemporalFeasibility({
+        movements: exceededMovements,
+        targetRounds: 10,
+        emomIntervalSec: 60,
+        emomMode: 'all_movements'
+      });
+      expect(scenarioC.status).toBe('evaluable');
+      expect(scenarioC.hasHardViolations).toBe(true);
+      expect(scenarioC.isCertifiedFeasible).toBe(false);
+      expect(scenarioC.availableWorkWindowSecPerMovement).toBe(20);
+      expect(scenarioC.knownOccupiedWorkSecSum).toBe(63);
+      expect(scenarioC.intervalOccupiedWorkSec).toBeNull();
+      expect(scenarioC.intervalResidualRestSec).toBeNull();
+      for (const m of scenarioC.movements) {
+        expect(m.occupiedWorkSec).toBe(21);
+        expect(m.residualRestSec).toBeNull();
+        expect(m.isWithinWindow).toBe(false);
+        expect(m.exceededBySec).toBe(1);
+      }
+      // 3 violazioni individuali distinte + 1 violazione cumulativa esplicita (nessuna duplicazione)
+      expect(scenarioC.temporalViolations).toHaveLength(4);
+      expect(scenarioC.temporalViolations.slice(0, 3).every(v => v.includes('eccedenza 1s'))).toBe(true);
+      expect(scenarioC.temporalViolations[3]).toContain('63s');
+      expect(scenarioC.temporalViolations[3]).toContain('eccedenza 3s');
+
+      // Propagazione attraverso validateGeneratedMetcon()
+      const plankVariant = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'plank_isometrico')!;
+      const squatHoldVariant = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'air_squat_fermo')!;
+      const testVariants: ExerciseVariant[] = [
+        {
+          ...plankVariant,
+          metconMetadata: { ...plankVariant.metconMetadata!, eligibility: 'eligible' }
+        },
+        {
+          ...squatHoldVariant,
+          metconMetadata: { ...squatHoldVariant.metconMetadata!, eligibility: 'eligible' }
+        },
+        {
+          ...plankVariant,
+          id: 'wall_sit_r2',
+          name: 'Wall Sit',
+          metconMetadata: { ...plankVariant.metconMetadata!, eligibility: 'eligible' }
+        }
+      ];
+
+      const invalidThreeMovEmom: GeneratedMetcon = {
+        id: 'test_r2_emom_3x21',
+        title: "EMOM 10' (All Movements)",
+        type: 'emom',
+        durationMin: 10,
+        timeCapSec: 600,
+        targetRounds: 10,
+        emomIntervalSec: 60,
+        emomMode: 'all_movements',
+        emomTotalIntervals: 10,
+        functionalMovements: exceededMovements,
+        allMovements: exceededMovements,
+        instructions: 'Test 3x21',
+        status: 'complete'
+      };
+      const valC = validateGeneratedMetcon(invalidThreeMovEmom, {
+        requestedDurationMin: 10,
+        expectedFormat: 'emom',
+        sourceVariants: testVariants,
+        hardFilterContext: { inventory: fullGymInventory, format: 'emom', allowConditional: true }
+      });
+      expect(valC.ok).toBe(false);
+      expect(valC.errors).toEqual([...scenarioC.temporalViolations]);
+
+      // Scenario D — 3 movimenti in unità secondi: 2 parsabili, 1 non parsabile ("max" e "")
+      for (const unparseable of ['max', '']) {
+        const scenarioD = evaluateEmomTemporalFeasibility({
+          movements: makeThreeSecondMovements(['15 sec', '18 sec', unparseable]),
+          targetRounds: 10,
+          emomIntervalSec: 60,
+          emomMode: 'all_movements'
+        });
+        expect(scenarioD.status).toBe('partially_evaluable');
+        expect(scenarioD.hasHardViolations).toBe(false);
+        expect(scenarioD.isCertifiedFeasible).toBe(false);
+        expect(scenarioD.verifiedMovements).toEqual(['plank_isometrico', 'air_squat_fermo']);
+        expect(scenarioD.missingTimeMovements).toEqual(['wall_sit_r2']);
+        expect(scenarioD.movements[0].occupiedWorkSec).toBe(15);
+        expect(scenarioD.movements[0].residualRestSec).toBe(5);
+        expect(scenarioD.movements[1].occupiedWorkSec).toBe(18);
+        expect(scenarioD.movements[1].residualRestSec).toBe(2);
+        expect(scenarioD.movements[2].occupiedWorkSec).toBeNull();
+        expect(scenarioD.movements[2].residualRestSec).toBeNull();
+        expect(scenarioD.movements[2].residualRestSec).not.toBe(0);
+        expect(scenarioD.movements[2].evaluability).toBe('not_evaluable');
+        expect(scenarioD.intervalOccupiedWorkSec).toBeNull();
+        expect(scenarioD.intervalResidualRestSec).toBeNull();
+        expect(scenarioD.knownOccupiedWorkSecSum).toBe(33);
+      }
+    });
   });
 
   describe('Blocco C — Coerenza Profilo / Protocollo, workRestCharacter e trasparenza power_sprint', () => {
@@ -609,10 +882,96 @@ describe('FASE M.4.3.3.3 — P0: Prescrizione, semantica temporale e coerenza de
         ).toBe(true);
       }
     });
+
+    it('C4. power_sprint ripiega deterministicamente su formato continuo quando EMOM non è pianificabile e segnala incompatibilità senza certificare lo stimolo', () => {
+      // 11 minuti = 660s non divisibili per intervallo EMOM 45s -> EMOM impossibile, fallback reale a for_time
+      const runA = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+        profileId: 'power_sprint',
+        preferredType: 'random',
+        durationMin: 11,
+        emomIntervalSec: 45,
+        seed: 'm4333-r2-ps-fallback'
+      });
+      const runB = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+        profileId: 'power_sprint',
+        preferredType: 'random',
+        durationMin: 11,
+        emomIntervalSec: 45,
+        seed: 'm4333-r2-ps-fallback'
+      });
+
+      expect(runA.status).toBe('complete');
+      expect(runA.type).toBe('for_time');
+      expect(runA.type).toBe(runB.type);
+      expect(runA.allMovements).toEqual(runB.allMovements);
+      expect(runA.protocolCoherence).toEqual(runB.protocolCoherence);
+      expect(runA.reasons).toEqual(runB.reasons);
+
+      // Anche se status === 'complete', il fallback NON è compatibile con lo stimolo power_sprint
+      expect(runA.protocolCoherence?.profileId).toBe('power_sprint');
+      expect(runA.protocolCoherence?.workRestCharacter).toBe('short_burst_high_rest');
+      expect(runA.protocolCoherence?.compatibility).toBe('incompatible');
+      expect(runA.protocolCoherence?.satisfiesWorkRestCharacter).toBe(false);
+      expect(runA.protocolCoherence?.engineCapabilityLimit).toContain('short_burst_high_rest');
+      expect(runA.temporalFeasibility?.isCertifiedFeasible).toBe(false);
+      expect(
+        runA.reasons?.some(r => r.includes('Incompatibilità strutturale') && r.includes('short_burst_high_rest'))
+      ).toBe(true);
+      expect(
+        runA.reasons?.some(r => r.includes('non dispone di un protocollo intervallato workSec/restSec'))
+      ).toBe(true);
+    });
+
+    it('C5. evaluateProtocolProfileCoherence segnala esplicitamente violazioni temporali EMOM hard anche quando status === evaluable senza alterare compatibility/satisfiesWorkRestCharacter', () => {
+      const violatedEmomReport = evaluateEmomTemporalFeasibility({
+        movements: [
+          { variantId: 'plank_1', name: 'Plank', repsOrDist: '21 sec', prescriptionUnit: 'secondi' },
+          { variantId: 'hold_2', name: 'Hollow Hold', repsOrDist: '21 sec', prescriptionUnit: 'secondi' },
+          { variantId: 'sit_3', name: 'Wall Sit', repsOrDist: '21 sec', prescriptionUnit: 'secondi' }
+        ],
+        targetRounds: 10,
+        emomIntervalSec: 60,
+        emomMode: 'all_movements'
+      });
+      expect(violatedEmomReport.status).toBe('evaluable');
+      expect(violatedEmomReport.hasHardViolations).toBe(true);
+      expect(violatedEmomReport.isCertifiedFeasible).toBe(false);
+
+      const powerSprint = getConditioningProfile('power_sprint')!;
+      const psCoherence = evaluateProtocolProfileCoherence({
+        profile: powerSprint,
+        format: 'emom',
+        temporalFeasibility: violatedEmomReport
+      })!;
+      expect(psCoherence.compatibility).toBe('partial_approximation');
+      expect(psCoherence.satisfiesWorkRestCharacter).toBe(false);
+      const psHardViolationLines = psCoherence.rationale.filter(r =>
+        r.includes('Violazioni temporali EMOM hard rilevate (4)')
+      );
+      expect(psHardViolationLines).toHaveLength(1);
+      expect(psHardViolationLines[0]).toContain('isCertifiedFeasible = false');
+      expect(psCoherence.rationale.some(r => r.includes('non è noto per tutti i movimenti'))).toBe(false);
+
+      const strengthEndurance = getConditioningProfile('strength_endurance')!;
+      const seCoherence = evaluateProtocolProfileCoherence({
+        profile: strengthEndurance,
+        format: 'emom',
+        temporalFeasibility: violatedEmomReport
+      })!;
+      expect(seCoherence.compatibility).toBe('aligned');
+      expect(seCoherence.satisfiesWorkRestCharacter).toBe(true);
+      expect(
+        seCoherence.rationale.filter(r => r.includes('Violazioni temporali EMOM hard rilevate (4)'))
+      ).toHaveLength(1);
+    });
   });
 
   describe('Determinismo, versioning regole e integrità preset storici', () => {
-    it('D1. mantiene stretto determinismo senza Math.random e preserva RULES_VERSION 2.1.0 e preset/WOD legacy invariati', () => {
+    it('D1. mantiene stretto determinismo senza Math.random e preserva RULES_VERSION 2.2.0 e preset/WOD legacy invariati', () => {
       const spy = vi.spyOn(Math, 'random').mockImplementation(() => {
         throw new Error('Math.random vietato');
       });
@@ -635,8 +994,8 @@ describe('FASE M.4.3.3.3 — P0: Prescrizione, semantica temporale e coerenza de
       });
 
       expect(spy).not.toHaveBeenCalled();
-      expect(METCON_GENERATOR_RULES_VERSION).toBe('2.1.0');
-      expect(a.generationMetadata?.rulesVersion).toBe('2.1.0');
+      expect(METCON_GENERATOR_RULES_VERSION).toBe('2.2.0');
+      expect(a.generationMetadata?.rulesVersion).toBe('2.2.0');
       expect(a.type).toBe(b.type);
       expect(a.allMovements).toEqual(b.allMovements);
       expect(a.temporalFeasibility).toEqual(b.temporalFeasibility);
