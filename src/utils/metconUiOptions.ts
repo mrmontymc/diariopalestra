@@ -21,7 +21,8 @@ import type {
 import type {
   GeneratedMetcon,
   MetconFallbackDiagnostics,
-  MetconFallbackLevelId
+  MetconFallbackLevelId,
+  MetconSupportedGeneratorFormat
 } from './metconGenerator';
 import { DEFAULT_METCON_USER_LEVEL } from './metconHardFilter';
 import {
@@ -41,6 +42,33 @@ export interface MetconGenerationUiOptions {
   profileId: ConditioningProfileId | undefined;
   intensity: MetconIntensityLevel | undefined;
   userLevel: TechnicalComplexityLevel;
+}
+
+export const METCON_STALE_OPTIONS_MESSAGE =
+  'La proposta visualizzata è stata generata con impostazioni precedenti.' as const;
+
+export type MetconDurationFilter = number | 'random';
+export type MetconFunctionalCountFilter = 2 | 3 | 'random';
+export type MetconTypeFilter = MetconSupportedGeneratorFormat | 'random';
+
+export interface MetconGenerationOptionsSnapshotInput {
+  readonly profileId?: ConditioningProfileId | undefined;
+  readonly intensity?: MetconIntensityLevel | undefined;
+  readonly userLevel: TechnicalComplexityLevel;
+  readonly durationFilter?: MetconDurationFilter | undefined;
+  readonly functionalCountFilter?: MetconFunctionalCountFilter | undefined;
+  readonly typeFilter?: MetconTypeFilter | undefined;
+  readonly bodyweightOnlyFilter?: boolean | undefined;
+}
+
+export interface MetconGenerationOptionsSnapshot {
+  readonly profileId: ConditioningProfileId | undefined;
+  readonly intensity: MetconIntensityLevel | undefined;
+  readonly userLevel: TechnicalComplexityLevel;
+  readonly durationFilter: MetconDurationFilter | undefined;
+  readonly functionalCountFilter: MetconFunctionalCountFilter | undefined;
+  readonly typeFilter: MetconTypeFilter | undefined;
+  readonly bodyweightOnlyFilter: boolean | undefined;
 }
 
 export interface MetconUiGenerationOutcome {
@@ -812,6 +840,47 @@ export function hasCustomMetconUiOptions(options: MetconGenerationUiOptions): bo
     options.profileId !== undefined ||
     options.intensity !== undefined ||
     options.userLevel !== DEFAULT_METCON_USER_LEVEL
+  );
+}
+
+function normalizeDurationFilter(
+  value: MetconDurationFilter | undefined
+): MetconDurationFilter | undefined {
+  if (typeof value === 'number' && value === 0) {
+    return 0;
+  }
+  return value;
+}
+
+export function createMetconGenerationOptionsSnapshot(
+  input: MetconGenerationOptionsSnapshotInput
+): MetconGenerationOptionsSnapshot {
+  return Object.freeze({
+    profileId: input.profileId,
+    intensity: input.intensity,
+    userLevel: input.userLevel,
+    durationFilter: normalizeDurationFilter(input.durationFilter),
+    functionalCountFilter: input.functionalCountFilter,
+    typeFilter: input.typeFilter,
+    bodyweightOnlyFilter: input.bodyweightOnlyFilter
+  });
+}
+
+export function areMetconGenerationOptionsSnapshotsEqual(
+  a: MetconGenerationOptionsSnapshot,
+  b: MetconGenerationOptionsSnapshot
+): boolean {
+  return (
+    Object.is(a.profileId, b.profileId) &&
+    Object.is(a.intensity, b.intensity) &&
+    Object.is(a.userLevel, b.userLevel) &&
+    Object.is(
+      normalizeDurationFilter(a.durationFilter),
+      normalizeDurationFilter(b.durationFilter)
+    ) &&
+    Object.is(a.functionalCountFilter, b.functionalCountFilter) &&
+    Object.is(a.typeFilter, b.typeFilter) &&
+    Object.is(a.bodyweightOnlyFilter, b.bodyweightOnlyFilter)
   );
 }
 

@@ -6,14 +6,21 @@ import {
   toMetconConfig,
   toMetconResultLog
 } from '../utils/metconGenerator';
-import { MetconResultLog, MetconUserInventory } from '../types/workout';
+import { ExerciseVariant, MetconResultLog, MetconUserInventory } from '../types/workout';
 import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
-import { formatMetconGenerationFeedback } from '../utils/metconFeedback';
 import {
+  formatMetconGenerationFeedback,
+  type MetconGeneratorStatus
+} from '../utils/metconFeedback';
+import {
+  areMetconGenerationOptionsSnapshotsEqual,
   createDefaultMetconUiOptions,
+  createMetconGenerationOptionsSnapshot,
   extractMetconUiDiagnostics,
   hasCustomMetconUiOptions,
-  type MetconGenerationUiOptions
+  type MetconGenerationOptionsSnapshot,
+  type MetconGenerationUiOptions,
+  type MetconUiDiagnosticsState
 } from '../utils/metconUiOptions';
 import {
   MetconGenerationDiagnosticsBanner,
@@ -39,11 +46,61 @@ import {
   Repeat
 } from 'lucide-react';
 
+export interface MetconGeneratorCustomizePayload {
+  readonly metconLog: MetconResultLog;
+  readonly diagnostics: MetconUiDiagnosticsState | null;
+  readonly generationOptionsSnapshot: MetconGenerationOptionsSnapshot;
+  readonly currentGenerationOptions: MetconGenerationOptionsSnapshot;
+}
+
 interface MetconGeneratorModalProps {
   isOpen: boolean;
   onClose: () => void;
   onStartSession?: () => void;
-  onCustomize?: (metcon: MetconResultLog) => void;
+  onCustomize?: (
+    metcon: MetconResultLog,
+    payload?: MetconGeneratorCustomizePayload
+  ) => void;
+}
+
+interface GeneratorProposalState {
+  readonly metcon: GeneratedMetcon;
+  readonly diagnostics: MetconUiDiagnosticsState | null;
+  readonly optionsSnapshot: MetconGenerationOptionsSnapshot | null;
+  readonly revision: number | null;
+}
+
+function buildStandaloneGenerationFromSnapshot(params: {
+  snapshot: MetconGenerationOptionsSnapshot;
+  inventory: MetconUserInventory | undefined;
+  playedVolleyballFriday: boolean;
+  variants: ExerciseVariant[];
+}): GeneratedMetcon {
+  const { snapshot, inventory, playedVolleyballFriday, variants } = params;
+  const contextAnalysis = analyzeMetconContext(
+    {
+      mode: 'standalone',
+      context: { inventory, playedVolleyballFriday }
+    },
+    variants
+  );
+  return generateRandomMetcon({
+    mode: 'standalone',
+    variants,
+    inventory,
+    contextAnalysis,
+    durationMin:
+      snapshot.durationFilter === 'random' ? undefined : snapshot.durationFilter,
+    functionalCount:
+      snapshot.functionalCountFilter === 'random'
+        ? undefined
+        : snapshot.functionalCountFilter,
+    preferredType: snapshot.typeFilter,
+    bodyweightOnly: snapshot.bodyweightOnlyFilter,
+    profileId: snapshot.profileId,
+    intensity: snapshot.intensity,
+    userLevel: snapshot.userLevel
+  });
 }
 
 function createInitialUnconfiguredMetcon(inventory?: MetconUserInventory): GeneratedMetcon {
@@ -102,28 +159,90 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
     metconInventory !== null &&
     metconInventory.availabilityState === 'specified';
 
-  // Currently generated Metcon (R4: no automatic generation on mount when inventory is not specified)
-  const [currentMetcon, setCurrentMetcon] = useState<GeneratedMetcon>(() => {
+  const proposalRevisionCounterRef = useRef(0);
+  const requestSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  const buildSnapshotFromUi = (params: {
+    generationOptions: MetconGenerationUiOptions;
+    durationFilter: number | 'random';
+    functionalCountFilter: 2 | 3 | 'random';
+    typeFilter: 'amrap' | 'for_time' | 'emom' | 'random';
+    bodyweightOnlyFilter: boolean;
+  }): MetconGenerationOptionsSnapshot =>
+    createMetconGenerationOptionsSnapshot({
+      profileId: params.generationOptions.profileId,
+      intensity: params.generationOptions.intensity,
+      userLevel: params.generationOptions.userLevel,
+      durationFilter: params.durationFilter,
+      functionalCountFilter: params.functionalCountFilter,
+      typeFilter: params.typeFilter,
+      bodyweightOnlyFilter: params.bodyweightOnlyFilter
+    });
+
+  // Currently generated Metcon + atomic snapshot/diagnostics/revision (R4: no automatic generation on mount when inventory is not specified)
+  const [proposalState, setProposalState] = useState<GeneratorProposalState>(() => {
     if (isInventorySpecified) {
-      const contextAnalysis = analyzeMetconContext(
-        {
-          mode: 'standalone',
-          context: { inventory: metconInventory, playedVolleyballFriday }
-        },
-        variants
-      );
-      return generateRandomMetcon({
-        mode: 'standalone',
-        variants,
-        inventory: metconInventory,
-        contextAnalysis,
-        profileId: generationOptions.profileId,
-        intensity: generationOptions.intensity,
-        userLevel: generationOptions.userLevel
+      const initialSnapshot = buildSnapshotFromUi({
+        generationOptions,
+        durationFilter,
+        functionalCountFilter,
+        typeFilter,
+        bodyweightOnlyFilter
       });
+      const generated = buildStandaloneGenerationFromSnapshot({
+        snapshot: initialSnapshot,
+        inventory: metconInventory,
+        playedVolleyballFriday,
+        variants
+      });
+      if (generated.status === 'complete') {
+        proposalRevisionCounterRef.current = 1;
+        return {
+          metcon: generated,
+          diagnostics: extractMetconUiDiagnostics(generated),
+          optionsSnapshot: initialSnapshot,
+          revision: 1
+        };
+      }
+      return {
+        metcon: generated,
+        diagnostics: null,
+        optionsSnapshot: null,
+        revision: null
+      };
     }
-    return createInitialUnconfiguredMetcon(metconInventory);
+    return {
+      metcon: createInitialUnconfiguredMetcon(metconInventory),
+      diagnostics: null,
+      optionsSnapshot: null,
+      revision: null
+    };
   });
+  const [generationErrorStatus, setGenerationErrorStatus] =
+    useState<MetconGeneratorStatus | null>(null);
+
+  const latestInputsRef = useRef({
+    variants,
+    metconInventory,
+    playedVolleyballFriday,
+    durationFilter,
+    functionalCountFilter,
+    typeFilter,
+    bodyweightOnlyFilter,
+    generationOptions
+  });
+  latestInputsRef.current = {
+    variants,
+    metconInventory,
+    playedVolleyballFriday,
+    durationFilter,
+    functionalCountFilter,
+    typeFilter,
+    bodyweightOnlyFilter,
+    generationOptions
+  };
+
   const prevInventoryRef = useRef(metconInventory);
   const prevPlayedVolleyballRef = useRef(playedVolleyballFriday);
   const [isRolling, setIsRolling] = useState(false);
@@ -136,19 +255,76 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   const rollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const clearTimers = () => {
+  const cancelPendingRoll = () => {
     if (rollTimerRef.current) {
       clearTimeout(rollTimerRef.current);
       rollTimerRef.current = null;
     }
+  };
+
+  const clearTimers = () => {
+    cancelPendingRoll();
     if (successTimerRef.current) {
       clearTimeout(successTimerRef.current);
       successTimerRef.current = null;
     }
   };
 
+  const proposalStatusRef = useRef(proposalState.metcon.status);
+  proposalStatusRef.current = proposalState.metcon.status;
+
+  const commitGenerationResult = (params: {
+    generated: GeneratedMetcon;
+    snapshot: MetconGenerationOptionsSnapshot;
+    requestId: number;
+  }) => {
+    if (!isMountedRef.current || params.requestId !== requestSeqRef.current) {
+      return;
+    }
+
+    if (params.generated.status === 'complete') {
+      const nextRevision = proposalRevisionCounterRef.current + 1;
+      proposalRevisionCounterRef.current = nextRevision;
+      const nextDiagnostics = extractMetconUiDiagnostics(params.generated);
+      proposalStatusRef.current = 'complete';
+      setProposalState({
+        metcon: params.generated,
+        diagnostics: nextDiagnostics,
+        optionsSnapshot: params.snapshot,
+        revision: nextRevision
+      });
+      setGenerationErrorStatus(null);
+      return;
+    }
+
+    const hadValidProposal = proposalStatusRef.current === 'complete';
+    if (hadValidProposal) {
+      setGenerationErrorStatus(params.generated.status);
+      return;
+    }
+
+    proposalStatusRef.current = params.generated.status;
+    setProposalState({
+      metcon: params.generated,
+      diagnostics: null,
+      optionsSnapshot: null,
+      revision: null
+    });
+    setGenerationErrorStatus(null);
+  };
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      requestSeqRef.current += 1;
+      clearTimers();
+    };
+  }, []);
+
   useEffect(() => {
     if (!isOpen) {
+      requestSeqRef.current += 1;
       clearTimers();
       setIsRolling(false);
       setAppliedSuccess(null);
@@ -157,105 +333,117 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   }, [isOpen]);
 
   useEffect(() => {
-    return () => {
-      clearTimers();
-    };
-  }, []);
-
-  useEffect(() => {
     if (
       prevInventoryRef.current !== metconInventory ||
       prevPlayedVolleyballRef.current !== playedVolleyballFriday
     ) {
       prevInventoryRef.current = metconInventory;
       prevPlayedVolleyballRef.current = playedVolleyballFriday;
+
+      cancelPendingRoll();
+      const requestId = ++requestSeqRef.current;
+      setIsRolling(false);
+
       if (metconInventory?.availabilityState === 'specified') {
-        const contextAnalysis = analyzeMetconContext(
-          {
-            mode: 'standalone',
-            context: { inventory: metconInventory, playedVolleyballFriday }
-          },
-          variants
-        );
-        setCurrentMetcon(
-          generateRandomMetcon({
-            mode: 'standalone',
-            variants,
-            inventory: metconInventory,
-            contextAnalysis,
-            durationMin: durationFilter === 'random' ? undefined : durationFilter,
-            functionalCount: functionalCountFilter === 'random' ? undefined : functionalCountFilter,
-            preferredType: typeFilter,
-            bodyweightOnly: bodyweightOnlyFilter,
-            profileId: generationOptions.profileId,
-            intensity: generationOptions.intensity,
-            userLevel: generationOptions.userLevel
-          })
-        );
+        const latest = latestInputsRef.current;
+        const snapshot = buildSnapshotFromUi({
+          generationOptions: latest.generationOptions,
+          durationFilter: latest.durationFilter,
+          functionalCountFilter: latest.functionalCountFilter,
+          typeFilter: latest.typeFilter,
+          bodyweightOnlyFilter: latest.bodyweightOnlyFilter
+        });
+        const generated = buildStandaloneGenerationFromSnapshot({
+          snapshot,
+          inventory: metconInventory,
+          playedVolleyballFriday,
+          variants: latest.variants
+        });
+        commitGenerationResult({ generated, snapshot, requestId });
       } else {
-        setCurrentMetcon(createInitialUnconfiguredMetcon(metconInventory));
+        const unconfigured = createInitialUnconfiguredMetcon(metconInventory);
+        proposalStatusRef.current = unconfigured.status;
+        setProposalState({
+          metcon: unconfigured,
+          diagnostics: null,
+          optionsSnapshot: null,
+          revision: null
+        });
+        setGenerationErrorStatus(null);
       }
       setAppliedSuccess(null);
     }
-  }, [
-    metconInventory,
-    playedVolleyballFriday,
-    variants,
-    durationFilter,
-    functionalCountFilter,
-    typeFilter,
-    bodyweightOnlyFilter,
-    generationOptions.profileId,
-    generationOptions.intensity,
-    generationOptions.userLevel
-  ]);
+  }, [metconInventory, playedVolleyballFriday]);
 
   const effectiveSelectedRoutineId = routines.some(r => r.id === selectedRoutineId)
     ? selectedRoutineId
     : routines.find(r => !r.isRestDay)?.id || routines[0]?.id || '';
 
   const handleRollNew = (overrideBodyweight?: boolean) => {
-    const bw = overrideBodyweight !== undefined ? overrideBodyweight : bodyweightOnlyFilter;
-    if (rollTimerRef.current) {
-      clearTimeout(rollTimerRef.current);
-      rollTimerRef.current = null;
-    }
+    cancelPendingRoll();
+    const requestId = ++requestSeqRef.current;
     setIsRolling(true);
+
     rollTimerRef.current = setTimeout(() => {
       rollTimerRef.current = null;
-      const contextAnalysis = analyzeMetconContext(
-        {
-          mode: 'standalone',
-          context: { inventory: metconInventory, playedVolleyballFriday }
-        },
-        variants
-      );
-      const generated = generateRandomMetcon({
-        mode: 'standalone',
-        variants,
-        inventory: metconInventory,
-        contextAnalysis,
-        durationMin: durationFilter === 'random' ? undefined : durationFilter,
-        functionalCount: functionalCountFilter === 'random' ? undefined : functionalCountFilter,
-        preferredType: typeFilter,
-        bodyweightOnly: bw,
-        profileId: generationOptions.profileId,
-        intensity: generationOptions.intensity,
-        userLevel: generationOptions.userLevel
+      if (!isMountedRef.current || requestId !== requestSeqRef.current) {
+        return;
+      }
+
+      const latest = latestInputsRef.current;
+      const effectiveBodyweight =
+        overrideBodyweight !== undefined
+          ? overrideBodyweight
+          : latest.bodyweightOnlyFilter;
+      const snapshot = buildSnapshotFromUi({
+        generationOptions: latest.generationOptions,
+        durationFilter: latest.durationFilter,
+        functionalCountFilter: latest.functionalCountFilter,
+        typeFilter: latest.typeFilter,
+        bodyweightOnlyFilter: effectiveBodyweight
       });
-      setCurrentMetcon(generated);
-      setIsRolling(false);
-      setAppliedSuccess(null);
+      const generated = buildStandaloneGenerationFromSnapshot({
+        snapshot,
+        inventory: latest.metconInventory,
+        playedVolleyballFriday: latest.playedVolleyballFriday,
+        variants: latest.variants
+      });
+
+      commitGenerationResult({ generated, snapshot, requestId });
+      if (isMountedRef.current && requestId === requestSeqRef.current) {
+        setIsRolling(false);
+        setAppliedSuccess(null);
+      }
     }, 120);
   };
 
+  const currentMetcon = proposalState.metcon;
   const isComplete = currentMetcon.status === 'complete';
   const generationFeedback = !isComplete
     ? formatMetconGenerationFeedback(currentMetcon.status)
     : null;
-  const generatorDiagnostics = isRolling
-    ? null
-    : extractMetconUiDiagnostics(currentMetcon);
+  const nonDestructiveErrorFeedback =
+    isComplete && generationErrorStatus
+      ? formatMetconGenerationFeedback(generationErrorStatus)
+      : null;
+
+  const currentOptionsSnapshot = buildSnapshotFromUi({
+    generationOptions,
+    durationFilter,
+    functionalCountFilter,
+    typeFilter,
+    bodyweightOnlyFilter
+  });
+  const hasStaleGenerationOptions = Boolean(
+    isComplete &&
+      !isRolling &&
+      proposalState.optionsSnapshot !== null &&
+      !areMetconGenerationOptionsSnapshotsEqual(
+        proposalState.optionsSnapshot,
+        currentOptionsSnapshot
+      )
+  );
+  const generatorDiagnostics = isRolling ? null : proposalState.diagnostics;
 
   const handleApplyToRoutine = () => {
     if (!isComplete || !effectiveSelectedRoutineId) return;
@@ -272,7 +460,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
     setAppliedSuccess(`Assegnato a: ${targetRoutine.dayLabel} (${targetRoutine.title})`);
     successTimerRef.current = setTimeout(() => {
       successTimerRef.current = null;
-      setAppliedSuccess(null);
+      if (isMountedRef.current) {
+        setAppliedSuccess(null);
+      }
     }, 3500);
   };
 
@@ -287,9 +477,15 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   };
 
   const handleOpenCustomize = () => {
-    if (!isComplete || !onCustomize) return;
+    if (!isComplete || !onCustomize || !proposalState.optionsSnapshot) return;
     const metconLog = toMetconResultLog(currentMetcon, variants);
-    onCustomize(metconLog);
+    const payload: MetconGeneratorCustomizePayload = {
+      metconLog,
+      diagnostics: proposalState.diagnostics,
+      generationOptionsSnapshot: proposalState.optionsSnapshot,
+      currentGenerationOptions: currentOptionsSnapshot
+    };
+    onCustomize(metconLog, payload);
   };
 
   return (
@@ -464,11 +660,12 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
+                    disabled={isRolling}
                     onClick={() => {
                       setBodyweightOnlyFilter(false);
                       handleRollNew(false);
                     }}
-                    className={`py-1.5 px-2 text-[11px] font-bold rounded-lg border transition-all text-center ${
+                    className={`py-1.5 px-2 text-[11px] font-bold rounded-lg border transition-all text-center disabled:opacity-50 disabled:cursor-not-allowed ${
                       !bodyweightOnlyFilter
                         ? 'bg-orange-500/20 text-orange-300 border-orange-500/40'
                         : 'bg-zinc-800 text-zinc-400 border-zinc-700/60 hover:text-white'
@@ -478,11 +675,12 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                   </button>
                   <button
                     type="button"
+                    disabled={isRolling}
                     onClick={() => {
                       setBodyweightOnlyFilter(true);
                       handleRollNew(true);
                     }}
-                    className={`py-1.5 px-2 text-[11px] font-bold rounded-lg border transition-all text-center ${
+                    className={`py-1.5 px-2 text-[11px] font-bold rounded-lg border transition-all text-center disabled:opacity-50 disabled:cursor-not-allowed ${
                       bodyweightOnlyFilter
                         ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
                         : 'bg-zinc-800 text-zinc-400 border-zinc-700/60 hover:text-white'
@@ -596,8 +794,32 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
               </div>
             ) : (
               <>
+                {nonDestructiveErrorFeedback && (
+                  <div
+                    role={nonDestructiveErrorFeedback.tone === 'error' ? 'alert' : 'note'}
+                    data-testid="generator-generation-error"
+                    data-feedback-tone={nonDestructiveErrorFeedback.tone}
+                    className={`p-2.5 rounded-xl border text-xs space-y-1.5 ${
+                      nonDestructiveErrorFeedback.tone === 'error'
+                        ? 'bg-red-500/10 border-red-500/35 text-red-200'
+                        : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="font-bold uppercase tracking-wider text-[11px]">
+                          {nonDestructiveErrorFeedback.title}
+                        </div>
+                        <p className="leading-snug">{nonDestructiveErrorFeedback.message}</p>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <MetconGenerationDiagnosticsBanner
                   diagnostics={generatorDiagnostics}
+                  hasStaleGenerationOptions={hasStaleGenerationOptions}
+                  proposalRevision={proposalState.revision}
                   testIdPrefix="generator"
                 />
                 {/* Sequence of Exercises - Perfectly Balanced Row Layout (No Horizontal Overflow) */}

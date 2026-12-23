@@ -11,6 +11,7 @@ import { MetconGenerationDiagnosticsBanner } from '../components/MetconGeneratio
 import type { GeneratedMetcon } from '../utils/metconGenerator';
 import {
   extractMetconUiDiagnostics,
+  METCON_STALE_OPTIONS_MESSAGE,
   type MetconUiDiagnosticsState
 } from '../utils/metconUiOptions';
 
@@ -589,3 +590,132 @@ describe('FASE M.4.3.3.6 — MetconGenerationDiagnosticsBanner (3 livelli)', () 
     );
   });
 });
+
+describe('FASE M.4.3.3.7-B1 — D3 notice e reset dettagli per revisione proposta', () => {
+  it('mostra il messaggio D3 con role="note" e senza role="status" anche quando diagnostics è null', () => {
+    render(
+      <MetconGenerationDiagnosticsBanner
+        diagnostics={null}
+        hasStaleGenerationOptions={true}
+        testIdPrefix="d3-only"
+      />
+    );
+
+    const notice = screen.getByTestId('d3-only-stale-options-notice');
+    expect(notice).toHaveAttribute('role', 'note');
+    expect(notice).toHaveTextContent(METCON_STALE_OPTIONS_MESSAGE);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('d3-only-diagnostics-primary')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('d3-only-diagnostics-secondary')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('d3-only-diagnostics-details-toggle')).not.toBeInTheDocument();
+  });
+
+  it('non mostra il messaggio D3 quando hasStaleGenerationOptions è false o omesso', () => {
+    const { container } = render(
+      <MetconGenerationDiagnosticsBanner
+        diagnostics={null}
+        hasStaleGenerationOptions={false}
+        testIdPrefix="d3-off"
+      />
+    );
+    expect(container.firstChild).toBeNull();
+    expect(screen.queryByTestId('d3-off-stale-options-notice')).not.toBeInTheDocument();
+  });
+
+  it('resetta isDetailsOpen solo quando cambia proposalRevision (incluso ciclo A -> B -> A)', () => {
+    const buildDiag = (note: string) =>
+      extractMetconUiDiagnostics(
+        makeBaseGeneratedMetcon({
+          profileId: 'aerobic_endurance',
+          profileSource: 'explicit_user',
+          protocolCoherence: makeCoherence({ compatibility: 'aligned' }),
+          reasons: [note]
+        })
+      );
+
+    const { rerender } = render(
+      <MetconGenerationDiagnosticsBanner
+        diagnostics={buildDiag('Nota iniziale.')}
+        proposalRevision="prop-1"
+        testIdPrefix="rev"
+      />
+    );
+
+    const toggle = screen.getByTestId('rev-diagnostics-details-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+    // Nuovo oggetto diagnostics con stessa proposalRevision e nota aggiornata: resta aperto
+    rerender(
+      <MetconGenerationDiagnosticsBanner
+        diagnostics={buildDiag('Nota aggiornata senza cambio proposta.')}
+        proposalRevision="prop-1"
+        testIdPrefix="rev"
+      />
+    );
+    expect(screen.getByTestId('rev-diagnostics-details-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+    expect(screen.getByTestId('rev-details-notes')).toHaveTextContent(
+      /Nota aggiornata senza cambio proposta/i
+    );
+
+    // Cambio proposalRevision: chiude automaticamente il pannello dettagli
+    rerender(
+      <MetconGenerationDiagnosticsBanner
+        diagnostics={buildDiag('Nuova proposta 2.')}
+        proposalRevision="prop-2"
+        testIdPrefix="rev"
+      />
+    );
+    expect(screen.getByTestId('rev-diagnostics-details-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
+    expect(screen.queryByRole('region')).not.toBeInTheDocument();
+
+    // Ritorno alla revisione prop-1 senza riaprire: resta chiuso (nessuno stato stale A -> B -> A)
+    rerender(
+      <MetconGenerationDiagnosticsBanner
+        diagnostics={buildDiag('Nota iniziale.')}
+        proposalRevision="prop-1"
+        testIdPrefix="rev"
+      />
+    );
+    expect(screen.getByTestId('rev-diagnostics-details-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
+    expect(screen.queryByRole('region')).not.toBeInTheDocument();
+  });
+
+  it('mostra D3 insieme a diagnostiche attive senza duplicare avvisi né usare role="status"', () => {
+    const diag = extractMetconUiDiagnostics(
+      makeBaseGeneratedMetcon({
+        profileId: 'aerobic_endurance',
+        profileSource: 'explicit_user',
+        protocolCoherence: makeCoherence({ compatibility: 'aligned' })
+      })
+    );
+
+    render(
+      <MetconGenerationDiagnosticsBanner
+        diagnostics={diag}
+        hasStaleGenerationOptions={true}
+        proposalRevision={1}
+        testIdPrefix="combo"
+      />
+    );
+
+    const notice = screen.getByTestId('combo-stale-options-notice');
+    expect(notice).toHaveAttribute('role', 'note');
+    expect(notice).toHaveTextContent(METCON_STALE_OPTIONS_MESSAGE);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.getByTestId('combo-profile-source')).toBeInTheDocument();
+    expect(screen.getByTestId('combo-diagnostics-details-toggle')).toBeInTheDocument();
+  });
+});
+

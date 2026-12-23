@@ -14,7 +14,9 @@ import {
   evaluateEmomTemporalFeasibility
 } from '../utils/metconTiming';
 import {
+  areMetconGenerationOptionsSnapshotsEqual,
   createDefaultMetconUiOptions,
+  createMetconGenerationOptionsSnapshot,
   extractMetconUiDiagnostics,
   formatGenerationOutcome,
   formatProfileSourcePresentation,
@@ -23,7 +25,9 @@ import {
   hasCustomMetconUiOptions,
   mapFallbackDiagnosticsToUi,
   mapProtocolCoherenceToUi,
-  mapTemporalFeasibilityToUi
+  mapTemporalFeasibilityToUi,
+  METCON_STALE_OPTIONS_MESSAGE,
+  type MetconGenerationOptionsSnapshot
 } from '../utils/metconUiOptions';
 
 function deepFreeze<T>(value: T): T {
@@ -1058,3 +1062,227 @@ describe('FASE M.4.3.3.5 — Mapper diagnostico METCON (metconUiOptions)', () =>
     expect(nullableCheck.movements[1].occupiedWorkSec).toBeNull();
   });
 });
+
+describe('FASE M.4.3.3.7-B1 — Shared Snapshot Contract & D3 Message', () => {
+  it('espone la costante condivisa D3 con il testo esatto approvato', () => {
+    expect(METCON_STALE_OPTIONS_MESSAGE).toBe(
+      'La proposta visualizzata è stata generata con impostazioni precedenti.'
+    );
+  });
+
+  it('riconosce snapshot identici e restituisce snapshot immutabile con tutte le 7 chiavi esplicite', () => {
+    const base = createMetconGenerationOptionsSnapshot({
+      profileId: 'aerobic_endurance',
+      intensity: 'controlled',
+      userLevel: 'intermediate',
+      durationFilter: 12,
+      functionalCountFilter: 3,
+      typeFilter: 'amrap',
+      bodyweightOnlyFilter: false
+    });
+    const same = createMetconGenerationOptionsSnapshot({
+      profileId: 'aerobic_endurance',
+      intensity: 'controlled',
+      userLevel: 'intermediate',
+      durationFilter: 12,
+      functionalCountFilter: 3,
+      typeFilter: 'amrap',
+      bodyweightOnlyFilter: false
+    });
+
+    expect(Object.isFrozen(base)).toBe(true);
+    expect(Object.keys(base).sort()).toEqual([
+      'bodyweightOnlyFilter',
+      'durationFilter',
+      'functionalCountFilter',
+      'intensity',
+      'profileId',
+      'typeFilter',
+      'userLevel'
+    ]);
+    expect(areMetconGenerationOptionsSnapshotsEqual(base, same)).toBe(true);
+  });
+
+  it('rileva la variazione individuale di ciascuna delle 7 opzioni', () => {
+    const base = createMetconGenerationOptionsSnapshot({
+      profileId: 'aerobic_endurance',
+      intensity: 'controlled',
+      userLevel: 'intermediate',
+      durationFilter: 12,
+      functionalCountFilter: 3,
+      typeFilter: 'amrap',
+      bodyweightOnlyFilter: false
+    });
+
+    const variants: MetconGenerationOptionsSnapshot[] = [
+      createMetconGenerationOptionsSnapshot({ ...base, profileId: 'power_sprint' }),
+      createMetconGenerationOptionsSnapshot({ ...base, intensity: 'peak' }),
+      createMetconGenerationOptionsSnapshot({ ...base, userLevel: 'advanced' }),
+      createMetconGenerationOptionsSnapshot({ ...base, durationFilter: 15 }),
+      createMetconGenerationOptionsSnapshot({ ...base, durationFilter: 'random' }),
+      createMetconGenerationOptionsSnapshot({ ...base, functionalCountFilter: 2 }),
+      createMetconGenerationOptionsSnapshot({ ...base, functionalCountFilter: 'random' }),
+      createMetconGenerationOptionsSnapshot({ ...base, typeFilter: 'emom' }),
+      createMetconGenerationOptionsSnapshot({ ...base, typeFilter: 'random' }),
+      createMetconGenerationOptionsSnapshot({ ...base, bodyweightOnlyFilter: true })
+    ];
+
+    for (const changed of variants) {
+      expect(areMetconGenerationOptionsSnapshotsEqual(base, changed)).toBe(false);
+    }
+  });
+
+  it('distingue undefined rispetto a valore valorizzato su tutte le opzioni opzionali', () => {
+    const minimal = createMetconGenerationOptionsSnapshot({
+      userLevel: 'intermediate'
+    });
+
+    expect(
+      areMetconGenerationOptionsSnapshotsEqual(
+        minimal,
+        createMetconGenerationOptionsSnapshot({
+          userLevel: 'intermediate',
+          profileId: 'aerobic_endurance'
+        })
+      )
+    ).toBe(false);
+    expect(
+      areMetconGenerationOptionsSnapshotsEqual(
+        minimal,
+        createMetconGenerationOptionsSnapshot({
+          userLevel: 'intermediate',
+          intensity: 'controlled'
+        })
+      )
+    ).toBe(false);
+    expect(
+      areMetconGenerationOptionsSnapshotsEqual(
+        minimal,
+        createMetconGenerationOptionsSnapshot({
+          userLevel: 'intermediate',
+          durationFilter: 'random'
+        })
+      )
+    ).toBe(false);
+    expect(
+      areMetconGenerationOptionsSnapshotsEqual(
+        minimal,
+        createMetconGenerationOptionsSnapshot({
+          userLevel: 'intermediate',
+          functionalCountFilter: 'random'
+        })
+      )
+    ).toBe(false);
+    expect(
+      areMetconGenerationOptionsSnapshotsEqual(
+        minimal,
+        createMetconGenerationOptionsSnapshot({
+          userLevel: 'intermediate',
+          typeFilter: 'random'
+        })
+      )
+    ).toBe(false);
+    expect(
+      areMetconGenerationOptionsSnapshotsEqual(
+        minimal,
+        createMetconGenerationOptionsSnapshot({
+          userLevel: 'intermediate',
+          bodyweightOnlyFilter: false
+        })
+      )
+    ).toBe(false);
+  });
+
+  it('preserva e distingue correttamente false, 0 e null difensivo da undefined e da valori diversi', () => {
+    const omitted = createMetconGenerationOptionsSnapshot({
+      userLevel: 'intermediate'
+    });
+    const explicitZero = createMetconGenerationOptionsSnapshot({
+      userLevel: 'intermediate',
+      durationFilter: 0
+    });
+    const explicitFalse = createMetconGenerationOptionsSnapshot({
+      userLevel: 'intermediate',
+      bodyweightOnlyFilter: false
+    });
+    const runtimeNullProfile = createMetconGenerationOptionsSnapshot({
+      userLevel: 'intermediate',
+      profileId: null as unknown as undefined
+    });
+    const runtimeNullIntensity = createMetconGenerationOptionsSnapshot({
+      userLevel: 'intermediate',
+      intensity: null as unknown as undefined
+    });
+
+    expect(explicitZero.durationFilter).toBe(0);
+    expect(areMetconGenerationOptionsSnapshotsEqual(omitted, explicitZero)).toBe(false);
+    expect(
+      areMetconGenerationOptionsSnapshotsEqual(
+        explicitZero,
+        createMetconGenerationOptionsSnapshot({
+          userLevel: 'intermediate',
+          durationFilter: 'random'
+        })
+      )
+    ).toBe(false);
+
+    expect(explicitFalse.bodyweightOnlyFilter).toBe(false);
+    expect(areMetconGenerationOptionsSnapshotsEqual(omitted, explicitFalse)).toBe(false);
+    expect(
+      areMetconGenerationOptionsSnapshotsEqual(
+        explicitFalse,
+        createMetconGenerationOptionsSnapshot({
+          userLevel: 'intermediate',
+          bodyweightOnlyFilter: true
+        })
+      )
+    ).toBe(false);
+
+    expect(runtimeNullProfile.profileId).toBeNull();
+    expect(areMetconGenerationOptionsSnapshotsEqual(omitted, runtimeNullProfile)).toBe(false);
+    expect(runtimeNullIntensity.intensity).toBeNull();
+    expect(areMetconGenerationOptionsSnapshotsEqual(omitted, runtimeNullIntensity)).toBe(false);
+  });
+
+  it('normalizza input equivalenti (chiavi opzionali omesse vs undefined, -0 vs 0, campi extra esclusi)', () => {
+    const omitted = createMetconGenerationOptionsSnapshot({
+      userLevel: 'beginner'
+    });
+    const explicitUndefined = createMetconGenerationOptionsSnapshot({
+      profileId: undefined,
+      intensity: undefined,
+      userLevel: 'beginner',
+      durationFilter: undefined,
+      functionalCountFilter: undefined,
+      typeFilter: undefined,
+      bodyweightOnlyFilter: undefined
+    });
+    expect(explicitUndefined).toEqual(omitted);
+    expect(areMetconGenerationOptionsSnapshotsEqual(omitted, explicitUndefined)).toBe(true);
+
+    const negZero = createMetconGenerationOptionsSnapshot({
+      userLevel: 'beginner',
+      durationFilter: -0
+    });
+    const posZero = createMetconGenerationOptionsSnapshot({
+      userLevel: 'beginner',
+      durationFilter: 0
+    });
+    expect(Object.is(negZero.durationFilter, 0)).toBe(true);
+    expect(areMetconGenerationOptionsSnapshotsEqual(negZero, posZero)).toBe(true);
+
+    const withExtraField = createMetconGenerationOptionsSnapshot({
+      userLevel: 'beginner',
+      profileId: 'aerobic_endurance',
+      extraIgnored: 'abc'
+    } as unknown as Parameters<typeof createMetconGenerationOptionsSnapshot>[0]);
+    const clean = createMetconGenerationOptionsSnapshot({
+      userLevel: 'beginner',
+      profileId: 'aerobic_endurance'
+    });
+    expect(withExtraField).toEqual(clean);
+    expect('extraIgnored' in withExtraField).toBe(false);
+    expect(areMetconGenerationOptionsSnapshotsEqual(withExtraField, clean)).toBe(true);
+  });
+});
+

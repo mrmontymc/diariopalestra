@@ -1,0 +1,532 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  MetconGeneratorModal,
+  type MetconGeneratorCustomizePayload
+} from '../components/MetconGeneratorModal';
+import { HeartRateProvider } from '../context/HeartRateContext';
+import { TabUiStateProvider } from '../context/TabUiStateContext';
+import { ThemeProvider } from '../context/ThemeContext';
+import { ToastProvider } from '../context/ToastContext';
+import { WorkoutProvider, useWorkout } from '../context/WorkoutContext';
+import type { GeneratedMetcon } from '../utils/metconGenerator';
+import * as metconGeneratorModule from '../utils/metconGenerator';
+import { createMetconInventoryFromPreset } from '../utils/metconInventory';
+import { writePersistedMetconInventory } from '../utils/metconInventoryStorage';
+import { METCON_STALE_OPTIONS_MESSAGE } from '../utils/metconUiOptions';
+
+function renderWithProviders(ui: React.ReactElement) {
+  return render(
+    <ThemeProvider>
+      <ToastProvider>
+        <TabUiStateProvider>
+          <WorkoutProvider>
+            <HeartRateProvider>{ui}</HeartRateProvider>
+          </WorkoutProvider>
+        </TabUiStateProvider>
+      </ToastProvider>
+    </ThemeProvider>
+  );
+}
+
+function makeCompleteProposal(overrides?: Partial<GeneratedMetcon>): GeneratedMetcon {
+  return {
+    id: 'b2_prop_1',
+    title: 'Proposta B2 Uno',
+    type: 'amrap',
+    durationMin: 12,
+    timeCapSec: 720,
+    functionalMovements: [
+      {
+        name: 'Push-up a terra',
+        repsOrDist: '10 ripetizioni',
+        prescriptionUnit: 'ripetizioni'
+      }
+    ],
+    allMovements: [
+      {
+        name: 'Push-up a terra',
+        repsOrDist: '10 ripetizioni',
+        prescriptionUnit: 'ripetizioni'
+      }
+    ],
+    instructions: 'Mantieni ritmo costante.',
+    status: 'complete',
+    ...overrides
+  };
+}
+
+function makeFailedProposal(
+  status: GeneratedMetcon['status'] = 'insufficient_candidates'
+): GeneratedMetcon {
+  return {
+    id: `b2_fail_${status}`,
+    title: 'Fallito',
+    type: 'amrap',
+    durationMin: 0,
+    timeCapSec: 0,
+    functionalMovements: [],
+    allMovements: [],
+    instructions: '',
+    status,
+    error: 'Errore di generazione simulato.'
+  };
+}
+
+const ContextMutator: React.FC<{
+  onReady: (api: {
+    setPlayedVolleyballFriday: (v: boolean) => void;
+  }) => void;
+}> = ({ onReady }) => {
+  const { setPlayedVolleyballFriday } = useWorkout();
+  React.useEffect(() => {
+    onReady({ setPlayedVolleyballFriday });
+  }, [onReady, setPlayedVolleyballFriday]);
+  return null;
+};
+
+describe('FASE M.4.3.3.7-B2 — MetconGeneratorModal Proposal Lifecycle', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('1-5. snapshot e D3: mount coerente, cambio singola/multipla opzione mostra D3 role="note" (mai role="status"), nuova generazione riuscita nasconde D3', () => {
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
+    const spy = vi
+      .spyOn(metconGeneratorModule, 'generateRandomMetcon')
+      .mockImplementationOnce(() =>
+        makeCompleteProposal({
+          id: 'p1',
+          title: 'Proposta Mount B2',
+          profileId: 'aerobic_endurance',
+          profileSource: 'standalone_default'
+        })
+      )
+      .mockImplementationOnce(() =>
+        makeCompleteProposal({
+          id: 'p2',
+          title: 'Proposta Reroll B2',
+          durationMin: 12,
+          timeCapSec: 720,
+          type: 'emom',
+          profileId: 'power_sprint',
+          profileSource: 'explicit_user'
+        })
+      );
+
+    renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+
+    // 1. Mount: proposta e snapshot iniziali coerenti, nessun D3
+    expect(screen.getByText('Proposta Mount B2')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('generator-stale-options-notice')
+    ).not.toBeInTheDocument();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0]).toMatchObject({
+      mode: 'standalone',
+      durationMin: undefined,
+      functionalCount: undefined,
+      preferredType: 'random',
+      bodyweightOnly: false
+    });
+
+    // Apri filtri
+    fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+
+    // 2. Modifica di una singola opzione -> D3 compare
+    fireEvent.click(screen.getByRole('button', { name: "12'" }));
+    const notice = screen.getByTestId('generator-stale-options-notice');
+    expect(notice).toHaveAttribute('role', 'note');
+    expect(notice).toHaveTextContent(METCON_STALE_OPTIONS_MESSAGE);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+
+    // Ripristina filtro -> D3 scompare
+    fireEvent.click(screen.getByRole('button', { name: /Qualsiasi$/i }));
+    expect(
+      screen.queryByTestId('generator-stale-options-notice')
+    ).not.toBeInTheDocument();
+
+    // 3. Modifica di più opzioni -> D3 compare
+    fireEvent.click(screen.getByRole('button', { name: "12'" }));
+    fireEvent.click(screen.getByRole('button', { name: 'EMOM' }));
+    fireEvent.change(screen.getByLabelText('Profilo di condizionamento'), {
+      target: { value: 'power_sprint' }
+    });
+    expect(screen.getByTestId('generator-stale-options-notice')).toBeInTheDocument();
+
+    // 5. Nuova generazione riuscita -> aggiorna proposta + snapshot e nasconde D3
+    fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+    act(() => {
+      vi.advanceTimersByTime(120);
+    });
+
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy.mock.calls[1][0]).toMatchObject({
+      durationMin: 12,
+      preferredType: 'emom',
+      profileId: 'power_sprint'
+    });
+    expect(screen.getByText('Proposta Reroll B2')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('generator-stale-options-notice')
+    ).not.toBeInTheDocument();
+  });
+
+  it('6. mostra D3 anche quando extractMetconUiDiagnostics restituisce null (diagnostiche assenti)', () => {
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
+    vi.spyOn(metconGeneratorModule, 'generateRandomMetcon').mockReturnValue(
+      makeCompleteProposal({
+        id: 'p_no_diag',
+        title: 'Proposta Senza Diagnostiche',
+        profileId: undefined,
+        profileSource: undefined,
+        protocolCoherence: undefined,
+        temporalFeasibility: undefined,
+        fallbackDiagnostics: undefined,
+        selectionDiagnostics: undefined,
+        reasons: undefined
+      })
+    );
+
+    renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+
+    expect(screen.getByText('Proposta Senza Diagnostiche')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('generator-generation-diagnostics')
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+    fireEvent.click(screen.getByRole('button', { name: "10'" }));
+
+    const notice = screen.getByTestId('generator-stale-options-notice');
+    expect(notice).toHaveAttribute('role', 'note');
+    expect(notice).toHaveTextContent(METCON_STALE_OPTIONS_MESSAGE);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('7. generazione fallita con proposta precedente: conserva proposta, snapshot, diagnostiche e mantiene D3 se i filtri divergono', () => {
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
+    const onCustomize = vi.fn<
+      (metcon: unknown, payload?: MetconGeneratorCustomizePayload) => void
+    >();
+
+    vi.spyOn(metconGeneratorModule, 'generateRandomMetcon')
+      .mockReturnValueOnce(
+        makeCompleteProposal({
+          id: 'p_ok',
+          title: 'Proposta Valida Protetta',
+          profileId: 'aerobic_endurance',
+          profileSource: 'standalone_default'
+        })
+      )
+      .mockReturnValueOnce(makeFailedProposal('insufficient_candidates'));
+
+    renderWithProviders(
+      <MetconGeneratorModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onCustomize={onCustomize}
+      />
+    );
+
+    expect(screen.getByText('Proposta Valida Protetta')).toBeInTheDocument();
+    expect(screen.getByTestId('generator-profile-source')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+    fireEvent.click(screen.getByRole('button', { name: "15'" }));
+    expect(screen.getByTestId('generator-stale-options-notice')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+    act(() => {
+      vi.advanceTimersByTime(120);
+    });
+
+    // Proposta precedente, diagnostiche e D3 restano intatti + avviso errore non distruttivo
+    expect(screen.getByText('Proposta Valida Protetta')).toBeInTheDocument();
+    expect(screen.getByTestId('generator-profile-source')).toBeInTheDocument();
+    expect(screen.getByTestId('generator-stale-options-notice')).toBeInTheDocument();
+    expect(screen.getByTestId('generator-generation-error')).toBeInTheDocument();
+
+    // Verifica che il payload onCustomize conservi ancora lo snapshot originario ('random') e non '15'
+    fireEvent.click(screen.getByRole('button', { name: /Personalizza/i }));
+    expect(onCustomize).toHaveBeenCalledTimes(1);
+    const payload = onCustomize.mock.calls[0][1]!;
+    expect(payload.generationOptionsSnapshot.durationFilter).toBe('random');
+    expect(payload.currentGenerationOptions.durationFilter).toBe(15);
+  });
+
+  it('8. inventario non configurato: nessun snapshot fittizio, nessun D3 e onCustomize non attivo', () => {
+    const onCustomize = vi.fn();
+    renderWithProviders(
+      <MetconGeneratorModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onCustomize={onCustomize}
+      />
+    );
+
+    expect(screen.getByText('Circuito non generabile')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('generator-stale-options-notice')
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+    fireEvent.click(screen.getByRole('button', { name: "12'" }));
+
+    expect(
+      screen.queryByTestId('generator-stale-options-notice')
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Personalizza/i })).toBeDisabled();
+    expect(onCustomize).not.toHaveBeenCalled();
+  });
+
+  it('9-13. race condition: cambio filtri durante i 120ms usa ultimi input, auto-regen cancella timer pendente e non viene sovrascritta, cleanup cancella timer', () => {
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
+    let ctxApi: {
+      setPlayedVolleyballFriday: (v: boolean) => void;
+    } | null = null;
+
+    let callCounter = 0;
+    const spy = vi
+      .spyOn(metconGeneratorModule, 'generateRandomMetcon')
+      .mockImplementation(opts => {
+        callCounter += 1;
+        return makeCompleteProposal({
+          id: `gen_${opts?.durationMin ?? 'rnd'}_${opts?.preferredType ?? 'rnd'}_${callCounter}`,
+          title: `Dur:${opts?.durationMin ?? 'rnd'} Tipo:${opts?.preferredType ?? 'rnd'}`
+        });
+      });
+
+    const { unmount } = renderWithProviders(
+      <>
+        <ContextMutator
+          onReady={api => {
+            ctxApi = api;
+          }}
+        />
+        <MetconGeneratorModal isOpen={true} onClose={vi.fn()} />
+      </>
+    );
+
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    // 12. Modifiche rapide dei filtri durante il timer da 120ms: deve usare l'ultimo stato valido
+    fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+
+    // I pulsanti bodyweight sono disabilitati durante isRolling
+    expect(
+      screen.getByRole('button', { name: /Solo Corpo libero/i })
+    ).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: /Qualsiasi \(Pesi \+ Ergometri\)/i })
+    ).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: "14'" }));
+    fireEvent.click(screen.getByRole('button', { name: 'For Time' }));
+
+    act(() => {
+      vi.advanceTimersByTime(120);
+    });
+
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy.mock.calls[1][0]).toMatchObject({
+      durationMin: 14,
+      preferredType: 'for_time'
+    });
+    expect(screen.getByText('Dur:14 Tipo:for_time')).toBeInTheDocument();
+
+    // 9-10-13. Nuovo reroll pendente + auto-regen concurrente (playedVolleyballFriday):
+    // il vecchio timer viene cancellato e non può sovrascrivere la proposta auto-rigenerata
+    spy.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+    act(() => {
+      vi.advanceTimersByTime(50);
+    });
+    expect(spy).toHaveBeenCalledTimes(0);
+
+    // Cambio durata prima dell'auto-regen e cambio playedVolleyballFriday
+    fireEvent.click(screen.getByRole('button', { name: "10'" }));
+    act(() => {
+      ctxApi!.setPlayedVolleyballFriday(true);
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0]).toMatchObject({
+      durationMin: 10,
+      preferredType: 'for_time'
+    });
+    expect(screen.getByText('Dur:10 Tipo:for_time')).toBeInTheDocument();
+
+    // Avanzando oltre i 120ms il vecchio timer NON deve scattare né sovrascrivere
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Dur:10 Tipo:for_time')).toBeInTheDocument();
+
+    // 11. Cleanup del componente: timer pendente cancellato senza errori né chiamate tardive
+    spy.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+    unmount();
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('14-16. onCustomize prepara payload tipizzato in memoria con diagnostics, generationOptionsSnapshot e currentGenerationOptions distinti (incluso caso diagnostics null)', () => {
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
+    const onCustomize = vi.fn<
+      (metcon: unknown, payload?: MetconGeneratorCustomizePayload) => void
+    >();
+
+    vi.spyOn(metconGeneratorModule, 'generateRandomMetcon').mockReturnValueOnce(
+      makeCompleteProposal({
+        id: 'p_payload',
+        title: 'Proposta Payload B2',
+        profileId: 'aerobic_endurance',
+        profileSource: 'explicit_user'
+      })
+    );
+
+    const { unmount } = renderWithProviders(
+      <MetconGeneratorModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onCustomize={onCustomize}
+      />
+    );
+
+    // Modifica filtri senza rigenerare per divergere snapshot generazione vs opzioni correnti
+    fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+    fireEvent.click(screen.getByRole('button', { name: "12'" }));
+    fireEvent.click(screen.getByRole('button', { name: 'AMRAP' }));
+    fireEvent.change(screen.getByLabelText('Profilo di condizionamento'), {
+      target: { value: 'power_sprint' }
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Personalizza/i }));
+    expect(onCustomize).toHaveBeenCalledTimes(1);
+
+    const [metconLog, payload] = onCustomize.mock.calls[0];
+    expect(metconLog).toBeDefined();
+    expect('diagnostics' in (metconLog as Record<string, unknown>)).toBe(false);
+    expect('generationOptionsSnapshot' in (metconLog as Record<string, unknown>)).toBe(
+      false
+    );
+
+    expect(payload).toBeDefined();
+    expect(payload!.metconLog).toBe(metconLog);
+    expect(payload!.diagnostics).not.toBeNull();
+    expect(payload!.diagnostics?.profileId).toBe('aerobic_endurance');
+    expect(payload!.generationOptionsSnapshot).toEqual({
+      profileId: undefined,
+      intensity: undefined,
+      userLevel: 'intermediate',
+      durationFilter: 'random',
+      functionalCountFilter: 'random',
+      typeFilter: 'random',
+      bodyweightOnlyFilter: false
+    });
+    expect(payload!.currentGenerationOptions).toEqual({
+      profileId: 'power_sprint',
+      intensity: undefined,
+      userLevel: 'intermediate',
+      durationFilter: 12,
+      functionalCountFilter: 'random',
+      typeFilter: 'amrap',
+      bodyweightOnlyFilter: false
+    });
+
+    // Caso 16: diagnostics null gestito correttamente
+    unmount();
+    onCustomize.mockClear();
+    vi.spyOn(metconGeneratorModule, 'generateRandomMetcon').mockReturnValueOnce(
+      makeCompleteProposal({
+        id: 'p_payload_null',
+        title: 'Proposta Payload Senza Diag',
+        profileId: undefined,
+        profileSource: undefined,
+        protocolCoherence: undefined,
+        temporalFeasibility: undefined,
+        fallbackDiagnostics: undefined,
+        selectionDiagnostics: undefined,
+        reasons: undefined
+      })
+    );
+
+    renderWithProviders(
+      <MetconGeneratorModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onCustomize={onCustomize}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Personalizza/i }));
+    expect(onCustomize).toHaveBeenCalledTimes(1);
+    expect(onCustomize.mock.calls[0][1]?.diagnostics).toBeNull();
+  });
+
+  it('resetta il pannello dettagli del banner quando una nuova generazione sostituisce la proposta (proposalRevision)', () => {
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
+    vi.spyOn(metconGeneratorModule, 'generateRandomMetcon')
+      .mockReturnValueOnce(
+        makeCompleteProposal({
+          id: 'rev_1',
+          title: 'Proposta Rev 1',
+          profileId: 'aerobic_endurance',
+          profileSource: 'explicit_user',
+          reasons: ['Nota rev 1.']
+        })
+      )
+      .mockReturnValueOnce(
+        makeCompleteProposal({
+          id: 'rev_2',
+          title: 'Proposta Rev 2',
+          profileId: 'aerobic_endurance',
+          profileSource: 'explicit_user',
+          reasons: ['Nota rev 2.']
+        })
+      );
+
+    renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+
+    const toggle1 = screen.getByTestId('generator-diagnostics-details-toggle');
+    fireEvent.click(toggle1);
+    expect(toggle1).toHaveAttribute('aria-expanded', 'true');
+
+    // Cambio filtro (non cambia proposalRevision): pannello resta aperto
+    fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+    fireEvent.click(screen.getByRole('button', { name: "12'" }));
+    expect(
+      screen.getByTestId('generator-diagnostics-details-toggle')
+    ).toHaveAttribute('aria-expanded', 'true');
+
+    // Nuova generazione riuscita (incrementa proposalRevision): pannello si richiude
+    fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+    act(() => {
+      vi.advanceTimersByTime(120);
+    });
+
+    expect(screen.getByText('Proposta Rev 2')).toBeInTheDocument();
+    expect(
+      screen.getByTestId('generator-diagnostics-details-toggle')
+    ).toHaveAttribute('aria-expanded', 'false');
+  });
+});

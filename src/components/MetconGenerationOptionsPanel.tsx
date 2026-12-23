@@ -17,6 +17,7 @@ import {
   formatUnsupportedProfileFormatsMessage,
   getModeAutomaticProfileHint,
   METCON_INTENSITY_OPTIONS,
+  METCON_STALE_OPTIONS_MESSAGE,
   METCON_USER_LEVEL_OPTIONS,
   type MetconGenerationUiOptions,
   type MetconUiDiagnosticsState,
@@ -171,43 +172,67 @@ export const MetconGenerationOptionsPanel: React.FC<MetconGenerationOptionsPanel
 interface MetconGenerationDiagnosticsBannerProps {
   diagnostics: MetconUiDiagnosticsState | null;
   testIdPrefix?: string;
+  hasStaleGenerationOptions?: boolean;
+  proposalRevision?: string | number | null;
 }
 
 export const MetconGenerationDiagnosticsBanner: React.FC<
   MetconGenerationDiagnosticsBannerProps
-> = ({ diagnostics, testIdPrefix = 'metcon' }) => {
+> = ({
+  diagnostics,
+  testIdPrefix = 'metcon',
+  hasStaleGenerationOptions = false,
+  proposalRevision
+}) => {
   const [isDetailsOpen, setIsDetailsOpen] = useState(false);
+  const [trackedRevision, setTrackedRevision] = useState<
+    string | number | null | undefined
+  >(proposalRevision);
   const detailsTriggerId = useId();
   const detailsPanelId = useId();
 
-  if (!diagnostics) return null;
+  if (!Object.is(trackedRevision, proposalRevision)) {
+    setTrackedRevision(proposalRevision);
+    setIsDetailsOpen(false);
+  }
 
-  const profilePresentation = formatProfileSourcePresentation(diagnostics);
-  const unsupportedFormatsMessage = formatUnsupportedProfileFormatsMessage(
-    diagnostics.filteredUnsupportedProfileFormats
-  );
+  const showStaleOptionsNotice = Boolean(hasStaleGenerationOptions);
 
-  const showIncompleteOutcome = !diagnostics.generationOutcome.isComplete;
+  if (!diagnostics && !showStaleOptionsNotice) return null;
+
+  const profilePresentation = diagnostics
+    ? formatProfileSourcePresentation(diagnostics)
+    : null;
+  const unsupportedFormatsMessage = diagnostics
+    ? formatUnsupportedProfileFormatsMessage(
+        diagnostics.filteredUnsupportedProfileFormats
+      )
+    : null;
+
+  const showIncompleteOutcome = diagnostics
+    ? !diagnostics.generationOutcome.isComplete
+    : false;
   const primaryIncompatibility =
-    diagnostics.protocolCoherence?.displayTier === 'primary'
+    diagnostics?.protocolCoherence?.displayTier === 'primary'
       ? diagnostics.protocolCoherence
       : null;
   const primaryTemporalViolation =
-    diagnostics.temporalFeasibility?.displayTier === 'primary'
+    diagnostics?.temporalFeasibility?.displayTier === 'primary'
       ? diagnostics.temporalFeasibility
       : null;
 
   const secondaryCoherenceWarning =
-    diagnostics.protocolCoherence?.displayTier === 'secondary'
+    diagnostics?.protocolCoherence?.displayTier === 'secondary'
       ? diagnostics.protocolCoherence
       : null;
-  const engineLimit = diagnostics.engineCapabilityLimit;
+  const engineLimit = diagnostics?.engineCapabilityLimit ?? null;
   const secondaryTemporalNotice =
-    diagnostics.temporalFeasibility?.displayTier === 'secondary'
+    diagnostics?.temporalFeasibility?.displayTier === 'secondary'
       ? diagnostics.temporalFeasibility
       : null;
   const fallbackNotice =
-    diagnostics.fallbackInfo?.hasFallbackApplied && diagnostics.fallbackInfo.summary
+    diagnostics?.fallbackInfo?.hasFallbackApplied &&
+    diagnostics.fallbackInfo.summary
       ? diagnostics.fallbackInfo.summary
       : null;
 
@@ -222,9 +247,11 @@ export const MetconGenerationDiagnosticsBanner: React.FC<
       unsupportedFormatsMessage ||
       fallbackNotice
   );
-  const hasDetails = hasRenderableDiagnosticDetails(diagnostics);
+  const hasDetails = diagnostics
+    ? hasRenderableDiagnosticDetails(diagnostics)
+    : false;
 
-  if (!hasPrimary && !hasSecondary && !hasDetails) {
+  if (!showStaleOptionsNotice && !hasPrimary && !hasSecondary && !hasDetails) {
     return null;
   }
 
@@ -233,13 +260,24 @@ export const MetconGenerationDiagnosticsBanner: React.FC<
       data-testid={`${testIdPrefix}-generation-diagnostics`}
       className="space-y-1.5"
     >
+      {showStaleOptionsNotice && (
+        <div
+          role="note"
+          data-testid={`${testIdPrefix}-stale-options-notice`}
+          className="px-2.5 py-2 rounded-xl border bg-amber-500/10 border-amber-500/30 text-amber-100 text-[11px] flex items-start gap-2"
+        >
+          <Info className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+          <p className="leading-snug">{METCON_STALE_OPTIONS_MESSAGE}</p>
+        </div>
+      )}
+
       {/* Livello 1 — Primario: richiede attenzione immediata */}
       {hasPrimary && (
         <div
           data-testid={`${testIdPrefix}-diagnostics-primary`}
           className="space-y-1.5"
         >
-          {showIncompleteOutcome && (
+          {showIncompleteOutcome && diagnostics && (
             <div
               role="alert"
               data-testid={`${testIdPrefix}-generation-incomplete`}
@@ -268,7 +306,7 @@ export const MetconGenerationDiagnosticsBanner: React.FC<
                   {primaryIncompatibility.badgeLabel}
                 </span>
                 <p className="leading-snug">{primaryIncompatibility.summary}</p>
-                {diagnostics.generationOutcome.isComplete && (
+                {diagnostics?.generationOutcome.isComplete && (
                   <p className="text-[10px] text-red-200/90 leading-snug">
                     La proposta è stata generata, ma il formato non realizza lo stimolo richiesto.
                   </p>
@@ -366,7 +404,7 @@ export const MetconGenerationDiagnosticsBanner: React.FC<
             </div>
           )}
 
-          {profilePresentation && (
+          {profilePresentation && diagnostics && (
             <div
               data-testid={`${testIdPrefix}-profile-source`}
               data-profile-source={diagnostics.profileSource}
@@ -413,7 +451,7 @@ export const MetconGenerationDiagnosticsBanner: React.FC<
       )}
 
       {/* Livello 3 — Dettagli espandibili (inizialmente chiusi) */}
-      {hasDetails && (
+      {hasDetails && diagnostics && (
         <MetconDiagnosticsDetailsPanel
           diagnostics={diagnostics}
           testIdPrefix={testIdPrefix}
