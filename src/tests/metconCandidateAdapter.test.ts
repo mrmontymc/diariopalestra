@@ -142,11 +142,15 @@ describe('FASE M.1.1a.2 — Metcon Invariants, Strict Scaling & Cardio Presentat
   });
 
   // 9. strict scalePrescriptionForDuration (returns null on invalid ranges or durations)
-  it('9. scalePrescriptionForDuration returns null for invalid ranges or durations without fallbacks', () => {
+  it('9. scalePrescriptionForDuration keeps non-EMOM volume invariant to durationMin, modulates by intensity, and returns null on invalid inputs', () => {
     const validRange = { unit: 'ripetizioni' as const, min: 10, max: 20 };
-    expect(scalePrescriptionForDuration(validRange, 9)).toBe(10);
+    expect(scalePrescriptionForDuration(validRange, 9)).toBe(15);
     expect(scalePrescriptionForDuration(validRange, 12)).toBe(15);
-    expect(scalePrescriptionForDuration(validRange, 15)).toBe(20);
+    expect(scalePrescriptionForDuration(validRange, 15)).toBe(15);
+    expect(scalePrescriptionForDuration(validRange, 9, 'amrap', { intensity: 'controlled' })).toBe(13);
+    expect(scalePrescriptionForDuration(validRange, 15, 'amrap', { intensity: 'controlled' })).toBe(13);
+    expect(scalePrescriptionForDuration(validRange, 9, 'for_time', { intensity: 'peak' })).toBe(17);
+    expect(scalePrescriptionForDuration(validRange, 15, 'for_time', { intensity: 'peak' })).toBe(17);
 
     // Invalid ranges returning null
     expect(scalePrescriptionForDuration({ unit: 'ripetizioni', min: 20, max: 10 }, 12)).toBeNull();

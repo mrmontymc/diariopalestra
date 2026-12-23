@@ -183,8 +183,10 @@ export function computeEffectiveEmomMovementWindowSec(
 }
 
 /**
- * Scales a prescription range based on format and target/available duration (in minutes).
- * - Non-EMOM formats (`amrap`, `for_time`, or omitted): calibrated for 9..15 minute sessions.
+ * Scales a prescription range based on format, intensity, and EMOM station window.
+ * - Non-EMOM formats (`amrap`, `for_time`, or omitted): decoupled from protocol duration/time cap
+ *   (`durationMin` only validates > 0 finite protocol horizon) and modulated strictly within
+ *   `[range.min, range.max]` around a neutral baseline (`0.5`) via `intensity`.
  * - `emom`: scales strictly by the effective time available per movement/station (`15s..120s`)
  *   and enforces temporal consistency for `secondi` prescriptions (`value <= availableSec`).
  * Guarantees result is strictly bounded between range.min and range.max,
@@ -282,9 +284,8 @@ export function scalePrescriptionForDuration(
     return Math.round(range.min);
   }
 
-  const clampedDuration = Math.max(9, Math.min(15, durationMin));
-  const ratio = (clampedDuration - 9) / 6;
-  const effectiveRatio = Math.max(0, Math.min(1, ratio + intensityOffset));
+  const baseRatio = 0.5;
+  const effectiveRatio = Math.max(0, Math.min(1, baseRatio + intensityOffset));
   const raw = range.min + (range.max - range.min) * effectiveRatio;
 
   let scaled = Math.round(raw);

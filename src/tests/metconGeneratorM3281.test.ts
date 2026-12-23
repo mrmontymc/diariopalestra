@@ -230,7 +230,7 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
       const amrap15 = scalePrescriptionForDuration(repRange, 15, 'amrap');
       const emom15Default = scalePrescriptionForDuration(repRange, 15, 'emom');
       const emom9Default = scalePrescriptionForDuration(repRange, 9, 'emom');
-      expect(amrap15).toBe(30);
+      expect(amrap15).toBe(20);
       expect(emom15Default).toBe(emom9Default);
       expect(emom15Default!).toBeLessThan(amrap15!);
 
@@ -806,7 +806,7 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
       });
       expect(forTime.status).toBe('complete');
       expect(forTime.type).toBe('for_time');
-      expect(forTime.targetRounds).toBe(5);
+      expect(forTime.targetRounds).toBe(4);
       expect(forTime.emomMode).toBeUndefined();
       expect(forTime.timeCapSec).toBe(840);
 

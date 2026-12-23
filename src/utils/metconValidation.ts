@@ -9,7 +9,12 @@ import {
   evaluateCandidateHardConstraints,
   type MetconHardFilterContext
 } from './metconHardFilter';
-import { tryComputeEmomTiming, VALID_METCON_EMOM_MODES } from './metconTiming';
+import {
+  evaluateEmomTemporalFeasibility,
+  parsePrescribedSecondsValue,
+  tryComputeEmomTiming,
+  VALID_METCON_EMOM_MODES
+} from './metconTiming';
 import type {
   GeneratedMetcon,
   MetconCardioPolicy,
@@ -37,13 +42,6 @@ const VALID_UNITS: ReadonlySet<MetconPrescriptionUnit> = new Set([
   'metri',
   'secondi'
 ]);
-
-function parsePrescribedSeconds(repsOrDist: string): number | null {
-  const match = /^\s*(\d+(?:[.,]\d+)?)\s*(?:s|sec|secondi)\s*$/i.exec(repsOrDist);
-  if (!match) return null;
-  const parsed = Number(match[1].replace(',', '.'));
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-}
 
 function validateMovementItem(
   mov: MetconMovementItem,
@@ -111,7 +109,7 @@ function validateMovementItem(
         errors.push(`${label}: campi numerici incoerenti con unità 'secondi'.`);
       }
       const parsedSec =
-        typeof mov.repsOrDist === 'string' ? parsePrescribedSeconds(mov.repsOrDist) : null;
+        typeof mov.repsOrDist === 'string' ? parsePrescribedSecondsValue(mov.repsOrDist) : null;
       if (parsedSec === null) {
         errors.push(`${label}: durata in secondi non interpretabile (${String(mov.repsOrDist)}).`);
       }
@@ -292,21 +290,14 @@ export function validateGeneratedMetcon(
           );
         }
 
-        const availableSecPerMovement =
-          candidate.emomMode === 'alternating_station'
-            ? candidate.emomIntervalSec
-            : candidate.emomIntervalSec / allMovements.length;
-
-        for (let i = 0; i < allMovements.length; i++) {
-          const mov = allMovements[i];
-          if (mov?.prescriptionUnit === 'secondi' && typeof mov.repsOrDist === 'string') {
-            const prescribedSec = parsePrescribedSeconds(mov.repsOrDist);
-            if (prescribedSec !== null && prescribedSec > availableSecPerMovement) {
-              errors.push(
-                `Movimento[${i}] (${mov.name}): durata prescritta (${prescribedSec}s) superiore al tempo disponibile (${availableSecPerMovement}s).`
-              );
-            }
-          }
+        const temporalEval = evaluateEmomTemporalFeasibility({
+          movements: allMovements,
+          targetRounds: candidate.targetRounds,
+          emomIntervalSec: candidate.emomIntervalSec,
+          emomMode: candidate.emomMode
+        });
+        for (const violation of temporalEval.temporalViolations) {
+          errors.push(violation);
         }
       }
     }

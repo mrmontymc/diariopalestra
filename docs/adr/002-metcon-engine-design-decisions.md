@@ -2,11 +2,11 @@
 
 - **Identificativo:** ADR 002
 - **Titolo:** Decisioni di prodotto e architetturali del motore METCON (M.3.2)
-- **Data:** 2026-12-17
-- **Stato:** `accepted`
-- **Fase di adozione:** `M.3.2.1-D`
-- **Stato implementativo:** **Le decisioni di prodotto sono approvate. Le relative funzionalità non sono ancora implementate.**
-- **Ambito di riferimento (lettura/evoluzione futura):** `src/types/metconContext.ts`, `src/types/workout.ts`, `src/data/defaultVariants.ts`, `src/utils/metconCatalog.ts`, `src/utils/metconCandidateAdapter.ts`, `src/utils/metconContextAnalyzer.ts`, `src/utils/metconGenerator.ts`, `src/utils/metconSeed.ts`, `src/utils/metconTiming.ts`, `src/utils/metconSemanticSnapshot.ts`, modali UI METCON.
+- **Data:** 2026-12-17 (aggiornamenti: `M.3.2.9.3.7` il 2026-12-21; `M.4.3.2` e `M.4.3.3.2` il 2026-12-22)
+- **Stato:** `accepted` (la nuova sezione `§6` `M.4.3.3.2` contiene proposte progettuali e decisioni sospese in attesa di approvazione esplicita)
+- **Fase di adozione:** `M.3.2.1-D` (emendamenti: `D-06` in `M.3.2.9.3.7`; `D-05` in `M.4.3.2`; specifica contratti: `M.4.3.3.2`)
+- **Stato implementativo:** Gran parte dell'architettura `D-01` .. `D-06` e `DA-01` .. `DA-05` risulta integrata nel codice (`M.3.2.x` – `M.4.2`; cfr. `ADR 003` e `docs/README.md`). **Le revisioni `M.4.3.2` e `M.4.3.3.2` sono esclusivamente documentali e non autorizzano né introducono modifiche al codice.**
+- **Ambito di riferimento (lettura/evoluzione futura):** `src/types/metconEngine.ts`, `src/types/metconContext.ts`, `src/types/workout.ts`, `src/data/defaultVariants.ts`, `src/utils/metconProfiles.ts`, `src/utils/metconCatalog.ts`, `src/utils/metconCandidateAdapter.ts`, `src/utils/metconContextAnalyzer.ts`, `src/utils/metconContextBridge.ts`, `src/utils/metconConstraintBuilder.ts`, `src/utils/metconCompositionScorer.ts`, `src/utils/metconCompositionSelector.ts`, `src/utils/metconGenerator.ts`, `src/utils/metconSeed.ts`, `src/utils/metconTiming.ts`, `src/utils/metconValidation.ts`, `src/utils/metconSemanticSnapshot.ts`, modali UI METCON.
 
 ---
 
@@ -159,15 +159,15 @@ Il presente documento formalizza in un unico ADR le **sei decisioni di prodotto 
 
 ---
 
-### D-05 — Tassonomia iniziale di cinque Conditioning Profiles
+### D-05 — Tassonomia iniziale di cinque Conditioning Profiles (aggiornata con Amendment M.4.3.2)
 
 - **Identificativo:** D-05 (Rif. M.3.2.0 punto 7.5)
 - **Titolo:** Cinque profili iniziali di condizionamento basati su regole esplicite
-- **Data:** 2026-12-17
-- **Stato:** `accepted`
-- **Fase di adozione:** `M.3.2.1-D`
+- **Data:** 2026-12-17 (amendment tassonomico: 2026-12-22 in `M.4.3.2`)
+- **Stato:** `accepted` (testo originario `M.3.2.1-D` preservato integralmente; precisazione vincolante sotto in **Amendment M.4.3.2**)
+- **Fase di adozione:** `M.3.2.1-D` (amendment: `M.4.3.2`)
 - **Contesto e problema:** Senza un profilo di condizionamento, `generateRandomMetcon` estrae movimenti senza sapere se l'utente cerca resistenza aerobica, lavoro lattacido, densità di forza, potenza esplosiva o scarico a basso impatto.
-- **Decisione:** È approvata una tassonomia iniziale chiusa di **cinque profili** (nessun profilo aggiuntivo in questa fase):
+- **Decisione (originaria `M.3.2.1-D`):** È approvata una tassonomia iniziale chiusa di **cinque profili** (nessun profilo aggiuntivo in questa fase):
   1. **`aerobic_endurance`**: capacità aerobica, lavoro ciclico sostenibile, gestione del ritmo, continuità dello sforzo.
   2. **`metabolic_threshold`**: lavoro metabolico impegnativo, densità elevata, transizioni contenute, gestione di uno sforzo sostenuto e intenso.
   3. **`strength_endurance`**: resistenza muscolare, mantenimento della qualità esecutiva sotto volume, combinazione di pattern di forza e condizionamento.
@@ -177,13 +177,34 @@ Il presente documento formalizza in un unico ADR le **sei decisioni di prodotto 
   - Le preferenze del profilo **non** diventano automaticamente hard constraints.
   - Il profilo è sempre modificabile dall'utente; un eventuale profilo suggerito dal contesto deve essere dichiarato esplicitamente come suggerimento e mai presentato come scelta utente.
   - Nessun peso numerico di scoring né parametro fisiologico viene fissato in questo ADR.
-- **Alternative considerate:**
+- **Alternative considerate (`M.3.2.1-D`):**
   - *4 profili senza `low_impact_aerobic`:* coprirebbe meno efficacemente i contesti ad alta fatica/impatto pregresso (es. `playedVolleyballFriday` o limitazioni articolari).
   - *Tassonomia estesa (>6 profili):* frammenterebbe eccessivamente UX e test su un catalogo di ~72 movimenti auto-eleggibili/condizionali.
 - **Conseguenze positive:** Copertura chiara degli stimoli principali mantenendo semplicità decisionale su mobile.
 - **Compromessi e rischi:** La calibrazione delle preferenze per ciascun profilo richiederà scenari di validazione dedicati rispetto ai formati supportati (`amrap`, `for_time`, `emom`, `rounds_cap`, `tabata`).
 - **Invarianti:** Esattamente 5 profili in M.3.2; preferenze di profilo separabili dai vincoli hard salvo regole esplicite di sicurezza.
-- **Fasi future interessate:** `M.3.2.2`, `M.3.2.3`, `M.3.2.4`, `M.3.2.5`, `M.3.2.6`.
+- **Fasi future interessate:** `M.3.2.2`, `M.3.2.3`, `M.3.2.4`, `M.3.2.5`, `M.3.2.6`, `M.4.3.2`, `M.4.3.3`.
+
+#### Amendment M.4.3.2 (2026-12-22) — Decision Gate tassonomico (approvato, non implementato)
+
+A seguito dell'audit read-only `M.4.3.1` e della decisione esplicita dell'utente, `D-05` viene formalmente precisata come segue **senza cancellare la decisione originaria né modificare il codice applicativo**:
+
+1. **Conservazione dei cinque ID canonici:** restano invariati e non rinominati tutti gli attuali ID (`aerobic_endurance`, `metabolic_threshold`, `strength_endurance`, `power_sprint`, `low_impact_aerobic`).
+2. **Quattro profili principali di stimolo:**
+   - `aerobic_endurance` — Resistenza aerobica (lavoro continuo e sostenibile).
+   - `metabolic_threshold` — Soglia metabolica / condizionamento glicolitico.
+   - `strength_endurance` — Resistenza alla forza / muscolare locale.
+   - `power_sprint` — Potenza / sprint, con futura differenziazione operativa rispetto ai protocolli ad ampio recupero.
+3. **Quinto ID mantenuto per compatibilità transitoria:** `low_impact_aerobic` **non** viene rimosso né deprecato in runtime in questa fase. La **direzione futura approvata** (non ancora implementata) è separare il basso impatto come **modificatore trasversale** (`low_impact`) combinabile con i profili principali.
+4. **Divieto di nuovi profili in questa fase:** non introdurre `general_conditioning`, `aerobic_power`, `alactic_power`, `mixed_modal` o `work_capacity` come nuovi ID nel registry.
+5. **Default standalone confermato:** `aerobic_endurance` rimane `DEFAULT_STANDALONE_CONDITIONING_PROFILE_ID` quando l'utente non seleziona esplicitamente un profilo in modalità `standalone`. Nessun profilo neutro alternativo viene introdotto.
+6. **`power_sprint` e Tabata (direzione futura / questione aperta):**
+   - `power_sprint` rimane l'ID canonico; la sua **futura** semantica dovrà rappresentare sforzi esplosivi brevi con recuperi adeguati, non semplicemente un WOD continuo ad alta intensità. *Oggi il motore non garantisce ancora recuperi alattacidi adeguati.*
+   - **Tabata 20"/10" non deve essere considerato un protocollo alattacido.** La corretta collocazione di `tabata` (inclusa la sua presenza attuale in `power_sprint.preferredFormats`) è demandata alla futura specifica dei protocolli e dei contratti temporali (`M.4.3.3`).
+7. **Direzione futura per `low_impact`:** dovrà distinguere esplicitamente tra:
+   - *preferenza soft* per movimenti a basso impatto;
+   - *limitazione esplicitamente dichiarata dall'utente*, che può richiedere un vincolo hard.
+   Non vengono fissate soglie fisiologiche né criteri clinici arbitrari.
 
 ---
 
@@ -333,16 +354,42 @@ Tutte le fasi M.3.2 restano vincolate alle seguenti invarianti già consolidate 
 
 ---
 
-## 5. Rapporto con la roadmap M.3.2
+## 5. Rapporto con la roadmap M.3.2 – M.4.3
 
 | Fase | Obiettivo | Stato |
 |---|---|---|
-| **M.3.2.1-D** | Formalizzazione delle decisioni di prodotto e architetturali | **Corrente (solo documentazione ADR)** |
-| **M.3.2.1-C** | Audit e correzione controllata della semantica del catalogo (`INITIAL_EXERCISE_VARIANTS` come unica fonte primaria) | Successiva, da autorizzare |
-| **M.3.2.2** | Contratti Engine, profili di condizionamento e `ConstraintBuilder` | Futura |
-| **M.3.2.3** | Hard Filter e Candidate Scoring | Futura |
-| **M.3.2.4** | Composition Engine, scaling formato-consapevole e Hard Validator | Futura |
-| **M.3.2.5** | Explainability e facciata retrocompatibile | Futura |
-| **M.3.2.6** | Integrazione contestuale Application e UI | Futura |
+| **M.3.2.1-D** | Formalizzazione originaria delle decisioni `D-01` .. `D-06` e `DA-01` .. `DA-05` | Completata (storia documentale preservata) |
+| **M.3.2.1-C – M.3.2.9.2** | Catalogo, hard filter restriction-aware, contratti `metconEngine`, profili, `ContextBridge`, `ConstraintBuilder` (cfr. `ADR 003`) | Implementata e verificata |
+| **M.3.2.9.3.1 – M.3.2.9.3.8** | Scoring multidimensionale, selezione Pareto pura, rimozione D-06 Livello 3 (`M.3.2.9.3.7`), budget globale e deduplicazione validazioni (`M.3.2.9.3.8`) | Implementata e verificata |
+| **M.4.0** | Audit tecnico-funzionale read-only del motore | Completata (solo analisi) |
+| **M.4.1** | Coerenza semantica, sinergia contesto e coerenza scoring | Implementata e verificata |
+| **M.4.2** | Integrazione UI delle opzioni core (`profileId`, `intensity`, `userLevel`), trasparenza `profileSource` e diagnostica formati non supportati | Implementata e verificata |
+| **M.4.3.1** | Audit del registry profili e analisi tassonomica read-only | Completata (solo analisi) |
+| **M.4.3.2** | Decision Gate: amendment `D-05`, separazione profili/modificatori e riallineamento ADR 001–003 e `docs/README.md` | Completata (solo documentazione) |
+| **M.4.3.3.1** | Protocol Semantics Audit read-only (temporizzazione, protocolli, `workRestCharacter`, prescrizione e fattibilità temporale) | Completata (solo analisi) |
+| **M.4.3.3.2** | Specifica architetturale *Protocol & Timing Contracts* (cfr. `§6` e `ADR 003` `§7`) | **Corrente (solo documentazione — proposte in attesa di approvazione)** |
+| **M.4.3.3.3** | Eventuale implementazione incrementale dei contratti approvati (version bump `> 2.0.0`, test determinismo/regressione) | Futura — **non approvata né avviata** |
+| **Fase successiva — Duration Engine** | Motore deterministico di fattibilità temporale (durata reale vs nominale) | Direzione futura — **non implementata** |
+| **Fase successiva — Low Impact Modifier** | Contratto trasversale `low_impact`, compatibilità coi 5 ID esistenti, distinzione preferenza soft vs limitazione dichiarata | Direzione futura — **non implementata** |
+| **Fase successiva — Generation Metadata** | Valutazione persistenza opzionale retrocompatibile di `profileId`, `profileSource`, `intensity` (storico, backup, PDF) | Questione aperta — **non implementata** |
 
-La fase `M.3.2.1-C` si fonderà direttamente sulle decisioni `D-01` .. `D-06` qui formalizzate (in particolare `D-02` su requisiti reali di attrezzatura e igiene del catalogo) mantenendo `INITIAL_EXERCISE_VARIANTS` come fonte primaria unica del catalogo.
+> **Nota storica:** i riferimenti alle vecchie sotto-fasi `M.3.2.2` – `M.3.2.6` nei singoli campi delle decisioni originarie del 2026-12-17 sono conservati per tracciabilità storica; la corrispondenza reale nello sviluppo è riflessa nella tabella sopra. `INITIAL_EXERCISE_VARIANTS` resta l'unica fonte primaria del catalogo.
+
+---
+
+## 6. Specifica architetturale M.4.3.3.2 — Protocol & Timing Contracts (solo documentazione)
+
+I dettagli tecnici completi (incluse tabelle operative, verifica `timeCapSec`/`durationSec`, architettura a quattro responsabilità e compatibilità legacy) sono formalizzati in `docs/adr/003-metcon-engine-context-and-profile-contracts.md` **`§7`**. Questa sezione registra lo **stato decisionale** delle scelte collegate, senza sovrascrivere decisioni già approvate:
+
+| Tema | Stato in `M.4.3.3.2` | Sintesi |
+|---|---|---|
+| Tassonomia 5 ID (4 principali + `low_impact_aerobic` transitorio) e default `aerobic_endurance` | **Approvata in precedenza (`M.4.3.2`)** | Nessuna aggiunta, rimozione o rinomina. |
+| Tabata 20"/10" non considerato alattacido | **Approvata in precedenza (`M.4.3.2`)** | Non può essere usato come sinonimo di lavoro alattacido per `power_sprint`. |
+| Separazione Stimolo / Profilo / Protocollo / Prescrizione | **Approvata a livello concettuale (`ADR 001` §2.3)** | Nessun nuovo tipo introdotto. |
+| Tabata mantenuto solo nei flussi manuali/editor | **Proposta progettuale (da approvare)** | Nessuna generazione automatica; nessuna associazione automatica a `metabolic_threshold` o `power_sprint` (solo 2 varianti opt-in in catalogo, nessuna regola multi-esercizio o pausa inter-blocco). |
+| Rounds Cap nella generazione automatica | **Decisione sospesa** | Non dichiarato equivalente a `for_time`; non assume recuperi obbligatori; integrazione sospesa finché non emerge una semantica chiaramente distinta da `for_time`. |
+| Contratti distinti AMRAP vs For Time + requisiti nota di pacing | **Proposta progettuale (da approvare)** | Evitare la stessa scalatura lineare per entrambi i formati e le stime aritmetiche per-giro non qualificate. |
+| Recupero residuo EMOM come concetto esplicito | **Proposta progettuale (da approvare)** | Separare durata intervallo, finestra lavoro, tempo prescritto e recupero residuo (senza soglie/percentuali arbitrarie). |
+| Stati conservativi `Temporal Feasibility` (`evaluable` / `partially_evaluable` / `not_evaluable`) | **Proposta progettuale (da approvare)** | Assenza di dati = non valutabile (mai positiva, mai `null → 0`). |
+| Modello di intervalli `workSec`/`restSec` autonomo per METCON | **Proposta progettuale (da approvare)** | Separato da `CardioIntervalConfig`; nessuna durata/rapporto arbitrario introdotto ora. |
+| Risoluzione semantica `durationSec` / `timeCapSec` / `targetRounds` | **Questione aperta / compatibilità preservata** | Nessuna modifica retroattiva ai campi persistiti o ai preset `defaultProgram.ts` (`540` vs `600`). |

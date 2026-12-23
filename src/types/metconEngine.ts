@@ -10,6 +10,7 @@ import type {
   MetconEquipmentToken,
   MetconInventoryAvailabilityState,
   MetconInventoryPresetId,
+  MetconPrescriptionUnit,
   MetconSeedOrigin,
   MetconSnapshotCategory,
   MetconSnapshotClassificationStatus,
@@ -525,4 +526,88 @@ export interface MetconConstraintSet {
   readonly softPreferences: readonly MetconSoftPreferenceItem[];
   readonly unresolvedConstraints: readonly MetconUnresolvedConstraintItem[];
   readonly diagnostics: readonly MetconEngineDiagnostic[];
+}
+
+export type MetconTemporalFeasibilityStatus =
+  | 'evaluable'
+  | 'partially_evaluable'
+  | 'not_evaluable';
+
+export interface EmomMovementTemporalEvaluation {
+  readonly index: number;
+  readonly variantId: string;
+  readonly name: string;
+  readonly prescriptionUnit: MetconPrescriptionUnit | null;
+  readonly intervalSec: number;
+  readonly availableWorkWindowSec: number;
+  readonly occupiedWorkSec: number | null;
+  readonly residualRestSec: number | null;
+  readonly isWithinWindow: boolean | null;
+  readonly exceededBySec: number | null;
+  readonly evaluability: 'evaluable' | 'not_evaluable';
+  readonly note: string;
+}
+
+export interface EmomTemporalFeasibilityReport {
+  readonly protocolType: 'emom';
+  readonly status: MetconTemporalFeasibilityStatus;
+  readonly emomMode: MetconEmomMode;
+  readonly isModeLegacyFallback: boolean;
+  readonly intervalSec: number;
+  readonly movementsCount: number;
+  readonly targetRounds: number;
+  readonly totalIntervals: number;
+  readonly totalDurationSec: number;
+  readonly availableWorkWindowSecPerMovement: number;
+  readonly intervalAvailableWorkWindowSec: number;
+  readonly intervalOccupiedWorkSec: number | null;
+  readonly intervalResidualRestSec: number | null;
+  readonly knownOccupiedWorkSecSum: number | null;
+  readonly movements: readonly EmomMovementTemporalEvaluation[];
+  readonly verifiedMovements: readonly string[];
+  readonly missingTimeMovements: readonly string[];
+  readonly temporalViolations: readonly string[];
+  readonly missingData: readonly string[];
+  readonly hasHardViolations: boolean;
+  readonly isCertifiedFeasible: boolean;
+  readonly rationale: readonly string[];
+}
+
+export interface ContinuousTemporalFeasibilityReport {
+  readonly protocolType: 'amrap' | 'for_time';
+  readonly status: MetconTemporalFeasibilityStatus;
+  readonly durationMin: number;
+  readonly timeCapSec: number;
+  readonly targetRounds?: number;
+  readonly temporalViolations: readonly string[];
+  readonly missingData: readonly string[];
+  readonly hasHardViolations: boolean;
+  readonly isCertifiedFeasible: boolean;
+  readonly rationale: readonly string[];
+}
+
+export type MetconTemporalFeasibilityReport =
+  | EmomTemporalFeasibilityReport
+  | ContinuousTemporalFeasibilityReport;
+
+export type MetconProtocolWorkRestCompatibility =
+  | 'aligned'
+  | 'soft_mismatch'
+  | 'partial_approximation'
+  | 'incompatible';
+
+export type MetconProtocolFamily = 'continuous' | 'structured_interval';
+
+export interface MetconProtocolProfileCoherenceReport {
+  readonly profileId: ConditioningProfileId;
+  readonly workRestCharacter: ConditioningProfileWorkRestCharacter;
+  readonly selectedFormat: MetconEngineFormat;
+  readonly protocolFamily: MetconProtocolFamily;
+  readonly compatibility: MetconProtocolWorkRestCompatibility;
+  readonly satisfiesWorkRestCharacter: boolean;
+  readonly isPreferredSupportedFormat: boolean;
+  readonly excludedUnsupportedPreferredFormats: readonly MetconEngineSupportedProfileFormat[];
+  readonly engineCapabilityLimit: string | null;
+  readonly summary: string;
+  readonly rationale: readonly string[];
 }

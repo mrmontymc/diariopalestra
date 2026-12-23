@@ -6,18 +6,20 @@ IronTrack è una Progressive Web App offline-first sviluppata con **React 19**, 
 
 ## 1. Architettura principale
 
-- `src/types/`: contratti di dominio (`workout.ts`, `metconContext.ts`).
+- `src/types/`: contratti di dominio (`workout.ts`, `metconContext.ts`, `metconEngine.ts`).
 - `src/data/`: cataloghi predefiniti, programmi settimanali, template e WOD CrossFit / Navy SEAL.
 - `src/utils/`: logica pura di dominio e servizi locali:
   - `metconCatalog.ts` e `metconCandidateAdapter.ts`: classificazione varianti e adattamento candidati.
   - `metconSemanticSnapshot.ts`: costruzione, validazione e classificazione S1-R / S1-U / S2 / S3 degli snapshot METCON.
-  - `metconContextAnalyzer.ts`: analisi deterministica del contesto (`standalone`, `executed`, `planned`).
-  - `metconGenerator.ts`, `metconSeed.ts`, `metconTiming.ts`: generazione deterministica, timing EMOM/Tabata e conversione verso `MetconConfig` / `MetconResultLog`.
+  - `metconContextAnalyzer.ts` e `metconContextBridge.ts`: analisi deterministica del contesto (`standalone`, `executed`, `planned`) e traduzione canonica verso `MetconEngineContext`.
+  - `metconProfiles.ts` e `metconConstraintBuilder.ts`: registry immutabile dei 5 ID di profilo, normalizzazione richieste e costruzione di `MetconConstraintSet`.
+  - `metconHardFilter.ts`, `metconSpaceGenerator.ts`, `metconCompositionScorer.ts`, `metconCompositionSelector.ts`, `metconValidation.ts`: filtraggio hard, generazione spazio candidati, scoring multidimensionale, selezione Pareto pura e validazione finale.
+  - `metconGenerator.ts`, `metconSeed.ts`, `metconTiming.ts`, `metconUiOptions.ts`: generazione deterministica (`METCON_GENERATOR_RULES_VERSION = '2.0.0'`), timing EMOM/Tabata/rounds_cap, opzioni UI e conversione verso `MetconConfig` / `MetconResultLog`.
   - `calorieCalculator.ts`, `weightStats.ts`, `backupService.ts`, `storagePersistence.ts`: statistiche, stime caloriche, backup e persistenza.
 - `src/context/`: provider React (`WorkoutContext`, `HeartRateContext`, `TabUiStateContext`, `ThemeContext`, `ToastContext`).
-- `src/components/`: interfaccia utente e modali operativi (`MetconGeneratorModal`, `MetconCustomizerModal`, `RoutineEditorModal`, `ActiveWorkoutView`, ecc.).
+- `src/components/`: interfaccia utente e modali operativi (`MetconGeneratorModal`, `MetconCustomizerModal`, `RoutineEditorModal`, `MetconGenerationOptionsPanel`, `ActiveWorkoutView`, ecc.).
 - `src/tests/`: suite di test unitari e di integrazione componentistica in Vitest (+ Testing Library / jsdom).
-- `docs/adr/`: Architectural Decision Records (`001-metcon-engine-boundaries.md`, `002-metcon-engine-design-decisions.md`).
+- `docs/adr/`: Architectural Decision Records (`001-metcon-engine-boundaries.md`, `002-metcon-engine-design-decisions.md`, `003-metcon-engine-context-and-profile-contracts.md`).
 
 ---
 
@@ -34,13 +36,30 @@ IronTrack è una Progressive Web App offline-first sviluppata con **React 19**, 
 
 ## 3. Stato corrente della documentazione e delle fasi METCON
 
-- **Completati in codice (M.3.1 + M.3.1-C):**
+- **Implementati e verificati (`M.3.1` + `M.3.1-C`):**
   - **Intervento A:** collegamento di `metconContextAnalyzer.ts` (+ `src/types/metconContext.ts`) a `classifyMetconMovementSemanticSnapshot()` per la classificazione `S1-R` / `S1-U` / `S2` / `S3`.
   - **Intervento B:** aggiornamento controllato dello snapshot su rinomina manuale in `MetconCustomizerModal.tsx` e `RoutineEditorModal.tsx` (passaggio da `S1-R` a `S1-U` con tracciamento di `originalVariantId`, nessuna auto-risoluzione per nome, preservazione `S2` legacy).
   - **Intervento C (`M.3.1-C`):** integrazione del gate calorico in `src/utils/calorieCalculator.ts` (`isMetconMovementBodyweight()` via `classifyMetconMovementSemanticSnapshot()`): `S1-R` usa `isBodyweight === true`, `S1-U` e `S3` restituiscono `false` senza fallback, `S2` preserva `isBodyweightExerciseName(mv.name)`.
   - **Intervento D:** passaggio delle `variants` vive a `toMetconConfig(..., variants)` e `toMetconResultLog(..., variants)` in `MetconGeneratorModal.tsx` e `RoutineEditorModal.tsx`.
   - **Intervento E:** creazione di `docs/adr/001-metcon-engine-boundaries.md` e `docs/README.md` e rimozione di cast `as any` nei componenti METCON modificati.
-- **Documentazione progettuale M.3.2 (`M.3.2.1-D` — solo ADR):**
-  - Creazione di `docs/adr/002-metcon-engine-design-decisions.md` con formalizzazione delle decisioni di prodotto e architetturali approvate per M.3.2. Le relative funzionalità **non sono ancora implementate** nel codice applicativo.
-- **Fuori perimetro / fasi successive da implementare:**
-  - `M.3.2.1-C` (audit e correzione semantica catalogo) e `M.3.2.2` – `M.3.2.6` (contratti engine, scoring, composizione, explainability e integrazione UI) non sono ancora state avviate.
+- **Implementati e verificati (`M.3.2.x` – `M.4.2`):**
+  - `M.3.2.1-D`: formalizzazione originaria di `docs/adr/002-metcon-engine-design-decisions.md`.
+  - `M.3.2.1-C` – `M.3.2.9.2`: catalogo `INITIAL_EXERCISE_VARIANTS`, hard filter restriction-aware, contratti `src/types/metconEngine.ts`, `metconProfiles.ts`, `metconContextBridge.ts`, `metconConstraintBuilder.ts` (`docs/adr/003-metcon-engine-context-and-profile-contracts.md`).
+  - `M.3.2.9.3.1` – `M.3.2.9.3.8`: scoring multidimensionale, selezione **Pareto pura** con rimozione definitiva del vecchio Livello 3 (`M.3.2.9.3.7`, degradazione `L0`/`L1`/`L2`), budget globale e deduplicazione semantica delle validazioni (`M.3.2.9.3.8`).
+  - `M.4.1`: coerenza semantica, sinergia contesto e coerenza scoring (`METCON_GENERATOR_RULES_VERSION = '2.0.0'`).
+  - `M.4.2`: integrazione UI delle opzioni core (`profileId`, `intensity`, `userLevel`), trasparenza `profileSource` e diagnostica dei formati preferiti non supportati (`MetconGenerationOptionsPanel.tsx`, `metconUiOptions.ts`, `MetconGeneratorModal.tsx`, `RoutineEditorModal.tsx`, `MetconCustomizerModal.tsx`).
+- **Audit read-only completati:**
+  - `M.4.0`: audit tecnico-funzionale del motore METCON.
+  - `M.4.3.1`: audit del registry profili e della tassonomia di condizionamento.
+  - `M.4.3.3.1`: audit *Protocol Semantics* (temporizzazione, protocolli, `workRestCharacter`, prescrizione e fattibilità temporale).
+- **Documentazione architetturale completata (`M.4.3.2` — nessuna modifica al codice):**
+  - Amendment di `D-05` in `ADR 002` (5 ID canonici: 4 principali + `low_impact_aerobic` transitorio; `aerobic_endurance` default standalone; chiarimento `power_sprint`/Tabata; direzione futura `low_impact`).
+  - Chiarimento concettuale in `ADR 001` e riallineamento fattuale di `ADR 003` (`METCON_GENERATOR_RULES_VERSION = '2.0.0'`, rimozione riferimenti obsoleti a L3).
+- **Fase corrente — specifica documentale (`M.4.3.3.2`, nessuna modifica al codice):**
+  - Formalizzazione dei contratti *Protocol & Timing* in `ADR 001` (`§2.3`), `ADR 002` (`§6`) e `ADR 003` (`§7`): verifica dei 4 livelli di `timeCapSec`/`durationSec`, famiglie continuo vs intervallato, contratto futuro `workRestCharacter`, distinzione AMRAP/For Time, recupero residuo EMOM, stati `Temporal Feasibility`, mantenimento temporaneo Tabata in editor/manuale, sospensione `rounds_cap`, architettura a 4 responsabilità pure. **Proposte progettuali in attesa di approvazione esplicita dell'utente.**
+- **Fasi future / questioni aperte (non ancora implementate né avviate):**
+  - `M.4.3.3.3` — implementazione incrementale dei soli contratti approvati (da autorizzare).
+  - *Duration Engine* — valutazione deterministica della fattibilità temporale reale delle composizioni.
+  - *Low Impact Modifier* — contratto trasversale `low_impact` combinabile coi profili principali (distinguendo preferenza soft da limitazione dichiarata).
+  - *Generation Metadata* — valutazione persistenza opzionale retrocompatibile di `profileId`, `profileSource` e `intensity` (storico, backup, PDF).
+  - Voci residue: `heavy_barbell_cycling`, `low_fatigue_context`, `suggestedProfileId`, sovrapposizioni `muscleFocusHint` e ramo morto `prefersCyclicCardio === false`.

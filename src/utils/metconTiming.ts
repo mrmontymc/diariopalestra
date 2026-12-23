@@ -1,4 +1,18 @@
 import { MetconEmomMode, MetconMovementItem, MetconResultLog } from '../types/workout';
+import type {
+  ConditioningProfileRuleSet,
+  ConditioningProfileWorkRestCharacter,
+  ContinuousTemporalFeasibilityReport,
+  EmomMovementTemporalEvaluation,
+  EmomTemporalFeasibilityReport,
+  MetconEngineFormat,
+  MetconEngineSupportedProfileFormat,
+  MetconProtocolFamily,
+  MetconProtocolProfileCoherenceReport,
+  MetconProtocolWorkRestCompatibility,
+  MetconTemporalFeasibilityReport,
+  MetconTemporalFeasibilityStatus
+} from '../types/metconEngine';
 
 export const TABATA_WORK_SEC = 20;
 export const TABATA_REST_SEC = 10;
@@ -724,4 +738,498 @@ export function syncMovementWeightInRepsText(
     );
   }
   return currentText.replace(singleWeightParenRegex, '').trim();
+}
+
+/**
+ * Parses an explicit duration in seconds from a movement's `repsOrDist` label
+ * (e.g. "30 sec", "30s", "45 secondi"). Returns null if missing or non-positive.
+ */
+export function parsePrescribedSecondsValue(repsOrDist?: string): number | null {
+  if (typeof repsOrDist !== 'string') return null;
+  const match = /^\s*(\d+(?:[.,]\d+)?)\s*(?:s|sec|secondi)\s*$/i.exec(repsOrDist);
+  if (!match) return null;
+  const parsed = Number(match[1].replace(',', '.'));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+/**
+ * Evaluates explicit EMOM temporal feasibility separating:
+ * 1. `intervalSec`: total duration of each interval
+ * 2. `availableWorkWindowSec`: `intervalSec` (alternating_station) or `intervalSec / movementsCount` (all_movements)
+ * 3. `occupiedWorkSec`: known ONLY when `prescriptionUnit === 'secondi'`, strictly `null` otherwise
+ * 4. `residualRestSec`: `availableWorkWindowSec - occupiedWorkSec` when known and <= window (`0` on exact fit,
+ *    strictly `null` when unknown or exceeded with violation).
+ * Never coerces missing durations (`ripetizioni`, `calorie`, `metri`) into `0` and never invents
+ * arbitrary minimum rest percentages or rep-speed estimates.
+ */
+export function evaluateEmomTemporalFeasibility(params: {
+  movements: ReadonlyArray<
+    Pick<MetconMovementItem, 'variantId' | 'name' | 'repsOrDist' | 'prescriptionUnit'>
+  >;
+  targetRounds: number;
+  emomIntervalSec?: number;
+  emomMode?: MetconEmomMode;
+}): EmomTemporalFeasibilityReport {
+  const safeMovements = Array.isArray(params.movements) ? params.movements : [];
+  const timingRes = tryComputeEmomTiming({
+    movementsCount: safeMovements.length,
+    targetRounds: params.targetRounds,
+    emomIntervalSec: params.emomIntervalSec,
+    emomMode: params.emomMode
+  });
+
+  if (!timingRes.ok) {
+    const effectiveFallbackMode: MetconEmomMode =
+      params.emomMode === 'all_movements' ? 'all_movements' : 'alternating_station';
+    const rawInterval =
+      typeof params.emomIntervalSec === 'number' &&
+      Number.isFinite(params.emomIntervalSec) &&
+      params.emomIntervalSec > 0
+        ? params.emomIntervalSec
+        : EMOM_DEFAULT_INTERVAL_SEC;
+    return {
+      protocolType: 'emom',
+      status: 'not_evaluable',
+      emomMode: effectiveFallbackMode,
+      isModeLegacyFallback: params.emomMode === undefined,
+      intervalSec: rawInterval,
+      movementsCount: safeMovements.length,
+      targetRounds: Number.isFinite(params.targetRounds) ? params.targetRounds : 0,
+      totalIntervals: 0,
+      totalDurationSec: 0,
+      availableWorkWindowSecPerMovement: 0,
+      intervalAvailableWorkWindowSec: rawInterval,
+      intervalOccupiedWorkSec: null,
+      intervalResidualRestSec: null,
+      knownOccupiedWorkSecSum: null,
+      movements: Object.freeze([]),
+      verifiedMovements: Object.freeze([]),
+      missingTimeMovements: Object.freeze(safeMovements.map(m => m.variantId || m.name)),
+      temporalViolations: Object.freeze([timingRes.error]),
+      missingData: Object.freeze([timingRes.error]),
+      hasHardViolations: true,
+      isCertifiedFeasible: false,
+      rationale: Object.freeze([
+        `Valutazione temporale EMOM impossibile: ${timingRes.error}`
+      ])
+    };
+  }
+
+  const timing = timingRes.value;
+  const intervalSec = timing.intervalSec;
+  const availableWorkWindowSecPerMovement =
+    timing.effectiveMode === 'alternating_station'
+      ? intervalSec
+      : intervalSec / safeMovements.length;
+
+  const evaluatedMovements: EmomMovementTemporalEvaluation[] = [];
+  const verifiedMovements: string[] = [];
+  const missingTimeMovements: string[] = [];
+  const temporalViolations: string[] = [];
+  const missingData: string[] = [];
+
+  let knownSecondsCount = 0;
+  let knownSecondsSum = 0;
+
+  for (let i = 0; i < safeMovements.length; i++) {
+    const mov = safeMovements[i];
+    const movId = mov?.variantId || mov?.name || `mov_${i}`;
+    const movName = mov?.name || movId;
+    const unit = mov?.prescriptionUnit ?? null;
+
+    if (unit === 'secondi') {
+      const parsedSec = parsePrescribedSecondsValue(mov.repsOrDist);
+      if (parsedSec === null) {
+        missingTimeMovements.push(movId);
+        missingData.push(
+          `${movName}: durata in secondi non interpretabile ("${String(mov.repsOrDist)}").`
+        );
+        evaluatedMovements.push({
+          index: i,
+          variantId: movId,
+          name: movName,
+          prescriptionUnit: unit,
+          intervalSec,
+          availableWorkWindowSec: availableWorkWindowSecPerMovement,
+          occupiedWorkSec: null,
+          residualRestSec: null,
+          isWithinWindow: null,
+          exceededBySec: null,
+          evaluability: 'not_evaluable',
+          note: 'Durata in secondi assente o non valida: tempo occupato e recupero residuo non valutabili.'
+        });
+        continue;
+      }
+
+      knownSecondsCount++;
+      knownSecondsSum += parsedSec;
+      verifiedMovements.push(movId);
+
+      const rawDiff = availableWorkWindowSecPerMovement - parsedSec;
+      if (rawDiff >= 0) {
+        evaluatedMovements.push({
+          index: i,
+          variantId: movId,
+          name: movName,
+          prescriptionUnit: unit,
+          intervalSec,
+          availableWorkWindowSec: availableWorkWindowSecPerMovement,
+          occupiedWorkSec: parsedSec,
+          residualRestSec: rawDiff,
+          isWithinWindow: true,
+          exceededBySec: null,
+          evaluability: 'evaluable',
+          note:
+            rawDiff === 0
+              ? `Tempo occupato (${parsedSec}s) pari alla finestra disponibile (${availableWorkWindowSecPerMovement}s): recupero residuo esplicito 0s.`
+              : `Tempo occupato ${parsedSec}s su ${availableWorkWindowSecPerMovement}s disponibili (recupero residuo ${rawDiff}s).`
+        });
+      } else {
+        const excess = Math.abs(rawDiff);
+        temporalViolations.push(
+          `Movimento[${i}] (${movName}): durata prescritta (${parsedSec}s) superiore al tempo disponibile (${availableWorkWindowSecPerMovement}s, eccedenza ${excess}s).`
+        );
+        evaluatedMovements.push({
+          index: i,
+          variantId: movId,
+          name: movName,
+          prescriptionUnit: unit,
+          intervalSec,
+          availableWorkWindowSec: availableWorkWindowSecPerMovement,
+          occupiedWorkSec: parsedSec,
+          residualRestSec: null,
+          isWithinWindow: false,
+          exceededBySec: excess,
+          evaluability: 'evaluable',
+          note: `Violazione temporale: ${parsedSec}s supera la finestra disponibile (${availableWorkWindowSecPerMovement}s) di ${excess}s; recupero residuo impossibile.`
+        });
+      }
+    } else {
+      missingTimeMovements.push(movId);
+      const unitDesc = unit ?? 'unità non specificata';
+      missingData.push(
+        `${movName}: prescrizione in ${unitDesc} priva di durata esplicita in secondi (tempo occupato e recupero residuo non determinabili).`
+      );
+      evaluatedMovements.push({
+        index: i,
+        variantId: movId,
+        name: movName,
+        prescriptionUnit: unit,
+        intervalSec,
+        availableWorkWindowSec: availableWorkWindowSecPerMovement,
+        occupiedWorkSec: null,
+        residualRestSec: null,
+        isWithinWindow: null,
+        exceededBySec: null,
+        evaluability: 'not_evaluable',
+        note: `Prescrizione in ${unitDesc}: nessuna stima temporale inventata (occupiedWorkSec = null, residualRestSec = null).`
+      });
+    }
+  }
+
+  const knownOccupiedWorkSecSum = knownSecondsCount > 0 ? knownSecondsSum : null;
+  let intervalOccupiedWorkSec: number | null = null;
+  let intervalResidualRestSec: number | null = null;
+
+  if (timing.effectiveMode === 'all_movements') {
+    if (knownOccupiedWorkSecSum !== null && knownOccupiedWorkSecSum > intervalSec) {
+      const intervalExcess = knownOccupiedWorkSecSum - intervalSec;
+      temporalViolations.push(
+        `Somma dei tempi noti in all_movements (${knownOccupiedWorkSecSum}s) superiore alla durata dell'intervallo (${intervalSec}s, eccedenza ${intervalExcess}s).`
+      );
+    }
+    if (
+      knownSecondsCount === safeMovements.length &&
+      knownOccupiedWorkSecSum !== null &&
+      knownOccupiedWorkSecSum <= intervalSec
+    ) {
+      intervalOccupiedWorkSec = knownOccupiedWorkSecSum;
+      intervalResidualRestSec = intervalSec - knownOccupiedWorkSecSum;
+    }
+  } else if (safeMovements.length === 1 && evaluatedMovements[0]?.occupiedWorkSec !== null) {
+    intervalOccupiedWorkSec = evaluatedMovements[0].occupiedWorkSec;
+    intervalResidualRestSec = evaluatedMovements[0].residualRestSec;
+  }
+
+  let status: MetconTemporalFeasibilityStatus;
+  if (knownSecondsCount === 0) {
+    status = 'not_evaluable';
+  } else if (knownSecondsCount === safeMovements.length) {
+    status = 'evaluable';
+  } else {
+    status = 'partially_evaluable';
+  }
+
+  const hasHardViolations = temporalViolations.length > 0;
+  const isCertifiedFeasible = status === 'evaluable' && !hasHardViolations;
+
+  const rationale: string[] = [
+    `Griglia EMOM ${timing.effectiveMode}: ${timing.totalIntervals} intervalli da ${intervalSec}s (durata totale ${timing.totalDurationSec}s, finestra per movimento ${availableWorkWindowSecPerMovement}s).`
+  ];
+  if (status === 'evaluable' && !hasHardViolations) {
+    rationale.push(
+      'Tutti i movimenti hanno durata esplicita in secondi entro la rispettiva finestra: fattibilità temporale verificata.'
+    );
+  } else if (status === 'partially_evaluable') {
+    rationale.push(
+      `Valutazione parziale (${knownSecondsCount}/${safeMovements.length} movimenti con durata in secondi): i movimenti in ripetizioni/calorie/metri restano non valutabili.`
+    );
+  } else if (status === 'not_evaluable') {
+    rationale.push(
+      'Nessun movimento prescritto in secondi: tempo di lavoro occupato e recupero residuo sono esplicitamente non valutabili (null).'
+    );
+  }
+  if (hasHardViolations) {
+    rationale.push(
+      `Rilevate ${temporalViolations.length} violazioni temporali rispetto alla finestra disponibile.`
+    );
+  }
+
+  return {
+    protocolType: 'emom',
+    status,
+    emomMode: timing.effectiveMode,
+    isModeLegacyFallback: timing.isModeLegacyFallback,
+    intervalSec,
+    movementsCount: safeMovements.length,
+    targetRounds: timing.targetRounds,
+    totalIntervals: timing.totalIntervals,
+    totalDurationSec: timing.totalDurationSec,
+    availableWorkWindowSecPerMovement,
+    intervalAvailableWorkWindowSec: intervalSec,
+    intervalOccupiedWorkSec,
+    intervalResidualRestSec,
+    knownOccupiedWorkSecSum,
+    movements: Object.freeze(evaluatedMovements),
+    verifiedMovements: Object.freeze(verifiedMovements),
+    missingTimeMovements: Object.freeze(missingTimeMovements),
+    temporalViolations: Object.freeze(temporalViolations),
+    missingData: Object.freeze(missingData),
+    hasHardViolations,
+    isCertifiedFeasible,
+    rationale: Object.freeze(rationale)
+  };
+}
+
+/**
+ * Evaluates conservative temporal feasibility for continuous protocols (`amrap`, `for_time`).
+ * In absence of verified per-movement execution & transition durations, completion time and
+ * pacing remain explicitly `not_evaluable` (`isCertifiedFeasible: false`), distinguishing the
+ * maximum `timeCapSec` / work window from actual completion time.
+ */
+export function evaluateContinuousTemporalFeasibility(params: {
+  type: 'amrap' | 'for_time';
+  durationMin: number;
+  timeCapSec: number;
+  targetRounds?: number;
+  movements: ReadonlyArray<
+    Pick<MetconMovementItem, 'variantId' | 'name' | 'repsOrDist' | 'prescriptionUnit'>
+  >;
+}): ContinuousTemporalFeasibilityReport {
+  const safeMovements = Array.isArray(params.movements) ? params.movements : [];
+  const missingData: string[] = [];
+
+  for (let i = 0; i < safeMovements.length; i++) {
+    const mov = safeMovements[i];
+    const movName = mov?.name || mov?.variantId || `mov_${i}`;
+    if (mov?.prescriptionUnit !== 'secondi') {
+      const unitDesc = mov?.prescriptionUnit ?? 'unità non specificata';
+      missingData.push(
+        `${movName}: prescrizione in ${unitDesc} senza durata esplicita di esecuzione o transizione.`
+      );
+    }
+  }
+  if (params.type === 'for_time') {
+    missingData.push(
+      'Tempo di completamento complessivo e pause spontanee tra i giri non noti in assenza di telemetria: il timeCapSec indica solo il limite massimo.'
+    );
+  } else {
+    missingData.push(
+      'Durata effettiva per giro non nota a priori: la durata AMRAP definisce la finestra di lavoro continua, non il ritmo per giro.'
+    );
+  }
+
+  return {
+    protocolType: params.type,
+    status: 'not_evaluable',
+    durationMin: params.durationMin,
+    timeCapSec: params.timeCapSec,
+    ...(params.targetRounds !== undefined ? { targetRounds: params.targetRounds } : {}),
+    temporalViolations: Object.freeze([]),
+    missingData: Object.freeze(missingData),
+    hasHardViolations: false,
+    isCertifiedFeasible: false,
+    rationale: Object.freeze([
+      params.type === 'amrap'
+        ? `Protocollo continuo AMRAP (${params.durationMin}', cap ${params.timeCapSec}s): durata definisce la finestra continua; completamento per giro non valutabile senza tempi esecutivi.`
+        : `Protocollo continuo For Time (${params.targetRounds ?? 0} giri, cap max ${params.timeCapSec}s): volume prescritto fisso, cap solo limite massimo, tempo di completamento non valutabile.`
+    ])
+  };
+}
+
+export function getMetconProtocolFamily(
+  format: MetconEngineFormat
+): MetconProtocolFamily {
+  return format === 'emom' || format === 'tabata' ? 'structured_interval' : 'continuous';
+}
+
+export function evaluateWorkRestCharacterFormatCoherence(
+  workRestCharacter: ConditioningProfileWorkRestCharacter,
+  format: 'amrap' | 'for_time' | 'emom'
+): {
+  readonly compatibility: MetconProtocolWorkRestCompatibility;
+  readonly satisfiesWorkRestCharacter: boolean;
+  readonly engineCapabilityLimit: string | null;
+  readonly explanation: string;
+} {
+  switch (workRestCharacter) {
+    case 'continuous_sustainable':
+      if (format === 'amrap') {
+        return {
+          compatibility: 'aligned',
+          satisfiesWorkRestCharacter: true,
+          engineCapabilityLimit: null,
+          explanation:
+            'AMRAP supporta lavoro continuo e pacing sostenibile (continuous_sustainable).'
+        };
+      }
+      if (format === 'emom') {
+        return {
+          compatibility: 'aligned',
+          satisfiesWorkRestCharacter: true,
+          engineCapabilityLimit: null,
+          explanation:
+            'EMOM consente cadenza regolare e sostenibile tra stazioni/intervalli (continuous_sustainable).'
+        };
+      }
+      return {
+        compatibility: 'soft_mismatch',
+        satisfiesWorkRestCharacter: false,
+        engineCapabilityLimit: null,
+        explanation:
+          'For Time orienta al completamento rapido del task rispetto al carattere continuo sostenibile (continuous_sustainable).'
+      };
+
+    case 'high_density_minimal_rest':
+      if (format === 'for_time' || format === 'amrap') {
+        return {
+          compatibility: 'aligned',
+          satisfiesWorkRestCharacter: true,
+          engineCapabilityLimit: null,
+          explanation: `${format === 'for_time' ? 'For Time' : 'AMRAP'} sostiene lavoro denso e continuo con pause ridotte (high_density_minimal_rest).`
+        };
+      }
+      return {
+        compatibility: 'soft_mismatch',
+        satisfiesWorkRestCharacter: false,
+        engineCapabilityLimit: null,
+        explanation:
+          'EMOM scandisce intervalli fissi che possono introdurre recuperi non controllati rispetto al target di densità continua (high_density_minimal_rest).'
+      };
+
+    case 'volume_controlled_transitions':
+      if (format === 'emom') {
+        return {
+          compatibility: 'aligned',
+          satisfiesWorkRestCharacter: true,
+          engineCapabilityLimit: null,
+          explanation:
+            'EMOM struttura transizioni ordinate e controllo del volume per intervallo (volume_controlled_transitions).'
+        };
+      }
+      return {
+        compatibility: 'soft_mismatch',
+        satisfiesWorkRestCharacter: false,
+        engineCapabilityLimit: null,
+        explanation: `Il formato continuo ${format === 'for_time' ? 'For Time' : 'AMRAP'} non scandisce transizioni o pause strutturate per volume_controlled_transitions.`
+      };
+
+    case 'controlled_low_impact_steady':
+      if (format === 'emom' || format === 'amrap') {
+        return {
+          compatibility: 'aligned',
+          satisfiesWorkRestCharacter: true,
+          engineCapabilityLimit: null,
+          explanation: `${format === 'emom' ? 'EMOM' : 'AMRAP'} permette gestione regolare e controllata a basso impatto (controlled_low_impact_steady).`
+        };
+      }
+      return {
+        compatibility: 'soft_mismatch',
+        satisfiesWorkRestCharacter: false,
+        engineCapabilityLimit: null,
+        explanation:
+          'For Time introduce pressione temporale al completamento poco allineata a un pacing steady controllato (controlled_low_impact_steady).'
+      };
+
+    case 'short_burst_high_rest':
+      if (format === 'emom') {
+        return {
+          compatibility: 'partial_approximation',
+          satisfiesWorkRestCharacter: false,
+          engineCapabilityLimit:
+            'Il motore corrente non implementa ancora un protocollo intervallato dedicato workSec/restSec ad ampio recupero (né Tabata 20"/10" è alattacido): EMOM è la sola approssimazione intervallata disponibile ma non certifica recuperi alattacidi.',
+          explanation:
+            'EMOM fornisce intervalli strutturati per power_sprint (short_burst_high_rest), ma senza protocollo work/rest dedicato e senza durate esplicite per ogni movimento non garantisce recuperi ad ampio respiro.'
+        };
+      }
+      return {
+        compatibility: 'incompatible',
+        satisfiesWorkRestCharacter: false,
+        engineCapabilityLimit:
+          'Il motore corrente non dispone di un protocollo intervallato workSec/restSec per sforzi brevi ad ampio recupero (short_burst_high_rest): un formato continuo di 9–15 minuti non soddisfa lo stimolo esplosivo alattacido.',
+        explanation: `Incompatibilità strutturale: il profilo power_sprint richiede sforzi brevi ad ampio recupero (short_burst_high_rest), mentre il formato continuo ${format === 'amrap' ? 'AMRAP' : 'For Time'} 9–15' non prevede pause strutturate né recuperi ampi.`
+      };
+  }
+}
+
+export function evaluateProtocolProfileCoherence(params: {
+  profile: ConditioningProfileRuleSet | null;
+  format: 'amrap' | 'for_time' | 'emom';
+  temporalFeasibility?: MetconTemporalFeasibilityReport;
+  preferredUnsupportedFormats?: readonly MetconEngineSupportedProfileFormat[];
+}): MetconProtocolProfileCoherenceReport | undefined {
+  const { profile, format, temporalFeasibility, preferredUnsupportedFormats = [] } = params;
+  if (!profile) return undefined;
+
+  const evalRes = evaluateWorkRestCharacterFormatCoherence(profile.workRestCharacter, format);
+  const protocolFamily = getMetconProtocolFamily(format);
+  const isPreferredSupportedFormat = profile.preferredFormats.includes(format);
+  const rationale: string[] = [evalRes.explanation];
+
+  if (preferredUnsupportedFormats.length > 0) {
+    rationale.push(
+      `Formati preferiti dal profilo non generabili dal motore corrente: ${preferredUnsupportedFormats.join(', ')}.`
+    );
+  }
+
+  if (
+    profile.workRestCharacter === 'short_burst_high_rest' &&
+    format === 'emom' &&
+    temporalFeasibility?.protocolType === 'emom' &&
+    temporalFeasibility.status !== 'evaluable'
+  ) {
+    rationale.push(
+      `Fattibilità temporale EMOM "${temporalFeasibility.status}": il recupero residuo effettivo non è noto per tutti i movimenti.`
+    );
+  }
+
+  if (!isPreferredSupportedFormat) {
+    rationale.push(
+      `Formato selezionato (${format}) fuori dai formati preferiti del profilo "${profile.id}".`
+    );
+  }
+
+  return {
+    profileId: profile.id,
+    workRestCharacter: profile.workRestCharacter,
+    selectedFormat: format,
+    protocolFamily,
+    compatibility: evalRes.compatibility,
+    satisfiesWorkRestCharacter: evalRes.satisfiesWorkRestCharacter,
+    isPreferredSupportedFormat,
+    excludedUnsupportedPreferredFormats: Object.freeze([...preferredUnsupportedFormats]),
+    engineCapabilityLimit: evalRes.engineCapabilityLimit,
+    summary: evalRes.explanation,
+    rationale: Object.freeze(rationale)
+  };
 }

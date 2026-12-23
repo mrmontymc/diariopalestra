@@ -1,7 +1,7 @@
 # ADR 001 — Confini architetturali del motore METCON, analisi di contesto e snapshot semantici
 
-- **Stato:** Accettata (fase M.3.1 completa, incluso Intervento M.3.1-C sul Gate calorico in `calorieCalculator.ts`)
-- **Data:** 2026-12-17
+- **Stato:** Accettata (fase M.3.1 completa, incluso Intervento M.3.1-C sul Gate calorico in `calorieCalculator.ts`; chiarimenti concettuali aggiunti il 2026-12-22 in `M.4.3.2` e `M.4.3.3.2`)
+- **Data:** 2026-12-17 (amendment concettuali: 2026-12-22)
 - **Ambito:** `src/utils/metconContextAnalyzer.ts`, `src/types/metconContext.ts`, `src/utils/metconSemanticSnapshot.ts`, `src/utils/metconGenerator.ts`, `src/utils/calorieCalculator.ts`, modali UI METCON (`MetconGeneratorModal.tsx`, `MetconCustomizerModal.tsx`, `RoutineEditorModal.tsx`)
 
 ---
@@ -46,6 +46,29 @@ IronTrack evolve il generatore METCON in modo incrementale e verificabile:
      - **S1-U (`unresolved`):** sempre `false` (nessun fallback su `isBodyweightExerciseName(mv.name)` né lookup su `originalVariantId`).
      - **S2 (`legacy_missing`):** preserva il comportamento legacy `isBodyweightExerciseName(mv.name)` senza promuovere il movimento a `S1-R`.
      - **S3 (`invalid`) / esito inatteso:** `false` conservativo (nessuna lettura di campi corrotti e nessun fallback sul nome).
+
+### 2.2 Separazione concettuale dei concetti di programmazione (Chiarimento M.4.3.2 — solo documentazione)
+
+Per evitare sovrapposizioni nella tassonomia evolutiva (cfr. `ADR 002` D-05 amendment M.4.3.2 e `ADR 003`), il motore distingue cinque concetti non intercambiabili:
+
+1. **Profilo di condizionamento (`ConditioningProfileId`):** esprime l'orientamento di stimolo desiderato e preferenze *soft* (mai esclusioni hard autonome e mai override di scelte esplicite dell'utente). *Stato: implementato per i 5 ID canonici.*
+2. **Modificatore trasversale:** opzione ortogonale combinabile con più profili principali (es. direzione futura `low_impact`). *Stato: direzione futura approvata, non ancora implementata.* Non va confuso con un profilo di stimolo energetico.
+3. **Vincolo hard:** regola inderogabile valutata prima dello scoring e non compensabile da alcun punteggio (limitazioni esplicitamente dichiarate, attrezzatura obbligatoria/inventario, `bodyweightOnly`, cap tecnico utente, `allowedFormats`, validità prescrizioni e regole temporali). *Stato: implementato.*
+4. **Contesto di esecuzione:** fotografia deterministica e immutabile della seduta/scheda (`standalone`, `executed`, `planned`) prodotta da `metconContextAnalyzer.ts` tramite `classifyMetconMovementSemanticSnapshot()` (`S1-R`/`S1-U`/`S2`/`S3`). Stati come la fatica post-attività (es. `excludeHighImpactPostFatigue`) appartengono al contesto/vincoli e non sono profili. *Stato: implementato.*
+5. **Formato / protocollo:** struttura esecutiva e temporale della seduta (`amrap`, `for_time`, `emom` oggi generabili; `rounds_cap` e `tabata` ammessi nei contratti dichiarativi/timer ma non generabili da `metconGenerator.ts`). Un protocollo come "EMOM tecnico" è una combinazione di formato, complessità/livello e intensità, non un profilo separato.
+
+Questo chiarimento **non** modifica i contratti tecnici né le responsabilità dei moduli esistenti.
+
+### 2.3 Separazione a quattro livelli: Stimolo, Profilo, Protocollo, Prescrizione (M.4.3.3.2 — solo documentazione)
+
+Come base vincolante per i contratti temporali futuri (`ADR 003` §7), l'architettura separa quattro livelli non sovrapponibili:
+
+1. **Stimolo:** obiettivo generale del condizionamento (es. resistenza aerobica, soglia metabolica, resistenza locale, potenza e sprint). È un concetto di programmazione, non un formato esecutivo.
+2. **Profilo (`ConditioningProfileId`):** configurazione dichiarativa che orienta selezione e composizione tramite preferenze *soft* (`aerobic_endurance`, `metabolic_threshold`, `strength_endurance`, `power_sprint`, più `low_impact_aerobic` mantenuto transitoriamente; cfr. `ADR 002` D-05 amendment `M.4.3.2`). *Il profilo non è un protocollo e non incorpora automaticamente una struttura temporale fissa.*
+3. **Protocollo:** struttura temporale e organizzativa della seduta (es. lavoro continuo, AMRAP, For Time, EMOM, lavoro intervallato, Tabata). Determina come si alternano lavoro, recupero, round/intervalli e limiti temporali. *Non va confuso con lo stimolo o il profilo.*
+4. **Prescrizione:** compito concreto assegnato all'utente (ripetizioni, calorie, metri, secondi, carico eventuale, numero di round o blocchi lavoro/recupero). Deve essere coerente con il protocollo scelto senza assumere stime temporali non supportate.
+
+*Stato: confine architetturale formalizzato a livello documentale; nessun nuovo tipo TypeScript introdotto in `M.4.3.3.2`.*
 
 ---
 

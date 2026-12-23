@@ -22,6 +22,8 @@ import type {
   MetconIntensityInput,
   MetconIntensityLevel,
   MetconProfileSource,
+  MetconProtocolProfileCoherenceReport,
+  MetconTemporalFeasibilityReport,
   NormalizedMetconGenerationRequest
 } from '../types/metconEngine';
 import {
@@ -67,6 +69,10 @@ import {
   normalizeGeneratorSeed
 } from './metconSeed';
 import {
+  evaluateContinuousTemporalFeasibility,
+  evaluateEmomTemporalFeasibility,
+  evaluateProtocolProfileCoherence,
+  evaluateWorkRestCharacterFormatCoherence,
   formatEmomDurationLabel,
   resolveExactEmomPlansForDuration,
   tryComputeEmomTiming,
@@ -88,7 +94,7 @@ import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 export { validateGeneratedMetcon } from './metconValidation';
 
 export const METCON_GENERATOR_ENGINE_ID = 'irontrack_metcon_generator' as const;
-export const METCON_GENERATOR_RULES_VERSION = '2.0.0' as const;
+export const METCON_GENERATOR_RULES_VERSION = '2.1.0' as const;
 export const METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS = 64 as const;
 
 export type MetconSupportedGeneratorFormat = 'amrap' | 'for_time' | 'emom';
@@ -155,6 +161,8 @@ export interface GeneratedMetcon {
   profileId?: ConditioningProfileId | null;
   profileSource?: MetconProfileSource;
   intensity?: MetconIntensityLevel | null;
+  temporalFeasibility?: MetconTemporalFeasibilityReport;
+  protocolCoherence?: MetconProtocolProfileCoherenceReport;
   selectionDiagnostics?: MetconRuntimeSelectionDiagnostics;
   spaceDiagnostics?: MetconSpaceGenerationDiagnostics;
   fallbackDiagnostics?: MetconFallbackDiagnostics;
@@ -808,13 +816,34 @@ function selectCandidateFormatOrder(params: {
       )
     : [];
 
+  if (profile && profile.workRestCharacter === 'short_burst_high_rest') {
+    // Prioritize structured interval format (EMOM) ahead of continuous formats (for_time, amrap)
+    // which are structurally incompatible with short-burst high-rest conditioning.
+    const preferredContinuous = profilePreferredSupported.filter(f => f !== 'emom');
+    const remainingContinuous = SUPPORTED_GENERATOR_FORMATS.filter(
+      f => f !== 'emom' && !preferredContinuous.includes(f)
+    );
+    return {
+      order: ['emom', ...preferredContinuous, ...remainingContinuous],
+      excludedUnsupportedFormats
+    };
+  }
+
   const weightedPool: MetconSupportedGeneratorFormat[] = [];
-  if (profilePreferredSupported.length > 0) {
-    for (const fmt of profilePreferredSupported) {
-      weightedPool.push(fmt, fmt);
-    }
+  if (profile) {
     for (const fmt of SUPPORTED_GENERATOR_FORMATS) {
-      if (!profilePreferredSupported.includes(fmt)) {
+      const coherence = evaluateWorkRestCharacterFormatCoherence(
+        profile.workRestCharacter,
+        fmt
+      );
+      const isPreferred = profilePreferredSupported.includes(fmt);
+      const weight =
+        coherence.compatibility === 'aligned' && isPreferred
+          ? 3
+          : coherence.compatibility === 'aligned'
+            ? 2
+            : 1;
+      for (let w = 0; w < weight; w++) {
         weightedPool.push(fmt);
       }
     }
@@ -824,11 +853,26 @@ function selectCandidateFormatOrder(params: {
 
   const primary = pickRandomElement(weightedPool, prng);
   const remaining = SUPPORTED_GENERATOR_FORMATS.filter(f => f !== primary);
-  // Deterministic remaining order
-  const orderedRemaining =
-    remaining.length === 2 && prng() >= 0.5
-      ? [remaining[1], remaining[0]]
-      : remaining;
+  let orderedRemaining: MetconSupportedGeneratorFormat[] = remaining;
+  if (remaining.length === 2) {
+    const scoreRemaining = (fmt: MetconSupportedGeneratorFormat): number => {
+      if (!profile) return 1;
+      const alignedScore =
+        evaluateWorkRestCharacterFormatCoherence(profile.workRestCharacter, fmt)
+          .compatibility === 'aligned'
+          ? 2
+          : 0;
+      const prefScore = profilePreferredSupported.includes(fmt) ? 1 : 0;
+      return alignedScore + prefScore;
+    };
+    const s0 = scoreRemaining(remaining[0]);
+    const s1 = scoreRemaining(remaining[1]);
+    if (s1 > s0 || (s1 === s0 && prng() >= 0.5)) {
+      orderedRemaining = [remaining[1], remaining[0]];
+    } else {
+      orderedRemaining = [remaining[0], remaining[1]];
+    }
+  }
 
   return {
     order: [primary, ...orderedRemaining],
@@ -1865,13 +1909,12 @@ function assembleAndValidateCandidate(params: {
   if (type === 'amrap') {
     title = `AMRAP ${effectiveDurationMin}'`;
   } else if (type === 'for_time') {
-    const baseRounds =
-      effectiveDurationMin <= 10 ? 3 : effectiveDurationMin <= 13 ? 4 : 5;
+    const baseRounds = 4;
     const rounds =
-      normalizedRequest.intensity === 'controlled' && baseRounds > 3
-        ? baseRounds - 1
-        : normalizedRequest.intensity === 'peak' && baseRounds < 5
-          ? baseRounds + 1
+      normalizedRequest.intensity === 'controlled'
+        ? 3
+        : normalizedRequest.intensity === 'peak'
+          ? 5
           : baseRounds;
     targetRounds = rounds;
     title = `${rounds} Giri a Tempo (Cap ${effectiveDurationMin}')`;
@@ -1945,7 +1988,10 @@ function assembleAndValidateCandidate(params: {
       ? `Esegui il massimo numero di giri completi in ${effectiveDurationMin} minuti. Gestisci la stazione cardio (${cardioMovement.repsOrDist}) senza compromettere la continuità sui movimenti funzionali. ${pacingCue}`
       : `Esegui il massimo numero di giri completi in ${effectiveDurationMin} minuti sui ${functionalMovements.length} movimenti funzionali. ${pacingCue}`;
   } else if (type === 'for_time') {
-    instructions = `Completa i ${targetRounds || 4} giri nel minor tempo possibile entro il time cap di ${effectiveDurationMin} minuti (riferimento indicativo sotto i ${Math.floor(effectiveDurationMin / (targetRounds || 4))} minuti a giro). ${pacingCue}`;
+    const roundsForText = targetRounds || 4;
+    const capPerRoundExactSec = Math.round(timeCapSec / roundsForText);
+    const capPerRoundLabel = formatEmomDurationLabel(capPerRoundExactSec);
+    instructions = `Completa i ${roundsForText} giri nel minor tempo possibile entro il time cap massimo di ${effectiveDurationMin} minuti (riferimento puramente aritmetico del cap: ~${capPerRoundLabel} a giro, nessuna stima del tempo reale di completamento). ${pacingCue}`;
   } else if (emomMode === 'all_movements') {
     instructions = cardioMovement
       ? `EMOM All Movements (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s): in ogni intervallo esegui ${cardioMovement.repsOrDist} e tutti i ${functionalMovements.length} movimenti funzionali per ${effectiveDurationMin} minuti totali. ${pacingCue}`
@@ -1981,6 +2027,22 @@ function assembleAndValidateCandidate(params: {
     catalogFingerprint
   };
 
+  const temporalFeasibility: MetconTemporalFeasibilityReport =
+    type === 'emom'
+      ? evaluateEmomTemporalFeasibility({
+          movements: allMovements,
+          targetRounds: targetRounds!,
+          emomIntervalSec,
+          emomMode
+        })
+      : evaluateContinuousTemporalFeasibility({
+          type,
+          durationMin: effectiveDurationMin,
+          timeCapSec,
+          ...(type === 'for_time' ? { targetRounds } : {}),
+          movements: allMovements
+        });
+
   const candidate: GeneratedMetcon = {
     id: createMetconEntityId(),
     title,
@@ -2003,6 +2065,7 @@ function assembleAndValidateCandidate(params: {
     profileId: normalizedRequest.profileId,
     profileSource: normalizedRequest.profileSource,
     intensity: normalizedRequest.intensity,
+    temporalFeasibility,
     spaceDiagnostics,
     hardFilterReport,
     reasons
@@ -2420,6 +2483,13 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
   );
 
   if (validatedMetcon) {
+    const protocolCoherence = evaluateProtocolProfileCoherence({
+      profile,
+      format: validatedMetcon.type,
+      temporalFeasibility: validatedMetcon.temporalFeasibility,
+      preferredUnsupportedFormats: filteredUnsupportedProfileFormats
+    });
+
     const transparencyReasons: string[] = [...(validatedMetcon.reasons ?? [])];
     if (
       normalizedRequest.profileSource === 'standalone_default' &&
@@ -2433,6 +2503,15 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
       transparencyReasons.push(
         `Coerenza formati profilo "${normalizedRequest.profileId}": formati preferiti non supportati dal generatore corrente (${filteredUnsupportedProfileFormats.join(', ')}) esclusi dalla selezione; utilizzati solo formati supportati (${SUPPORTED_GENERATOR_FORMATS.join(', ')}).`
       );
+    }
+    if (
+      protocolCoherence &&
+      protocolCoherence.compatibility !== 'aligned'
+    ) {
+      transparencyReasons.push(protocolCoherence.summary);
+      if (protocolCoherence.engineCapabilityLimit) {
+        transparencyReasons.push(protocolCoherence.engineCapabilityLimit);
+      }
     }
 
     const updatedSelectionDiag: MetconRuntimeSelectionDiagnostics | undefined =
@@ -2453,6 +2532,7 @@ export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedM
     return {
       ...validatedMetcon,
       profileSource: normalizedRequest.profileSource,
+      ...(protocolCoherence ? { protocolCoherence } : {}),
       reasons: transparencyReasons,
       ...(updatedSelectionDiag ? { selectionDiagnostics: updatedSelectionDiag } : {})
     };
