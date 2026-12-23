@@ -533,6 +533,171 @@ export function areRoutineMetconContextSnapshotsEqual(
   );
 }
 
+function normalizeOptionalPositiveMetric(value: number | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function hasStructuralMetconMovementChange(
+  prevMov: MetconMovementItem,
+  nextMov: MetconMovementItem
+): boolean {
+  return (
+    !Object.is(prevMov.variantId, nextMov.variantId) ||
+    !Object.is(prevMov.name, nextMov.name) ||
+    !Object.is(prevMov.repsOrDist, nextMov.repsOrDist) ||
+    !Object.is(prevMov.prescriptionUnit, nextMov.prescriptionUnit) ||
+    !Object.is(prevMov.repsNum, nextMov.repsNum) ||
+    !Object.is(
+      normalizeOptionalPositiveMetric(prevMov.weightKg),
+      normalizeOptionalPositiveMetric(nextMov.weightKg)
+    ) ||
+    !Object.is(
+      normalizeOptionalPositiveMetric(prevMov.caloriesKcal),
+      normalizeOptionalPositiveMetric(nextMov.caloriesKcal)
+    ) ||
+    !Object.is(
+      normalizeOptionalPositiveMetric(prevMov.distanceMeters),
+      normalizeOptionalPositiveMetric(nextMov.distanceMeters)
+    )
+  );
+}
+
+function hasStructuralMetconConfigChange(
+  prevMc: MetconConfig,
+  nextMc: MetconConfig
+): boolean {
+  if (
+    !Object.is(prevMc.type, nextMc.type) ||
+    !Object.is(prevMc.durationSec, nextMc.durationSec) ||
+    !Object.is(
+      normalizeOptionalPositiveMetric(prevMc.timeCapSec),
+      normalizeOptionalPositiveMetric(nextMc.timeCapSec)
+    ) ||
+    !Object.is(
+      normalizeOptionalPositiveMetric(prevMc.targetRounds),
+      normalizeOptionalPositiveMetric(nextMc.targetRounds)
+    ) ||
+    !Object.is(
+      normalizeOptionalPositiveMetric(prevMc.emomIntervalSec),
+      normalizeOptionalPositiveMetric(nextMc.emomIntervalSec)
+    ) ||
+    !Object.is(prevMc.emomMode, nextMc.emomMode)
+  ) {
+    return true;
+  }
+
+  if (prevMc.movements.length !== nextMc.movements.length) {
+    return true;
+  }
+
+  for (let i = 0; i < prevMc.movements.length; i += 1) {
+    if (hasStructuralMetconMovementChange(prevMc.movements[i], nextMc.movements[i])) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function computeNextRoutineMetconForTypeChange(
+  prevMc: MetconConfig,
+  nextType: MetconConfig['type']
+): MetconConfig {
+  if (nextType === prevMc.type) {
+    return prevMc;
+  }
+  if (nextType === 'free') {
+    return {
+      ...prevMc,
+      type: 'free',
+      durationSec: 0,
+      timeCapSec: undefined,
+      targetRounds: undefined,
+      emomIntervalSec: undefined,
+      emomMode: undefined
+    };
+  }
+  if (nextType === 'tabata') {
+    const rounds =
+      prevMc.type === 'tabata' &&
+      prevMc.targetRounds &&
+      prevMc.targetRounds >= 1
+        ? prevMc.targetRounds
+        : TABATA_DEFAULT_ROUNDS;
+    const totalSec = rounds * TABATA_CYCLE_SEC;
+    return {
+      ...prevMc,
+      type: 'tabata',
+      targetRounds: rounds,
+      durationSec: totalSec,
+      timeCapSec: totalSec,
+      emomIntervalSec: undefined,
+      emomMode: undefined
+    };
+  }
+  if (nextType === 'for_time') {
+    const existingCap =
+      prevMc.type === 'for_time' &&
+      prevMc.timeCapSec &&
+      prevMc.timeCapSec > 0
+        ? prevMc.timeCapSec
+        : undefined;
+    return {
+      ...prevMc,
+      type: 'for_time',
+      timeCapSec: existingCap,
+      durationSec: existingCap ?? 0,
+      targetRounds:
+        prevMc.targetRounds && prevMc.targetRounds >= 1
+          ? prevMc.targetRounds
+          : 3,
+      emomIntervalSec: undefined,
+      emomMode: undefined
+    };
+  }
+  if (nextType === 'rounds_cap') {
+    const capSec =
+      prevMc.timeCapSec && prevMc.timeCapSec > 0
+        ? prevMc.timeCapSec
+        : 600;
+    return {
+      ...prevMc,
+      type: 'rounds_cap',
+      timeCapSec: capSec,
+      durationSec: capSec,
+      targetRounds:
+        prevMc.type === 'rounds_cap' ? prevMc.targetRounds : undefined,
+      emomIntervalSec: undefined,
+      emomMode: undefined
+    };
+  }
+  if (nextType === 'amrap') {
+    const capSec =
+      prevMc.timeCapSec && prevMc.timeCapSec > 0
+        ? prevMc.timeCapSec
+        : 480;
+    return {
+      ...prevMc,
+      type: 'amrap',
+      timeCapSec: capSec,
+      durationSec: capSec,
+      targetRounds: undefined,
+      emomIntervalSec: undefined,
+      emomMode: undefined
+    };
+  }
+  return {
+    ...prevMc,
+    type: 'emom',
+    targetRounds:
+      prevMc.targetRounds && prevMc.targetRounds >= 1
+        ? prevMc.targetRounds
+        : 3,
+    emomIntervalSec: prevMc.emomIntervalSec,
+    emomMode: prevMc.emomMode
+  };
+}
+
 export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   routine,
   isOpen,
@@ -1198,6 +1363,32 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     ? selectedSealWodId
     : filteredEditorWods[0]?.id || '';
 
+  const invalidateMetconDiagnostics = () => {
+    if (metconUiDiagnostics === null && metconContextSnapshot === null) {
+      return;
+    }
+    setMetconUiDiagnostics(null);
+    setMetconContextSnapshot(null);
+    setMetconProposalRevision(prev => prev + 1);
+  };
+
+  const updateMetconStructurally = (buildNext: (mc: MetconConfig) => MetconConfig) => {
+    const currentMetcon = editedRoutine.metcon;
+    if (!currentMetcon) return;
+    const computedNext = buildNext(currentMetcon);
+    if (!hasStructuralMetconConfigChange(currentMetcon, computedNext)) {
+      return;
+    }
+    invalidateMetconDiagnostics();
+    setEditedRoutine(prev => {
+      if (!prev.metcon) return prev;
+      return {
+        ...prev,
+        metcon: buildNext(prev.metcon)
+      };
+    });
+  };
+
   const handleLoadNavySealPreset = () => {
     const wod = ALL_CROSSFIT_WODS.find(w => w.id === activeEditorWodId);
     if (!wod) return;
@@ -1213,61 +1404,85 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     notifyBanner(`Caricato WOD "${wod.name}"!`);
   };
 
-  const handleUpdateMetconMovement = (idx: number, patch: Partial<MetconMovementItem>) => {
-    setEditedRoutine(prev => {
-      if (!prev.metcon) return prev;
-      const movements = prev.metcon.movements.map((m, i) => {
-        if (i !== idx) return m;
-        const next: MetconMovementItem = { ...m, ...patch };
-        if ('weightKg' in patch && !('repsOrDist' in patch)) {
-          next.repsOrDist = syncMovementWeightInRepsText(m, patch.weightKg);
+  const computeNextRoutineMetconMovement = (
+    m: MetconMovementItem,
+    patch: Partial<MetconMovementItem>
+  ): MetconMovementItem => {
+    const next: MetconMovementItem = { ...m, ...patch };
+    if (
+      'weightKg' in patch &&
+      !('repsOrDist' in patch) &&
+      !Object.is(
+        normalizeOptionalPositiveMetric(m.weightKg),
+        normalizeOptionalPositiveMetric(patch.weightKg)
+      )
+    ) {
+      next.repsOrDist = syncMovementWeightInRepsText(m, patch.weightKg);
+    }
+    if (patch.name !== undefined) {
+      const classification = classifyMetconMovementSemanticSnapshot(m.semanticSnapshot);
+      const normalizedNewName = patch.name.trim().toLowerCase();
+      if (classification.status === 'resolved') {
+        const linkedVariant = m.variantId
+          ? variants.find(v => v.id === m.variantId)
+          : undefined;
+        const expectedName = (
+          linkedVariant?.name ??
+          classification.snapshot.originalName ??
+          m.name
+        )
+          .trim()
+          .toLowerCase();
+        if (normalizedNewName !== expectedName) {
+          next.variantId = undefined;
+          next.semanticSnapshot = buildUnresolvedMetconMovementSnapshot({
+            originalVariantId: m.variantId ?? classification.snapshot.resolvedVariantId,
+            originalName: patch.name.trim() || undefined
+          });
         }
-        if (patch.name !== undefined) {
-          const classification = classifyMetconMovementSemanticSnapshot(m.semanticSnapshot);
-          const normalizedNewName = patch.name.trim().toLowerCase();
-          if (classification.status === 'resolved') {
-            const linkedVariant = m.variantId
-              ? variants.find(v => v.id === m.variantId)
-              : undefined;
-            const expectedName = (
-              linkedVariant?.name ??
-              classification.snapshot.originalName ??
-              m.name
-            )
-              .trim()
-              .toLowerCase();
-            if (normalizedNewName !== expectedName) {
-              next.variantId = undefined;
-              next.semanticSnapshot = buildUnresolvedMetconMovementSnapshot({
-                originalVariantId: m.variantId ?? classification.snapshot.resolvedVariantId,
-                originalName: patch.name.trim() || undefined
-              });
-            }
-          } else if (classification.status === 'unresolved') {
+      } else if (classification.status === 'unresolved') {
+        next.variantId = undefined;
+        if (normalizedNewName !== m.name.trim().toLowerCase()) {
+          next.semanticSnapshot = buildUnresolvedMetconMovementSnapshot({
+            originalVariantId: classification.snapshot.originalVariantId ?? m.variantId,
+            originalName: patch.name.trim() || undefined
+          });
+        }
+      } else {
+        if (m.variantId) {
+          const linkedVariant = variants.find(v => v.id === m.variantId);
+          const expectedName = (linkedVariant?.name ?? m.name).trim().toLowerCase();
+          if (normalizedNewName !== expectedName) {
             next.variantId = undefined;
-            if (normalizedNewName !== m.name.trim().toLowerCase()) {
-              next.semanticSnapshot = buildUnresolvedMetconMovementSnapshot({
-                originalVariantId: classification.snapshot.originalVariantId ?? m.variantId,
-                originalName: patch.name.trim() || undefined
-              });
-            }
-          } else {
-            if (m.variantId) {
-              const linkedVariant = variants.find(v => v.id === m.variantId);
-              const expectedName = (linkedVariant?.name ?? m.name).trim().toLowerCase();
-              if (normalizedNewName !== expectedName) {
-                next.variantId = undefined;
-              }
-            }
           }
         }
-        return next;
-      });
+      }
+    }
+    return next;
+  };
+
+  const handleUpdateMetconMovement = (idx: number, patch: Partial<MetconMovementItem>) => {
+    const currentMetcon = editedRoutine.metcon;
+    if (!currentMetcon) return;
+    const prevMov = currentMetcon.movements[idx];
+    if (!prevMov) return;
+    const computedNext = computeNextRoutineMetconMovement(prevMov, patch);
+    if (!hasStructuralMetconMovementChange(prevMov, computedNext)) {
+      return;
+    }
+    invalidateMetconDiagnostics();
+    setEditedRoutine(prev => {
+      if (!prev.metcon) return prev;
+      const movements = prev.metcon.movements.map((m, i) =>
+        i !== idx ? m : computeNextRoutineMetconMovement(m, patch)
+      );
       return { ...prev, metcon: { ...prev.metcon, movements } };
     });
   };
 
   const handleAddMetconMovement = () => {
+    if (!editedRoutine.metcon) return;
+    invalidateMetconDiagnostics();
     setEditedRoutine(prev => {
       if (!prev.metcon) return prev;
       return {
@@ -1292,6 +1507,10 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   };
 
   const handleRemoveMetconMovement = (idx: number) => {
+    const currentMetcon = editedRoutine.metcon;
+    if (!currentMetcon) return;
+    if (idx < 0 || idx >= currentMetcon.movements.length) return;
+    invalidateMetconDiagnostics();
     setEditedRoutine(prev => {
       if (!prev.metcon) return prev;
       return {
@@ -2232,118 +2451,9 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                           const nextType = e.target.value as NonNullable<
                             WorkoutRoutine['metcon']
                           >['type'];
-                          setEditedRoutine(prev => {
-                            if (!prev.metcon) return prev;
-                            const prevMc = prev.metcon;
-                            if (nextType === 'free') {
-                              return {
-                                ...prev,
-                                metcon: {
-                                  ...prevMc,
-                                  type: 'free',
-                                  durationSec: 0,
-                                  timeCapSec: undefined,
-                                  targetRounds: undefined,
-                                  emomIntervalSec: undefined,
-                                  emomMode: undefined
-                                }
-                              };
-                            }
-                            if (nextType === 'tabata') {
-                              const rounds =
-                                prevMc.type === 'tabata' &&
-                                prevMc.targetRounds &&
-                                prevMc.targetRounds >= 1
-                                  ? prevMc.targetRounds
-                                  : TABATA_DEFAULT_ROUNDS;
-                              const totalSec = rounds * TABATA_CYCLE_SEC;
-                              return {
-                                ...prev,
-                                metcon: {
-                                  ...prevMc,
-                                  type: 'tabata',
-                                  targetRounds: rounds,
-                                  durationSec: totalSec,
-                                  timeCapSec: totalSec,
-                                  emomIntervalSec: undefined,
-                                  emomMode: undefined
-                                }
-                              };
-                            }
-                            if (nextType === 'for_time') {
-                              const existingCap =
-                                prevMc.type === 'for_time' &&
-                                prevMc.timeCapSec &&
-                                prevMc.timeCapSec > 0
-                                  ? prevMc.timeCapSec
-                                  : undefined;
-                              return {
-                                ...prev,
-                                metcon: {
-                                  ...prevMc,
-                                  type: 'for_time',
-                                  timeCapSec: existingCap,
-                                  durationSec: existingCap ?? 0,
-                                  targetRounds:
-                                    prevMc.targetRounds && prevMc.targetRounds >= 1
-                                      ? prevMc.targetRounds
-                                      : 3,
-                                  emomIntervalSec: undefined,
-                                  emomMode: undefined
-                                }
-                              };
-                            }
-                            if (nextType === 'rounds_cap') {
-                              const capSec =
-                                prevMc.timeCapSec && prevMc.timeCapSec > 0
-                                  ? prevMc.timeCapSec
-                                  : 600;
-                              return {
-                                ...prev,
-                                metcon: {
-                                  ...prevMc,
-                                  type: 'rounds_cap',
-                                  timeCapSec: capSec,
-                                  durationSec: capSec,
-                                  targetRounds:
-                                    prevMc.type === 'rounds_cap' ? prevMc.targetRounds : undefined,
-                                  emomIntervalSec: undefined,
-                                  emomMode: undefined
-                                }
-                              };
-                            }
-                            if (nextType === 'amrap') {
-                              const capSec =
-                                prevMc.timeCapSec && prevMc.timeCapSec > 0
-                                  ? prevMc.timeCapSec
-                                  : 480;
-                              return {
-                                ...prev,
-                                metcon: {
-                                  ...prevMc,
-                                  type: 'amrap',
-                                  timeCapSec: capSec,
-                                  durationSec: capSec,
-                                  targetRounds: undefined,
-                                  emomIntervalSec: undefined,
-                                  emomMode: undefined
-                                }
-                              };
-                            }
-                            return {
-                              ...prev,
-                              metcon: {
-                                ...prevMc,
-                                type: 'emom',
-                                targetRounds:
-                                  prevMc.targetRounds && prevMc.targetRounds >= 1
-                                    ? prevMc.targetRounds
-                                    : 3,
-                                emomIntervalSec: prevMc.emomIntervalSec,
-                                emomMode: prevMc.emomMode
-                              }
-                            };
-                          });
+                          updateMetconStructurally(prevMc =>
+                            computeNextRoutineMetconForTypeChange(prevMc, nextType)
+                          );
                         }}
                         className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs text-white"
                       >
@@ -2362,19 +2472,15 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                           <label className="block text-[10px] text-zinc-400 mb-0.5">Intervallo EMOM</label>
                           <select
                             value={editedRoutine.metcon.emomIntervalSec ?? ''}
-                            onChange={e =>
-                              setEditedRoutine(prev => ({
-                                ...prev,
-                                metcon: prev.metcon
-                                  ? {
-                                      ...prev.metcon,
-                                      emomIntervalSec: e.target.value
-                                        ? Number(e.target.value)
-                                        : undefined
-                                    }
-                                  : undefined
-                              }))
-                            }
+                            onChange={e => {
+                              const nextInterval = e.target.value
+                                ? Number(e.target.value)
+                                : undefined;
+                              updateMetconStructurally(mc => ({
+                                ...mc,
+                                emomIntervalSec: nextInterval
+                              }));
+                            }}
                             aria-label="Intervallo EMOM scheda"
                             className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono text-white"
                           >
@@ -2392,14 +2498,14 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                             min={1}
                             max={METRIC_LIMITS.METCON_ROUNDS_MAX}
                             value={editedRoutine.metcon.targetRounds || 3}
-                            onChange={rounds =>
-                              setEditedRoutine(prev => ({
-                                ...prev,
-                                metcon: prev.metcon
-                                  ? { ...prev.metcon, targetRounds: rounds }
-                                  : undefined
-                              }))
-                            }
+                            onChange={rounds => {
+                              const displayedRounds = editedRoutine.metcon?.targetRounds || 3;
+                              if (Object.is(rounds, displayedRounds)) return;
+                              updateMetconStructurally(mc => ({
+                                ...mc,
+                                targetRounds: rounds
+                              }));
+                            }}
                             ariaLabel="Giri Target EMOM scheda"
                             className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
                           />
@@ -2422,19 +2528,25 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                                   )
                                 : TABATA_DEFAULT_ROUNDS)
                             }
-                            onChange={rounds =>
-                              setEditedRoutine(prev => ({
-                                ...prev,
-                                metcon: prev.metcon
-                                  ? {
-                                      ...prev.metcon,
-                                      targetRounds: rounds,
-                                      durationSec: rounds * TABATA_CYCLE_SEC,
-                                      timeCapSec: rounds * TABATA_CYCLE_SEC
-                                    }
-                                  : undefined
-                              }))
-                            }
+                            onChange={rounds => {
+                              const mcCurrent = editedRoutine.metcon;
+                              if (!mcCurrent) return;
+                              const displayedTabataRounds =
+                                mcCurrent.targetRounds ??
+                                (mcCurrent.timeCapSec && mcCurrent.timeCapSec > 0
+                                  ? Math.max(
+                                      1,
+                                      Math.ceil(mcCurrent.timeCapSec / TABATA_CYCLE_SEC)
+                                    )
+                                  : TABATA_DEFAULT_ROUNDS);
+                              if (Object.is(rounds, displayedTabataRounds)) return;
+                              updateMetconStructurally(mc => ({
+                                ...mc,
+                                targetRounds: rounds,
+                                durationSec: rounds * TABATA_CYCLE_SEC,
+                                timeCapSec: rounds * TABATA_CYCLE_SEC
+                              }));
+                            }}
                             ariaLabel="Round Tabata scheda"
                             className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
                           />
@@ -2460,18 +2572,14 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                                 editedRoutine.metcon.timeCapSec &&
                                   editedRoutine.metcon.timeCapSec > 0
                               )}
-                              onChange={e =>
-                                setEditedRoutine(prev => ({
-                                  ...prev,
-                                  metcon: prev.metcon
-                                    ? {
-                                        ...prev.metcon,
-                                        timeCapSec: e.target.checked ? 600 : undefined,
-                                        durationSec: e.target.checked ? 600 : 0
-                                      }
-                                    : undefined
-                                }))
-                              }
+                              onChange={e => {
+                                const enabled = e.target.checked;
+                                updateMetconStructurally(mc => ({
+                                  ...mc,
+                                  timeCapSec: enabled ? 600 : undefined,
+                                  durationSec: enabled ? 600 : 0
+                                }));
+                              }}
                               aria-label="Attiva Cap For Time scheda"
                               className="rounded text-orange-500 bg-zinc-800 border-zinc-700"
                             />
@@ -2481,14 +2589,17 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                               min={1}
                               max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
                               value={Math.max(1, Math.round(editedRoutine.metcon.timeCapSec / 60))}
-                              onChange={mins =>
-                                setEditedRoutine(prev => ({
-                                  ...prev,
-                                  metcon: prev.metcon
-                                    ? { ...prev.metcon, durationSec: mins * 60, timeCapSec: mins * 60 }
-                                    : undefined
-                                }))
-                              }
+                              onChange={mins => {
+                                const capSec = editedRoutine.metcon?.timeCapSec;
+                                if (!capSec || capSec <= 0) return;
+                                const displayedCapMin = Math.max(1, Math.round(capSec / 60));
+                                if (Object.is(mins, displayedCapMin)) return;
+                                updateMetconStructurally(mc => ({
+                                  ...mc,
+                                  durationSec: mins * 60,
+                                  timeCapSec: mins * 60
+                                }));
+                              }}
                               ariaLabel="Cap For Time minuti scheda"
                               className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
                             />
@@ -2504,14 +2615,14 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                             min={1}
                             max={METRIC_LIMITS.METCON_ROUNDS_MAX}
                             value={editedRoutine.metcon.targetRounds || 3}
-                            onChange={rounds =>
-                              setEditedRoutine(prev => ({
-                                ...prev,
-                                metcon: prev.metcon
-                                  ? { ...prev.metcon, targetRounds: rounds }
-                                  : undefined
-                              }))
-                            }
+                            onChange={rounds => {
+                              const displayedRounds = editedRoutine.metcon?.targetRounds || 3;
+                              if (Object.is(rounds, displayedRounds)) return;
+                              updateMetconStructurally(mc => ({
+                                ...mc,
+                                targetRounds: rounds
+                              }));
+                            }}
                             ariaLabel="Giri Target For Time scheda"
                             className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
                           />
@@ -2531,14 +2642,20 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                                 480) / 60
                             )
                           )}
-                          onChange={mins =>
-                            setEditedRoutine(prev => ({
-                              ...prev,
-                              metcon: prev.metcon
-                                ? { ...prev.metcon, durationSec: mins * 60, timeCapSec: mins * 60 }
-                                : undefined
-                            }))
-                          }
+                          onChange={mins => {
+                            const mcCurrent = editedRoutine.metcon;
+                            if (!mcCurrent) return;
+                            const displayedMins = Math.max(
+                              1,
+                              Math.round((mcCurrent.timeCapSec || mcCurrent.durationSec || 480) / 60)
+                            );
+                            if (Object.is(mins, displayedMins)) return;
+                            updateMetconStructurally(mc => ({
+                              ...mc,
+                              durationSec: mins * 60,
+                              timeCapSec: mins * 60
+                            }));
+                          }}
                           ariaLabel="Durata AMRAP minuti scheda"
                           className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
                         />
@@ -2558,14 +2675,22 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                                   600) / 60
                               )
                             )}
-                            onChange={mins =>
-                              setEditedRoutine(prev => ({
-                                ...prev,
-                                metcon: prev.metcon
-                                  ? { ...prev.metcon, durationSec: mins * 60, timeCapSec: mins * 60 }
-                                  : undefined
-                              }))
-                            }
+                            onChange={mins => {
+                              const mcCurrent = editedRoutine.metcon;
+                              if (!mcCurrent) return;
+                              const displayedMins = Math.max(
+                                1,
+                                Math.round(
+                                  (mcCurrent.timeCapSec || mcCurrent.durationSec || 600) / 60
+                                )
+                              );
+                              if (Object.is(mins, displayedMins)) return;
+                              updateMetconStructurally(mc => ({
+                                ...mc,
+                                durationSec: mins * 60,
+                                timeCapSec: mins * 60
+                              }));
+                            }}
                             ariaLabel="Finestra Rounds Cap minuti scheda"
                             className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
                           />
@@ -2577,14 +2702,14 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                             max={METRIC_LIMITS.METCON_ROUNDS_MAX}
                             allowEmptyZero
                             value={editedRoutine.metcon.targetRounds || 0}
-                            onChange={rounds =>
-                              setEditedRoutine(prev => ({
-                                ...prev,
-                                metcon: prev.metcon
-                                  ? { ...prev.metcon, targetRounds: rounds > 0 ? rounds : undefined }
-                                  : undefined
-                              }))
-                            }
+                            onChange={rounds => {
+                              const displayedRefRounds = editedRoutine.metcon?.targetRounds || 0;
+                              if (Object.is(rounds, displayedRefRounds)) return;
+                              updateMetconStructurally(mc => ({
+                                ...mc,
+                                targetRounds: rounds > 0 ? rounds : undefined
+                              }));
+                            }}
                             placeholder="-"
                             ariaLabel="Giri riferimento Rounds Cap scheda"
                             className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
