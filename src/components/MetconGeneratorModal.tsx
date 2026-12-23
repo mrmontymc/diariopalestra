@@ -246,6 +246,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   const prevInventoryRef = useRef(metconInventory);
   const prevPlayedVolleyballRef = useRef(playedVolleyballFriday);
   const [isRolling, setIsRolling] = useState(false);
+  const isRollingRef = useRef(false);
   const [selectedRoutineId, setSelectedRoutineId] = useState<string>(
     () => routines.find(r => !r.isRestDay)?.id || routines[0]?.id || ''
   );
@@ -317,6 +318,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      isRollingRef.current = false;
       requestSeqRef.current += 1;
       clearTimers();
     };
@@ -326,6 +328,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
     if (!isOpen) {
       requestSeqRef.current += 1;
       clearTimers();
+      isRollingRef.current = false;
       setIsRolling(false);
       setAppliedSuccess(null);
       setShowInventoryModal(false);
@@ -342,6 +345,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
 
       cancelPendingRoll();
       const requestId = ++requestSeqRef.current;
+      isRollingRef.current = false;
       setIsRolling(false);
 
       if (metconInventory?.availabilityState === 'specified') {
@@ -382,6 +386,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   const handleRollNew = (overrideBodyweight?: boolean) => {
     cancelPendingRoll();
     const requestId = ++requestSeqRef.current;
+    isRollingRef.current = true;
     setIsRolling(true);
 
     rollTimerRef.current = setTimeout(() => {
@@ -411,6 +416,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
 
       commitGenerationResult({ generated, snapshot, requestId });
       if (isMountedRef.current && requestId === requestSeqRef.current) {
+        isRollingRef.current = false;
         setIsRolling(false);
         setAppliedSuccess(null);
       }
@@ -445,8 +451,10 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   );
   const generatorDiagnostics = isRolling ? null : proposalState.diagnostics;
 
+  const isProposalActionDisabled = !isComplete || isRolling;
+
   const handleApplyToRoutine = () => {
-    if (!isComplete || !effectiveSelectedRoutineId) return;
+    if (!isComplete || isRolling || isRollingRef.current || !effectiveSelectedRoutineId) return;
     const targetRoutine = routines.find(r => r.id === effectiveSelectedRoutineId);
     if (!targetRoutine) return;
 
@@ -467,7 +475,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   };
 
   const handleStartImmediately = () => {
-    if (!isComplete) return;
+    if (!isComplete || isRolling || isRollingRef.current) return;
     const metconLog = toMetconResultLog(currentMetcon, variants);
     startMetconWorkout(metconLog, `Metcon Generato • ${currentMetcon.title}`);
     onClose();
@@ -477,7 +485,15 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   };
 
   const handleOpenCustomize = () => {
-    if (!isComplete || !onCustomize || !proposalState.optionsSnapshot) return;
+    if (
+      !isComplete ||
+      isRolling ||
+      isRollingRef.current ||
+      !onCustomize ||
+      !proposalState.optionsSnapshot
+    ) {
+      return;
+    }
     const metconLog = toMetconResultLog(currentMetcon, variants);
     const payload: MetconGeneratorCustomizePayload = {
       metconLog,
@@ -959,9 +975,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
               <button
                 type="button"
                 onClick={handleApplyToRoutine}
-                disabled={!isComplete}
+                disabled={isProposalActionDisabled}
                 className={`min-h-[44px] py-2 px-3.5 ${
-                  !isComplete
+                  isProposalActionDisabled
                     ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed opacity-50'
                     : 'bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-zinc-950 shadow-md'
                 } font-black text-xs rounded-xl flex items-center gap-1 transition-all shrink-0`}
@@ -979,9 +995,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
             <button
               type="button"
               onClick={handleOpenCustomize}
-              disabled={!isComplete}
+              disabled={isProposalActionDisabled}
               className={`min-h-[44px] py-2.5 px-3 ${
-                !isComplete
+                isProposalActionDisabled
                   ? 'bg-zinc-800/50 text-zinc-500 border-zinc-800 cursor-not-allowed opacity-50'
                   : 'bg-zinc-800 hover:bg-zinc-750 active:scale-98 text-zinc-200 border-zinc-700/80'
               } border rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shrink-0`}
@@ -995,9 +1011,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
           <button
             type="button"
             onClick={handleStartImmediately}
-            disabled={!isComplete}
+            disabled={isProposalActionDisabled}
             className={`flex-1 min-w-0 min-h-[44px] py-2.5 px-3 ${
-              !isComplete
+              isProposalActionDisabled
                 ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed opacity-50'
                 : 'bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 shadow-lg shadow-orange-500/20'
             } font-black text-xs uppercase tracking-wider rounded-xl flex items-center justify-center gap-1.5 transition-all truncate`}

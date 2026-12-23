@@ -794,3 +794,394 @@ describe('FASE M.4.3.3.7-B2 — MetconGeneratorModal Proposal Lifecycle', () => 
     ).not.toBeInTheDocument();
   });
 });
+
+describe('FASE M.4.3.3.7-B7 — Generator Pending-Roll Interaction Guard', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  interface WorkoutStateSnapshot {
+    activeSessionTitle: string | null;
+    activeMetconTitle: string | null;
+    savedRoutineMetconTitles: Record<string, string | undefined>;
+  }
+
+  const WorkoutStateReader: React.FC<{
+    onUpdate: (snapshot: WorkoutStateSnapshot) => void;
+  }> = ({ onUpdate }) => {
+    const { routines, activeSession } = useWorkout();
+    const savedRoutineMetconTitles: Record<string, string | undefined> = {};
+    for (const r of routines) {
+      savedRoutineMetconTitles[r.id] = r.metcon?.title;
+    }
+    onUpdate({
+      activeSessionTitle: activeSession?.routineTitle ?? null,
+      activeMetconTitle: activeSession?.metconLog?.title ?? null,
+      savedRoutineMetconTitles
+    });
+    return null;
+  };
+
+  function getReactOnClickHandler(element: HTMLElement): (() => void) | undefined {
+    const entry = Object.entries(element).find(([key]) =>
+      key.startsWith('__reactProps$')
+    );
+    if (!entry) return undefined;
+    const propsValue: unknown = entry[1];
+    if (typeof propsValue !== 'object' || propsValue === null) return undefined;
+    const onClickCandidate = Reflect.get(propsValue, 'onClick');
+    if (typeof onClickCandidate !== 'function') return undefined;
+    return () => {
+      Reflect.apply(onClickCandidate, undefined, []);
+    };
+  }
+
+  it('C1-C2. durante isRolling === true disabilita Personalizza, Avvia Metcon e Salva e blocca invocazioni dirette o tramite closure obsoleta degli handler', () => {
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
+    const onClose = vi.fn();
+    const onStartSession = vi.fn();
+    const onCustomize = vi.fn<
+      (metcon: unknown, payload?: MetconGeneratorCustomizePayload) => void
+    >();
+    let latestState: WorkoutStateSnapshot = {
+      activeSessionTitle: null,
+      activeMetconTitle: null,
+      savedRoutineMetconTitles: {}
+    };
+
+    vi.spyOn(metconGeneratorModule, 'generateRandomMetcon')
+      .mockReturnValueOnce(
+        makeCompleteProposal({
+          id: 'b7_init',
+          title: 'Proposta Vecchia B7',
+          durationMin: 11,
+          timeCapSec: 660,
+          profileId: 'aerobic_endurance',
+          profileSource: 'explicit_user'
+        })
+      )
+      .mockReturnValueOnce(
+        makeCompleteProposal({
+          id: 'b7_new',
+          title: 'Proposta Nuova B7',
+          durationMin: 14,
+          timeCapSec: 840,
+          profileId: 'power_sprint',
+          profileSource: 'explicit_user'
+        })
+      );
+
+    renderWithProviders(
+      <>
+        <WorkoutStateReader
+          onUpdate={snap => {
+            latestState = snap;
+          }}
+        />
+        <MetconGeneratorModal
+          isOpen={true}
+          onClose={onClose}
+          onStartSession={onStartSession}
+          onCustomize={onCustomize}
+        />
+      </>
+    );
+
+    const customizeBtn = screen.getByRole('button', { name: /Personalizza/i });
+    const startBtn = screen.getByRole('button', { name: /Avvia Metcon/i });
+    const saveBtn = screen.getByRole('button', { name: /^Salva$/i });
+
+    expect(customizeBtn).toBeEnabled();
+    expect(startBtn).toBeEnabled();
+    expect(saveBtn).toBeEnabled();
+
+    // Cattura riferimenti agli handler prima dell'avvio del reroll (closure obsoleta)
+    const staleCustomizeHandler = getReactOnClickHandler(customizeBtn);
+    const staleStartHandler = getReactOnClickHandler(startBtn);
+    const staleSaveHandler = getReactOnClickHandler(saveBtn);
+    expect(staleCustomizeHandler).toBeDefined();
+    expect(staleStartHandler).toBeDefined();
+    expect(staleSaveHandler).toBeDefined();
+
+    // Avvia reroll: entra nello stato isRolling === true (finestra 120ms)
+    fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+
+    // C1: controlli effettivamente disabilitati, chiusura ancora disponibile
+    expect(screen.getByRole('button', { name: /Personalizza/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Avvia Metcon/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Salva$/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Chiudi finestra/i })).toBeEnabled();
+
+    // C2: tentativi sia tramite DOM click sia tramite invocazione diretta (stale + correnti) degli handler
+    fireEvent.click(screen.getByRole('button', { name: /Personalizza/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Avvia Metcon/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Salva$/i }));
+
+    const currentCustomizeHandler = getReactOnClickHandler(
+      screen.getByRole('button', { name: /Personalizza/i })
+    );
+    const currentStartHandler = getReactOnClickHandler(
+      screen.getByRole('button', { name: /Avvia Metcon/i })
+    );
+    const currentSaveHandler = getReactOnClickHandler(
+      screen.getByRole('button', { name: /^Salva$/i })
+    );
+
+    act(() => {
+      staleCustomizeHandler?.();
+      staleStartHandler?.();
+      staleSaveHandler?.();
+      currentCustomizeHandler?.();
+      currentStartHandler?.();
+      currentSaveHandler?.();
+    });
+
+    expect(onCustomize).not.toHaveBeenCalled();
+    expect(onStartSession).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(latestState.activeSessionTitle).toBeNull();
+    expect(latestState.activeMetconTitle).toBeNull();
+    expect(Object.values(latestState.savedRoutineMetconTitles)).not.toContain('Proposta Vecchia B7');
+  });
+
+  it('C3. al termine del reroll riuscito le azioni tornano abilitate e operano esclusivamente sulla nuova proposta', () => {
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
+    const onClose = vi.fn();
+    const onStartSession = vi.fn();
+    const onCustomize = vi.fn<
+      (metcon: unknown, payload?: MetconGeneratorCustomizePayload) => void
+    >();
+    let latestState: WorkoutStateSnapshot = {
+      activeSessionTitle: null,
+      activeMetconTitle: null,
+      savedRoutineMetconTitles: {}
+    };
+
+    vi.spyOn(metconGeneratorModule, 'generateRandomMetcon')
+      .mockReturnValueOnce(
+        makeCompleteProposal({
+          id: 'b7_old',
+          title: 'Proposta Precedente B7',
+          durationMin: 10,
+          timeCapSec: 600,
+          profileId: 'aerobic_endurance',
+          profileSource: 'explicit_user'
+        })
+      )
+      .mockReturnValueOnce(
+        makeCompleteProposal({
+          id: 'b7_fresh',
+          title: 'Proposta Aggiornata B7',
+          durationMin: 15,
+          timeCapSec: 900,
+          profileId: 'power_sprint',
+          profileSource: 'explicit_user'
+        })
+      );
+
+    renderWithProviders(
+      <>
+        <WorkoutStateReader
+          onUpdate={snap => {
+            latestState = snap;
+          }}
+        />
+        <MetconGeneratorModal
+          isOpen={true}
+          onClose={onClose}
+          onStartSession={onStartSession}
+          onCustomize={onCustomize}
+        />
+      </>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+    expect(screen.getByRole('button', { name: /Personalizza/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Avvia Metcon/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Salva$/i })).toBeDisabled();
+
+    act(() => {
+      vi.advanceTimersByTime(120);
+    });
+
+    expect(screen.getByText('Proposta Aggiornata B7')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Personalizza/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Avvia Metcon \(15'\)/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Salva$/i })).toBeEnabled();
+
+    // Personalizza trasferisce la nuova proposta
+    fireEvent.click(screen.getByRole('button', { name: /Personalizza/i }));
+    expect(onCustomize).toHaveBeenCalledTimes(1);
+    const payload = onCustomize.mock.calls[0][1]!;
+    expect(payload.metconLog.title).toBe('Proposta Aggiornata B7');
+    expect(payload.diagnostics?.profileId).toBe('power_sprint');
+
+    // Salva applica la nuova proposta alla routine selezionata
+    fireEvent.click(screen.getByRole('button', { name: /^Salva$/i }));
+    expect(Object.values(latestState.savedRoutineMetconTitles)).toContain('Proposta Aggiornata B7');
+    expect(Object.values(latestState.savedRoutineMetconTitles)).not.toContain(
+      'Proposta Precedente B7'
+    );
+
+    // Avvia Metcon avvia la sessione con la nuova proposta
+    fireEvent.click(screen.getByRole('button', { name: /Avvia Metcon \(15'\)/i }));
+    expect(latestState.activeMetconTitle).toBe('Proposta Aggiornata B7');
+    expect(latestState.activeSessionTitle).toContain('Proposta Aggiornata B7');
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onStartSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('C4. dopo reroll fallito con proposta precedente conservata, i tre pulsanti tornano abilitati sulla proposta conservata e ne preservano diagnostiche/snapshot/D3', () => {
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
+    const onClose = vi.fn();
+    const onStartSession = vi.fn();
+    const onCustomize = vi.fn<
+      (metcon: unknown, payload?: MetconGeneratorCustomizePayload) => void
+    >();
+    let latestState: WorkoutStateSnapshot = {
+      activeSessionTitle: null,
+      activeMetconTitle: null,
+      savedRoutineMetconTitles: {}
+    };
+
+    vi.spyOn(metconGeneratorModule, 'generateRandomMetcon')
+      .mockReturnValueOnce(
+        makeCompleteProposal({
+          id: 'b7_kept',
+          title: 'Proposta Conservata B7',
+          durationMin: 12,
+          timeCapSec: 720,
+          profileId: 'strength_endurance',
+          profileSource: 'explicit_user'
+        })
+      )
+      .mockReturnValueOnce(makeFailedProposal('insufficient_candidates'));
+
+    renderWithProviders(
+      <>
+        <WorkoutStateReader
+          onUpdate={snap => {
+            latestState = snap;
+          }}
+        />
+        <MetconGeneratorModal
+          isOpen={true}
+          onClose={onClose}
+          onStartSession={onStartSession}
+          onCustomize={onCustomize}
+        />
+      </>
+    );
+
+    // Divergenza opzione -> D3
+    fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+    fireEvent.click(screen.getByRole('button', { name: "14'" }));
+    expect(screen.getByTestId('generator-stale-options-notice')).toBeInTheDocument();
+
+    // Reroll pendente -> disabilitato durante attesa
+    fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+    expect(screen.getByRole('button', { name: /Personalizza/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Avvia Metcon/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Salva$/i })).toBeDisabled();
+
+    act(() => {
+      vi.advanceTimersByTime(120);
+    });
+
+    // Fallimento non distruttivo: proposta conservata, D3/diagnostiche intatti, pulsanti di nuovo abilitati
+    expect(screen.getByText('Proposta Conservata B7')).toBeInTheDocument();
+    expect(screen.getByTestId('generator-generation-error')).toBeInTheDocument();
+    expect(screen.getByTestId('generator-stale-options-notice')).toBeInTheDocument();
+    expect(screen.getByTestId('generator-profile-source')).toBeInTheDocument();
+
+    expect(screen.getByRole('button', { name: /Personalizza/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Avvia Metcon \(12'\)/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Salva$/i })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Personalizza/i }));
+    expect(onCustomize).toHaveBeenCalledTimes(1);
+    const payload = onCustomize.mock.calls[0][1]!;
+    expect(payload.metconLog.title).toBe('Proposta Conservata B7');
+    expect(payload.diagnostics?.profileId).toBe('strength_endurance');
+    expect(payload.generationOptionsSnapshot.durationFilter).toBe('random');
+    expect(payload.currentGenerationOptions.durationFilter).toBe(14);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Salva$/i }));
+    expect(Object.values(latestState.savedRoutineMetconTitles)).toContain('Proposta Conservata B7');
+
+    fireEvent.click(screen.getByRole('button', { name: /Avvia Metcon \(12'\)/i }));
+    expect(latestState.activeMetconTitle).toBe('Proposta Conservata B7');
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onStartSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('C5. regressione lifecycle: chiusura/riapertura durante reroll pendente sblocca i 3 pulsanti sulla proposta preservata e mantiene bloccati gli handler durante la finestra pendente', () => {
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
+    const onCustomize = vi.fn();
+    vi.spyOn(metconGeneratorModule, 'generateRandomMetcon').mockReturnValueOnce(
+      makeCompleteProposal({
+        id: 'b7_reopen',
+        title: 'Proposta Riapertura B7',
+        durationMin: 13,
+        timeCapSec: 780
+      })
+    );
+
+    const buildTree = (isOpen: boolean) => (
+      <ThemeProvider>
+        <ToastProvider>
+          <TabUiStateProvider>
+            <WorkoutProvider>
+              <HeartRateProvider>
+                <MetconGeneratorModal
+                  isOpen={isOpen}
+                  onClose={vi.fn()}
+                  onCustomize={onCustomize}
+                />
+              </HeartRateProvider>
+            </WorkoutProvider>
+          </TabUiStateProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    const { rerender } = render(buildTree(true));
+
+    // Reroll tramite bottone bodyweight "Solo Corpo libero" -> anch'esso imposta isRolling e protegge i 3 pulsanti
+    fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Solo Corpo libero/i }));
+
+    expect(screen.getByRole('button', { name: /Personalizza/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Avvia Metcon/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Salva$/i })).toBeDisabled();
+
+    // Chiusura prima della scadenza del timer da 120ms
+    rerender(buildTree(false));
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+
+    // Riapertura: timer annullato, isRolling sbloccato, tutte le azioni tornano disponibili sulla proposta preservata
+    rerender(buildTree(true));
+    expect(screen.getByText('Proposta Riapertura B7')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Personalizza/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Avvia Metcon \(13'\)/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Salva$/i })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Personalizza/i }));
+    expect(onCustomize).toHaveBeenCalledTimes(1);
+  });
+});
+
