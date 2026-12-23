@@ -1,5 +1,11 @@
-import React, { useId } from 'react';
-import { AlertTriangle, Info, Sliders } from 'lucide-react';
+import React, { useId, useState } from 'react';
+import {
+  AlertOctagon,
+  AlertTriangle,
+  Clock,
+  Info,
+  Sliders
+} from 'lucide-react';
 import type { ConditioningProfileId, MetconIntensityLevel } from '../types/metconEngine';
 import type { TechnicalComplexityLevel } from '../types/workout';
 import {
@@ -16,6 +22,10 @@ import {
   type MetconUiDiagnosticsState,
   type MetconUiModeContext
 } from '../utils/metconUiOptions';
+import {
+  hasRenderableDiagnosticDetails,
+  MetconDiagnosticsDetailsPanel
+} from './MetconDiagnosticsDetailsPanel';
 
 interface MetconGenerationOptionsPanelProps {
   value: MetconGenerationUiOptions;
@@ -166,6 +176,10 @@ interface MetconGenerationDiagnosticsBannerProps {
 export const MetconGenerationDiagnosticsBanner: React.FC<
   MetconGenerationDiagnosticsBannerProps
 > = ({ diagnostics, testIdPrefix = 'metcon' }) => {
+  const [isDetailsOpen, setIsDetailsOpen] = useState(false);
+  const detailsTriggerId = useId();
+  const detailsPanelId = useId();
+
   if (!diagnostics) return null;
 
   const profilePresentation = formatProfileSourcePresentation(diagnostics);
@@ -173,7 +187,44 @@ export const MetconGenerationDiagnosticsBanner: React.FC<
     diagnostics.filteredUnsupportedProfileFormats
   );
 
-  if (!profilePresentation && !unsupportedFormatsMessage) {
+  const showIncompleteOutcome = !diagnostics.generationOutcome.isComplete;
+  const primaryIncompatibility =
+    diagnostics.protocolCoherence?.displayTier === 'primary'
+      ? diagnostics.protocolCoherence
+      : null;
+  const primaryTemporalViolation =
+    diagnostics.temporalFeasibility?.displayTier === 'primary'
+      ? diagnostics.temporalFeasibility
+      : null;
+
+  const secondaryCoherenceWarning =
+    diagnostics.protocolCoherence?.displayTier === 'secondary'
+      ? diagnostics.protocolCoherence
+      : null;
+  const engineLimit = diagnostics.engineCapabilityLimit;
+  const secondaryTemporalNotice =
+    diagnostics.temporalFeasibility?.displayTier === 'secondary'
+      ? diagnostics.temporalFeasibility
+      : null;
+  const fallbackNotice =
+    diagnostics.fallbackInfo?.hasFallbackApplied && diagnostics.fallbackInfo.summary
+      ? diagnostics.fallbackInfo.summary
+      : null;
+
+  const hasPrimary = Boolean(
+    showIncompleteOutcome || primaryIncompatibility || primaryTemporalViolation
+  );
+  const hasSecondary = Boolean(
+    secondaryCoherenceWarning ||
+      engineLimit ||
+      secondaryTemporalNotice ||
+      profilePresentation ||
+      unsupportedFormatsMessage ||
+      fallbackNotice
+  );
+  const hasDetails = hasRenderableDiagnosticDetails(diagnostics);
+
+  if (!hasPrimary && !hasSecondary && !hasDetails) {
     return null;
   }
 
@@ -182,36 +233,196 @@ export const MetconGenerationDiagnosticsBanner: React.FC<
       data-testid={`${testIdPrefix}-generation-diagnostics`}
       className="space-y-1.5"
     >
-      {profilePresentation && (
+      {/* Livello 1 — Primario: richiede attenzione immediata */}
+      {hasPrimary && (
         <div
-          data-testid={`${testIdPrefix}-profile-source`}
-          data-profile-source={diagnostics.profileSource}
-          className={`px-2.5 py-2 rounded-xl border text-[11px] flex items-start gap-2 ${
-            profilePresentation.tone === 'explicit'
-              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
-              : profilePresentation.tone === 'default'
-              ? 'bg-sky-500/10 border-sky-500/30 text-sky-200'
-              : 'bg-zinc-900/90 border-zinc-700/80 text-zinc-300'
-          }`}
+          data-testid={`${testIdPrefix}-diagnostics-primary`}
+          className="space-y-1.5"
         >
-          <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 opacity-85" />
-          <div className="min-w-0 space-y-0.5">
-            <span className="block text-[10px] font-bold uppercase tracking-wider opacity-90">
-              {profilePresentation.badgeLabel}
-            </span>
-            <p className="leading-snug">{profilePresentation.message}</p>
-          </div>
+          {showIncompleteOutcome && (
+            <div
+              role="alert"
+              data-testid={`${testIdPrefix}-generation-incomplete`}
+              className="px-2.5 py-2 rounded-xl border bg-red-500/10 border-red-500/35 text-red-100 text-[11px] flex items-start gap-2"
+            >
+              <AlertOctagon className="w-3.5 h-3.5 text-red-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-0.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-red-200">
+                  Generazione non completata
+                </span>
+                <p className="leading-snug">{diagnostics.generationOutcome.label}</p>
+              </div>
+            </div>
+          )}
+
+          {primaryIncompatibility && (
+            <div
+              role="alert"
+              data-testid={`${testIdPrefix}-protocol-incompatibility`}
+              data-compatibility={primaryIncompatibility.compatibility}
+              className="px-2.5 py-2 rounded-xl border bg-red-500/10 border-red-500/35 text-red-100 text-[11px] flex items-start gap-2"
+            >
+              <AlertOctagon className="w-3.5 h-3.5 text-red-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-0.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-red-200">
+                  {primaryIncompatibility.badgeLabel}
+                </span>
+                <p className="leading-snug">{primaryIncompatibility.summary}</p>
+                {diagnostics.generationOutcome.isComplete && (
+                  <p className="text-[10px] text-red-200/90 leading-snug">
+                    La proposta è stata generata, ma il formato non realizza lo stimolo richiesto.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {primaryTemporalViolation && (
+            <div
+              role="alert"
+              data-testid={`${testIdPrefix}-temporal-violation`}
+              data-temporal-status={primaryTemporalViolation.status}
+              data-temporal-semantic-state={primaryTemporalViolation.semanticState}
+              className="px-2.5 py-2 rounded-xl border bg-red-500/10 border-red-500/35 text-red-100 text-[11px] flex items-start gap-2"
+            >
+              <AlertOctagon className="w-3.5 h-3.5 text-red-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-1">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-red-200">
+                  {primaryTemporalViolation.badgeLabel}
+                </span>
+                <p className="leading-snug">{primaryTemporalViolation.summary}</p>
+                <p className="text-[10px] text-red-200/90 leading-snug">
+                  Violazione dei vincoli temporali del modello (non costituisce una valutazione fisiologica).
+                </p>
+                {primaryTemporalViolation.temporalViolations.length > 0 && (
+                  <ul className="list-disc pl-4 space-y-0.5 text-[10px] text-red-100/95">
+                    {primaryTemporalViolation.temporalViolations.map((item, idx) => (
+                      <li key={idx} className="leading-snug">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {unsupportedFormatsMessage && (
+      {/* Livello 2 — Secondario: avvertenze e limitazioni non bloccanti */}
+      {hasSecondary && (
         <div
-          data-testid={`${testIdPrefix}-unsupported-formats-notice`}
-          className="px-2.5 py-2 rounded-xl border bg-amber-500/10 border-amber-500/30 text-amber-200 text-[11px] flex items-start gap-2"
+          data-testid={`${testIdPrefix}-diagnostics-secondary`}
+          className="space-y-1.5"
         >
-          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-          <p className="leading-snug">{unsupportedFormatsMessage}</p>
+          {secondaryCoherenceWarning && (
+            <div
+              role="note"
+              data-testid={`${testIdPrefix}-protocol-coherence-warning`}
+              data-compatibility={secondaryCoherenceWarning.compatibility}
+              className="px-2.5 py-2 rounded-xl border bg-amber-500/10 border-amber-500/30 text-amber-100 text-[11px] flex items-start gap-2"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-0.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-amber-200">
+                  {secondaryCoherenceWarning.badgeLabel}
+                </span>
+                <p className="leading-snug">{secondaryCoherenceWarning.summary}</p>
+              </div>
+            </div>
+          )}
+
+          {engineLimit && (
+            <div
+              role="note"
+              data-testid={`${testIdPrefix}-engine-capability-limit`}
+              className="px-2.5 py-2 rounded-xl border bg-zinc-900/90 border-amber-500/25 text-zinc-200 text-[11px] flex items-start gap-2"
+            >
+              <Sliders className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-0.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-zinc-300">
+                  {engineLimit.title}
+                </span>
+                <p className="leading-snug">{engineLimit.message}</p>
+              </div>
+            </div>
+          )}
+
+          {secondaryTemporalNotice && (
+            <div
+              role="note"
+              data-testid={`${testIdPrefix}-temporal-secondary`}
+              data-temporal-status={secondaryTemporalNotice.status}
+              data-temporal-semantic-state={secondaryTemporalNotice.semanticState}
+              className="px-2.5 py-2 rounded-xl border bg-zinc-900/90 border-zinc-700/80 text-zinc-200 text-[11px] flex items-start gap-2"
+            >
+              <Clock className="w-3.5 h-3.5 text-zinc-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-0.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-zinc-300">
+                  {secondaryTemporalNotice.badgeLabel}
+                </span>
+                <p className="leading-snug">{secondaryTemporalNotice.summary}</p>
+              </div>
+            </div>
+          )}
+
+          {profilePresentation && (
+            <div
+              data-testid={`${testIdPrefix}-profile-source`}
+              data-profile-source={diagnostics.profileSource}
+              className={`px-2.5 py-2 rounded-xl border text-[11px] flex items-start gap-2 ${
+                profilePresentation.tone === 'explicit'
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                  : profilePresentation.tone === 'default'
+                  ? 'bg-sky-500/10 border-sky-500/30 text-sky-200'
+                  : 'bg-zinc-900/90 border-zinc-700/80 text-zinc-300'
+              }`}
+            >
+              <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 opacity-85" />
+              <div className="min-w-0 space-y-0.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider opacity-90">
+                  {profilePresentation.badgeLabel}
+                </span>
+                <p className="leading-snug">{profilePresentation.message}</p>
+              </div>
+            </div>
+          )}
+
+          {unsupportedFormatsMessage && (
+            <div
+              role="note"
+              data-testid={`${testIdPrefix}-unsupported-formats-notice`}
+              className="px-2.5 py-2 rounded-xl border bg-amber-500/10 border-amber-500/30 text-amber-200 text-[11px] flex items-start gap-2"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <p className="leading-snug">{unsupportedFormatsMessage}</p>
+            </div>
+          )}
+
+          {fallbackNotice && (
+            <div
+              role="note"
+              data-testid={`${testIdPrefix}-fallback-notice`}
+              className="px-2.5 py-2 rounded-xl border bg-sky-500/10 border-sky-500/30 text-sky-100 text-[11px] flex items-start gap-2"
+            >
+              <Info className="w-3.5 h-3.5 text-sky-300 shrink-0 mt-0.5" />
+              <p className="leading-snug">{fallbackNotice}</p>
+            </div>
+          )}
         </div>
+      )}
+
+      {/* Livello 3 — Dettagli espandibili (inizialmente chiusi) */}
+      {hasDetails && (
+        <MetconDiagnosticsDetailsPanel
+          diagnostics={diagnostics}
+          testIdPrefix={testIdPrefix}
+          isOpen={isDetailsOpen}
+          onToggle={() => setIsDetailsOpen(prev => !prev)}
+          triggerId={detailsTriggerId}
+          panelId={detailsPanelId}
+          hasUnsupportedFormatsNotice={Boolean(unsupportedFormatsMessage)}
+        />
       )}
     </div>
   );

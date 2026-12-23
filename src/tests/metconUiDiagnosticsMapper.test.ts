@@ -10,6 +10,10 @@ import {
   type GeneratedMetcon
 } from '../utils/metconGenerator';
 import {
+  evaluateContinuousTemporalFeasibility,
+  evaluateEmomTemporalFeasibility
+} from '../utils/metconTiming';
+import {
   createDefaultMetconUiOptions,
   extractMetconUiDiagnostics,
   formatGenerationOutcome,
@@ -840,5 +844,217 @@ describe('FASE M.4.3.3.5 — Mapper diagnostico METCON (metconUiOptions)', () =>
         (frozen.temporalFeasibility as EmomTemporalFeasibilityReport).movements
       );
     }
+  });
+
+  it('19 (R1). verifica invariante reale del motore: status evaluable senza violazioni implica sempre isCertifiedFeasible === true (boolean non nullable)', () => {
+    const reports = [
+      // EMOM con timing invalido
+      evaluateEmomTemporalFeasibility({
+        movements: [
+          { variantId: 'plank', name: 'Plank', repsOrDist: '30 sec', prescriptionUnit: 'secondi' }
+        ],
+        targetRounds: 3,
+        emomIntervalSec: 0,
+        emomMode: 'all_movements'
+      }),
+      // EMOM con lista movimenti vuota
+      evaluateEmomTemporalFeasibility({
+        movements: [],
+        targetRounds: 3,
+        emomIntervalSec: 60,
+        emomMode: 'all_movements'
+      }),
+      // EMOM evaluable senza violazioni
+      evaluateEmomTemporalFeasibility({
+        movements: [
+          { variantId: 'plank', name: 'Plank', repsOrDist: '20 sec', prescriptionUnit: 'secondi' },
+          { variantId: 'hollow', name: 'Hollow', repsOrDist: '20 sec', prescriptionUnit: 'secondi' }
+        ],
+        targetRounds: 3,
+        emomIntervalSec: 60,
+        emomMode: 'all_movements'
+      }),
+      // EMOM evaluable con violazioni hard
+      evaluateEmomTemporalFeasibility({
+        movements: [
+          { variantId: 'plank', name: 'Plank', repsOrDist: '35 sec', prescriptionUnit: 'secondi' },
+          { variantId: 'hollow', name: 'Hollow', repsOrDist: '35 sec', prescriptionUnit: 'secondi' }
+        ],
+        targetRounds: 3,
+        emomIntervalSec: 60,
+        emomMode: 'all_movements'
+      }),
+      // EMOM partially_evaluable senza violazioni
+      evaluateEmomTemporalFeasibility({
+        movements: [
+          { variantId: 'plank', name: 'Plank', repsOrDist: '20 sec', prescriptionUnit: 'secondi' },
+          { variantId: 'squat', name: 'Air Squat', repsOrDist: '10 rip', prescriptionUnit: 'ripetizioni' }
+        ],
+        targetRounds: 3,
+        emomIntervalSec: 60,
+        emomMode: 'all_movements'
+      }),
+      // EMOM not_evaluable senza violazioni
+      evaluateEmomTemporalFeasibility({
+        movements: [
+          { variantId: 'squat', name: 'Air Squat', repsOrDist: '10 rip', prescriptionUnit: 'ripetizioni' }
+        ],
+        targetRounds: 3,
+        emomIntervalSec: 60,
+        emomMode: 'alternating_station'
+      }),
+      // Protocolli continui AMRAP e For Time
+      evaluateContinuousTemporalFeasibility({
+        type: 'amrap',
+        durationMin: 12,
+        timeCapSec: 720,
+        movements: [
+          { variantId: 'squat', name: 'Air Squat', repsOrDist: '10 rip', prescriptionUnit: 'ripetizioni' }
+        ]
+      }),
+      evaluateContinuousTemporalFeasibility({
+        type: 'for_time',
+        durationMin: 12,
+        timeCapSec: 720,
+        targetRounds: 4,
+        movements: [
+          { variantId: 'squat', name: 'Air Squat', repsOrDist: '10 rip', prescriptionUnit: 'ripetizioni' }
+        ]
+      })
+    ];
+
+    for (const report of reports) {
+      expect(typeof report.hasHardViolations).toBe('boolean');
+      expect(typeof report.isCertifiedFeasible).toBe('boolean');
+      expect(report.isCertifiedFeasible).toBe(
+        report.status === 'evaluable' && !report.hasHardViolations
+      );
+    }
+
+    // Conferma esplicita dei singoli casi notevoli
+    expect(reports[0]).toMatchObject({
+      status: 'not_evaluable',
+      hasHardViolations: true,
+      isCertifiedFeasible: false
+    });
+    expect(reports[1]).toMatchObject({
+      status: 'not_evaluable',
+      hasHardViolations: true,
+      isCertifiedFeasible: false
+    });
+    expect(reports[2]).toMatchObject({
+      status: 'evaluable',
+      hasHardViolations: false,
+      isCertifiedFeasible: true
+    });
+    expect(reports[3]).toMatchObject({
+      status: 'evaluable',
+      hasHardViolations: true,
+      isCertifiedFeasible: false
+    });
+    expect(reports[4]).toMatchObject({
+      status: 'partially_evaluable',
+      hasHardViolations: false,
+      isCertifiedFeasible: false
+    });
+    expect(reports[5]).toMatchObject({
+      status: 'not_evaluable',
+      hasHardViolations: false,
+      isCertifiedFeasible: false
+    });
+    expect(reports[6]).toMatchObject({
+      status: 'not_evaluable',
+      hasHardViolations: false,
+      isCertifiedFeasible: false
+    });
+    expect(reports[7]).toMatchObject({
+      status: 'not_evaluable',
+      hasHardViolations: false,
+      isCertifiedFeasible: false
+    });
+  });
+
+  it('20 (R1). comportamento difensivo su input sintetico fuori contratto (evaluable, no violazioni, isCertifiedFeasible false o null): tono neutro senza certificazione né errore', () => {
+    const withFalse = mapTemporalFeasibilityToUi(
+      makeEmomTemporalReport({
+        status: 'evaluable',
+        hasHardViolations: false,
+        isCertifiedFeasible: false
+      })
+    )!;
+
+    const withNull = mapTemporalFeasibilityToUi(
+      makeEmomTemporalReport({
+        status: 'evaluable',
+        hasHardViolations: false,
+        isCertifiedFeasible: null as unknown as boolean
+      })
+    )!;
+
+    for (const mapped of [withFalse, withNull]) {
+      expect(mapped.status).toBe('evaluable');
+      expect(mapped.hasHardViolations).toBe(false);
+      expect(mapped.isCertifiedFeasible).toBe(false);
+      expect(mapped.semanticState).toBe('not_evaluated');
+      expect(mapped.tone).toBe('neutral');
+      expect(mapped.displayTier).toBe('secondary');
+      expect(mapped.badgeLabel).toBe('Fattibilità temporale non certificata');
+      expect(mapped.summary).toBe(
+        'I tempi dei movimenti sono valutabili, ma la fattibilità temporale non risulta certificata.'
+      );
+      expect(mapped.summary).not.toMatch(/violazione|errore|verificata/i);
+    }
+
+    // Verifica preservazione null vs false vs 0 nei campi opzionali/nullable EMOM
+    const nullableCheck = mapTemporalFeasibilityToUi({
+      ...makeEmomTemporalReport({
+        status: 'partially_evaluable',
+        hasHardViolations: false,
+        isCertifiedFeasible: false,
+        intervalOccupiedWorkSec: null,
+        intervalResidualRestSec: null,
+        knownOccupiedWorkSecSum: null
+      }),
+      emomMode: undefined as unknown as EmomTemporalFeasibilityReport['emomMode'],
+      isModeLegacyFallback: undefined as unknown as boolean,
+      movements: [
+        {
+          index: 0,
+          variantId: 'm_false',
+          name: 'M False',
+          prescriptionUnit: 'secondi',
+          intervalSec: 60,
+          availableWorkWindowSec: 20,
+          occupiedWorkSec: 25,
+          residualRestSec: null,
+          isWithinWindow: false,
+          exceededBySec: 5,
+          evaluability: 'evaluable',
+          note: 'Oltre finestra.'
+        },
+        {
+          index: 1,
+          variantId: 'm_null',
+          name: 'M Null',
+          prescriptionUnit: null,
+          intervalSec: 60,
+          availableWorkWindowSec: 20,
+          occupiedWorkSec: null,
+          residualRestSec: null,
+          isWithinWindow: null,
+          exceededBySec: null,
+          evaluability: 'not_evaluable',
+          note: 'Non valutabile.'
+        }
+      ]
+    })!;
+
+    if (nullableCheck.protocolType !== 'emom') throw new Error('expected emom');
+    expect(nullableCheck.emomMode).toBeNull();
+    expect(nullableCheck.isModeLegacyFallback).toBeNull();
+    expect(nullableCheck.movements[0].isWithinWindow).toBe(false);
+    expect(nullableCheck.movements[1].isWithinWindow).toBeNull();
+    expect(nullableCheck.movements[0].residualRestSec).toBeNull();
+    expect(nullableCheck.movements[1].occupiedWorkSec).toBeNull();
   });
 });
