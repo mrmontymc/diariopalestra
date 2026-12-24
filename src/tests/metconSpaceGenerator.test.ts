@@ -2,15 +2,124 @@ import { describe, expect, it } from 'vitest';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { adaptMetconCandidates, type MetconCandidate } from '../utils/metconCandidateAdapter';
 import {
+  METCON_EQUIPMENT_TOKENS,
+  METCON_ENVIRONMENT_REQUIREMENTS,
+} from '../utils/metconCatalog';
+import {
   generateCandidateSpace,
   generateCandidateSpaceWithDiagnostics,
   generatePrunedCandidateTuples,
   type CandidateTuple,
 } from '../utils/metconSpaceGenerator';
 import type { MetconConstraintSet } from '../types/metconEngine';
+import type {
+  ExerciseVariant,
+  MetconConfig,
+  MetconExerciseMetadata,
+  MetconUserInventory,
+} from '../types/workout';
+import {
+  evaluateCandidateHardConstraints,
+  evaluateMetconCandidateHardPolicy,
+  filterMetconCandidatesWithDiagnostics,
+  resolveHardFilterPolicyFromConstraints,
+} from '../utils/metconHardFilter';
+import { buildMetconConstraints } from '../utils/metconConstraintBuilder';
+import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
+import { bridgeMetconContextAnalysis } from '../utils/metconContextBridge';
+import { normalizeMetconGenerationRequest } from '../utils/metconProfiles';
+
+const DEFAULT_TEST_INVENTORY_TOKENS: readonly string[] = [
+  ...METCON_EQUIPMENT_TOKENS,
+  ...METCON_ENVIRONMENT_REQUIREMENTS.map(e => `env:${e}`),
+];
+
+function makeTestConstraints(
+  overrides?: Partial<MetconConstraintSet>
+): MetconConstraintSet {
+  const userLevel = overrides?.userLevel ?? 'intermediate';
+  const excludeHighImpactPostFatigue = overrides?.excludeHighImpactPostFatigue ?? false;
+  return {
+    mode: 'standalone',
+    contextStatus: 'ready',
+    profileId: null,
+    userLevel,
+    excludeHighImpactPostFatigue,
+    highImpactExclusionSources: excludeHighImpactPostFatigue ? ['request_flag'] : [],
+    declaredLimitations: [],
+    excludedRedundancyGroups: [],
+    restrictionPolicies: {
+      low_fatigue_context: 'unverifiable',
+      heavy_barbell_cycling: 'requires_composition_evaluation',
+      machine_or_rack_setup: 'unsupported_inventory_token',
+      isolation_non_metcon: 'excluded',
+      technical_skill_required: 'requires_advanced_level',
+      high_impact_excluded_post_fatigue: 'active_if_flagged',
+      specific_formats_only: 'requires_explicit_allowed_formats',
+    },
+    hardConstraints: overrides?.hardConstraints ?? [
+      {
+        id: 'hard_user_technical_level_cap',
+        kind: 'user_technical_level_cap',
+        origin: 'request',
+        description: `Cap tecnico ${userLevel}.`,
+        value: userLevel,
+      },
+      {
+        id: 'hard_conditional_admission_gate',
+        kind: 'conditional_admission_gate',
+        origin: 'safety_policy',
+        description: 'Conditional esclusi di default nei test di composizione.',
+        value: false,
+      },
+      {
+        id: 'hard_inventory_required',
+        kind: 'inventory_required',
+        origin: 'request',
+        description: 'Inventario completo full_gym per i test di composizione.',
+        value: DEFAULT_TEST_INVENTORY_TOKENS,
+      },
+    ],
+    softPreferences: [],
+    unresolvedConstraints: [],
+    diagnostics: [],
+    ...overrides,
+  };
+}
+
+const DEFAULT_TEST_CONSTRAINTS = makeTestConstraints();
 
 function makeMockCandidate(overrides: Partial<MetconCandidate> & { variantId: string }): MetconCandidate {
   const { variantId: id, variant, metadata, ...rest } = overrides;
+  const resolvedPrescriptions = rest.prescriptions ?? [{ unit: 'ripetizioni', min: 10, max: 20 }];
+  const resolvedMetadata: MetconExerciseMetadata = 'metadata' in overrides
+    ? (metadata === undefined || metadata === null
+        ? (metadata as any)
+        : Object.assign(
+            {
+              jointImpact: 'low',
+              lumbarLoad: 'none',
+              axialLoad: 'none',
+              technicalComplexity: 'intermediate',
+              eligibility: 'eligible',
+              loadMode: 'none',
+              equipmentRequirements: [],
+              environmentRequirements: [],
+              prescriptions: resolvedPrescriptions,
+            },
+            metadata
+          ))
+    : {
+        jointImpact: 'low',
+        lumbarLoad: 'none',
+        axialLoad: 'none',
+        technicalComplexity: 'intermediate',
+        eligibility: 'eligible',
+        loadMode: 'none',
+        equipmentRequirements: [],
+        environmentRequirements: [],
+        prescriptions: resolvedPrescriptions,
+      };
   return {
     variantId: id,
     name: rest.name ?? `Exercise ${id}`,
@@ -20,39 +129,22 @@ function makeMockCandidate(overrides: Partial<MetconCandidate> & { variantId: st
     secondaryPatterns: rest.secondaryPatterns ?? [],
     primaryMuscleGroup: rest.primaryMuscleGroup ?? 'gambe',
     secondaryMuscles: rest.secondaryMuscles ?? [],
-    prescriptions: rest.prescriptions ?? [{ unit: 'ripetizioni', min: 10, max: 20 }],
+    prescriptions: resolvedPrescriptions,
     isBodyweight: rest.isBodyweight ?? true,
     isCardio: rest.isCardio ?? false,
-    metadata: 'metadata' in overrides
-      ? (metadata === undefined || metadata === null
-          ? (metadata as any)
-          : Object.assign(
-              {
-                jointImpact: 'low',
-                lumbarLoad: 'none',
-                axialLoad: 'none',
-                technicalComplexity: 'intermediate',
-                eligibility: 'eligible',
-              },
-              metadata
-            ))
-      : {
-          jointImpact: 'low',
-          lumbarLoad: 'none',
-          axialLoad: 'none',
-          technicalComplexity: 'intermediate',
-          eligibility: 'eligible',
-        },
+    metadata: resolvedMetadata,
     variant: {
       id,
       name: rest.name ?? `Exercise ${id}`,
       parentPattern: 'squat',
+      primaryPattern: rest.primaryPattern ?? 'squat',
       category: 'fondamentale',
       muscleGroup: 'gambe',
       equipment: 'corpo libero',
       defaultUnit: 'ripetizioni',
       progressionRule: 'linear',
       isDefaultInPdf: false,
+      metconMetadata: resolvedMetadata,
       ...variant,
     },
     ...rest,
@@ -74,6 +166,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c1, c2, c3],
       cardioCandidates: [],
       targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -100,6 +193,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [cDiscordant1, cDiscordant2, cNormal1, cNormal2],
       cardioCandidates: [],
       targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -122,12 +216,14 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: poolA,
       cardioCandidates: [],
       targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
     const tuplesB = generateCandidateSpace({
       functionalCandidates: poolB,
       cardioCandidates: [],
       targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -152,6 +248,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [f1, misclassifiedCardio, f2],
       cardioCandidates: [],
       targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -176,6 +273,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [f1, f2],
       cardioCandidates: [misclassifiedFunctional, legitimateCardio],
       targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'required' },
     });
 
@@ -203,29 +301,10 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
     const cNormal1 = makeMockCandidate({ variantId: 'c_norm1' });
     const cNormal2 = makeMockCandidate({ variantId: 'c_norm2' });
 
-    const mockConstraints: MetconConstraintSet = {
-      mode: 'standalone',
-      contextStatus: 'ready',
-      profileId: null,
+    const mockConstraints = makeTestConstraints({
       userLevel: 'intermediate',
       excludeHighImpactPostFatigue: true,
-      highImpactExclusionSources: ['request_flag'],
-      declaredLimitations: [],
-      excludedRedundancyGroups: [],
-      restrictionPolicies: {
-        low_fatigue_context: 'unverifiable',
-        heavy_barbell_cycling: 'requires_composition_evaluation',
-        machine_or_rack_setup: 'unsupported_inventory_token',
-        isolation_non_metcon: 'excluded',
-        technical_skill_required: 'requires_advanced_level',
-        high_impact_excluded_post_fatigue: 'active_if_flagged',
-        specific_formats_only: 'requires_explicit_allowed_formats',
-      },
-      hardConstraints: [],
-      softPreferences: [],
-      unresolvedConstraints: [],
-      diagnostics: [],
-    };
+    });
 
     const tuples = generateCandidateSpace({
       functionalCandidates: [cAdvanced, cHighImpact, cNormal1, cNormal2],
@@ -258,6 +337,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [p1, p2, s1],
       cardioCandidates: [],
       targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -279,6 +359,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: fnPool,
       cardioCandidates: crPool,
       targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'required' },
     });
     expect(req.every(t => t.cardio !== undefined)).toBe(true);
@@ -288,6 +369,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: fnPool,
       cardioCandidates: crPool,
       targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
     expect(proh.every(t => t.cardio === undefined)).toBe(true);
@@ -297,6 +379,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: fnPool,
       cardioCandidates: crPool,
       targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'optional' },
     });
     expect(opt.some(t => t.cardio !== undefined)).toBe(true);
@@ -308,6 +391,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: fnPool,
       cardioCandidates: crPool,
       targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prefer_if_available' },
     });
     expect(prefWith.some(t => t.cardio !== undefined)).toBe(true);
@@ -317,6 +401,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: fnPool,
       cardioCandidates: [],
       targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prefer_if_available' },
     });
     expect(prefWithout.every(t => t.cardio === undefined)).toBe(true);
@@ -324,8 +409,8 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
 
   // 9. Determinismo tra chiamate ripetute
   it('9. produces 100% identical output on repeated calls', () => {
-    const run1 = generatePrunedCandidateTuples(sampleFunctionals, sampleCardio, 3);
-    const run2 = generatePrunedCandidateTuples(sampleFunctionals, sampleCardio, 3);
+    const run1 = generatePrunedCandidateTuples(sampleFunctionals, sampleCardio, 3, DEFAULT_TEST_CONSTRAINTS);
+    const run2 = generatePrunedCandidateTuples(sampleFunctionals, sampleCardio, 3, DEFAULT_TEST_CONSTRAINTS);
 
     expect(run1.length).toBe(run2.length);
     for (let i = 0; i < run1.length; i++) {
@@ -345,6 +430,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: sampleFunctionals,
       cardioCandidates: sampleCardio,
       targetFunctionalCount: 3,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
     });
 
     expect(JSON.stringify(sampleFunctionals)).toBe(originalSnapshot);
@@ -367,6 +453,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c1, c2, normal],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -390,6 +477,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c1, c2, normal],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -413,6 +501,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c1, c2, normal],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -436,6 +525,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c1, c2, normal],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -473,6 +563,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c1, c2, normal],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -510,6 +601,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c1, c2, normal],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -542,6 +634,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c1, c2],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -568,6 +661,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [copyA, copyB, other],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -575,6 +669,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [copyB, copyA, other],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -632,6 +727,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c1, c2, normal],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -652,6 +748,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c1, c2, normal],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -672,6 +769,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c1, c2, normal],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -696,6 +794,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c1, c2, normal],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
     expect(tuplesMissingVsVal.length).toBe(1);
@@ -705,6 +804,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c2, c3, normal],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
     expect(tuplesDiffVal.length).toBe(1);
@@ -752,6 +852,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c1, c2, normal],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -800,7 +901,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
         base,
         makeMockCandidate({
           variantId: 'cand_var_other',
-          variant: { ...base.variant, primaryPattern: 'squat' },
+          variant: { ...base.variant, primaryPattern: 'hinge' },
         }),
       ],
       [
@@ -824,12 +925,14 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
         functionalCandidates: [a, b, normal],
         cardioCandidates: [],
         targetFunctionalCount: 1,
+        constraints: DEFAULT_TEST_CONSTRAINTS,
         options: { cardioPolicy: 'prohibited' },
       });
       const tuplesReverse = generateCandidateSpace({
         functionalCandidates: [b, a, normal],
         cardioCandidates: [],
         targetFunctionalCount: 1,
+        constraints: DEFAULT_TEST_CONSTRAINTS,
         options: { cardioPolicy: 'prohibited' },
       });
 
@@ -847,33 +950,33 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
 
     const cAbsent = makeMockCandidate({
       variantId: 'cand_state',
-      metadata: cloneOmittingKey(base.metadata, 'equipmentRequirements'),
+      metadata: cloneOmittingKey(base.metadata, 'eligibilityRestrictions'),
     });
     const cExplicitUndefined = makeMockCandidate({
       variantId: 'cand_state',
-      metadata: { ...base.metadata, equipmentRequirements: undefined },
+      metadata: { ...base.metadata, eligibilityRestrictions: undefined },
     });
     const cNull = makeMockCandidate({
       variantId: 'cand_state',
-      metadata: withRuntimeProperty(base.metadata, 'equipmentRequirements', null),
+      metadata: withRuntimeProperty(base.metadata, 'eligibilityRestrictions', null),
     });
     const cEmptyArray = makeMockCandidate({
       variantId: 'cand_state',
-      metadata: { ...base.metadata, equipmentRequirements: [] },
+      metadata: { ...base.metadata, eligibilityRestrictions: [] },
     });
     const cPopulated = makeMockCandidate({
       variantId: 'cand_state',
-      metadata: { ...base.metadata, equipmentRequirements: [['manubri']] },
+      metadata: { ...base.metadata, eligibilityRestrictions: ['high_impact_excluded_post_fatigue'] },
     });
 
     // Verify preconditions: cAbsent omits the key while cExplicitUndefined defines it with undefined
     expect(
-      Object.prototype.hasOwnProperty.call(cAbsent.metadata, 'equipmentRequirements')
+      Object.prototype.hasOwnProperty.call(cAbsent.metadata, 'eligibilityRestrictions')
     ).toBe(false);
     expect(
-      Object.prototype.hasOwnProperty.call(cExplicitUndefined.metadata, 'equipmentRequirements')
+      Object.prototype.hasOwnProperty.call(cExplicitUndefined.metadata, 'eligibilityRestrictions')
     ).toBe(true);
-    expect(cExplicitUndefined.metadata.equipmentRequirements).toBeUndefined();
+    expect(cExplicitUndefined.metadata.eligibilityRestrictions).toBeUndefined();
     expect(cAbsent).not.toStrictEqual(cExplicitUndefined);
 
     // Absent vs explicit undefined are semantically equivalent ("unspecified")
@@ -881,12 +984,14 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [cAbsent, cExplicitUndefined],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
     const equivTuplesReverse = generateCandidateSpace({
       functionalCandidates: [cExplicitUndefined, cAbsent],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
     expect(equivTuplesForward).toHaveLength(1);
@@ -900,14 +1005,14 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
     expect(Object.keys(repFwd)).toEqual(Object.keys(repRev));
     expect(Object.keys(repFwd.metadata)).toEqual(Object.keys(repRev.metadata));
     expect(
-      Object.prototype.hasOwnProperty.call(repFwd.metadata, 'equipmentRequirements')
+      Object.prototype.hasOwnProperty.call(repFwd.metadata, 'eligibilityRestrictions')
     ).toBe(
-      Object.prototype.hasOwnProperty.call(repRev.metadata, 'equipmentRequirements')
+      Object.prototype.hasOwnProperty.call(repRev.metadata, 'eligibilityRestrictions')
     );
-    expect(repFwd.metadata.equipmentRequirements).toBeUndefined();
-    expect(repRev.metadata.equipmentRequirements).toBeUndefined();
+    expect(repFwd.metadata.eligibilityRestrictions).toBeUndefined();
+    expect(repRev.metadata.eligibilityRestrictions).toBeUndefined();
 
-    // Every pair across {absent/undefined, null, [], [['manubri']]} must conflict and exclude
+    // Every pair across {absent/undefined, null, [], ['high_impact_excluded_post_fatigue']} must conflict and exclude
     const distinctStates = [cAbsent, cExplicitUndefined, cNull, cEmptyArray, cPopulated];
     const pairs: Array<[MetconCandidate, MetconCandidate]> = [
       [cAbsent, cNull],
@@ -927,12 +1032,14 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
         functionalCandidates: [a, b, normal],
         cardioCandidates: [],
         targetFunctionalCount: 1,
+        constraints: DEFAULT_TEST_CONSTRAINTS,
         options: { cardioPolicy: 'prohibited' },
       });
       const resRev = generateCandidateSpace({
         functionalCandidates: [b, a, normal],
         cardioCandidates: [],
         targetFunctionalCount: 1,
+        constraints: DEFAULT_TEST_CONSTRAINTS,
         options: { cardioPolicy: 'prohibited' },
       });
 
@@ -963,6 +1070,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
         functionalCandidates: [a, b, normal],
         cardioCandidates: [],
         targetFunctionalCount: 1,
+        constraints: DEFAULT_TEST_CONSTRAINTS,
         options: { cardioPolicy: 'prohibited' },
       });
       expect(tuples.length).toBe(1);
@@ -995,12 +1103,14 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [cOrAnd1, cOrAnd2],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
     const eqRev = generateCandidateSpace({
       functionalCandidates: [cOrAnd2, cOrAnd1],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
     expect(eqFwd.length).toBe(1);
@@ -1024,6 +1134,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [cAndOnly, cOrOnly, normal],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
     expect(conflict.length).toBe(1);
@@ -1044,17 +1155,39 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
     const c2: MetconCandidate = {
       note: c1.note,
       variant: {
+        metconMetadata: {
+          prescriptions: [
+            { max: 60, min: 30, unit: 'secondi' },
+            { max: 20, min: 10, unit: 'ripetizioni' },
+          ],
+          environmentRequirements: [],
+          equipmentRequirements: [],
+          loadMode: 'none',
+          eligibility: c1.metadata.eligibility,
+          technicalComplexity: c1.metadata.technicalComplexity,
+          axialLoad: c1.metadata.axialLoad,
+          lumbarLoad: c1.metadata.lumbarLoad,
+          jointImpact: c1.metadata.jointImpact,
+        },
         isDefaultInPdf: c1.variant.isDefaultInPdf,
         progressionRule: c1.variant.progressionRule,
         defaultUnit: c1.variant.defaultUnit,
         equipment: c1.variant.equipment,
         muscleGroup: c1.variant.muscleGroup,
         category: c1.variant.category,
+        primaryPattern: c1.variant.primaryPattern,
         parentPattern: c1.variant.parentPattern,
         name: c1.variant.name,
         id: c1.variant.id,
       },
       metadata: {
+        prescriptions: [
+          { max: 60, min: 30, unit: 'secondi' },
+          { max: 20, min: 10, unit: 'ripetizioni' },
+        ],
+        environmentRequirements: [],
+        equipmentRequirements: [],
+        loadMode: 'none',
         eligibility: c1.metadata.eligibility,
         technicalComplexity: c1.metadata.technicalComplexity,
         axialLoad: c1.metadata.axialLoad,
@@ -1084,12 +1217,14 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [c1, c2],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
     const resReverse = generateCandidateSpace({
       functionalCandidates: [c2, c1],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -1129,17 +1264,33 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
         axialLoad: 'none',
         technicalComplexity: 'beginner',
         eligibility: 'eligible',
+        loadMode: 'none',
+        equipmentRequirements: [],
+        environmentRequirements: [],
+        prescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }],
       },
       variant: {
         id: 'cand_keys',
         name: 'Squat',
         parentPattern: 'squat',
+        primaryPattern: 'squat',
         category: 'fondamentale',
         muscleGroup: 'gambe',
         equipment: 'corpo libero',
         defaultUnit: 'ripetizioni',
         progressionRule: 'linear',
         isDefaultInPdf: false,
+        metconMetadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          loadMode: 'none',
+          equipmentRequirements: [],
+          environmentRequirements: [],
+          prescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }],
+        },
       },
     };
     const cKeyOrderB: MetconCandidate = {
@@ -1155,6 +1306,10 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       isBodyweight: true,
       isCardio: false,
       metadata: {
+        prescriptions: [{ max: 20, min: 10, unit: 'ripetizioni' }],
+        environmentRequirements: [],
+        equipmentRequirements: [],
+        loadMode: 'none',
         eligibility: 'eligible',
         technicalComplexity: 'beginner',
         axialLoad: 'none',
@@ -1162,12 +1317,24 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
         jointImpact: 'low',
       },
       variant: {
+        metconMetadata: {
+          prescriptions: [{ max: 20, min: 10, unit: 'ripetizioni' }],
+          environmentRequirements: [],
+          equipmentRequirements: [],
+          loadMode: 'none',
+          eligibility: 'eligible',
+          technicalComplexity: 'beginner',
+          axialLoad: 'none',
+          lumbarLoad: 'none',
+          jointImpact: 'low',
+        },
         isDefaultInPdf: false,
         progressionRule: 'linear',
         defaultUnit: 'ripetizioni',
         equipment: 'corpo libero',
         muscleGroup: 'gambe',
         category: 'fondamentale',
+        primaryPattern: 'squat',
         parentPattern: 'squat',
         name: 'Squat',
         id: 'cand_keys',
@@ -1178,12 +1345,14 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [cKeyOrderA, cKeyOrderB],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
     const rev = generateCandidateSpace({
       functionalCandidates: [cKeyOrderB, cKeyOrderA],
       cardioCandidates: [],
       targetFunctionalCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: { cardioPolicy: 'prohibited' },
     });
 
@@ -1216,6 +1385,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: fns,
       cardioCandidates: cr,
       targetFunctionalCount: 3,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: {
         cardioPolicy: 'optional',
         maxTuples: budget,
@@ -1293,6 +1463,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: largeFunctionals,
       cardioCandidates: largeCardio,
       targetFunctionalCount: 3,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: {
         cardioPolicy: 'prefer_if_available',
         maxFunctionalPoolSize: 18,
@@ -1308,6 +1479,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [...largeFunctionals].reverse(),
       cardioCandidates: [...largeCardio].reverse(),
       targetFunctionalCount: 3,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: {
         cardioPolicy: 'prefer_if_available',
         maxFunctionalPoolSize: 18,
@@ -1377,6 +1549,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: fns,
       cardioCandidates: cr,
       targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: {
         cardioPolicy: 'optional',
         maxTuples: 2400,
@@ -1408,6 +1581,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: fns,
       cardioCandidates: [],
       targetFunctionalCount: 3,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: {
         cardioPolicy: 'required',
         maxTuples: 2400,
@@ -1464,6 +1638,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: fns,
       cardioCandidates: cr,
       targetFunctionalCount: 3,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: {
         cardioPolicy: 'required',
         maxFunctionalPoolSize: 24,
@@ -1476,6 +1651,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: [...fns].reverse(),
       cardioCandidates: [...cr].reverse(),
       targetFunctionalCount: 3,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: {
         cardioPolicy: 'required',
         maxFunctionalPoolSize: 24,
@@ -1501,6 +1677,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: fns,
       cardioCandidates: cr,
       targetFunctionalCount: 3,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: {
         cardioPolicy: 'required',
         maxFunctionalPoolSize: 24,
@@ -1539,6 +1716,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       functionalCandidates: fns,
       cardioCandidates: cr,
       targetFunctionalCount: 3,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
       options: {
         cardioPolicy: 'optional',
         maxTuples: 2400,
@@ -1562,6 +1740,874 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       expect(ids).toEqual([...ids].sort());
       const allIds = tuple.cardio ? [...ids, tuple.cardio.variantId] : ids;
       expect(new Set(allIds).size).toBe(allIds.length);
+    }
+  });
+});
+
+describe('M.4.3.4-B1B — Hard Filter Policy Unification & Direct-Caller Integrity', () => {
+  const FULL_GYM_INVENTORY: MetconUserInventory = {
+    availabilityState: 'specified',
+    availableEquipment: [...METCON_EQUIPMENT_TOKENS],
+    availableEnvironment: [...METCON_ENVIRONMENT_REQUIREMENTS],
+    presetId: 'full_gym',
+    isCustomized: false,
+    updatedAt: 1000,
+  };
+
+  const EMPTY_INVENTORY: MetconUserInventory = {
+    availabilityState: 'specified',
+    availableEquipment: [],
+    availableEnvironment: [],
+    presetId: 'custom',
+    isCustomized: true,
+    updatedAt: 1000,
+  };
+
+  const allPools = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS, { allowConditional: true });
+  const allCandidates: MetconCandidate[] = [
+    ...allPools.functionalCandidates,
+    ...allPools.cardioCandidates,
+  ];
+
+  // Anchor functional candidate used strictly when probing cardio candidates
+  // through generateCandidateSpaceWithDiagnostics (which requires targetFunctionalCount >= 1).
+  const PROBE_ANCHOR_FUNCTIONAL: MetconCandidate = makeMockCandidate({
+    variantId: '__probe_anchor__',
+    primaryPattern: 'squat',
+    primaryMuscleGroup: 'gambe',
+    metadata: {
+      jointImpact: 'low',
+      lumbarLoad: 'none',
+      axialLoad: 'none',
+      technicalComplexity: 'beginner',
+      eligibility: 'eligible',
+      loadMode: 'none',
+      equipmentRequirements: [],
+      environmentRequirements: [],
+      redundancyGroup: '__probe_anchor_rg__',
+      prescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }],
+    },
+  });
+
+  function getAdmittedIdsViaSpaceGenerator(
+    candidates: readonly MetconCandidate[],
+    constraints: MetconConstraintSet | undefined,
+    extraExcludedRedundancyGroups?: readonly string[]
+  ): Set<string> {
+    const policy = resolveHardFilterPolicyFromConstraints(
+      constraints,
+      extraExcludedRedundancyGroups
+    );
+    const admitted = new Set<string>();
+    for (const c of candidates) {
+      if (evaluateMetconCandidateHardPolicy(c, policy).admitted) {
+        admitted.add(c.variantId);
+      }
+    }
+    // Prove direct generateCandidateSpaceWithDiagnostics enforces the exact same gate
+    // by passing 1-slot probes into the space generator for every candidate.
+    for (const c of candidates) {
+      const probe = c.isCardio
+        ? generateCandidateSpaceWithDiagnostics({
+            functionalCandidates: [PROBE_ANCHOR_FUNCTIONAL],
+            cardioCandidates: [c],
+            targetFunctionalCount: 1,
+            constraints,
+            options: {
+              cardioPolicy: 'required',
+              excludedRedundancyGroups: extraExcludedRedundancyGroups,
+            },
+          })
+        : generateCandidateSpaceWithDiagnostics({
+            functionalCandidates: [c],
+            cardioCandidates: [],
+            targetFunctionalCount: 1,
+            constraints,
+            options: {
+              cardioPolicy: 'prohibited',
+              excludedRedundancyGroups: extraExcludedRedundancyGroups,
+            },
+          });
+      const emitted = probe.tuples.length > 0;
+      expect(emitted, `probe mismatch for ${c.variantId}`).toBe(admitted.has(c.variantId));
+    }
+    return admitted;
+  }
+
+  function buildFullConstraints(params: {
+    format: MetconConfig['type'];
+    allowConditional: boolean;
+    userLevel: 'beginner' | 'intermediate' | 'advanced';
+    inventory?: MetconUserInventory;
+    bodyweightOnly?: boolean;
+    excludeHighImpactPostFatigue?: boolean;
+    declaredLimitations?: string[];
+  }): MetconConstraintSet {
+    const inventory = params.inventory ?? FULL_GYM_INVENTORY;
+    const analysis = analyzeMetconContext({
+      mode: 'standalone',
+      context: {
+        declaredLimitations: params.declaredLimitations,
+      },
+    });
+    const bridged = bridgeMetconContextAnalysis({
+      requestedMode: 'standalone',
+      contextAnalysis: analysis,
+    });
+    const reqRes = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      preferredFormat: params.format,
+      allowConditional: params.allowConditional,
+      userLevel: params.userLevel,
+      inventory,
+      bodyweightOnly: params.bodyweightOnly ?? false,
+      excludeHighImpactPostFatigue: params.excludeHighImpactPostFatigue ?? false,
+    });
+    if (!reqRes.ok) {
+      throw new Error(`Invalid test request: ${JSON.stringify(reqRes.diagnostics)}`);
+    }
+    return buildMetconConstraints({ request: reqRes.value, context: bridged });
+  }
+
+  // 6.1 Parity HF vs SG (including tampered candidate wrappers)
+  it('6.1 enforces strict parity between Hard Filter and Space Generator, rejecting tampered wrappers', () => {
+    const baseVariant: ExerciseVariant = {
+      id: 'parity_clean',
+      name: 'Parity Clean',
+      parentPattern: 'squat',
+      primaryPattern: 'squat',
+      category: 'fondamentale',
+      muscleGroup: 'gambe',
+      equipment: 'corpo libero',
+      defaultUnit: 'ripetizioni',
+      progressionRule: 'linear',
+      isDefaultInPdf: false,
+      metconMetadata: {
+        jointImpact: 'low',
+        lumbarLoad: 'none',
+        axialLoad: 'none',
+        technicalComplexity: 'beginner',
+        eligibility: 'eligible',
+        loadMode: 'none',
+        equipmentRequirements: [],
+        environmentRequirements: [],
+        prescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }],
+      },
+    };
+
+    const cleanCandidate = adaptMetconCandidates([baseVariant]).functionalCandidates[0];
+    const constraints = buildFullConstraints({
+      format: 'amrap',
+      allowConditional: true,
+      userLevel: 'advanced',
+    });
+
+    const hfClean = evaluateCandidateHardConstraints(baseVariant, {
+      inventory: FULL_GYM_INVENTORY,
+      format: 'amrap',
+      allowConditional: true,
+      userLevel: 'advanced',
+    });
+    expect(hfClean.admitted).toBe(true);
+
+    const sgClean = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: [cleanCandidate],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      constraints,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    expect(sgClean.tuples).toHaveLength(1);
+
+    // Tamper 1: candidate.metadata hides a restriction present on candidate.variant
+    const restrictedVariant: ExerciseVariant = {
+      ...baseVariant,
+      id: 'parity_tampered_meta',
+      metconMetadata: {
+        ...baseVariant.metconMetadata!,
+        eligibilityRestrictions: ['heavy_barbell_cycling'],
+      },
+    };
+    const tamperedHideInMeta: MetconCandidate = {
+      ...cleanCandidate,
+      variantId: 'parity_tampered_meta',
+      variant: restrictedVariant,
+      metadata: { ...cleanCandidate.metadata, eligibilityRestrictions: [] },
+    };
+    const sgTampered1 = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: [tamperedHideInMeta],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      constraints,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    expect(sgTampered1.tuples).toHaveLength(0);
+
+    // Tamper 2: candidate.variant looks clean, candidate.metadata carries a restriction
+    const tamperedInCandidateMeta: MetconCandidate = {
+      ...cleanCandidate,
+      variantId: 'parity_tampered_var',
+      variant: { ...baseVariant, id: 'parity_tampered_var' },
+      metadata: {
+        ...cleanCandidate.metadata,
+        eligibilityRestrictions: ['low_fatigue_context'],
+      },
+    };
+    const sgTampered2 = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: [tamperedInCandidateMeta],
+      cardioCandidates: [],
+      targetFunctionalCount: 1,
+      constraints,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    expect(sgTampered2.tuples).toHaveLength(0);
+  });
+
+  // 6.2 Security blocks (heavy_barbell_cycling & low_fatigue_context)
+  it('6.2 unconditionally blocks heavy_barbell_cycling and low_fatigue_context even with allowConditional=true and advanced level', () => {
+    const heavyIds = ['front_squat', 'clean_and_jerk_bilanciere', 'snatch_bilanciere', 'overhead_squat'];
+    const lowFatigueIds = ['stacco_terra_bilanciere', 'handstand_pushup', 'muscle_up', 'stacco_manubri'];
+    const targetIds = [...heavyIds, ...lowFatigueIds];
+
+    const constraints = buildFullConstraints({
+      format: 'amrap',
+      allowConditional: true,
+      userLevel: 'advanced',
+    });
+
+    for (const id of targetIds) {
+      const variant = INITIAL_EXERCISE_VARIANTS.find(v => v.id === id);
+      expect(variant).toBeDefined();
+
+      const hf = evaluateCandidateHardConstraints(variant!, {
+        inventory: FULL_GYM_INVENTORY,
+        format: 'amrap',
+        allowConditional: true,
+        userLevel: 'advanced',
+        excludeHighImpactPostFatigue: false,
+      });
+      expect(hf.admitted).toBe(false);
+
+      const cand = allCandidates.find(c => c.variantId === id)!;
+      const sgWithConstraints = generateCandidateSpaceWithDiagnostics({
+        functionalCandidates: [cand],
+        cardioCandidates: [],
+        targetFunctionalCount: 1,
+        constraints,
+        options: { cardioPolicy: 'prohibited' },
+      });
+      expect(sgWithConstraints.tuples).toHaveLength(0);
+
+      // Direct call with constraints omitted (must remain fail-closed)
+      const sgNoConstraints = generateCandidateSpaceWithDiagnostics({
+        functionalCandidates: [cand],
+        cardioCandidates: [],
+        targetFunctionalCount: 1,
+        options: { cardioPolicy: 'prohibited' },
+      });
+      expect(sgNoConstraints.tuples).toHaveLength(0);
+    }
+
+    const kbSnatch = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'kb_snatch')!;
+    expect(
+      evaluateCandidateHardConstraints(kbSnatch, {
+        inventory: FULL_GYM_INVENTORY,
+        format: 'amrap',
+        allowConditional: true,
+        userLevel: 'advanced',
+      }).reasons
+    ).not.toContain('heavy_barbell_cycling_unverifiable');
+  });
+
+  // 6.3 Conditional admission gate & incomplete metadata
+  it('6.3 enforces conditional_admission_gate fail-closed semantics and rejects incomplete/invalid metadata', () => {
+    // floor_press_manubri is conditional, allowed in amrap/emom, requires intermediate
+    const conditionalCand = allCandidates.find(c => c.variantId === 'floor_press_manubri')!;
+    expect(conditionalCand).toBeDefined();
+
+    // allowConditional = false -> excluded
+    const cFalse = buildFullConstraints({
+      format: 'amrap',
+      allowConditional: false,
+      userLevel: 'advanced',
+    });
+    expect(
+      generateCandidateSpaceWithDiagnostics({
+        functionalCandidates: [conditionalCand],
+        cardioCandidates: [],
+        targetFunctionalCount: 1,
+        constraints: cFalse,
+        options: { cardioPolicy: 'prohibited' },
+      }).tuples
+    ).toHaveLength(0);
+
+    // allowConditional = true -> admitted
+    const cTrue = buildFullConstraints({
+      format: 'amrap',
+      allowConditional: true,
+      userLevel: 'advanced',
+    });
+    expect(
+      generateCandidateSpaceWithDiagnostics({
+        functionalCandidates: [conditionalCand],
+        cardioCandidates: [],
+        targetFunctionalCount: 1,
+        constraints: cTrue,
+        options: { cardioPolicy: 'prohibited' },
+      }).tuples
+    ).toHaveLength(1);
+
+    // Missing conditional_admission_gate -> fail-closed (excluded)
+    const cMissingGate: MetconConstraintSet = {
+      ...cTrue,
+      hardConstraints: cTrue.hardConstraints.filter(
+        hc => hc.kind !== 'conditional_admission_gate'
+      ),
+    };
+    expect(
+      generateCandidateSpaceWithDiagnostics({
+        functionalCandidates: [conditionalCand],
+        cardioCandidates: [],
+        targetFunctionalCount: 1,
+        constraints: cMissingGate,
+        options: { cardioPolicy: 'prohibited' },
+      }).tuples
+    ).toHaveLength(0);
+
+    // Invalid gate value (non-boolean) -> fail-closed (even for eligible candidates)
+    const eligibleCand = makeMockCandidate({ variantId: 'eligible_gate_check' });
+    const cInvalidGate: MetconConstraintSet = {
+      ...cTrue,
+      hardConstraints: cTrue.hardConstraints.map(hc =>
+        hc.kind === 'conditional_admission_gate' ? { ...hc, value: 'yes' } : hc
+      ),
+    };
+    const policyInvalidGate = resolveHardFilterPolicyFromConstraints(cInvalidGate);
+    expect(policyInvalidGate.hasInvalidConditionalGate).toBe(true);
+    expect(policyInvalidGate.allowConditional).toBe(false);
+    expect(
+      generateCandidateSpaceWithDiagnostics({
+        functionalCandidates: [conditionalCand, eligibleCand],
+        cardioCandidates: [],
+        targetFunctionalCount: 1,
+        constraints: cInvalidGate,
+        options: { cardioPolicy: 'prohibited' },
+      }).tuples
+    ).toHaveLength(0);
+
+    // Duplicate conflicting gates -> fail-closed
+    const cDupGate: MetconConstraintSet = {
+      ...cTrue,
+      hardConstraints: [
+        ...cTrue.hardConstraints,
+        {
+          id: 'dup_gate',
+          kind: 'conditional_admission_gate',
+          origin: 'safety_policy',
+          description: 'Duplicate gate',
+          value: false,
+        },
+      ],
+    };
+    expect(resolveHardFilterPolicyFromConstraints(cDupGate).hasInvalidConditionalGate).toBe(true);
+    expect(
+      generateCandidateSpaceWithDiagnostics({
+        functionalCandidates: [conditionalCand],
+        cardioCandidates: [],
+        targetFunctionalCount: 1,
+        constraints: cDupGate,
+        options: { cardioPolicy: 'prohibited' },
+      }).tuples
+    ).toHaveLength(0);
+
+    // Incomplete metadata / unrecognized restriction token -> fail-closed
+    const baseMeta = eligibleCand.metadata;
+    const missingTech = makeMockCandidate({
+      variantId: 'missing_tech',
+      metadata: { ...baseMeta, technicalComplexity: undefined as unknown as 'beginner' },
+    });
+    const missingLoadMode = makeMockCandidate({
+      variantId: 'missing_load_mode',
+      metadata: { ...baseMeta, loadMode: undefined as unknown as 'none' },
+    });
+    const missingVarMeta = makeMockCandidate({
+      variantId: 'missing_var_meta',
+      variant: {
+        ...eligibleCand.variant,
+        id: 'missing_var_meta',
+        metconMetadata: undefined,
+      },
+    });
+    const unknownRestriction = makeMockCandidate({
+      variantId: 'unknown_restriction',
+      metadata: {
+        ...baseMeta,
+        eligibilityRestrictions: ['totally_unknown_restriction' as any],
+      },
+    });
+
+    for (const bad of [missingTech, missingLoadMode, missingVarMeta, unknownRestriction]) {
+      const ev = evaluateMetconCandidateHardPolicy(
+        bad,
+        resolveHardFilterPolicyFromConstraints(cTrue)
+      );
+      expect(ev.admitted).toBe(false);
+      expect(
+        generateCandidateSpaceWithDiagnostics({
+          functionalCandidates: [bad],
+          cardioCandidates: [],
+          targetFunctionalCount: 1,
+          constraints: cTrue,
+          options: { cardioPolicy: 'prohibited' },
+        }).tuples
+      ).toHaveLength(0);
+    }
+  });
+
+  // 6.4 Bodyweight strictly loadMode === 'none'
+  it('6.4 evaluates bodyweightOnly strictly via loadMode === none without banning supported zero-load movements', () => {
+    const bwFullGym = buildFullConstraints({
+      format: 'amrap',
+      allowConditional: true,
+      userLevel: 'advanced',
+      inventory: FULL_GYM_INVENTORY,
+      bodyweightOnly: true,
+    });
+    const bwEmpty = buildFullConstraints({
+      format: 'amrap',
+      allowConditional: true,
+      userLevel: 'advanced',
+      inventory: EMPTY_INVENTORY,
+      bodyweightOnly: true,
+    });
+
+    // Zero-load + no equipment (air_squat) -> admitted in both full_gym and empty
+    const airSquat = allCandidates.find(c => c.variantId === 'air_squat')!;
+    expect(airSquat.metadata.loadMode).toBe('none');
+    expect(
+      evaluateMetconCandidateHardPolicy(airSquat, resolveHardFilterPolicyFromConstraints(bwFullGym))
+        .admitted
+    ).toBe(true);
+    expect(
+      evaluateMetconCandidateHardPolicy(airSquat, resolveHardFilterPolicyFromConstraints(bwEmpty))
+        .admitted
+    ).toBe(true);
+
+    // Zero-load requiring equipment (toes_to_bar) or environment (push_up_piedi_rialzati)
+    const toesToBar = allCandidates.find(c => c.variantId === 'toes_to_bar')!;
+    const elevatedPushUp = allCandidates.find(c => c.variantId === 'push_up_piedi_rialzati')!;
+    expect(toesToBar.metadata.loadMode).toBe('none');
+    expect(elevatedPushUp.metadata.loadMode).toBe('none');
+
+    // Admitted when inventory satisfies equipment/environment
+    expect(
+      evaluateMetconCandidateHardPolicy(toesToBar, resolveHardFilterPolicyFromConstraints(bwFullGym))
+        .admitted
+    ).toBe(true);
+    expect(
+      evaluateMetconCandidateHardPolicy(
+        elevatedPushUp,
+        resolveHardFilterPolicyFromConstraints(bwFullGym)
+      ).admitted
+    ).toBe(true);
+
+    // Excluded when equipment/environment is absent
+    expect(
+      evaluateMetconCandidateHardPolicy(toesToBar, resolveHardFilterPolicyFromConstraints(bwEmpty))
+        .admitted
+    ).toBe(false);
+    expect(
+      evaluateMetconCandidateHardPolicy(
+        elevatedPushUp,
+        resolveHardFilterPolicyFromConstraints(bwEmpty)
+      ).admitted
+    ).toBe(false);
+
+    // Loaded movement (loadMode: 'required') -> excluded under bodyweightOnly even in full_gym
+    const kbSwing = allCandidates.find(c => c.variantId === 'kb_swing')!;
+    expect(kbSwing.metadata.loadMode).toBe('required');
+    const loadedRes = evaluateMetconCandidateHardPolicy(
+      kbSwing,
+      resolveHardFilterPolicyFromConstraints(bwFullGym)
+    );
+    expect(loadedRes.admitted).toBe(false);
+    expect(loadedRes.reasons).toContain('bodyweight_filter_mismatch');
+
+    // Full catalog bodyweightOnly parity with B1A baseline (full_gym, allowConditional=true, advanced)
+    const bwCounts: Record<string, number> = {};
+    for (const format of ['amrap', 'for_time', 'emom'] as const) {
+      const c = buildFullConstraints({
+        format,
+        allowConditional: true,
+        userLevel: 'advanced',
+        inventory: FULL_GYM_INVENTORY,
+        bodyweightOnly: true,
+      });
+      const hf = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
+        inventory: FULL_GYM_INVENTORY,
+        format,
+        allowConditional: true,
+        userLevel: 'advanced',
+        bodyweightOnly: true,
+      });
+      const sgAdmitted = getAdmittedIdsViaSpaceGenerator(allCandidates, c);
+      expect(Array.from(sgAdmitted).sort()).toEqual(
+        hf.admittedVariants.map(v => v.id).sort()
+      );
+      bwCounts[format] = sgAdmitted.size;
+    }
+    expect(bwCounts).toEqual({
+      amrap: 26,
+      for_time: 26,
+      emom: 27,
+    });
+  });
+
+  // 6.5 declared_limitation semantics
+  it('6.5 keeps generic declared_limitation tokens informative while explicit high-impact tokens still exclude', () => {
+    const highImpactCand = allCandidates.find(c => c.variantId === 'box_jump')!;
+    expect(highImpactCand.metadata.eligibilityRestrictions).toContain(
+      'high_impact_excluded_post_fatigue'
+    );
+
+    const genericLimitationConstraints = buildFullConstraints({
+      format: 'amrap',
+      allowConditional: true,
+      userLevel: 'advanced',
+      declaredLimitations: ['custom_shoulder_note', 'avoid_boring_moves'],
+    });
+    const genericContext = analyzeMetconContext({
+      mode: 'standalone',
+      context: {
+        inventory: FULL_GYM_INVENTORY,
+        declaredLimitations: ['custom_shoulder_note', 'avoid_boring_moves'],
+      },
+    });
+    expect(
+      evaluateCandidateHardConstraints(highImpactCand.variant, {
+        inventory: FULL_GYM_INVENTORY,
+        contextAnalysis: genericContext,
+        format: 'amrap',
+        allowConditional: true,
+        userLevel: 'advanced',
+      }).admitted
+    ).toBe(true);
+    expect(
+      evaluateMetconCandidateHardPolicy(
+        highImpactCand,
+        resolveHardFilterPolicyFromConstraints(genericLimitationConstraints)
+      ).admitted
+    ).toBe(true);
+
+    // Explicit high-impact limitation token -> still excluded in both HF and SG
+    const explicitHighImpactConstraints = buildFullConstraints({
+      format: 'amrap',
+      allowConditional: true,
+      userLevel: 'advanced',
+      declaredLimitations: ['no_high_impact'],
+    });
+    const explicitContext = analyzeMetconContext({
+      mode: 'standalone',
+      context: {
+        inventory: FULL_GYM_INVENTORY,
+        declaredLimitations: ['no_high_impact'],
+      },
+    });
+    const hfHigh = evaluateCandidateHardConstraints(highImpactCand.variant, {
+      inventory: FULL_GYM_INVENTORY,
+      contextAnalysis: explicitContext,
+      format: 'amrap',
+      allowConditional: true,
+      userLevel: 'advanced',
+    });
+    expect(hfHigh.admitted).toBe(false);
+    expect(hfHigh.reasons).toContain('explicit_context_restriction');
+    const sgHigh = evaluateMetconCandidateHardPolicy(
+      highImpactCand,
+      resolveHardFilterPolicyFromConstraints(explicitHighImpactConstraints)
+    );
+    expect(sgHigh.admitted).toBe(false);
+    expect(sgHigh.reasons).toContain('explicit_context_restriction');
+  });
+
+  // 6.6 Inventory, policy validation, and redundancyGroup normalization
+  it('6.6 fails closed on invalid/missing/duplicate inventory and invalid policy fields while normalizing redundancyGroup', () => {
+    const template = makeMockCandidate({ variantId: 'inv_clean' });
+    const clean = makeMockCandidate({
+      variantId: 'inv_clean',
+      metadata: { ...template.metadata, redundancyGroup: ' Push_Grp ' },
+    });
+
+    const base = makeTestConstraints();
+
+    // Invalid equipment token
+    const badEq = makeTestConstraints({
+      hardConstraints: base.hardConstraints.map(hc =>
+        hc.kind === 'inventory_required' ? { ...hc, value: ['magic_wand'] } : hc
+      ),
+    });
+    const badEqPolicy = resolveHardFilterPolicyFromConstraints(badEq);
+    expect(badEqPolicy.inventoryResolution.status).toBe('invalid');
+    expect(evaluateMetconCandidateHardPolicy(clean, badEqPolicy).admitted).toBe(false);
+
+    // Invalid env: token
+    const badEnv = makeTestConstraints({
+      hardConstraints: base.hardConstraints.map(hc =>
+        hc.kind === 'inventory_required' ? { ...hc, value: ['env:moon_gravity'] } : hc
+      ),
+    });
+    expect(resolveHardFilterPolicyFromConstraints(badEnv).inventoryResolution.status).toBe(
+      'invalid'
+    );
+    expect(
+      evaluateMetconCandidateHardPolicy(clean, resolveHardFilterPolicyFromConstraints(badEnv))
+        .admitted
+    ).toBe(false);
+
+    // Non-string token
+    const nonStr = makeTestConstraints({
+      hardConstraints: base.hardConstraints.map(hc =>
+        hc.kind === 'inventory_required' ? { ...hc, value: [123 as any] } : hc
+      ),
+    });
+    expect(resolveHardFilterPolicyFromConstraints(nonStr).inventoryResolution.status).toBe(
+      'invalid'
+    );
+
+    // Missing inventory_required / constraints undefined
+    const noInv = makeTestConstraints({
+      hardConstraints: base.hardConstraints.filter(hc => hc.kind !== 'inventory_required'),
+    });
+    expect(resolveHardFilterPolicyFromConstraints(noInv).inventoryResolution.status).toBe(
+      'unspecified'
+    );
+    expect(
+      evaluateMetconCandidateHardPolicy(clean, resolveHardFilterPolicyFromConstraints(noInv))
+        .admitted
+    ).toBe(false);
+    expect(
+      resolveHardFilterPolicyFromConstraints(undefined).inventoryResolution.status
+    ).toBe('unspecified');
+
+    // Duplicate inventory_required
+    const dupInv = makeTestConstraints({
+      hardConstraints: [
+        ...base.hardConstraints,
+        {
+          id: 'dup_inv',
+          kind: 'inventory_required',
+          origin: 'request',
+          description: 'Duplicate inventory',
+          value: DEFAULT_TEST_INVENTORY_TOKENS,
+        },
+      ],
+    });
+    expect(resolveHardFilterPolicyFromConstraints(dupInv).inventoryResolution.status).toBe(
+      'invalid'
+    );
+
+    // Missing equipmentRequirements on candidate metadata
+    const missingEqReq = makeMockCandidate({
+      variantId: 'missing_eq_req',
+      metadata: { ...template.metadata, equipmentRequirements: undefined as any },
+    });
+    expect(
+      evaluateMetconCandidateHardPolicy(
+        missingEqReq,
+        resolveHardFilterPolicyFromConstraints(base)
+      ).admitted
+    ).toBe(false);
+
+    // Invalid user_technical_level_cap, conflicting allowed_format, non-boolean bodyweight_only
+    const badLevel = makeTestConstraints({
+      hardConstraints: [
+        ...base.hardConstraints,
+        {
+          id: 'bad_lvl',
+          kind: 'user_technical_level_cap',
+          origin: 'request',
+          description: 'Invalid level',
+          value: 'wizard',
+        },
+      ],
+    });
+    expect(resolveHardFilterPolicyFromConstraints(badLevel).hasInvalidConstraintPolicy).toBe(true);
+    expect(resolveHardFilterPolicyFromConstraints(badLevel).userLevel).toBeNull();
+
+    const conflictingFormats = makeTestConstraints({
+      hardConstraints: [
+        ...base.hardConstraints,
+        {
+          id: 'fmt_1',
+          kind: 'allowed_format',
+          origin: 'request',
+          description: 'amrap',
+          value: 'amrap',
+        },
+        {
+          id: 'fmt_2',
+          kind: 'allowed_format',
+          origin: 'request',
+          description: 'emom',
+          value: 'emom',
+        },
+      ],
+    });
+    expect(
+      resolveHardFilterPolicyFromConstraints(conflictingFormats).hasInvalidConstraintPolicy
+    ).toBe(true);
+
+    const badBw = makeTestConstraints({
+      hardConstraints: [
+        ...base.hardConstraints,
+        {
+          id: 'bad_bw',
+          kind: 'bodyweight_only',
+          origin: 'request',
+          description: 'Non-boolean bodyweight flag',
+          value: 'true',
+        },
+      ],
+    });
+    expect(resolveHardFilterPolicyFromConstraints(badBw).hasInvalidConstraintPolicy).toBe(true);
+
+    // Redundancy group case/whitespace normalization
+    const normPolicy = resolveHardFilterPolicyFromConstraints(base, ['  push_grp  ']);
+    expect(normPolicy.excludedRedundancyGroups).toContain('push_grp');
+    const rgRes = evaluateMetconCandidateHardPolicy(clean, normPolicy);
+    expect(rgRes.admitted).toBe(false);
+    expect(rgRes.reasons).toContain('redundancy_conflict');
+  });
+
+  // 6.8 Full built-in 101-variant catalog parity vs B1A baseline
+  it('6.8 matches B1A 101-variant catalog counts and exact HF<->SG parity across formats and levels', () => {
+    expect(INITIAL_EXERCISE_VARIANTS).toHaveLength(101);
+    expect(allCandidates).toHaveLength(73); // 57 eligible + 16 conditional
+    expect(allPools.excludedVariantsCount).toBe(28); // 28 not_eligible
+
+    // Verify even manually-wrapped not_eligible variants are blocked by Space Generator
+    const notEligibleVariants = INITIAL_EXERCISE_VARIANTS.filter(
+      v => v.metconMetadata?.eligibility === 'not_eligible'
+    );
+    expect(notEligibleVariants).toHaveLength(28);
+    const advConstraints = buildFullConstraints({
+      format: 'amrap',
+      allowConditional: true,
+      userLevel: 'advanced',
+    });
+    for (const nev of notEligibleVariants) {
+      const wrapped = makeMockCandidate({
+        variantId: nev.id,
+        variant: nev,
+        metadata: nev.metconMetadata,
+      });
+      expect(
+        generateCandidateSpaceWithDiagnostics({
+          functionalCandidates: [wrapped],
+          cardioCandidates: [],
+          targetFunctionalCount: 1,
+          constraints: advConstraints,
+          options: { cardioPolicy: 'prohibited' },
+        }).tuples
+      ).toHaveLength(0);
+    }
+
+    const scenarios: Array<{
+      label: string;
+      allowConditional: boolean;
+      userLevel: 'intermediate' | 'advanced';
+      excludeHighImpactPostFatigue?: boolean;
+      expected: Record<'amrap' | 'for_time' | 'emom', number>;
+    }> = [
+      {
+        label: 'allowConditional=false, intermediate',
+        allowConditional: false,
+        userLevel: 'intermediate',
+        expected: { amrap: 57, for_time: 57, emom: 57 },
+      },
+      {
+        label: 'allowConditional=true, intermediate',
+        allowConditional: true,
+        userLevel: 'intermediate',
+        expected: { amrap: 58, for_time: 57, emom: 61 },
+      },
+      {
+        label: 'allowConditional=true, advanced',
+        allowConditional: true,
+        userLevel: 'advanced',
+        expected: { amrap: 59, for_time: 58, emom: 62 },
+      },
+      {
+        label: 'allowConditional=true, advanced, excludeHighImpactPostFatigue=true',
+        allowConditional: true,
+        userLevel: 'advanced',
+        excludeHighImpactPostFatigue: true,
+        expected: { amrap: 50, for_time: 49, emom: 53 },
+      },
+    ];
+
+    const reachableConditionals = new Set<string>();
+
+    for (const s of scenarios) {
+      for (const format of ['amrap', 'for_time', 'emom'] as const) {
+        const hf = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
+          inventory: FULL_GYM_INVENTORY,
+          format,
+          allowConditional: s.allowConditional,
+          userLevel: s.userLevel,
+          excludeHighImpactPostFatigue: s.excludeHighImpactPostFatigue,
+        });
+        const constraints = buildFullConstraints({
+          format,
+          allowConditional: s.allowConditional,
+          userLevel: s.userLevel,
+          excludeHighImpactPostFatigue: s.excludeHighImpactPostFatigue,
+        });
+
+        const hfIds = new Set(hf.admittedVariants.map(v => v.id));
+        const sgIds = getAdmittedIdsViaSpaceGenerator(allCandidates, constraints);
+
+        const onlyHF = Array.from(hfIds).filter(id => !sgIds.has(id)).sort();
+        const onlySG = Array.from(sgIds).filter(id => !hfIds.has(id)).sort();
+
+        expect(onlyHF, `${s.label} [${format}] onlyHF`).toEqual([]);
+        expect(onlySG, `${s.label} [${format}] onlySG`).toEqual([]);
+        expect(hfIds.size, `${s.label} [${format}] count`).toBe(s.expected[format]);
+
+        if (s.allowConditional && s.userLevel === 'advanced' && !s.excludeHighImpactPostFatigue) {
+          for (const v of hf.admittedVariants) {
+            if (v.metconMetadata?.eligibility === 'conditional') {
+              reachableConditionals.add(v.id);
+            }
+          }
+        }
+      }
+    }
+
+    // Exact 5 reachable conditionals vs 11 blocked conditionals (B1A baseline)
+    expect(Array.from(reachableConditionals).sort()).toEqual([
+      'air_squat_fermo',
+      'floor_press_manubri',
+      'goblet_squat_pausa',
+      'kb_snatch',
+      'plank_isometrico',
+    ]);
+
+    const blockedConditionals = [
+      'clean_and_jerk_bilanciere',
+      'front_squat',
+      'handstand_pushup',
+      'muscle_up',
+      'overhead_squat',
+      'power_clean_bilanciere',
+      'push_press_bilanciere',
+      'snatch_bilanciere',
+      'stacco_manubri',
+      'stacco_rumeno_manubri',
+      'stacco_terra_bilanciere',
+    ];
+    for (const id of blockedConditionals) {
+      expect(reachableConditionals.has(id)).toBe(false);
     }
   });
 });

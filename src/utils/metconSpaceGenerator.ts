@@ -1,24 +1,16 @@
 import type { MetconConstraintSet } from '../types/metconEngine';
 import type {
   ExerciseVariant,
-  MetconConfig,
-  MetconEnvironmentRequirement,
   MetconEquipmentRequirementGroup,
-  MetconEquipmentToken,
   MetconExerciseMetadata,
   MetconPrescriptionRange,
-  TechnicalComplexityLevel,
 } from '../types/workout';
-import {
-  isValidMetconEnvironmentRequirement,
-  isValidMetconEquipmentToken,
-  normalizeRedundancyGroup,
-} from './metconCatalog';
+import { normalizeRedundancyGroup } from './metconCatalog';
 import type { MetconCandidate } from './metconCandidateAdapter';
 import {
-  isEquipmentRequirementSatisfied,
-  isEnvironmentRequirementSatisfied,
-  isLoadModeCompatible,
+  evaluateMetconCandidateHardPolicy,
+  resolveHardFilterPolicyFromConstraints,
+  type ResolvedMetconHardPolicy,
 } from './metconHardFilter';
 import { createMulberry32Prng, hashSeedToUint32 } from './metconSeed';
 
@@ -77,12 +69,6 @@ export interface GenerateMetconSpaceResult {
   readonly tuples: readonly CandidateTuple[];
   readonly diagnostics: MetconSpaceGenerationDiagnostics;
 }
-
-const COMPLEXITY_ORDER: Readonly<Record<TechnicalComplexityLevel, number>> = Object.freeze({
-  beginner: 1,
-  intermediate: 2,
-  advanced: 3,
-});
 
 function compareAsciiStrings(a: string, b: string): number {
   if (a === b) return 0;
@@ -584,190 +570,21 @@ function deduplicateCandidatePool(
   return Object.freeze(result);
 }
 
-function parseInventoryHardConstraintValue(rawValue: unknown): {
-  availableEquipment: MetconEquipmentToken[];
-  availableEnvironment: MetconEnvironmentRequirement[];
-} | null {
-  if (!Array.isArray(rawValue)) return null;
-  const availableEquipment: MetconEquipmentToken[] = [];
-  const availableEnvironment: MetconEnvironmentRequirement[] = [];
-  for (const item of rawValue) {
-    if (typeof item !== 'string') continue;
-    if (item.startsWith('env:')) {
-      const envToken = item.slice(4);
-      if (isValidMetconEnvironmentRequirement(envToken)) {
-        availableEnvironment.push(envToken);
-      }
-    } else if (isValidMetconEquipmentToken(item)) {
-      availableEquipment.push(item);
-    }
-  }
-  return { availableEquipment, availableEnvironment };
-}
-
 /**
- * Checks candidate against constraints supplied to the generator.
- * Enforces every hard constraint in `MetconConstraintSet` consistently with `metconHardFilter`.
+ * Checks candidate against the unified fail-closed hard policy from `metconHardFilter.ts`.
+ * Direct callers cannot bypass eligibility, restrictions, inventory, format, or metadata
+ * integrity checks even when invoking `metconSpaceGenerator` without prior Hard Filter runs.
  */
 function isCandidateCompatibleWithConstraints(
   candidate: MetconCandidate,
-  constraints: MetconConstraintSet | null | undefined,
-  excludedVariantIdsSet: ReadonlySet<string>,
-  excludedGroupsSet: ReadonlySet<string>
+  hardPolicy: ResolvedMetconHardPolicy,
+  excludedVariantIdsSet: ReadonlySet<string>
 ): boolean {
-  if (excludedVariantIdsSet.has(candidate.variantId)) {
+  if (!candidate || excludedVariantIdsSet.has(candidate.variantId)) {
     return false;
   }
 
-  const group = getCandidateRedundancyGroup(candidate);
-  if (group !== null && excludedGroupsSet.has(group)) {
-    return false;
-  }
-
-  if (!constraints) {
-    return true;
-  }
-
-  const restrictions = candidate.metadata?.eligibilityRestrictions ?? [];
-  const allowedFormats = candidate.allowedFormats ?? candidate.metadata?.allowedFormats;
-
-  // 1. Technical level cap + technical_skill_required
-  let effectiveUserLevel: TechnicalComplexityLevel = constraints.userLevel ?? 'intermediate';
-  const levelCapHc = constraints.hardConstraints?.find(
-    hc => hc.kind === 'user_technical_level_cap' && typeof hc.value === 'string'
-  );
-  if (levelCapHc && typeof levelCapHc.value === 'string' && levelCapHc.value in COMPLEXITY_ORDER) {
-    effectiveUserLevel = levelCapHc.value as TechnicalComplexityLevel;
-  }
-
-  const candidateLevel = candidate.metadata?.technicalComplexity ?? 'intermediate';
-  const userLevelCap = COMPLEXITY_ORDER[effectiveUserLevel] ?? 2;
-  const candidateRank = COMPLEXITY_ORDER[candidateLevel] ?? 2;
-  if (candidateRank > userLevelCap) {
-    return false;
-  }
-  if (
-    restrictions.includes('technical_skill_required') &&
-    effectiveUserLevel !== 'advanced'
-  ) {
-    return false;
-  }
-
-  // 2. High-impact post-fatigue exclusion (strictly restriction-driven, matching metconHardFilter)
-  const hasHighImpactHc = constraints.hardConstraints?.some(
-    hc => hc.kind === 'exclude_high_impact_post_fatigue'
-  );
-  if (constraints.excludeHighImpactPostFatigue || hasHighImpactHc) {
-    if (restrictions.includes('high_impact_excluded_post_fatigue')) {
-      return false;
-    }
-  }
-
-  // 3. Excluded redundancy groups from constraints (normalized)
-  if (
-    constraints.excludedRedundancyGroups &&
-    constraints.excludedRedundancyGroups.length > 0 &&
-    group !== null
-  ) {
-    if (
-      constraints.excludedRedundancyGroups.some(
-        g => normalizeRedundancyGroup(g) === group
-      )
-    ) {
-      return false;
-    }
-  }
-
-  // 4. Restriction policies (isolation, machine/rack, low_fatigue_context, heavy_barbell_cycling, specific_formats_only)
-  if (restrictions.includes('isolation_non_metcon')) {
-    return false;
-  }
-  if (restrictions.includes('machine_or_rack_setup')) {
-    return false;
-  }
-  if (restrictions.includes('low_fatigue_context')) {
-    return false;
-  }
-  if (restrictions.includes('heavy_barbell_cycling')) {
-    return false;
-  }
-  if (
-    restrictions.includes('specific_formats_only') &&
-    (!Array.isArray(allowedFormats) || allowedFormats.length === 0)
-  ) {
-    return false;
-  }
-
-  // 5. Hard constraints items
-  if (constraints.hardConstraints) {
-    for (const hc of constraints.hardConstraints) {
-      if (hc.kind === 'bodyweight_only' && hc.value === true) {
-        if (!candidate.isBodyweight || candidate.metadata?.loadMode !== 'none') {
-          return false;
-        }
-      }
-      if (hc.kind === 'conditional_admission_gate') {
-        const el = candidate.metadata?.eligibility;
-        if (el === 'not_eligible') {
-          return false;
-        }
-        if (el === 'conditional' && hc.value === false) {
-          return false;
-        }
-      }
-      if (hc.kind === 'allowed_format' && typeof hc.value === 'string') {
-        const targetFmt = hc.value as MetconConfig['type'];
-        if (
-          Array.isArray(allowedFormats) &&
-          allowedFormats.length > 0 &&
-          !allowedFormats.includes(targetFmt)
-        ) {
-          return false;
-        }
-        if (
-          restrictions.includes('specific_formats_only') &&
-          (!Array.isArray(allowedFormats) || !allowedFormats.includes(targetFmt))
-        ) {
-          return false;
-        }
-      }
-      if (hc.kind === 'excluded_redundancy_group' && group !== null && Array.isArray(hc.value)) {
-        if (hc.value.some(g => normalizeRedundancyGroup(g) === group)) {
-          return false;
-        }
-      }
-      if (hc.kind === 'inventory_required') {
-        const parsedInv = parseInventoryHardConstraintValue(hc.value);
-        if (!parsedInv) {
-          return false;
-        }
-        const eqOk = isEquipmentRequirementSatisfied(
-          candidate.metadata?.equipmentRequirements,
-          parsedInv.availableEquipment
-        );
-        if (!eqOk) {
-          return false;
-        }
-        const envOk = isEnvironmentRequirementSatisfied(
-          candidate.metadata?.environmentRequirements,
-          parsedInv.availableEnvironment
-        );
-        if (!envOk) {
-          return false;
-        }
-        const loadOk = isLoadModeCompatible(
-          candidate.metadata?.loadMode,
-          candidate.metadata?.equipmentRequirements,
-          parsedInv.availableEquipment
-        );
-        if (!loadOk) {
-          return false;
-        }
-      }
-    }
-  }
-
-  return true;
+  return evaluateMetconCandidateHardPolicy(candidate, hardPolicy).admitted;
 }
 
 /**
@@ -1078,10 +895,9 @@ export function generateCandidateSpaceWithDiagnostics(
   const excludedVariantIdsSet = new Set<string>(
     options?.excludedVariantIds ?? []
   );
-  const excludedGroupsSet = new Set<string>(
-    (options?.excludedRedundancyGroups ?? [])
-      .map(g => normalizeRedundancyGroup(g))
-      .filter((g): g is string => g !== null)
+  const hardPolicy = resolveHardFilterPolicyFromConstraints(
+    constraints,
+    options?.excludedRedundancyGroups
   );
   const boundingSeed = options?.seed ?? 'canonical_default_bound';
 
@@ -1094,9 +910,8 @@ export function generateCandidateSpaceWithDiagnostics(
     if (
       isCandidateCompatibleWithConstraints(
         candidate,
-        constraints,
-        excludedVariantIdsSet,
-        excludedGroupsSet
+        hardPolicy,
+        excludedVariantIdsSet
       )
     ) {
       validFunctionalsAll.push(candidate);
@@ -1113,9 +928,8 @@ export function generateCandidateSpaceWithDiagnostics(
     if (
       isCandidateCompatibleWithConstraints(
         candidate,
-        constraints,
-        excludedVariantIdsSet,
-        excludedGroupsSet
+        hardPolicy,
+        excludedVariantIdsSet
       )
     ) {
       validCardioAll.push(candidate);

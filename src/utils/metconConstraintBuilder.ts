@@ -297,7 +297,8 @@ export function buildMetconConstraints(params: {
       id: 'hard_declared_limitations',
       kind: 'declared_limitation',
       origin: request.declaredLimitations.length > 0 ? 'request' : 'context',
-      description: 'Limitazioni esplicitamente dichiarate preservate come vincoli hard.',
+      description:
+        'Limitazioni esplicitamente dichiarate preservate a scopo informativo/diagnostico (solo i token espliciti di alto impatto attivano l’esclusione hard post-fatica).',
       value: mergedLimitations,
     });
   }
@@ -429,7 +430,8 @@ export function buildMetconConstraints(params: {
     value: DEFAULT_RESTRICTION_POLICIES.specific_formats_only,
   });
 
-  // Unverifiable & composition-level catalog restrictions stay in unresolvedConstraints.
+  // Unverifiable & composition-level catalog restrictions stay in unresolvedConstraints
+  // and remain unconditionally blocked by the shared hard-filter evaluator.
   unresolvedConstraints.push({
     id: 'unresolved_low_fatigue_context',
     key: 'low_fatigue_context',
@@ -437,13 +439,14 @@ export function buildMetconConstraints(params: {
     origin: 'catalog_restriction',
     restriction: 'low_fatigue_context',
     reason:
-      'La restrizione low_fatigue_context resta non verificabile in assenza di criteri validati: non viene dedotta da dati assenti o fatigueAdjustmentsApplied === false.',
+      'La restrizione low_fatigue_context resta non verificabile in assenza di criteri validati ed è bloccata incondizionatamente dal valutatore hard: non viene dedotta da dati assenti o fatigueAdjustmentsApplied === false.',
   });
   diagnostics.push({
     code: 'restriction_unverifiable',
     severity: 'info',
     field: 'restrictionPolicies.low_fatigue_context',
-    message: 'low_fatigue_context mantenuta come "unverifiable".',
+    message:
+      'low_fatigue_context mantenuta come "unverifiable" e bloccata incondizionatamente dal valutatore hard.',
   });
 
   unresolvedConstraints.push({
@@ -453,13 +456,14 @@ export function buildMetconConstraints(params: {
     origin: 'catalog_restriction',
     restriction: 'heavy_barbell_cycling',
     reason:
-      'La restrizione heavy_barbell_cycling richiede valutazione congiunta di intensità, contesto e composizione in una fase successiva.',
+      'La restrizione heavy_barbell_cycling richiede valutazione congiunta di intensità, contesto e composizione in una fase successiva e resta bloccata incondizionatamente dal valutatore hard.',
   });
   diagnostics.push({
     code: 'restriction_requires_composition',
     severity: 'info',
     field: 'restrictionPolicies.heavy_barbell_cycling',
-    message: 'heavy_barbell_cycling mantenuta come "requires_composition_evaluation".',
+    message:
+      'heavy_barbell_cycling mantenuta come "requires_composition_evaluation" e bloccata incondizionatamente dal valutatore hard.',
   });
 
   // 4. Context status diagnostics into unresolvedConstraints.
