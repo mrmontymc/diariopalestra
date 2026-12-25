@@ -52,7 +52,10 @@ import {
   METCON_INVENTORY_PRESETS,
   createUnspecifiedMetconInventory,
 } from './metconInventory';
-import { VALID_METCON_EMOM_MODES } from './metconTiming';
+import {
+  VALID_METCON_EMOM_MODES,
+  parsePrescribedSecondsValue
+} from './metconTiming';
 import { validateMetconMovementSemanticSnapshot } from './metconSemanticSnapshot';
 
 export const BACKUP_FORMAT = 'irontrack-backup' as const;
@@ -687,6 +690,24 @@ function validateMetconMovements(value: unknown, path: string): string | null {
     }
     if (m.distanceMeters !== undefined && !isNonNegativeFinite(m.distanceMeters)) {
       return failValidation(`${mPath}.distanceMeters`, 'distanza non valida');
+    }
+    if (m.durationSec !== undefined) {
+      if (!isPositiveFinite(m.durationSec)) {
+        return failValidation(`${mPath}.durationSec`, 'durata prescritta non valida');
+      }
+      if (m.prescriptionUnit !== 'secondi') {
+        return failValidation(
+          `${mPath}.durationSec`,
+          'durationSec non coerente con unità prescrizione'
+        );
+      }
+      const parsedSec = parsePrescribedSecondsValue(m.repsOrDist);
+      if (parsedSec !== null && Math.abs(m.durationSec - parsedSec) > 1e-6) {
+        return failValidation(
+          `${mPath}.durationSec`,
+          'durationSec non coerente con repsOrDist'
+        );
+      }
     }
     if (m.semanticSnapshot !== undefined) {
       const snapErr = validateMetconMovementSemanticSnapshot(

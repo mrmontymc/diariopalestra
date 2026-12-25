@@ -764,7 +764,10 @@ export function parsePrescribedSecondsValue(repsOrDist?: string): number | null 
  */
 export function evaluateEmomTemporalFeasibility(params: {
   movements: ReadonlyArray<
-    Pick<MetconMovementItem, 'variantId' | 'name' | 'repsOrDist' | 'prescriptionUnit'>
+    Pick<
+      MetconMovementItem,
+      'variantId' | 'name' | 'repsOrDist' | 'prescriptionUnit' | 'durationSec'
+    >
   >;
   targetRounds: number;
   emomIntervalSec?: number;
@@ -838,8 +841,66 @@ export function evaluateEmomTemporalFeasibility(params: {
     const unit = mov?.prescriptionUnit ?? null;
 
     if (unit === 'secondi') {
+      const hasDurationSec = mov.durationSec !== undefined;
+      const validDurationSec =
+        hasDurationSec &&
+        typeof mov.durationSec === 'number' &&
+        Number.isFinite(mov.durationSec) &&
+        mov.durationSec > 0
+          ? mov.durationSec
+          : null;
       const parsedSec = parsePrescribedSecondsValue(mov.repsOrDist);
-      if (parsedSec === null) {
+
+      if (hasDurationSec && validDurationSec === null) {
+        const msg = `${movName}: durationSec non valido (${String(mov.durationSec)}).`;
+        missingTimeMovements.push(movId);
+        missingData.push(msg);
+        temporalViolations.push(msg);
+        evaluatedMovements.push({
+          index: i,
+          variantId: movId,
+          name: movName,
+          prescriptionUnit: unit,
+          intervalSec,
+          availableWorkWindowSec: availableWorkWindowSecPerMovement,
+          occupiedWorkSec: null,
+          residualRestSec: null,
+          isWithinWindow: null,
+          exceededBySec: null,
+          evaluability: 'not_evaluable',
+          note: 'durationSec presente ma non valido: tempo occupato e recupero residuo non valutabili.'
+        });
+        continue;
+      }
+
+      if (
+        validDurationSec !== null &&
+        parsedSec !== null &&
+        Math.abs(validDurationSec - parsedSec) > 1e-6
+      ) {
+        const msg = `${movName}: conflitto tra durationSec (${validDurationSec}s) e repsOrDist ("${String(mov.repsOrDist)}", ${parsedSec}s).`;
+        missingTimeMovements.push(movId);
+        missingData.push(msg);
+        temporalViolations.push(msg);
+        evaluatedMovements.push({
+          index: i,
+          variantId: movId,
+          name: movName,
+          prescriptionUnit: unit,
+          intervalSec,
+          availableWorkWindowSec: availableWorkWindowSecPerMovement,
+          occupiedWorkSec: null,
+          residualRestSec: null,
+          isWithinWindow: null,
+          exceededBySec: null,
+          evaluability: 'not_evaluable',
+          note: 'Conflitto esplicito tra durationSec e repsOrDist: tempo occupato e recupero residuo non determinabili.'
+        });
+        continue;
+      }
+
+      const effectiveSec = validDurationSec ?? parsedSec;
+      if (effectiveSec === null) {
         missingTimeMovements.push(movId);
         missingData.push(
           `${movName}: durata in secondi non interpretabile ("${String(mov.repsOrDist)}").`
@@ -862,10 +923,10 @@ export function evaluateEmomTemporalFeasibility(params: {
       }
 
       knownSecondsCount++;
-      knownSecondsSum += parsedSec;
+      knownSecondsSum += effectiveSec;
       verifiedMovements.push(movId);
 
-      const rawDiff = availableWorkWindowSecPerMovement - parsedSec;
+      const rawDiff = availableWorkWindowSecPerMovement - effectiveSec;
       if (rawDiff >= 0) {
         evaluatedMovements.push({
           index: i,
@@ -874,20 +935,20 @@ export function evaluateEmomTemporalFeasibility(params: {
           prescriptionUnit: unit,
           intervalSec,
           availableWorkWindowSec: availableWorkWindowSecPerMovement,
-          occupiedWorkSec: parsedSec,
+          occupiedWorkSec: effectiveSec,
           residualRestSec: rawDiff,
           isWithinWindow: true,
           exceededBySec: null,
           evaluability: 'evaluable',
           note:
             rawDiff === 0
-              ? `Tempo occupato (${parsedSec}s) pari alla finestra disponibile (${availableWorkWindowSecPerMovement}s): recupero residuo esplicito 0s.`
-              : `Tempo occupato ${parsedSec}s su ${availableWorkWindowSecPerMovement}s disponibili (recupero residuo ${rawDiff}s).`
+              ? `Tempo occupato (${effectiveSec}s) pari alla finestra disponibile (${availableWorkWindowSecPerMovement}s): recupero residuo esplicito 0s.`
+              : `Tempo occupato ${effectiveSec}s su ${availableWorkWindowSecPerMovement}s disponibili (recupero residuo ${rawDiff}s).`
         });
       } else {
         const excess = Math.abs(rawDiff);
         temporalViolations.push(
-          `Movimento[${i}] (${movName}): durata prescritta (${parsedSec}s) superiore al tempo disponibile (${availableWorkWindowSecPerMovement}s, eccedenza ${excess}s).`
+          `Movimento[${i}] (${movName}): durata prescritta (${effectiveSec}s) superiore al tempo disponibile (${availableWorkWindowSecPerMovement}s, eccedenza ${excess}s).`
         );
         evaluatedMovements.push({
           index: i,
@@ -896,20 +957,26 @@ export function evaluateEmomTemporalFeasibility(params: {
           prescriptionUnit: unit,
           intervalSec,
           availableWorkWindowSec: availableWorkWindowSecPerMovement,
-          occupiedWorkSec: parsedSec,
+          occupiedWorkSec: effectiveSec,
           residualRestSec: null,
           isWithinWindow: false,
           exceededBySec: excess,
           evaluability: 'evaluable',
-          note: `Violazione temporale: ${parsedSec}s supera la finestra disponibile (${availableWorkWindowSecPerMovement}s) di ${excess}s; recupero residuo impossibile.`
+          note: `Violazione temporale: ${effectiveSec}s supera la finestra disponibile (${availableWorkWindowSecPerMovement}s) di ${excess}s; recupero residuo impossibile.`
         });
       }
     } else {
       missingTimeMovements.push(movId);
       const unitDesc = unit ?? 'unità non specificata';
-      missingData.push(
-        `${movName}: prescrizione in ${unitDesc} priva di durata esplicita in secondi (tempo occupato e recupero residuo non determinabili).`
-      );
+      if (mov.durationSec !== undefined) {
+        const msg = `${movName}: durationSec (${String(mov.durationSec)}) non coerente con prescrizione in ${unitDesc}.`;
+        temporalViolations.push(msg);
+        missingData.push(msg);
+      } else {
+        missingData.push(
+          `${movName}: prescrizione in ${unitDesc} priva di durata esplicita in secondi (tempo occupato e recupero residuo non determinabili).`
+        );
+      }
       evaluatedMovements.push({
         index: i,
         variantId: movId,
@@ -1023,7 +1090,10 @@ export function evaluateContinuousTemporalFeasibility(params: {
   timeCapSec: number;
   targetRounds?: number;
   movements: ReadonlyArray<
-    Pick<MetconMovementItem, 'variantId' | 'name' | 'repsOrDist' | 'prescriptionUnit'>
+    Pick<
+      MetconMovementItem,
+      'variantId' | 'name' | 'repsOrDist' | 'prescriptionUnit' | 'durationSec'
+    >
   >;
 }): ContinuousTemporalFeasibilityReport {
   const safeMovements = Array.isArray(params.movements) ? params.movements : [];
@@ -1034,9 +1104,32 @@ export function evaluateContinuousTemporalFeasibility(params: {
     const movName = mov?.name || mov?.variantId || `mov_${i}`;
     if (mov?.prescriptionUnit !== 'secondi') {
       const unitDesc = mov?.prescriptionUnit ?? 'unità non specificata';
-      missingData.push(
-        `${movName}: prescrizione in ${unitDesc} senza durata esplicita di esecuzione o transizione.`
-      );
+      if (mov?.durationSec !== undefined) {
+        missingData.push(
+          `${movName}: durationSec (${String(mov.durationSec)}) non coerente con prescrizione in ${unitDesc}.`
+        );
+      } else {
+        missingData.push(
+          `${movName}: prescrizione in ${unitDesc} senza durata esplicita di esecuzione o transizione.`
+        );
+      }
+    } else if (mov?.durationSec !== undefined) {
+      const validDurationSec =
+        typeof mov.durationSec === 'number' &&
+        Number.isFinite(mov.durationSec) &&
+        mov.durationSec > 0
+          ? mov.durationSec
+          : null;
+      const parsedSec = parsePrescribedSecondsValue(mov.repsOrDist);
+      if (validDurationSec === null) {
+        missingData.push(
+          `${movName}: durationSec non valido (${String(mov.durationSec)}).`
+        );
+      } else if (parsedSec !== null && Math.abs(validDurationSec - parsedSec) > 1e-6) {
+        missingData.push(
+          `${movName}: conflitto tra durationSec (${validDurationSec}s) e repsOrDist ("${String(mov.repsOrDist)}", ${parsedSec}s).`
+        );
+      }
     }
   }
   if (params.type === 'for_time') {

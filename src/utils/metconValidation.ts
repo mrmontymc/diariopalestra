@@ -72,7 +72,11 @@ function validateMovementItem(
       if (typeof mov.repsNum !== 'number' || !Number.isFinite(mov.repsNum) || mov.repsNum <= 0) {
         errors.push(`${label}: repsNum non valido per unità 'ripetizioni'.`);
       }
-      if (mov.caloriesKcal !== undefined || mov.distanceMeters !== undefined) {
+      if (
+        mov.caloriesKcal !== undefined ||
+        mov.distanceMeters !== undefined ||
+        mov.durationSec !== undefined
+      ) {
         errors.push(`${label}: campi numerici incoerenti con unità 'ripetizioni'.`);
       }
       break;
@@ -84,7 +88,11 @@ function validateMovementItem(
       ) {
         errors.push(`${label}: caloriesKcal non valido per unità 'calorie'.`);
       }
-      if (mov.repsNum !== undefined || mov.distanceMeters !== undefined) {
+      if (
+        mov.repsNum !== undefined ||
+        mov.distanceMeters !== undefined ||
+        mov.durationSec !== undefined
+      ) {
         errors.push(`${label}: campi numerici incoerenti con unità 'calorie'.`);
       }
       break;
@@ -96,7 +104,11 @@ function validateMovementItem(
       ) {
         errors.push(`${label}: distanceMeters non valido per unità 'metri'.`);
       }
-      if (mov.repsNum !== undefined || mov.caloriesKcal !== undefined) {
+      if (
+        mov.repsNum !== undefined ||
+        mov.caloriesKcal !== undefined ||
+        mov.durationSec !== undefined
+      ) {
         errors.push(`${label}: campi numerici incoerenti con unità 'metri'.`);
       }
       break;
@@ -108,10 +120,29 @@ function validateMovementItem(
       ) {
         errors.push(`${label}: campi numerici incoerenti con unità 'secondi'.`);
       }
+      let validDurationSec: number | null = null;
+      if (mov.durationSec !== undefined) {
+        if (
+          typeof mov.durationSec !== 'number' ||
+          !Number.isFinite(mov.durationSec) ||
+          mov.durationSec <= 0
+        ) {
+          errors.push(`${label}: durationSec non valido per unità 'secondi'.`);
+        } else {
+          validDurationSec = mov.durationSec;
+        }
+      }
       const parsedSec =
         typeof mov.repsOrDist === 'string' ? parsePrescribedSecondsValue(mov.repsOrDist) : null;
       if (parsedSec === null) {
         errors.push(`${label}: durata in secondi non interpretabile (${String(mov.repsOrDist)}).`);
+      } else if (
+        validDurationSec !== null &&
+        Math.abs(validDurationSec - parsedSec) > 1e-6
+      ) {
+        errors.push(
+          `${label}: durationSec (${validDurationSec}) non coerente con repsOrDist (${parsedSec}s).`
+        );
       }
       break;
     }
@@ -198,7 +229,9 @@ export function validateGeneratedMetcon(
       for (let i = 0; i < expectedAll.length; i++) {
         if (
           candidate.allMovements[i]?.variantId !== expectedAll[i]?.variantId ||
-          candidate.allMovements[i]?.repsOrDist !== expectedAll[i]?.repsOrDist
+          candidate.allMovements[i]?.repsOrDist !== expectedAll[i]?.repsOrDist ||
+          candidate.allMovements[i]?.prescriptionUnit !== expectedAll[i]?.prescriptionUnit ||
+          candidate.allMovements[i]?.durationSec !== expectedAll[i]?.durationSec
         ) {
           errors.push(`allMovements[${i}] non corrisponde a cardio/functionalMovements.`);
         }

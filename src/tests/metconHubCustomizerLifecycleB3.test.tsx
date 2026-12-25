@@ -2,7 +2,10 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import {
+  hasStructuralMovementChange,
+  MetconCustomizerModal
+} from '../components/MetconCustomizerModal';
 import { MetconHubModal } from '../components/MetconHubModal';
 import { HeartRateProvider } from '../context/HeartRateContext';
 import { TabUiStateProvider } from '../context/TabUiStateContext';
@@ -894,6 +897,100 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
       const wodLog = onApply.mock.calls[0][0] as Record<string, unknown>;
       expect('generationMetadata' in wodLog).toBe(false);
       expect('diagnostics' in wodLog).toBe(false);
+    });
+  });
+
+  describe('M.4.3.4-B3-F1 — Coerenza durationSec e invalidazione strutturale', () => {
+    it('rileva variazioni del solo durationSec in hasStructuralMovementChange', () => {
+      const base = {
+        variantId: 'air_bike',
+        name: 'Air bike',
+        repsOrDist: '30 sec',
+        prescriptionUnit: 'secondi' as const,
+        durationSec: 30
+      };
+      expect(hasStructuralMovementChange(base, { ...base })).toBe(false);
+      expect(hasStructuralMovementChange(base, { ...base, durationSec: 45 })).toBe(true);
+      expect(hasStructuralMovementChange(base, { ...base, durationSec: undefined })).toBe(true);
+      expect(hasStructuralMovementChange({ ...base, durationSec: undefined }, base)).toBe(true);
+      expect(hasStructuralMovementChange(base, { ...base, durationSec: 0 })).toBe(true);
+      expect(hasStructuralMovementChange(base, { ...base, durationSec: Number.NaN })).toBe(true);
+    });
+
+    it('riallinea 30 sec -> 45 sec, rimuove durationSec su 30 sec -> 15 rip e preserva i record legacy', () => {
+      const gen = makeGeneratedProposal({ type: 'emom' });
+      const timedLog: MetconResultLog = {
+        ...makeMetconLogFromGen(gen),
+        movements: [
+          {
+            variantId: 'air_bike',
+            name: 'Air bike',
+            repsOrDist: '30 sec',
+            prescriptionUnit: 'secondi',
+            durationSec: 30
+          },
+          {
+            variantId: 'plank_isometrico',
+            name: 'Plank Legacy',
+            repsOrDist: '30 sec',
+            prescriptionUnit: 'secondi'
+          }
+        ]
+      };
+
+      const onApply = vi.fn();
+      const { unmount } = renderWithProviders(
+        <MetconCustomizerModal
+          isOpen={true}
+          onClose={vi.fn()}
+          onApply={onApply}
+          currentMetcon={timedLog}
+          initialDiagnostics={extractMetconUiDiagnostics(gen)}
+        />
+      );
+
+      expect(
+        screen.getByTestId('customizer-metcon-generation-diagnostics')
+      ).toBeInTheDocument();
+
+      const targetInputs = screen.getAllByDisplayValue('30 sec');
+      fireEvent.change(targetInputs[0], { target: { value: '45 sec' } });
+      fireEvent.change(targetInputs[1], { target: { value: '45 sec' } });
+
+      expect(
+        screen.queryByTestId('customizer-metcon-generation-diagnostics')
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      const appliedAligned = onApply.mock.calls[0][0] as MetconResultLog;
+      expect(appliedAligned.movements[0].repsOrDist).toBe('45 sec');
+      expect(appliedAligned.movements[0].durationSec).toBe(45);
+      expect(appliedAligned.movements[1].repsOrDist).toBe('45 sec');
+      expect('durationSec' in appliedAligned.movements[1]).toBe(false);
+
+      unmount();
+      onApply.mockClear();
+
+      renderWithProviders(
+        <MetconCustomizerModal
+          isOpen={true}
+          onClose={vi.fn()}
+          onApply={onApply}
+          currentMetcon={timedLog}
+          initialDiagnostics={extractMetconUiDiagnostics(gen)}
+        />
+      );
+
+      const secondInputs = screen.getAllByDisplayValue('30 sec');
+      fireEvent.change(secondInputs[0], { target: { value: '15 rip' } });
+      expect(
+        screen.queryByTestId('customizer-metcon-generation-diagnostics')
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      const appliedRemoved = onApply.mock.calls[0][0] as MetconResultLog;
+      expect(appliedRemoved.movements[0].repsOrDist).toBe('15 rip');
+      expect('durationSec' in appliedRemoved.movements[0]).toBe(false);
     });
   });
 });

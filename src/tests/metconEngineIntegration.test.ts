@@ -120,7 +120,7 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
     vi.restoreAllMocks();
   });
 
-  it('1. standalone mode across all 3 inventory presets produces complete, rule-version 2.2.0 validated METCONs', () => {
+  it('1. standalone mode across all 3 inventory presets produces complete, rule-version 2.3.0 validated METCONs', () => {
     for (const [label, inventory] of [
       ['full_gym', fullGym],
       ['home_gym_essential', homeGym],
@@ -140,7 +140,7 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
 
       expect(gen.status).toBe('complete');
       expect(gen.generationMetadata?.rulesVersion).toBe(METCON_GENERATOR_RULES_VERSION);
-      expect(METCON_GENERATOR_RULES_VERSION).toBe('2.2.0');
+      expect(METCON_GENERATOR_RULES_VERSION).toBe('2.3.0');
       expect(['amrap', 'for_time', 'emom']).toContain(gen.type);
       expect(gen.selectionDiagnostics?.paretoFrontierCount).toBeGreaterThanOrEqual(1);
       expect(

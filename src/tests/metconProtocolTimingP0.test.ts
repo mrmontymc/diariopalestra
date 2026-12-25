@@ -971,7 +971,7 @@ describe('FASE M.4.3.3.3 — P0: Prescrizione, semantica temporale e coerenza de
   });
 
   describe('Determinismo, versioning regole e integrità preset storici', () => {
-    it('D1. mantiene stretto determinismo senza Math.random e preserva RULES_VERSION 2.2.0 e preset/WOD legacy invariati', () => {
+    it('D1. mantiene stretto determinismo senza Math.random e preserva RULES_VERSION 2.3.0 e preset/WOD legacy invariati', () => {
       const spy = vi.spyOn(Math, 'random').mockImplementation(() => {
         throw new Error('Math.random vietato');
       });
@@ -994,8 +994,8 @@ describe('FASE M.4.3.3.3 — P0: Prescrizione, semantica temporale e coerenza de
       });
 
       expect(spy).not.toHaveBeenCalled();
-      expect(METCON_GENERATOR_RULES_VERSION).toBe('2.2.0');
-      expect(a.generationMetadata?.rulesVersion).toBe('2.2.0');
+      expect(METCON_GENERATOR_RULES_VERSION).toBe('2.3.0');
+      expect(a.generationMetadata?.rulesVersion).toBe('2.3.0');
       expect(a.type).toBe(b.type);
       expect(a.allMovements).toEqual(b.allMovements);
       expect(a.temporalFeasibility).toEqual(b.temporalFeasibility);

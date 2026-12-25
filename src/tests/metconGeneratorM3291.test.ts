@@ -545,9 +545,9 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
   });
 
   describe('B. Default userLevel, disaccoppiamento da intensity, versione regole e invarianze di generazione', () => {
-    it('B1. DEFAULT_METCON_USER_LEVEL è intermediate e generator aggiorna rulesVersion a 2.2.0', () => {
+    it('B1. DEFAULT_METCON_USER_LEVEL è intermediate e generator aggiorna rulesVersion a 2.3.0', () => {
       expect(DEFAULT_METCON_USER_LEVEL).toBe('intermediate');
-      expect(METCON_GENERATOR_RULES_VERSION).toBe('2.2.0');
+      expect(METCON_GENERATOR_RULES_VERSION).toBe('2.3.0');
 
       const fullGym = createMetconInventoryFromPreset('full_gym');
       const gen = generateRandomMetcon({
@@ -556,7 +556,7 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
         seed: 'm3291-version-check'
       });
       expect(gen.status).toBe('complete');
-      expect(gen.generationMetadata?.rulesVersion).toBe('2.2.0');
+      expect(gen.generationMetadata?.rulesVersion).toBe('2.3.0');
     });
 
     it('B2. userLevel omesso con intensity=beast o peak resta intermediate e non sblocca varianti advanced o ristrette', () => {
@@ -627,7 +627,7 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
               seed: `m3291-${preset}-${format}-${i}`
             });
             expect(gen.status).toBe('complete');
-            expect(gen.generationMetadata?.rulesVersion).toBe('2.2.0');
+            expect(gen.generationMetadata?.rulesVersion).toBe('2.3.0');
             for (const mov of gen.allMovements) {
               expect(forbiddenDefaultIds.has(mov.variantId || '')).toBe(false);
             }

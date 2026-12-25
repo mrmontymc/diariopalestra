@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   areRoutineMetconContextSnapshotsEqual,
   createRoutineMetconContextSnapshot,
+  hasStructuralMetconMovementChange,
   RoutineEditorModal
 } from '../components/RoutineEditorModal';
 import { HeartRateProvider } from '../context/HeartRateContext';
@@ -30,6 +31,11 @@ import {
   METCON_STALE_OPTIONS_MESSAGE,
   type MetconGenerationUiOptions
 } from '../utils/metconUiOptions';
+import {
+  createBackupExport,
+  executeBackupRestore,
+  validateAndParseBackup
+} from '../utils/backupService';
 
 interface ContextMutator {
   setPlayedVolleyballFriday: (played: boolean) => void;
@@ -1501,6 +1507,245 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
         expect(routineKeys).not.toContain(forbidden);
         expect(metconKeys).not.toContain(forbidden);
       }
+    });
+  });
+
+  describe('F. M.4.3.4-B3-F1 — Coerenza durationSec e invalidazione D1', () => {
+    const makeTimedGeneratedEmom = (): metconGeneratorModule.GeneratedMetcon => ({
+      ...makeCompleteGeneratedForType('emom'),
+      cardioMovement: {
+        variantId: 'vogatore_metcon',
+        name: 'Vogatore Concept2 (RowErg)',
+        repsOrDist: '30 sec',
+        prescriptionUnit: 'secondi',
+        durationSec: 30
+      },
+      functionalMovements: [
+        {
+          variantId: 'air_squat',
+          name: 'Air squat',
+          repsOrDist: '15 ripetizioni',
+          prescriptionUnit: 'ripetizioni',
+          repsNum: 15
+        }
+      ],
+      allMovements: [
+        {
+          variantId: 'vogatore_metcon',
+          name: 'Vogatore Concept2 (RowErg)',
+          repsOrDist: '30 sec',
+          prescriptionUnit: 'secondi',
+          durationSec: 30
+        },
+        {
+          variantId: 'air_squat',
+          name: 'Air squat',
+          repsOrDist: '15 ripetizioni',
+          prescriptionUnit: 'ripetizioni',
+          repsNum: 15
+        }
+      ]
+    });
+
+    it('rileva modifiche del solo durationSec in hasStructuralMetconMovementChange senza normalizzare valori invalidi', () => {
+      const base = {
+        variantId: 'vogatore_metcon',
+        name: 'Vogatore Concept2 (RowErg)',
+        repsOrDist: '30 sec',
+        prescriptionUnit: 'secondi' as const,
+        durationSec: 30
+      };
+      expect(hasStructuralMetconMovementChange(base, { ...base })).toBe(false);
+      expect(hasStructuralMetconMovementChange(base, { ...base, durationSec: 45 })).toBe(true);
+      expect(hasStructuralMetconMovementChange(base, { ...base, durationSec: undefined })).toBe(
+        true
+      );
+      expect(
+        hasStructuralMetconMovementChange({ ...base, durationSec: undefined }, base)
+      ).toBe(true);
+      expect(hasStructuralMetconMovementChange(base, { ...base, durationSec: 0 })).toBe(true);
+      expect(hasStructuralMetconMovementChange(base, { ...base, durationSec: Number.NaN })).toBe(
+        true
+      );
+    });
+
+    it('riallinea durationSec su 30 sec -> 45 sec, invalida D1, salva e supera export/validate/restore backup', () => {
+      const routine = DEFAULT_WEEKLY_ROUTINES[0];
+      let mutator!: ContextMutator;
+
+      writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+      vi.spyOn(metconGeneratorModule, 'generateRandomMetcon').mockReturnValue(
+        makeTimedGeneratedEmom()
+      );
+      renderWithProviders(
+        <RoutineEditorModal routine={routine} isOpen={true} onClose={vi.fn()} />,
+        m => {
+          mutator = m;
+        }
+      );
+
+      const dialog = screen.getByRole('dialog', {
+        name: new RegExp(escapeRegExp(routine.title), 'i')
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      expect(
+        within(dialog).getByTestId('routine-metcon-generation-diagnostics')
+      ).toBeInTheDocument();
+
+      const targetInput = within(dialog).getByDisplayValue('30 sec');
+      fireEvent.change(targetInput, { target: { value: '45 sec' } });
+
+      expect(
+        within(dialog).queryByTestId('routine-metcon-generation-diagnostics')
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(within(dialog).getByRole('button', { name: /Salva Modifiche/i }));
+      const saved = mutator.getRoutineById(routine.id)!;
+      expect(saved.metcon!.movements[0].repsOrDist).toBe('45 sec');
+      expect(saved.metcon!.movements[0].durationSec).toBe(45);
+      expect('durationSec' in saved.metcon!.movements[1]).toBe(false);
+
+      const exported = createBackupExport({
+        routines: [saved],
+        variants: INITIAL_EXERCISE_VARIANTS,
+        variantWeights: {},
+        sessionLogs: [],
+        activeSession: null,
+        userProfile: { gender: 'uomo', weightKg: 75, heightCm: 178, age: 32 },
+        preferences: { uiTheme: 'dark', playedVolleyballFriday: false, prsResetAt: null },
+        progressions: { activeProgression: null }
+      });
+      expect(exported.ok).toBe(true);
+      if (!exported.ok) return;
+
+      const parsed = validateAndParseBackup(exported.json, {
+        userProfile: { gender: 'uomo', weightKg: 75, heightCm: 178, age: 32 },
+        uiTheme: 'dark',
+        playedVolleyballFriday: false,
+        prsResetAt: null
+      });
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return;
+      expect(parsed.payload.backup.data.routines[0].metcon!.movements[0].durationSec).toBe(45);
+
+      const mem = new Map<string, string>();
+      const restored = executeBackupRestore(parsed.payload, {
+        getItem: k => mem.get(k) ?? null,
+        setItem: (k, v) => {
+          mem.set(k, v);
+        },
+        removeItem: k => {
+          mem.delete(k);
+        }
+      });
+      expect(restored.ok).toBe(true);
+    });
+
+    it('rimuove durationSec su 30 sec -> 15 rip, invalida D1, salva e supera export/validate/restore backup', () => {
+      const routine = DEFAULT_WEEKLY_ROUTINES[0];
+      let mutator!: ContextMutator;
+
+      writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+      vi.spyOn(metconGeneratorModule, 'generateRandomMetcon').mockReturnValue(
+        makeTimedGeneratedEmom()
+      );
+      renderWithProviders(
+        <RoutineEditorModal routine={routine} isOpen={true} onClose={vi.fn()} />,
+        m => {
+          mutator = m;
+        }
+      );
+
+      const dialog = screen.getByRole('dialog', {
+        name: new RegExp(escapeRegExp(routine.title), 'i')
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      expect(
+        within(dialog).getByTestId('routine-metcon-generation-diagnostics')
+      ).toBeInTheDocument();
+
+      const targetInput = within(dialog).getByDisplayValue('30 sec');
+      fireEvent.change(targetInput, { target: { value: '15 rip' } });
+
+      expect(
+        within(dialog).queryByTestId('routine-metcon-generation-diagnostics')
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(within(dialog).getByRole('button', { name: /Salva Modifiche/i }));
+      const saved = mutator.getRoutineById(routine.id)!;
+      expect(saved.metcon!.movements[0].repsOrDist).toBe('15 rip');
+      expect('durationSec' in saved.metcon!.movements[0]).toBe(false);
+
+      const exported = createBackupExport({
+        routines: [saved],
+        variants: INITIAL_EXERCISE_VARIANTS,
+        variantWeights: {},
+        sessionLogs: [],
+        activeSession: null,
+        userProfile: { gender: 'uomo', weightKg: 75, heightCm: 178, age: 32 },
+        preferences: { uiTheme: 'dark', playedVolleyballFriday: false, prsResetAt: null },
+        progressions: { activeProgression: null }
+      });
+      expect(exported.ok).toBe(true);
+      if (!exported.ok) return;
+
+      const parsed = validateAndParseBackup(exported.json, {
+        userProfile: { gender: 'uomo', weightKg: 75, heightCm: 178, age: 32 },
+        uiTheme: 'dark',
+        playedVolleyballFriday: false,
+        prsResetAt: null
+      });
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return;
+      expect('durationSec' in parsed.payload.backup.data.routines[0].metcon!.movements[0]).toBe(
+        false
+      );
+    });
+
+    it('non aggiunge durationSec modificando un movimento legacy privo di durationSec', () => {
+      const legacyRoutine: WorkoutRoutine = {
+        ...DEFAULT_WEEKLY_ROUTINES[0],
+        metcon: {
+          id: 'mc_legacy_edit',
+          title: 'EMOM Legacy',
+          type: 'emom',
+          durationSec: 360,
+          timeCapSec: 360,
+          targetRounds: 6,
+          emomIntervalSec: 60,
+          instructions: 'Legacy',
+          movements: [
+            {
+              variantId: 'plank_isometrico',
+              name: 'Plank',
+              repsOrDist: '30 sec',
+              prescriptionUnit: 'secondi'
+            }
+          ]
+        }
+      };
+      let mutator!: ContextMutator;
+      renderWithProviders(
+        <RoutineEditorModal routine={legacyRoutine} isOpen={true} onClose={vi.fn()} />,
+        m => {
+          mutator = m;
+        }
+      );
+
+      const dialog = screen.getByRole('dialog', {
+        name: new RegExp(escapeRegExp(legacyRoutine.title), 'i')
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.change(within(dialog).getByDisplayValue('30 sec'), {
+        target: { value: '45 sec' }
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: /Salva Modifiche/i }));
+
+      const saved = mutator.getRoutineById(legacyRoutine.id)!;
+      expect(saved.metcon!.movements[0].repsOrDist).toBe('45 sec');
+      expect('durationSec' in saved.metcon!.movements[0]).toBe(false);
     });
   });
 });

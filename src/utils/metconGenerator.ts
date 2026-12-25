@@ -94,7 +94,7 @@ import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 export { validateGeneratedMetcon } from './metconValidation';
 
 export const METCON_GENERATOR_ENGINE_ID = 'irontrack_metcon_generator' as const;
-export const METCON_GENERATOR_RULES_VERSION = '2.2.0' as const;
+export const METCON_GENERATOR_RULES_VERSION = '2.3.0' as const;
 export const METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS = 64 as const;
 
 export type MetconSupportedGeneratorFormat = 'amrap' | 'for_time' | 'emom';
@@ -227,17 +227,69 @@ function pickRandomElement<T>(array: readonly T[], prng: () => number): T {
   return array[index];
 }
 
+export interface PrescriptionUnitPriorityInput {
+  candidate: Pick<MetconCandidate, 'isCardio' | 'primaryPattern'>;
+  format: MetconSupportedGeneratorFormat;
+  profileId?: ConditioningProfileId | null;
+  preferCalories?: boolean;
+}
+
+const EMOM_INTRINSICALLY_TIMED_PATTERNS: ReadonlySet<string> = new Set([
+  'core_stability',
+  'carry'
+]);
+
+const EMOM_POWER_SPRINT_TIMED_PATTERNS: ReadonlySet<string> = new Set([
+  'cyclic_cardio',
+  'locomotion',
+  'ballistic_power',
+  'core_stability',
+  'carry'
+]);
+
+/**
+ * Resolves deterministic prescription unit priority based on format, conditioning profile,
+ * and movement semantics (M.4.3.4-B3 / G-04).
+ */
+export function resolvePreferredPrescriptionUnits(
+  params: PrescriptionUnitPriorityInput
+): readonly MetconPrescriptionUnit[] {
+  const baseOrder: readonly MetconPrescriptionUnit[] = params.preferCalories
+    ? ['calorie', 'metri', 'secondi', 'ripetizioni']
+    : ['ripetizioni', 'metri', 'secondi', 'calorie'];
+
+  if (params.format !== 'emom') {
+    return baseOrder;
+  }
+
+  const preferSeconds =
+    params.profileId === 'power_sprint'
+      ? params.candidate.isCardio ||
+        EMOM_POWER_SPRINT_TIMED_PATTERNS.has(params.candidate.primaryPattern)
+      : EMOM_INTRINSICALLY_TIMED_PATTERNS.has(params.candidate.primaryPattern);
+
+  if (!preferSeconds) {
+    return baseOrder;
+  }
+
+  return ['secondi', ...baseOrder.filter(unit => unit !== 'secondi')];
+}
+
 function buildMovementFromCandidate(
   candidate: MetconCandidate,
   durationMin: number,
   type: MetconSupportedGeneratorFormat,
   preferCalories: boolean = false,
   variants: readonly ExerciseVariant[] = INITIAL_EXERCISE_VARIANTS,
-  scalingContext?: PrescriptionScalingContext
+  scalingContext?: PrescriptionScalingContext,
+  profileId?: ConditioningProfileId | null
 ): MetconMovementItem | null {
-  const orderedUnits: readonly MetconPrescriptionUnit[] = preferCalories
-    ? ['calorie', 'metri', 'secondi', 'ripetizioni']
-    : ['ripetizioni', 'metri', 'secondi', 'calorie'];
+  const orderedUnits = resolvePreferredPrescriptionUnits({
+    candidate,
+    format: type,
+    profileId,
+    preferCalories
+  });
 
   let chosenPrescription: (typeof candidate.prescriptions)[number] | undefined;
   let scaledVal: number | null = null;
@@ -270,6 +322,7 @@ function buildMovementFromCandidate(
     repsNum: chosenPrescription.unit === 'ripetizioni' ? scaledVal : undefined,
     caloriesKcal: chosenPrescription.unit === 'calorie' ? scaledVal : undefined,
     distanceMeters: chosenPrescription.unit === 'metri' ? scaledVal : undefined,
+    ...(chosenPrescription.unit === 'secondi' ? { durationSec: scaledVal } : {}),
     weightKg: undefined,
     note: candidate.note,
     semanticSnapshot: buildMetconMovementSemanticSnapshot({
@@ -429,7 +482,8 @@ function serializeMovementForValidation(mov: MetconMovementItem): string | null 
     prescriptionUnit: mov.prescriptionUnit,
     repsNum: mov.repsNum,
     caloriesKcal: mov.caloriesKcal,
-    distanceMeters: mov.distanceMeters
+    distanceMeters: mov.distanceMeters,
+    durationSec: mov.durationSec
   });
 }
 
@@ -887,6 +941,7 @@ function prefilterBuildableCandidates(params: {
   preferCalories: boolean;
   sourceVariants: readonly ExerciseVariant[];
   scalingContext?: PrescriptionScalingContext;
+  profileId?: ConditioningProfileId | null;
 }): {
   buildable: MetconCandidate[];
   movementById: Map<string, MetconMovementItem>;
@@ -901,7 +956,8 @@ function prefilterBuildableCandidates(params: {
       params.format,
       params.preferCalories,
       params.sourceVariants,
-      params.scalingContext
+      params.scalingContext,
+      params.profileId
     );
     if (built) {
       buildable.push(cand);
@@ -1203,13 +1259,15 @@ function tryExecuteSinglePipelineSpec(params: {
           : {}),
         intensity: effectiveRequest.intensity
       };
+      const activeProfileId = profile?.id ?? effectiveRequest.profileId ?? null;
       const crBuild = prefilterBuildableCandidates({
         candidates: pools.cardioCandidates,
         durationMin,
         format,
         preferCalories: true,
         sourceVariants,
-        scalingContext: scalingCtx
+        scalingContext: scalingCtx,
+        profileId: activeProfileId
       });
       const fnBuild = prefilterBuildableCandidates({
         candidates: pools.functionalCandidates,
@@ -1217,7 +1275,8 @@ function tryExecuteSinglePipelineSpec(params: {
         format,
         preferCalories: false,
         sourceVariants,
-        scalingContext: scalingCtx
+        scalingContext: scalingCtx,
+        profileId: activeProfileId
       });
       if (crBuild.buildable.length > 0 && fnBuild.buildable.length >= targetCount) {
         chosenWithCardioPlan = plan;
@@ -1229,6 +1288,7 @@ function tryExecuteSinglePipelineSpec(params: {
   }
 
   if (effectiveSpaceCardioPolicy !== 'required') {
+    const activeProfileId = profile?.id ?? effectiveRequest.profileId ?? null;
     for (const plan of withoutCardioPlanCandidates) {
       const scalingCtx: PrescriptionScalingContext = {
         ...(plan
@@ -1246,7 +1306,8 @@ function tryExecuteSinglePipelineSpec(params: {
         format,
         preferCalories: false,
         sourceVariants,
-        scalingContext: scalingCtx
+        scalingContext: scalingCtx,
+        profileId: activeProfileId
       });
       if (fnBuild.buildable.length >= targetCount) {
         chosenWithoutCardioPlan = plan;

@@ -50,6 +50,7 @@ import {
   TABATA_CYCLE_SEC,
   TABATA_DEFAULT_ROUNDS,
   formatEmomDurationLabel,
+  parsePrescribedSecondsValue,
   resolveEffectiveEmomMode,
   resolveTabataTimingForRuntime,
   syncMovementWeightInRepsText,
@@ -112,13 +113,14 @@ function normalizeEffectivePositiveMetric(value: number | undefined): number | u
   return typeof value === 'number' && value > 0 ? value : undefined;
 }
 
-function hasStructuralMovementChange(
+export function hasStructuralMovementChange(
   prevMov: MetconMovementItem,
   nextMov: MetconMovementItem
 ): boolean {
   return (
     !Object.is(prevMov.name, nextMov.name) ||
     !Object.is(prevMov.repsOrDist, nextMov.repsOrDist) ||
+    !Object.is(prevMov.durationSec, nextMov.durationSec) ||
     !Object.is(prevMov.weightKg, nextMov.weightKg) ||
     !Object.is(prevMov.caloriesKcal, nextMov.caloriesKcal) ||
     !Object.is(
@@ -504,6 +506,40 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       !Object.is(m.weightKg, patch.weightKg)
     ) {
       next.repsOrDist = syncMovementWeightInRepsText(m, patch.weightKg);
+    }
+
+    const hasExplicitDurationSecPatch = 'durationSec' in patch;
+    const repsOrDistChanged =
+      'repsOrDist' in patch && !Object.is(m.repsOrDist, patch.repsOrDist);
+
+    if (hasExplicitDurationSecPatch) {
+      const patchedDuration = patch.durationSec;
+      if (patchedDuration === undefined) {
+        delete next.durationSec;
+      } else {
+        const isValidDuration =
+          typeof patchedDuration === 'number' &&
+          Number.isFinite(patchedDuration) &&
+          patchedDuration > 0;
+        const parsedNewSec = parsePrescribedSecondsValue(next.repsOrDist);
+        const isCoherentWithReps =
+          parsedNewSec === null || Math.abs(patchedDuration - parsedNewSec) <= 1e-6;
+        if (
+          !isValidDuration ||
+          next.prescriptionUnit !== 'secondi' ||
+          !isCoherentWithReps
+        ) {
+          return m;
+        }
+        next.durationSec = patchedDuration;
+      }
+    } else if (repsOrDistChanged && m.durationSec !== undefined) {
+      const parsedNewSec = parsePrescribedSecondsValue(next.repsOrDist);
+      if (parsedNewSec !== null) {
+        next.durationSec = parsedNewSec;
+      } else {
+        delete next.durationSec;
+      }
     }
     if (patch.name !== undefined) {
       const classification = classifyMetconMovementSemanticSnapshot(m.semanticSnapshot);

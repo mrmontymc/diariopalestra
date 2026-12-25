@@ -328,6 +328,8 @@ export interface MetconMovementItem {
   weightKg?: number;
   caloriesKcal?: number;
   distanceMeters?: number;
+  /** Prescribed duration in seconds (finite and > 0 when present); distinct from executed time. */
+  durationSec?: number;
   note?: string;
   semanticSnapshot?: MetconMovementSemanticSnapshot;
 }

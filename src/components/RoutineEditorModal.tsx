@@ -62,6 +62,7 @@ import {
   TABATA_CYCLE_SEC,
   TABATA_DEFAULT_ROUNDS,
   formatEmomDurationLabel,
+  parsePrescribedSecondsValue,
   syncMovementWeightInRepsText
 } from '../utils/metconTiming';
 import {
@@ -537,7 +538,7 @@ function normalizeOptionalPositiveMetric(value: number | undefined): number | un
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-function hasStructuralMetconMovementChange(
+export function hasStructuralMetconMovementChange(
   prevMov: MetconMovementItem,
   nextMov: MetconMovementItem
 ): boolean {
@@ -547,6 +548,7 @@ function hasStructuralMetconMovementChange(
     !Object.is(prevMov.repsOrDist, nextMov.repsOrDist) ||
     !Object.is(prevMov.prescriptionUnit, nextMov.prescriptionUnit) ||
     !Object.is(prevMov.repsNum, nextMov.repsNum) ||
+    !Object.is(prevMov.durationSec, nextMov.durationSec) ||
     !Object.is(
       normalizeOptionalPositiveMetric(prevMov.weightKg),
       normalizeOptionalPositiveMetric(nextMov.weightKg)
@@ -1418,6 +1420,40 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
       )
     ) {
       next.repsOrDist = syncMovementWeightInRepsText(m, patch.weightKg);
+    }
+
+    const hasExplicitDurationSecPatch = 'durationSec' in patch;
+    const repsOrDistChanged =
+      'repsOrDist' in patch && !Object.is(m.repsOrDist, patch.repsOrDist);
+
+    if (hasExplicitDurationSecPatch) {
+      const patchedDuration = patch.durationSec;
+      if (patchedDuration === undefined) {
+        delete next.durationSec;
+      } else {
+        const isValidDuration =
+          typeof patchedDuration === 'number' &&
+          Number.isFinite(patchedDuration) &&
+          patchedDuration > 0;
+        const parsedNewSec = parsePrescribedSecondsValue(next.repsOrDist);
+        const isCoherentWithReps =
+          parsedNewSec === null || Math.abs(patchedDuration - parsedNewSec) <= 1e-6;
+        if (
+          !isValidDuration ||
+          next.prescriptionUnit !== 'secondi' ||
+          !isCoherentWithReps
+        ) {
+          return m;
+        }
+        next.durationSec = patchedDuration;
+      }
+    } else if (repsOrDistChanged && m.durationSec !== undefined) {
+      const parsedNewSec = parsePrescribedSecondsValue(next.repsOrDist);
+      if (parsedNewSec !== null) {
+        next.durationSec = parsedNewSec;
+      } else {
+        delete next.durationSec;
+      }
     }
     if (patch.name !== undefined) {
       const classification = classifyMetconMovementSemanticSnapshot(m.semanticSnapshot);
