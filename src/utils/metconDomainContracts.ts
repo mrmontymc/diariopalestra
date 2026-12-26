@@ -15,6 +15,7 @@ import type {
   MetconDomainWorkout,
   MetconDurationEvaluability,
   MetconIntervalSequenceSpec,
+  MetconIntervalStationResult,
   MetconProtocolKind,
   MetconRepScheme,
   MetconStructuralValidationResult,
@@ -24,6 +25,7 @@ import type {
   MetconTimingContract,
   MetconWorkoutBlock,
 } from '../types/metconDomain';
+import type { MetconMovementItem } from '../types/workout';
 
 export const METCON_PROTOCOL_KINDS: readonly MetconProtocolKind[] = Object.freeze([
   'amrap',
@@ -188,13 +190,196 @@ export function validateRepScheme(
   return errors;
 }
 
+export interface ValidateIntervalSequenceOptions {
+  /** When true (runtime/persistence), every station must declare a stable non-empty unique `id`. */
+  readonly requireStationIds?: boolean;
+  /** When true, every movement must specify a valid `prescriptionUnit` and matching numeric field. */
+  readonly requireStrictMovementPrescriptions?: boolean;
+}
+
+const VALID_PRESCRIPTION_UNITS: ReadonlySet<string> = new Set([
+  'ripetizioni',
+  'calorie',
+  'metri',
+  'secondi',
+]);
+
+function parseExplicitSecondsFromText(repsOrDist?: string): number | null {
+  if (typeof repsOrDist !== 'string') return null;
+  const match = /^\s*(\d+(?:[.,]\d+)?)\s*(?:s|sec|secondi)\s*$/i.exec(repsOrDist);
+  if (!match) return null;
+  const parsed = Number(match[1].replace(',', '.'));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
 /**
- * Validates all 8 ADR interval sequence cases and rejects contradictory rest rules.
+ * Canonical `includeFinalRest` defaults (D3):
+ * - `none`: always `false`
+ * - `after_each_station`: `false` (overridable to `true`)
+ * - `after_sequence`: `true` (overridable to `false`)
+ * - `between_rounds`: always `false` (rests strictly between rounds, never after the last)
+ */
+export function resolveEffectiveIncludeFinalRest(
+  seq: Pick<MetconIntervalSequenceSpec, 'restMode' | 'includeFinalRest'>
+): boolean {
+  switch (seq.restMode) {
+    case 'none':
+      return false;
+    case 'after_each_station':
+      return seq.includeFinalRest === true;
+    case 'after_sequence':
+      return seq.includeFinalRest !== false;
+    case 'between_rounds':
+      return false;
+  }
+}
+
+function validateStationMovementPrescription(
+  mov: MetconMovementItem,
+  stationLabel: string,
+  movIndex: number,
+  completionTrigger: 'duration' | 'prescription',
+  requireStrict: boolean,
+  errors: string[]
+): void {
+  const label = `${stationLabel}.movements[${movIndex}]`;
+  if (!mov || typeof mov !== 'object') {
+    errors.push(`${label}: oggetto movimento non valido.`);
+    return;
+  }
+  if (typeof mov.name !== 'string' || mov.name.trim().length === 0) {
+    errors.push(`${label}.name deve essere una stringa non vuota.`);
+  }
+  if (typeof mov.repsOrDist !== 'string' || mov.repsOrDist.trim().length === 0) {
+    errors.push(`${label}.repsOrDist deve essere una stringa non vuota.`);
+  }
+
+  const unit = mov.prescriptionUnit;
+  if (unit === undefined) {
+    if (requireStrict) {
+      errors.push(`${label}.prescriptionUnit obbligatoria.`);
+    }
+    if (
+      completionTrigger === 'prescription' &&
+      mov.durationSec !== undefined
+    ) {
+      errors.push(
+        `${label}: una stazione a prescrizione non deve dichiarare durationSec implicito.`
+      );
+    }
+    return;
+  }
+
+  if (!VALID_PRESCRIPTION_UNITS.has(unit)) {
+    errors.push(`${label}.prescriptionUnit non valido (${String(unit)}).`);
+    return;
+  }
+
+  switch (unit) {
+    case 'ripetizioni':
+      if (mov.repsNum !== undefined && !isPositiveFinite(mov.repsNum)) {
+        errors.push(`${label}.repsNum deve essere un numero finito > 0.`);
+      } else if (requireStrict && !isPositiveFinite(mov.repsNum)) {
+        errors.push(`${label}.repsNum obbligatorio e > 0 per unità "ripetizioni".`);
+      }
+      if (
+        mov.caloriesKcal !== undefined ||
+        mov.distanceMeters !== undefined ||
+        mov.durationSec !== undefined
+      ) {
+        errors.push(`${label}: campi numerici incoerenti con unità "ripetizioni".`);
+      }
+      break;
+    case 'calorie':
+      if (mov.caloriesKcal !== undefined && !isPositiveFinite(mov.caloriesKcal)) {
+        errors.push(`${label}.caloriesKcal deve essere un numero finito > 0.`);
+      } else if (requireStrict && !isPositiveFinite(mov.caloriesKcal)) {
+        errors.push(`${label}.caloriesKcal obbligatorio e > 0 per unità "calorie".`);
+      }
+      if (
+        mov.repsNum !== undefined ||
+        mov.distanceMeters !== undefined ||
+        mov.durationSec !== undefined
+      ) {
+        errors.push(`${label}: campi numerici incoerenti con unità "calorie".`);
+      }
+      break;
+    case 'metri':
+      if (mov.distanceMeters !== undefined && !isPositiveFinite(mov.distanceMeters)) {
+        errors.push(`${label}.distanceMeters deve essere un numero finito > 0.`);
+      } else if (requireStrict && !isPositiveFinite(mov.distanceMeters)) {
+        errors.push(`${label}.distanceMeters obbligatorio e > 0 per unità "metri".`);
+      }
+      if (
+        mov.repsNum !== undefined ||
+        mov.caloriesKcal !== undefined ||
+        mov.durationSec !== undefined
+      ) {
+        errors.push(`${label}: campi numerici incoerenti con unità "metri".`);
+      }
+      break;
+    case 'secondi': {
+      if (
+        mov.repsNum !== undefined ||
+        mov.caloriesKcal !== undefined ||
+        mov.distanceMeters !== undefined
+      ) {
+        errors.push(`${label}: campi numerici incoerenti con unità "secondi".`);
+      }
+      if (completionTrigger === 'prescription') {
+        errors.push(
+          `${label}: unità "secondi" non coerente con stazione a prescrizione manuale (usare completionTrigger="duration").`
+        );
+      }
+      if (mov.durationSec !== undefined && !isPositiveFinite(mov.durationSec)) {
+        errors.push(`${label}.durationSec deve essere un numero finito > 0.`);
+      } else if (mov.durationSec !== undefined) {
+        const parsedSec = parseExplicitSecondsFromText(mov.repsOrDist);
+        if (parsedSec !== null && Math.abs(mov.durationSec - parsedSec) > 1e-6) {
+          errors.push(
+            `${label}: durationSec (${mov.durationSec}s) non coerente con repsOrDist (${parsedSec}s).`
+          );
+        }
+      } else if (requireStrict && parseExplicitSecondsFromText(mov.repsOrDist) === null) {
+        errors.push(
+          `${label}: durata in secondi mancante o non interpretabile ("${String(mov.repsOrDist)}").`
+        );
+      }
+      break;
+    }
+  }
+}
+
+/**
+ * Validates interval sequence specs according to approved R4 decisions (D1, D2, D3)
+ * and rejects contradictory repeat/rest/station configurations.
  */
 export function validateIntervalSequence(
-  seq: MetconIntervalSequenceSpec
+  seq: MetconIntervalSequenceSpec,
+  options?: ValidateIntervalSequenceOptions
 ): readonly string[] {
   const errors: string[] = [];
+  const requireStationIds = options?.requireStationIds === true;
+  const requireStrictMovements = options?.requireStrictMovementPrescriptions === true;
+
+  if (seq.repeatMode !== 'full_sequence' && seq.repeatMode !== 'per_station') {
+    errors.push(`intervalSequence.repeatMode non valido: "${String(seq.repeatMode)}".`);
+  }
+  if (
+    seq.restMode !== 'none' &&
+    seq.restMode !== 'after_each_station' &&
+    seq.restMode !== 'after_sequence' &&
+    seq.restMode !== 'between_rounds'
+  ) {
+    errors.push(`intervalSequence.restMode non valido: "${String(seq.restMode)}".`);
+  }
+
+  // D2: per_station + between_rounds is semantically ambiguous and must be rejected.
+  if (seq.repeatMode === 'per_station' && seq.restMode === 'between_rounds') {
+    errors.push(
+      'Combinazione non ammessa: repeatMode="per_station" con restMode="between_rounds" è semanticamente ambigua.'
+    );
+  }
 
   if (!isPositiveInteger(seq.rounds)) {
     errors.push('intervalSequence.rounds deve essere un intero >= 1.');
@@ -205,40 +390,82 @@ export function validateIntervalSequence(
   }
 
   const seenOrders = new Set<number>();
+  const seenIds = new Set<string>();
   for (let i = 0; i < seq.stations.length; i++) {
     const station = seq.stations[i];
+    const stationLabel = `stations[${i}]`;
+
+    if (station.id !== undefined) {
+      if (typeof station.id !== 'string' || station.id.trim().length === 0) {
+        errors.push(`${stationLabel}.id deve essere una stringa non vuota.`);
+      } else if (seenIds.has(station.id.trim())) {
+        errors.push(`${stationLabel}.id duplicato ("${station.id.trim()}").`);
+      } else {
+        seenIds.add(station.id.trim());
+      }
+    } else if (requireStationIds) {
+      errors.push(`${stationLabel}.id obbligatorio e univoco per l'esecuzione runtime.`);
+    }
+
     if (!isNonNegativeInteger(station.order)) {
-      errors.push(`stations[${i}].order deve essere un intero >= 0.`);
+      errors.push(`${stationLabel}.order deve essere un intero >= 0.`);
     } else if (seenOrders.has(station.order)) {
-      errors.push(`stations[${i}].order duplicato (${station.order}).`);
+      errors.push(`${stationLabel}.order duplicato (${station.order}).`);
     } else {
       seenOrders.add(station.order);
     }
 
+    // D1: station.rounds override applies strictly to per_station.
+    if (station.rounds !== undefined) {
+      if (!isPositiveInteger(station.rounds)) {
+        errors.push(`${stationLabel}.rounds deve essere un intero >= 1.`);
+      } else if (seq.repeatMode === 'full_sequence') {
+        errors.push(
+          `${stationLabel}.rounds è consentito solo con repeatMode="per_station".`
+        );
+      }
+    }
+
     if (!Array.isArray(station.movements) || station.movements.length === 0) {
-      errors.push(`stations[${i}].movements deve contenere almeno un movimento.`);
+      errors.push(`${stationLabel}.movements deve contenere almeno un movimento.`);
     }
 
     if (station.completionTrigger === 'duration') {
       if (!isPositiveFinite(station.workSec)) {
-        errors.push(`stations[${i}].workSec deve essere > 0 per stazione temporizzata.`);
+        errors.push(`${stationLabel}.workSec deve essere > 0 per stazione temporizzata.`);
       }
     } else if (station.completionTrigger === 'prescription') {
       if ('workSec' in station && station.workSec !== undefined) {
         errors.push(
-          `stations[${i}] a prescrizione non deve dichiarare workSec implicito.`
+          `${stationLabel} a prescrizione non deve dichiarare workSec implicito.`
         );
       }
     } else {
-      errors.push(`stations[${i}].completionTrigger non valido.`);
+      errors.push(`${stationLabel}.completionTrigger non valido.`);
+    }
+
+    if (
+      Array.isArray(station.movements) &&
+      (station.completionTrigger === 'duration' || station.completionTrigger === 'prescription')
+    ) {
+      for (let mIdx = 0; mIdx < station.movements.length; mIdx++) {
+        validateStationMovementPrescription(
+          station.movements[mIdx],
+          stationLabel,
+          mIdx,
+          station.completionTrigger,
+          requireStrictMovements,
+          errors
+        );
+      }
     }
 
     if (station.restAfterSec !== undefined) {
       if (!isNonNegativeFinite(station.restAfterSec)) {
-        errors.push(`stations[${i}].restAfterSec deve essere >= 0.`);
+        errors.push(`${stationLabel}.restAfterSec deve essere >= 0.`);
       } else if (seq.restMode !== 'after_each_station' && station.restAfterSec > 0) {
         errors.push(
-          `stations[${i}].restAfterSec > 0 contraddice restMode="${seq.restMode}".`
+          `${stationLabel}.restAfterSec > 0 contraddice restMode="${seq.restMode}".`
         );
       }
     }
@@ -278,14 +505,18 @@ export function validateIntervalSequence(
       'restMode="after_each_station" richiede almeno una stazione con restAfterSec > 0.'
     );
   }
-  if (
-    seq.includeFinalRest === true &&
-    seq.restMode !== 'after_sequence' &&
-    seq.restMode !== 'between_rounds'
-  ) {
-    errors.push(
-      'includeFinalRest=true richiede restMode="after_sequence" o "between_rounds".'
-    );
+
+  // D3: includeFinalRest rules.
+  if (seq.includeFinalRest === true) {
+    if (seq.restMode === 'none') {
+      errors.push(
+        'includeFinalRest=true non è consentito con restMode="none".'
+      );
+    } else if (seq.restMode === 'between_rounds') {
+      errors.push(
+        'includeFinalRest=true non è consentito con restMode="between_rounds" (pause solo tra i round, mai dopo l\'ultimo).'
+      );
+    }
   }
 
   return errors;
@@ -543,6 +774,30 @@ export function validateDomainWorkoutContracts(
         );
       }
     }
+    if (block.intervalSequence) {
+      hasApplicableTemporalRule = true;
+      for (let sIdx = 0; sIdx < block.intervalSequence.stations.length; sIdx++) {
+        const station = block.intervalSequence.stations[sIdx];
+        if (station.completionTrigger === 'duration' && isPositiveFinite(station.workSec)) {
+          let timedMovSum = 0;
+          for (const mov of station.movements) {
+            if (mov.prescriptionUnit === 'secondi' && isPositiveFinite(mov.durationSec)) {
+              if (mov.durationSec > station.workSec) {
+                temporalViolations.push(
+                  `blocks[${i}].stations[${sIdx}]: movimento "${mov.name}" (${mov.durationSec}s) supera workSec della stazione (${station.workSec}s).`
+                );
+              }
+              timedMovSum += mov.durationSec;
+            }
+          }
+          if (timedMovSum > station.workSec) {
+            temporalViolations.push(
+              `blocks[${i}].stations[${sIdx}]: somma durate movimenti (${timedMovSum}s) supera workSec della stazione (${station.workSec}s).`
+            );
+          }
+        }
+      }
+    }
     if (block.timeCapSec !== undefined && !isPositiveFinite(block.timeCapSec)) {
       hasApplicableTemporalRule = true;
       temporalViolations.push(`blocks[${i}]: timeCapSec deve essere > 0.`);
@@ -586,14 +841,17 @@ export interface CompletionResolutionInput {
   readonly partialReps?: number;
   readonly missingVolumeKnown?: boolean;
   readonly userConfirmedComplete?: boolean;
+  readonly stationResults?: readonly MetconIntervalStationResult[];
 }
 
 /**
- * Pure completion contract resolver enforcing D2 & N2:
+ * Pure completion contract resolver enforcing D2 & N2 (plus R4 interval D4):
  * - Timer expiry alone NEVER produces `completed`.
  * - Objective completion yields `completed` (`objective_complete`).
  * - Objective incompleteness yields `partial` (`objective_incomplete`), and CANNOT
  *   be overridden to `completed` by manual user confirmation.
+ * - For `interval`, completion derives strictly from `stationResults` (never cursor alone);
+ *   any skipped station or pending station after stopping/finishing yields `partial`.
  * - Insufficient evidence yields `unverified` unless explicitly confirmed by the user
  *   (`user_confirmed`, keeping manual confirmation distinct from objective evidence).
  */
@@ -608,7 +866,64 @@ export function resolveCompletionOutcome(
     partialReps,
     missingVolumeKnown = false,
     userConfirmedComplete = false,
+    stationResults,
   } = input;
+
+  if (protocolKind === 'interval' && Array.isArray(stationResults) && stationResults.length > 0) {
+    const anySkipped = stationResults.some(s => s.status === 'skipped');
+    const anyPending = stationResults.some(s => s.status === 'pending');
+    const allCompleted = stationResults.every(
+      s => s.status === 'completed_by_timer' || s.status === 'confirmed_manual'
+    );
+    const anyCompleted = stationResults.some(
+      s => s.status === 'completed_by_timer' || s.status === 'confirmed_manual'
+    );
+
+    const intervalObjectiveIncomplete =
+      missingVolumeKnown ||
+      anySkipped ||
+      (anyPending &&
+        (anyCompleted ||
+          timerOutcome === 'interrupted' ||
+          timerOutcome === 'protocol_finished' ||
+          timerOutcome === 'time_cap_reached'));
+
+    const intervalObjectiveComplete = allCompleted && !missingVolumeKnown;
+
+    let completionState: MetconCompletionState;
+    let evidenceKind: MetconCompletionEvidenceKind;
+    let manualConfirmationApplied = false;
+    let confirmationRejectedReason: string | undefined;
+
+    if (intervalObjectiveIncomplete) {
+      completionState = 'partial';
+      evidenceKind = 'objective_incomplete';
+      if (userConfirmedComplete) {
+        confirmationRejectedReason = anySkipped
+          ? 'Conferma manuale rifiutata: una o più stazioni risultano saltate.'
+          : 'Conferma manuale rifiutata: una o più stazioni risultano ancora pendenti.';
+      }
+    } else if (intervalObjectiveComplete) {
+      completionState = 'completed';
+      evidenceKind = 'objective_complete';
+    } else if (userConfirmedComplete) {
+      completionState = 'completed';
+      evidenceKind = 'user_confirmed';
+      manualConfirmationApplied = true;
+    } else {
+      completionState = 'unverified';
+      evidenceKind = 'insufficient_evidence';
+    }
+
+    return Object.freeze({
+      timerOutcome,
+      completionState,
+      evidenceKind,
+      manualConfirmationApplied,
+      ...(confirmationRejectedReason ? { confirmationRejectedReason } : {}),
+      stationResults: Object.freeze(stationResults.map(s => Object.freeze({ ...s }))),
+    });
+  }
 
   const hasRoundsTarget = isPositiveInteger(targetRounds);
   const hasRoundsCompleted = isNonNegativeFinite(roundsCompleted);
@@ -622,12 +937,17 @@ export function resolveCompletionOutcome(
     protocolKind === 'navy_seal' ||
     protocolKind === 'multi_event';
 
+  const hasObjectiveRoundTarget =
+    (isTaskBased || protocolKind === 'rounds_cap') &&
+    hasRoundsTarget &&
+    hasRoundsCompleted;
+
   const objectiveIncomplete =
     missingVolumeKnown ||
-    (isTaskBased && hasRoundsTarget && hasRoundsCompleted && roundsCompleted < targetRounds);
+    (hasObjectiveRoundTarget && roundsCompleted < targetRounds);
 
   const objectiveComplete =
-    isTaskBased && hasRoundsTarget && hasRoundsCompleted && roundsCompleted >= targetRounds && !missingVolumeKnown;
+    hasObjectiveRoundTarget && roundsCompleted >= targetRounds && !missingVolumeKnown;
 
   let completionState: MetconCompletionState;
   let evidenceKind: MetconCompletionEvidenceKind;
@@ -638,7 +958,7 @@ export function resolveCompletionOutcome(
   if (objectiveIncomplete) {
     completionState = 'partial';
     evidenceKind = 'objective_incomplete';
-    if (isTaskBased && timerOutcome === 'time_cap_reached') {
+    if ((isTaskBased || protocolKind === 'rounds_cap') && timerOutcome === 'time_cap_reached') {
       finishedBeforeCap = false;
     }
     if (userConfirmedComplete) {
@@ -651,15 +971,8 @@ export function resolveCompletionOutcome(
     if (isTaskBased) {
       finishedBeforeCap = timerOutcome !== 'time_cap_reached';
     }
-  } else if (timerOutcome === 'interrupted') {
-    completionState = hasPositiveWork ? 'partial' : 'unverified';
-    evidenceKind = hasPositiveWork ? 'objective_incomplete' : 'insufficient_evidence';
-    if (userConfirmedComplete) {
-      confirmationRejectedReason =
-        'Conferma manuale rifiutata: il timer risulta interrotto prima del termine.';
-    }
   } else if (
-    (protocolKind === 'amrap' || protocolKind === 'rounds_cap') &&
+    protocolKind === 'amrap' &&
     timerOutcome === 'protocol_finished' &&
     hasPositiveWork
   ) {

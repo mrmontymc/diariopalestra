@@ -613,7 +613,7 @@ describe('IRONTRACK C.8.2-C — Integrità dati mancanti vs zero (C82A-03) & coe
 
     const parsedExport = JSON.parse(validExport.json);
     expect(parsedExport.schemaVersion).toBe(BACKUP_SCHEMA_VERSION);
-    expect(BACKUP_SCHEMA_VERSION).toBe(1);
+    expect(BACKUP_SCHEMA_VERSION).toBe(2);
 
     const revalidated = validateAndParseBackup(validExport.json, BACKUP_DEFAULTS);
     expect(revalidated.ok).toBe(true);

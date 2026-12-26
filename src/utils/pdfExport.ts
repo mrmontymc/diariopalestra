@@ -159,6 +159,9 @@ export interface WorkoutPdfReportData {
   totalCardioMeters: number;
   totalMetconRounds: number;
   totalMetconSessions: number;
+  totalMetconIntervalSessions: number;
+  totalMetconIntervalStationsCompleted: number;
+  totalMetconIntervalStationsTotal: number;
   /** Verified S1 ponderable volume in kg (non-per-side). Strictly separated from kg/lato and S2/S3. */
   verifiedVolumeKg: number;
   /** Verified S1 ponderable volume in kg/lato. Never merged into kg or multiplied by 2. */
@@ -319,6 +322,31 @@ export function isExecutedCardioLog(
   );
 }
 
+export function getIntervalMetconStationMetrics(
+  m?: Pick<
+    NonNullable<WorkoutSessionLog['metconLog']>,
+    'intervalState' | 'completionRecord'
+  > | null
+): { completedCount: number; skippedCount: number; totalCount: number } | null {
+  if (!m) return null;
+  const results = m.intervalState?.stationResults ?? m.completionRecord?.stationResults;
+  if (!results || results.length === 0) return null;
+  let completedCount = 0;
+  let skippedCount = 0;
+  for (const s of results) {
+    if (s.status === 'completed_by_timer' || s.status === 'confirmed_manual') {
+      completedCount++;
+    } else if (s.status === 'skipped') {
+      skippedCount++;
+    }
+  }
+  return {
+    completedCount,
+    skippedCount,
+    totalCount: results.length
+  };
+}
+
 export function isExecutedMetconLog(
   m?: WorkoutSessionLog['metconLog'] | null
 ): m is NonNullable<WorkoutSessionLog['metconLog']> {
@@ -331,6 +359,8 @@ export function isExecutedMetconLog(
           (m.roundsCompleted || 0) > 0 ||
           (m.partialReps || 0) > 0 ||
           Boolean(m.finishedBeforeCap) ||
+          Boolean(m.intervalState?.stationResults?.some(s => s.status !== 'pending')) ||
+          Boolean(m.completionRecord?.stationResults?.some(s => s.status !== 'pending')) ||
           m.executionStatus === 'completed' ||
           m.executionStatus === 'started')
   );
@@ -752,6 +782,9 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
   let totalCardioMeters = 0;
   let totalMetconRounds = 0;
   let totalMetconSessions = 0;
+  let totalMetconIntervalSessions = 0;
+  let totalMetconIntervalStationsCompleted = 0;
+  let totalMetconIntervalStationsTotal = 0;
 
   sessionLogs.forEach(s => {
     const hasExecutedCardio = isExecutedCardioLog(s.cardioLog);
@@ -769,7 +802,16 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
 
     if (includeMetconContrib && hasExecutedMetcon && s.metconLog) {
       totalMetconSessions++;
-      totalMetconRounds += s.metconLog.roundsCompleted || 0;
+      if (s.metconLog.type === 'interval') {
+        totalMetconIntervalSessions++;
+        const intervalMetrics = getIntervalMetconStationMetrics(s.metconLog);
+        if (intervalMetrics) {
+          totalMetconIntervalStationsCompleted += intervalMetrics.completedCount;
+          totalMetconIntervalStationsTotal += intervalMetrics.totalCount;
+        }
+      } else {
+        totalMetconRounds += s.metconLog.roundsCompleted || 0;
+      }
     }
   });
 
@@ -1445,6 +1487,9 @@ export function buildWorkoutPdfReportData(options: PdfExportOptions): WorkoutPdf
     totalCardioMeters,
     totalMetconRounds,
     totalMetconSessions,
+    totalMetconIntervalSessions,
+    totalMetconIntervalStationsCompleted,
+    totalMetconIntervalStationsTotal,
     verifiedVolumeKg: volumeSummary.verifiedVolumeKg,
     verifiedVolumeKgPerSide: volumeSummary.verifiedVolumeKgPerSide,
     unverifiedHistoricalVolumeUnknownUnit:
@@ -1812,8 +1857,21 @@ export async function generateWorkoutStatisticsPdf(options: PdfExportOptions): P
       color: report.avgBpmOverall > 0 ? [244, 63, 94] : [6, 182, 212]
     },
     {
-      title: 'CIRCUITI METCON (AMRAP/EMOM)',
-      val: `${report.totalMetconRounds} round`,
+      title:
+        report.totalMetconIntervalSessions > 0 &&
+        report.totalMetconIntervalSessions === report.totalMetconSessions
+          ? 'CIRCUITI METCON (INTERVAL)'
+          : report.totalMetconIntervalSessions > 0
+            ? 'CIRCUITI METCON & INTERVAL'
+            : 'CIRCUITI METCON (AMRAP/EMOM)',
+      val:
+        report.totalMetconIntervalSessions === 0
+          ? `${report.totalMetconRounds} round`
+          : report.totalMetconIntervalSessions === report.totalMetconSessions
+            ? report.totalMetconIntervalStationsTotal > 0
+              ? `${report.totalMetconIntervalStationsCompleted}/${report.totalMetconIntervalStationsTotal} stazioni`
+              : `${report.totalMetconIntervalSessions} sessioni`
+            : `${report.totalMetconRounds} round • ${report.totalMetconIntervalStationsCompleted}/${report.totalMetconIntervalStationsTotal} staz.`,
       sub: `${report.totalMetconSessions} circuiti eseguiti`,
       color: [249, 115, 22]
     }

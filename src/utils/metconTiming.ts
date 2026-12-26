@@ -13,6 +13,9 @@ import type {
   MetconTemporalFeasibilityReport,
   MetconTemporalFeasibilityStatus
 } from '../types/metconEngine';
+import type { MetconTimerOutcome } from '../types/metconDomain';
+import { getDefaultTimerStrategyForProtocol } from './metconDomainContracts';
+import { buildIntervalExecutionPlan } from './intervalEngine';
 
 export const TABATA_WORK_SEC = 20;
 export const TABATA_REST_SEC = 10;
@@ -627,7 +630,13 @@ export function computeTabataSnapshot(
 export function resolveMetconTimeCapSec(
   metcon: Pick<
     MetconResultLog,
-    'type' | 'timeCapSec' | 'targetRounds' | 'movements' | 'emomIntervalSec' | 'emomMode'
+    | 'type'
+    | 'timeCapSec'
+    | 'targetRounds'
+    | 'movements'
+    | 'emomIntervalSec'
+    | 'emomMode'
+    | 'intervalSequence'
   >
 ): number | undefined {
   if (metcon.type === 'emom') {
@@ -636,6 +645,12 @@ export function resolveMetconTimeCapSec(
   }
   if (metcon.type === 'tabata') {
     return getTabataTotalDurationSec(metcon);
+  }
+  if (metcon.type === 'interval') {
+    if (!metcon.intervalSequence) return undefined;
+    const planRes = buildIntervalExecutionPlan(metcon.intervalSequence);
+    if (!planRes.ok) return undefined;
+    return planRes.value.durationSummary.prescribedDurationSec ?? undefined;
   }
   if (metcon.type === 'free') {
     return undefined;
@@ -1334,5 +1349,131 @@ export function evaluateProtocolProfileCoherence(params: {
     engineCapabilityLimit: evalRes.engineCapabilityLimit,
     summary: evalRes.explanation,
     rationale: Object.freeze(rationale)
+  };
+}
+
+export interface StopwatchUpSnapshotInput {
+  readonly protocolKind: 'for_time' | 'rounds_for_time';
+  readonly elapsedSec: number;
+  readonly timeCapSec?: number;
+  readonly targetRounds?: number;
+  readonly roundsCompleted?: number;
+}
+
+export interface StopwatchUpSnapshot {
+  readonly protocolKind: 'for_time' | 'rounds_for_time';
+  readonly timerStrategy: 'stopwatch_up';
+  readonly elapsedSec: number;
+  readonly timeCapSec?: number;
+  readonly remainingCapSec?: number;
+  readonly isTargetReached: boolean;
+  readonly isCapReached: boolean;
+  readonly timerOutcome: Exclude<MetconTimerOutcome, 'interrupted'>;
+  readonly finishedBeforeCap?: boolean;
+}
+
+export type StopwatchUpSnapshotResult =
+  | { readonly ok: true; readonly value: StopwatchUpSnapshot }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Pure shared stopwatch_up helper for task-based protocols (`for_time`, `rounds_for_time`).
+ * Preserves autonomous protocol identity while deriving timer strategy from the
+ * canonical domain contract (`getDefaultTimerStrategyForProtocol`).
+ */
+export function computeStopwatchUpSnapshot(
+  input: StopwatchUpSnapshotInput
+): StopwatchUpSnapshotResult {
+  const { protocolKind, elapsedSec, timeCapSec, targetRounds, roundsCompleted } = input;
+
+  if (protocolKind !== 'for_time' && protocolKind !== 'rounds_for_time') {
+    return {
+      ok: false,
+      error: `Strategia stopwatch_up non supportata per il protocollo "${String(protocolKind)}".`
+    };
+  }
+
+  const timerStrategy = getDefaultTimerStrategyForProtocol(protocolKind);
+  if (timerStrategy !== 'stopwatch_up') {
+    return {
+      ok: false,
+      error: `Strategia timer inattesa per "${protocolKind}": "${timerStrategy}".`
+    };
+  }
+
+  if (typeof elapsedSec !== 'number' || !Number.isFinite(elapsedSec) || elapsedSec < 0) {
+    return {
+      ok: false,
+      error: 'Il tempo trascorso (elapsedSec) deve essere un numero finito >= 0.'
+    };
+  }
+
+  if (
+    timeCapSec !== undefined &&
+    (typeof timeCapSec !== 'number' || !Number.isFinite(timeCapSec) || timeCapSec <= 0)
+  ) {
+    return {
+      ok: false,
+      error: 'Il Time Cap (timeCapSec) deve essere un numero finito > 0.'
+    };
+  }
+
+  if (
+    targetRounds !== undefined &&
+    (typeof targetRounds !== 'number' || !Number.isSafeInteger(targetRounds) || targetRounds < 1)
+  ) {
+    return {
+      ok: false,
+      error: 'Il numero di giri target (targetRounds) deve essere un intero positivo (>= 1).'
+    };
+  }
+
+  if (
+    roundsCompleted !== undefined &&
+    (typeof roundsCompleted !== 'number' || !Number.isSafeInteger(roundsCompleted) || roundsCompleted < 0)
+  ) {
+    return {
+      ok: false,
+      error: 'Il numero di giri completati (roundsCompleted) deve essere un intero >= 0.'
+    };
+  }
+
+  const safeElapsedSec = Math.floor(elapsedSec);
+  const isTargetReached =
+    targetRounds !== undefined &&
+    roundsCompleted !== undefined &&
+    roundsCompleted >= targetRounds;
+  const isCapReached = timeCapSec !== undefined && safeElapsedSec >= timeCapSec;
+  const remainingCapSec =
+    timeCapSec !== undefined ? Math.max(0, timeCapSec - safeElapsedSec) : undefined;
+
+  let timerOutcome: Exclude<MetconTimerOutcome, 'interrupted'>;
+  let finishedBeforeCap: boolean | undefined;
+
+  if (isCapReached) {
+    timerOutcome = 'time_cap_reached';
+    finishedBeforeCap = false;
+  } else if (isTargetReached) {
+    timerOutcome = 'protocol_finished';
+    finishedBeforeCap = true;
+  } else if (safeElapsedSec > 0 || (roundsCompleted !== undefined && roundsCompleted > 0)) {
+    timerOutcome = 'running';
+  } else {
+    timerOutcome = 'not_started';
+  }
+
+  return {
+    ok: true,
+    value: Object.freeze({
+      protocolKind,
+      timerStrategy: 'stopwatch_up',
+      elapsedSec: safeElapsedSec,
+      ...(timeCapSec !== undefined ? { timeCapSec } : {}),
+      ...(remainingCapSec !== undefined ? { remainingCapSec } : {}),
+      isTargetReached,
+      isCapReached,
+      timerOutcome,
+      ...(finishedBeforeCap !== undefined ? { finishedBeforeCap } : {})
+    })
   };
 }

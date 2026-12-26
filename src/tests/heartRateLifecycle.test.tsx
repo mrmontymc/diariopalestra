@@ -9,6 +9,7 @@ import { ActiveCardioWorkoutView } from '../components/ActiveCardioWorkoutView';
 import { WorkoutCardioSection } from '../components/WorkoutCardioSection';
 import { WorkoutHistoryView } from '../components/WorkoutHistoryView';
 import {
+  BACKUP_SCHEMA_VERSION,
   createBackupExport,
   validateAndParseBackup,
 } from '../utils/backupService';
@@ -802,7 +803,7 @@ describe('HeartRateContext — Lifecycle, sessionId, BLE cleanup e isolamento De
 
     expect(v1Export.ok).toBe(true);
     if (v1Export.ok) {
-      expect(v1Export.backup.schemaVersion).toBe(1);
+      expect(v1Export.backup.schemaVersion).toBe(BACKUP_SCHEMA_VERSION);
       const parsedV1 = validateAndParseBackup(v1Export.json, fallbackDefaults);
       expect(parsedV1.ok).toBe(true);
     }

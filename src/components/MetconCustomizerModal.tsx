@@ -35,6 +35,8 @@ import {
   classifyMetconMovementSemanticSnapshot
 } from '../utils/metconSemanticSnapshot';
 import {
+  getEffectiveMetconTimeCapSec,
+  resolveMetconCompletionRecord,
   resolveMetconElapsedSec,
   resolveMetconExecutionStatus
 } from '../utils/calorieCalculator';
@@ -56,6 +58,10 @@ import {
   syncMovementWeightInRepsText,
   tryComputeEmomTiming
 } from '../utils/metconTiming';
+import {
+  buildIntervalExecutionPlan,
+  createInitialIntervalExecutionState
+} from '../utils/intervalEngine';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import {
   Plus,
@@ -264,7 +270,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   };
 
   const [title, setTitle] = useState(currentMetcon?.title || "AMRAP 10' Funzionale");
-  const [type, setType] = useState<'amrap' | 'for_time' | 'rounds_cap' | 'emom' | 'tabata' | 'free'>(
+  const [type, setType] = useState<MetconResultLog['type']>(
     currentMetcon?.type || 'amrap'
   );
   const [timeCapMin, setTimeCapMin] = useState(
@@ -460,6 +466,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     : filteredWods[0]?.id || '';
 
   const handleAddMovement = () => {
+    if (type === 'interval') return;
     const selectedVariant = variants.find(
       v => v.id === activeVariantId && !isVariantArchived(v)
     );
@@ -586,6 +593,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   };
 
   const handleUpdateMovement = (index: number, patch: Partial<MetconMovementItem>) => {
+    if (type === 'interval') return;
     const prevMov = movements[index];
     if (!prevMov) return;
     const computedNext = computeNextMovement(prevMov, patch);
@@ -598,6 +606,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   };
 
   const handleRemoveMovement = (index: number) => {
+    if (type === 'interval') return;
     if (index < 0 || index >= movements.length) return;
     invalidateMetconDiagnostics();
     setMovements(prev => prev.filter((_, i) => i !== index));
@@ -618,6 +627,16 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       ? resolveTabataTimingForRuntime({ targetRounds: tabataRounds })
       : null;
 
+  const intervalPlanState =
+    type === 'interval'
+      ? currentMetcon?.type === 'interval' && currentMetcon.intervalSequence
+        ? buildIntervalExecutionPlan(currentMetcon.intervalSequence)
+        : ({
+            ok: false as const,
+            errors: ['Configurazione INTERVAL priva di intervalSequence valida.']
+          })
+      : null;
+
   const isLegacyEmomWithoutMode = Boolean(
     currentMetcon?.type === 'emom' &&
       currentMetcon.emomMode === undefined &&
@@ -632,11 +651,20 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     if (type === 'tabata' && !tabataTimingState?.ok) {
       return;
     }
+    if (type === 'interval' && !intervalPlanState?.ok) {
+      return;
+    }
 
     const nowMs = Date.now();
-    const preservedElapsed = currentMetcon
-      ? resolveMetconElapsedSec(currentMetcon, nowMs)
-      : 0;
+    const isSwitchingProtocolWithInterval = Boolean(
+      currentMetcon &&
+        (currentMetcon.type === 'interval' || type === 'interval') &&
+        currentMetcon.type !== type
+    );
+    const preservedElapsed =
+      currentMetcon && !isSwitchingProtocolWithInterval
+        ? resolveMetconElapsedSec(currentMetcon, nowMs)
+        : 0;
     const timeCapSec =
       type === 'emom' && emomTimingState?.ok
         ? emomTimingState.value.totalDurationSec
@@ -666,7 +694,14 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         : true;
     }
 
-    const normalizedMovements = movements.map(m => ({
+    const effectiveMovementsSource =
+      type === 'interval' && currentMetcon?.type === 'interval' && currentMetcon.intervalSequence
+        ? currentMetcon.movements && currentMetcon.movements.length > 0
+          ? currentMetcon.movements
+          : currentMetcon.intervalSequence.stations.flatMap(st => st.movements)
+        : movements;
+
+    const normalizedMovements = effectiveMovementsSource.map(m => ({
       ...m,
       weightKg: m.weightKg && m.weightKg > 0 ? m.weightKg : undefined,
       caloriesKcal: m.caloriesKcal && m.caloriesKcal > 0 ? m.caloriesKcal : undefined,
@@ -674,28 +709,103 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       ...(m.semanticSnapshot !== undefined ? { semanticSnapshot: m.semanticSnapshot } : {})
     }));
 
+    const intervalPlanRes =
+      type === 'interval' && intervalPlanState?.ok ? intervalPlanState : null;
+
     const draftLog: MetconResultLog = {
       title: title.trim() || 'Metcon Personalizzato',
       type,
       movements: normalizedMovements,
-      roundsCompleted: currentMetcon?.roundsCompleted || 0,
-      partialReps: currentMetcon?.partialReps || 0,
+      roundsCompleted: isSwitchingProtocolWithInterval ? 0 : currentMetcon?.roundsCompleted || 0,
+      partialReps: isSwitchingProtocolWithInterval ? 0 : currentMetcon?.partialReps || 0,
       elapsedTimeSec: preservedElapsed,
       sensations: currentMetcon?.sensations ?? '',
       instructions: instructions.trim() || undefined,
       rpe: currentMetcon?.rpe,
-      finishedBeforeCap: preservedFinishedBeforeCap,
-      timeCapSec,
-      targetRounds: nextTargetRounds,
+      finishedBeforeCap: isSwitchingProtocolWithInterval ? false : preservedFinishedBeforeCap,
+      timeCapSec:
+        type === 'interval' && intervalPlanRes?.ok
+          ? intervalPlanRes.value.durationSummary.prescribedDurationSec ?? undefined
+          : timeCapSec,
+      targetRounds: type === 'interval' ? undefined : nextTargetRounds,
       emomIntervalSec: type === 'emom' ? emomIntervalSec : undefined,
       ...(type === 'emom' ? { emomMode: resolveEffectiveEmomMode(emomMode) } : {}),
-      activeTimerStartedAt: currentMetcon?.activeTimerStartedAt ? nowMs : undefined,
+      ...(type === 'interval' && currentMetcon?.intervalSequence
+        ? { intervalSequence: currentMetcon.intervalSequence }
+        : {}),
+      activeTimerStartedAt:
+        !isSwitchingProtocolWithInterval && currentMetcon?.activeTimerStartedAt
+          ? nowMs
+          : undefined,
       ...(generationMetadata ? { generationMetadata: { ...generationMetadata } } : {})
     };
 
+    const prevRecord = currentMetcon?.completionRecord;
+    let nextCompletionRecord = undefined;
+    let isUnchangedForCompletion = false;
+    if (currentMetcon) {
+      const prevMovs = currentMetcon.movements || [];
+      const sameMovements =
+        prevMovs.length === draftLog.movements.length &&
+        prevMovs.every((mv, i) => {
+          const other = draftLog.movements[i];
+          return (
+            mv.variantId === other.variantId &&
+            mv.name === other.name &&
+            mv.repsOrDist === other.repsOrDist &&
+            mv.weightKg === other.weightKg &&
+            mv.caloriesKcal === other.caloriesKcal &&
+            mv.distanceMeters === other.distanceMeters &&
+            mv.prescriptionUnit === other.prescriptionUnit &&
+            mv.durationSec === other.durationSec
+          );
+        });
+      const sameEmomMode =
+        draftLog.type !== 'emom' ||
+        (currentMetcon.emomMode ?? 'alternating_station') ===
+          (draftLog.emomMode ?? 'alternating_station');
+      isUnchangedForCompletion =
+        currentMetcon.type === draftLog.type &&
+        getEffectiveMetconTimeCapSec(currentMetcon) === getEffectiveMetconTimeCapSec(draftLog) &&
+        currentMetcon.targetRounds === draftLog.targetRounds &&
+        currentMetcon.emomIntervalSec === draftLog.emomIntervalSec &&
+        sameEmomMode &&
+        currentMetcon.roundsCompleted === draftLog.roundsCompleted &&
+        currentMetcon.partialReps === draftLog.partialReps &&
+        sameMovements;
+    }
+
+    if (draftLog.type === 'interval' && intervalPlanRes?.ok) {
+      draftLog.intervalState =
+        isUnchangedForCompletion && currentMetcon?.intervalState
+          ? currentMetcon.intervalState
+          : createInitialIntervalExecutionState(intervalPlanRes.value);
+      if (!isUnchangedForCompletion) {
+        draftLog.elapsedTimeSec = 0;
+        draftLog.activeTimerStartedAt = undefined;
+      }
+    }
+
+    if (prevRecord && currentMetcon) {
+      if (isSwitchingProtocolWithInterval) {
+        nextCompletionRecord = undefined;
+      } else if (isUnchangedForCompletion) {
+        nextCompletionRecord = { ...prevRecord };
+      } else {
+        const reevaluated = resolveMetconCompletionRecord(draftLog, nowMs, {
+          userConfirmedComplete: false
+        });
+        nextCompletionRecord =
+          reevaluated.timerOutcome === 'running' || reevaluated.timerOutcome === 'not_started'
+            ? undefined
+            : reevaluated;
+      }
+    }
+
     const finalLog: MetconResultLog = {
       ...draftLog,
-      executionStatus: resolveMetconExecutionStatus(draftLog, nowMs)
+      executionStatus: resolveMetconExecutionStatus(draftLog, nowMs),
+      ...(nextCompletionRecord ? { completionRecord: nextCompletionRecord } : {})
     };
 
     onApply(finalLog);
@@ -1156,7 +1266,15 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                   if (nextType === type) return;
                   invalidateMetconDiagnostics();
                   setType(nextType);
-                  if (nextType === 'tabata' && type !== 'tabata') {
+                  if (nextType === 'interval' && currentMetcon?.type === 'interval') {
+                    setMovements(
+                      currentMetcon.movements && currentMetcon.movements.length > 0
+                        ? currentMetcon.movements.map(m => ({ ...m }))
+                        : (currentMetcon.intervalSequence?.stations.flatMap(st =>
+                            st.movements.map(m => ({ ...m }))
+                          ) ?? [])
+                    );
+                  } else if (nextType === 'tabata' && type !== 'tabata') {
                     setTabataRounds(deriveInitialTabataRounds(currentMetcon));
                   } else if (nextType === 'for_time' && type !== 'for_time') {
                     setHasForTimeCap(
@@ -1201,6 +1319,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                 <option value="emom">EMOM (Every Minute on the Minute)</option>
                 <option value="tabata">Tabata</option>
                 <option value="free">Libero / Senza timer fisso</option>
+                {currentMetcon?.type === 'interval' && (
+                  <option value="interval">Interval (Sequenza strutturata)</option>
+                )}
               </select>
             </div>
 
@@ -1322,6 +1443,30 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                   <option value={90}>1m 30s (90s)</option>
                   <option value={120}>2 minuti (120s - E2MOM)</option>
                 </select>
+              </div>
+            ) : type === 'interval' ? (
+              <div className="flex flex-col justify-end pb-1">
+                {intervalPlanState?.ok ? (
+                  <span
+                    data-testid="interval-customizer-summary"
+                    className="text-[11px] font-mono text-cyan-300"
+                  >
+                    {currentMetcon?.intervalSequence?.stations.length ?? 0} stazioni ·{' '}
+                    {intervalPlanState.value.stationSlots.length} slot pianificati
+                    {intervalPlanState.value.durationSummary.prescribedDurationSec !== null
+                      ? ` · ${intervalPlanState.value.durationSummary.prescribedDurationSec}s`
+                      : ' · Misto / durata variabile'}
+                  </span>
+                ) : (
+                  <div
+                    role="alert"
+                    data-testid="customizer-interval-invalid-alert"
+                    className="p-2 rounded-xl bg-red-500/10 border border-red-500/35 text-[11px] font-semibold text-red-200"
+                  >
+                    {intervalPlanState?.errors[0] ||
+                      'Configurazione INTERVAL non valida: controlla la sequenza o cambia formato.'}
+                  </div>
+                )}
               </div>
             ) : (
               <div className="flex items-end pb-2">
@@ -1464,16 +1609,28 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
             )}
           </div>
 
-          {/* List of current movements in metcon (Inline editable) */}
+          {/* List of current movements in metcon (Inline editable unless INTERVAL) */}
           <div>
             <div className="flex items-center justify-between mb-2">
               <span className="text-xs font-bold text-zinc-300 uppercase tracking-wider">
                 Movimenti nel Circuito ({movements.length})
               </span>
               <span className="text-[11px] text-zinc-500">
-                Tocca qualsiasi campo per modificare
+                {type === 'interval'
+                  ? 'Stazioni INTERVAL bloccate in sola lettura'
+                  : 'Tocca qualsiasi campo per modificare'}
               </span>
             </div>
+
+            {type === 'interval' && (
+              <div
+                data-testid="customizer-interval-locked-notice"
+                role="note"
+                className="mb-2.5 p-2.5 rounded-xl bg-cyan-950/35 border border-cyan-500/30 text-[11px] text-cyan-200 leading-snug"
+              >
+                In modalità INTERVAL i movimenti sono collegati alle stazioni della sequenza e non possono essere modificati da questa schermata. Puoi aggiornare titolo e note oppure convertire il formato dal selettore sopra.
+              </div>
+            )}
 
             <div className="space-y-2">
               {movements.map((mov, idx) => {
@@ -1496,9 +1653,10 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                     <input
                       type="text"
                       value={mov.name}
+                      disabled={type === 'interval'}
                       onFocus={e => e.currentTarget.select()}
                       onChange={e => handleUpdateMovement(idx, { name: e.target.value })}
-                      className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-xs font-bold text-white focus:outline-none focus:border-orange-500"
+                      className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-xs font-bold text-white disabled:opacity-60 disabled:cursor-not-allowed focus:outline-none focus:border-orange-500"
                     />
                     {isArchivedMovement && (
                       <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300 shrink-0">
@@ -1512,8 +1670,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                     )}
                     <button
                       type="button"
+                      disabled={type === 'interval'}
                       onClick={() => handleRemoveMovement(idx)}
-                      className="min-w-[44px] min-h-[44px] flex items-center justify-center text-zinc-500 hover:text-red-400 rounded-lg hover:bg-zinc-700 shrink-0"
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center text-zinc-500 hover:text-red-400 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg hover:bg-zinc-700 shrink-0"
                       title="Rimuovi"
                       aria-label={`Rimuovi movimento ${idx + 1}`}
                     >
@@ -1527,9 +1686,10 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                       <input
                         type="text"
                         value={mov.repsOrDist}
+                        disabled={type === 'interval'}
                         onFocus={e => e.currentTarget.select()}
                         onChange={e => handleUpdateMovement(idx, { repsOrDist: e.target.value })}
-                        className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-[11px] text-orange-300 font-semibold focus:outline-none focus:border-orange-500"
+                        className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-[11px] text-orange-300 font-semibold disabled:opacity-60 disabled:cursor-not-allowed focus:outline-none focus:border-orange-500"
                       />
                     </div>
                     <div>
@@ -1539,11 +1699,12 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                         max={METRIC_LIMITS.METCON_WEIGHT_KG_MAX}
                         allowDecimal={true}
                         allowEmptyZero={true}
+                        disabled={type === 'interval'}
                         placeholder="-"
                         value={mov.weightKg || 0}
                         onChange={val => handleUpdateMovement(idx, { weightKg: val > 0 ? val : undefined })}
                         ariaLabel={`Carico movimento ${idx + 1}`}
-                        className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-[11px] font-mono text-white text-center focus:outline-none focus:border-orange-500"
+                        className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-[11px] font-mono text-white text-center disabled:opacity-60 disabled:cursor-not-allowed focus:outline-none focus:border-orange-500"
                       />
                     </div>
                     {(() => {
@@ -1564,6 +1725,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                                 : METRIC_LIMITS.CALORIES_MAX
                             }
                             allowEmptyZero={true}
+                            disabled={type === 'interval'}
                             placeholder="-"
                             value={
                               isDistanceMovement
@@ -1580,7 +1742,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                               }
                             }}
                             ariaLabel={`Calorie o metri movimento ${idx + 1}`}
-                            className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-[11px] font-mono text-cyan-300 text-center focus:outline-none focus:border-orange-500"
+                            className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-[11px] font-mono text-cyan-300 text-center disabled:opacity-60 disabled:cursor-not-allowed focus:outline-none focus:border-orange-500"
                           />
                         </div>
                       );
@@ -1709,9 +1871,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
 
             <button
               type="button"
-              disabled={!activeVariantId}
+              disabled={!activeVariantId || type === 'interval'}
               onClick={handleAddMovement}
-              className="w-full min-h-[44px] py-2 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-xs font-bold text-zinc-200 rounded-xl flex items-center justify-center gap-1.5 border border-zinc-700"
+              className="w-full min-h-[44px] py-2 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold text-zinc-200 rounded-xl flex items-center justify-center gap-1.5 border border-zinc-700"
             >
               <Plus className="w-3.5 h-3.5 text-orange-400" />
               Aggiungi Movimento al Metcon
@@ -1733,7 +1895,8 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
             onClick={handleApply}
             disabled={
               (type === 'emom' && (!emomTimingState || !emomTimingState.ok)) ||
-              (type === 'tabata' && (!tabataTimingState || !tabataTimingState.ok))
+              (type === 'tabata' && (!tabataTimingState || !tabataTimingState.ok)) ||
+              (type === 'interval' && (!intervalPlanState || !intervalPlanState.ok))
             }
             className="flex-1 min-h-[44px] py-3 bg-orange-500 hover:bg-orange-400 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-lg shadow-orange-500/20 transition-colors"
           >

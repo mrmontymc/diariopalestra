@@ -1,7 +1,7 @@
 import {
   ExerciseVariant,
   JointImpactLevel,
-  MetconConfig,
+  LegacyMetconProtocolType,
   MetconEligibilityRestriction,
   MetconEligibilityStatus,
   MetconEnvironmentRequirement,
@@ -111,7 +111,7 @@ export const METCON_PRESCRIPTION_UNITS: readonly MetconPrescriptionUnit[] = [
   'secondi',
 ] as const;
 
-export const METCON_FORMAT_TYPES: readonly MetconConfig['type'][] = [
+export const METCON_FORMAT_TYPES: readonly LegacyMetconProtocolType[] = [
   'amrap',
   'for_time',
   'rounds_cap',
@@ -147,7 +147,7 @@ export const VALID_METCON_RESTRICTION_SET = new Set<MetconEligibilityRestriction
 export const VALID_METCON_PRESCRIPTION_UNIT_SET = new Set<MetconPrescriptionUnit>(
   METCON_PRESCRIPTION_UNITS
 );
-export const VALID_METCON_FORMAT_SET = new Set<MetconConfig['type']>(METCON_FORMAT_TYPES);
+export const VALID_METCON_FORMAT_SET = new Set<LegacyMetconProtocolType>(METCON_FORMAT_TYPES);
 export const VALID_MUSCLE_GROUP_SET = new Set<MuscleGroup>(MUSCLE_GROUP_VALUES);
 export const VALID_LOAD_MODE_SET = new Set<MetconLoadMode>(METCON_LOAD_MODES);
 export const VALID_METCON_EQUIPMENT_TOKEN_SET = new Set<MetconEquipmentToken>(
@@ -314,7 +314,7 @@ export function validateMetconExerciseMetadata(
         const fmt = value.allowedFormats[i];
         if (
           typeof fmt !== 'string' ||
-          !VALID_METCON_FORMAT_SET.has(fmt as MetconConfig['type'])
+          !VALID_METCON_FORMAT_SET.has(fmt as LegacyMetconProtocolType)
         ) {
           errors.push(`${pathPrefix}.allowedFormats[${i}]: formato Metcon non valido`);
         } else if (seen.has(fmt)) {
@@ -723,7 +723,7 @@ export function isVariantMetconClassified(
 }
 
 export interface MetconAutoEligibilityOptions {
-  format?: MetconConfig['type'];
+  format?: LegacyMetconProtocolType;
   allowConditional?: boolean;
 }
 

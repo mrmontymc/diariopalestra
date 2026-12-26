@@ -3,6 +3,7 @@ import type {
   CardioMode,
   EquipmentType,
   JointImpactLevel,
+  LegacyMetconProtocolType,
   MetconConfig,
   MetconEligibilityRestriction,
   MetconEmomMode,
@@ -43,7 +44,7 @@ export type LegacyMetconIntensityInput = 'moderate' | 'high' | 'beast';
 
 export type MetconIntensityInput = MetconIntensityLevel | LegacyMetconIntensityInput;
 
-export type MetconEngineFormat = MetconConfig['type'];
+export type MetconEngineFormat = LegacyMetconProtocolType;
 
 export type MetconEngineSupportedProfileFormat =
   | 'amrap'

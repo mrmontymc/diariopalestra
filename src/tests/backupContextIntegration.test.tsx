@@ -250,7 +250,7 @@ describe('Integrazione Backup/Import con WorkoutContext, ThemeContext e WorkoutH
     // Test input valido -> mostra riepilogo e chiede conferma SENZA avere ancora sovrascritto
     fireEvent.change(textarea, { target: { value: JSON.stringify(captured) } });
     fireEvent.click(screen.getByText('Verifica backup prima del ripristino'));
-    expect(screen.getByText(/Backup verificato \(v1\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Backup verificato \(v2\)/i)).toBeInTheDocument();
     expect(screen.getByTestId('sessions-count')).toHaveTextContent('0');
 
     // Conferma esplicita -> ora ripristina davvero

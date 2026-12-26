@@ -23,6 +23,16 @@ import {
   isBodyweightExerciseName
 } from './bodyweight';
 import { classifyMetconMovementSemanticSnapshot } from './metconSemanticSnapshot';
+import { resolveCompletionOutcome } from './metconDomainContracts';
+import type { MetconCompletionRecord, MetconTimerOutcome } from '../types/metconDomain';
+import {
+  advanceIntervalStateByTimeWithElapsed,
+  buildIntervalExecutionPlan,
+  computeIntervalTimerOutcome,
+  countCompletedIntervalStations,
+  createInitialIntervalExecutionState,
+  hasIntervalExecutionProgress,
+} from './intervalEngine';
 import {
   STORAGE_KEYS,
   StorageResult,
@@ -305,6 +315,39 @@ export function resolveMetconElapsedSec(metcon: MetconResultLog, nowMs = Date.no
   }
   const deltaSec = Math.max(0, Math.floor((nowMs - metcon.activeTimerStartedAt) / 1000));
   const rawElapsed = base + deltaSec;
+  if (metcon.type === 'interval') {
+    if (!metcon.intervalSequence) return base;
+    const planRes = buildIntervalExecutionPlan(metcon.intervalSequence);
+    if (!planRes.ok) return base;
+    const plan = planRes.value;
+    const baseState = metcon.intervalState ?? createInitialIntervalExecutionState(plan);
+    if (baseState.phase === 'completed' || baseState.phase === 'awaiting_prescription') {
+      return base;
+    }
+    const effectivePhaseStartMs =
+      baseState.phaseStartedAtMs && Number.isFinite(baseState.phaseStartedAtMs)
+        ? baseState.phaseStartedAtMs
+        : metcon.activeTimerStartedAt;
+    const alignedState =
+      baseState.phaseStartedAtMs === effectivePhaseStartMs
+        ? baseState
+        : { ...baseState, phaseStartedAtMs: effectivePhaseStartMs };
+    const priorRunElapsedSec = Math.max(
+      0,
+      Math.floor((effectivePhaseStartMs - metcon.activeTimerStartedAt) / 1000)
+    );
+    const { activeElapsedConsumedSec } = advanceIntervalStateByTimeWithElapsed(
+      plan,
+      alignedState,
+      nowMs
+    );
+    const computed = base + priorRunElapsedSec + activeElapsedConsumedSec;
+    const totalPrescribed = plan.durationSummary.prescribedDurationSec;
+    if (totalPrescribed !== null && totalPrescribed > 0) {
+      return Math.min(totalPrescribed, computed);
+    }
+    return computed;
+  }
   const effectiveCap = getEffectiveMetconTimeCapSec(metcon);
   if (effectiveCap && effectiveCap > 0 && metcon.type !== 'free') {
     return Math.min(effectiveCap, rawElapsed);
@@ -313,6 +356,13 @@ export function resolveMetconElapsedSec(metcon: MetconResultLog, nowMs = Date.no
 }
 
 export function hasMetconExecutionProgress(metcon: MetconResultLog, nowMs = Date.now()): boolean {
+  if (metcon.type === 'interval') {
+    return (
+      resolveMetconElapsedSec(metcon, nowMs) > 0 ||
+      hasIntervalExecutionProgress(metcon.intervalState) ||
+      Boolean(metcon.activeTimerStartedAt)
+    );
+  }
   const effectiveElapsed = resolveMetconElapsedSec(metcon, nowMs);
   return (
     effectiveElapsed > 0 ||
@@ -361,6 +411,11 @@ export function isMetconExecutionCompleted(metcon: MetconResultLog, nowMs = Date
     return tabataTotal !== undefined && tabataTotal > 0 && effectiveElapsed >= tabataTotal;
   }
 
+  if (metcon.type === 'interval') {
+    const counts = countCompletedIntervalStations(metcon.intervalState);
+    return counts.totalCount > 0 && counts.allCompleted;
+  }
+
   return false;
 }
 
@@ -374,6 +429,167 @@ export function resolveMetconExecutionStatus(
     return 'started';
   }
   return 'planned';
+}
+
+export interface MetconCompletionRecordOptions {
+  readonly timerOutcomeOverride?: MetconTimerOutcome;
+  readonly userConfirmedComplete?: boolean;
+}
+
+/**
+ * Derives the mechanical clock outcome (`MetconTimerOutcome`) separately from
+ * work completion (`MetconCompletionState`).
+ * - Pausing (`!activeTimerStartedAt` without explicit interrupt) remains `'running'`.
+ * - An explicit persisted `'interrupted'` outcome is respected while paused.
+ * - For Time distinguishes `'protocol_finished'` (before cap / no cap) from `'time_cap_reached'`.
+ * - Timed window / interval protocols (`amrap`, `rounds_cap`, `emom`, `tabata`) emit `'protocol_finished'`
+ *   when elapsed time reaches their effective duration; invalid EMOM/Tabata configs never auto-finish.
+ */
+export function deriveMetconTimerOutcome(
+  metcon: MetconResultLog,
+  nowMs = Date.now()
+): MetconTimerOutcome {
+  if (metcon.completionRecord?.timerOutcome === 'interrupted' && !metcon.activeTimerStartedAt) {
+    return 'interrupted';
+  }
+
+  const effectiveElapsed = resolveMetconElapsedSec(metcon, nowMs);
+  const effectiveCap = getEffectiveMetconTimeCapSec(metcon);
+
+  if (metcon.type === 'for_time') {
+    const hasPositiveTarget =
+      typeof metcon.targetRounds === 'number' &&
+      Number.isInteger(metcon.targetRounds) &&
+      metcon.targetRounds > 0;
+    const isTargetReached =
+      hasPositiveTarget &&
+      typeof metcon.roundsCompleted === 'number' &&
+      Number.isFinite(metcon.roundsCompleted) &&
+      metcon.roundsCompleted >= metcon.targetRounds!;
+    const isCapReached = Boolean(effectiveCap && effectiveCap > 0 && effectiveElapsed >= effectiveCap);
+
+    if (metcon.finishedBeforeCap && !isCapReached) {
+      return 'protocol_finished';
+    }
+    if (isCapReached) {
+      return 'time_cap_reached';
+    }
+    if (isTargetReached) {
+      return 'protocol_finished';
+    }
+    if (hasMetconExecutionProgress(metcon, nowMs) || metcon.executionStatus === 'started') {
+      return 'running';
+    }
+    return 'not_started';
+  }
+
+  if (metcon.type === 'amrap') {
+    if (effectiveCap && effectiveCap > 0 && effectiveElapsed >= effectiveCap) {
+      return 'protocol_finished';
+    }
+    if (hasMetconExecutionProgress(metcon, nowMs) || metcon.executionStatus === 'started') {
+      return 'running';
+    }
+    return 'not_started';
+  }
+
+  if (metcon.type === 'rounds_cap') {
+    if (effectiveCap && effectiveCap > 0 && effectiveElapsed >= effectiveCap) {
+      const hasPositiveTarget =
+        typeof metcon.targetRounds === 'number' &&
+        Number.isInteger(metcon.targetRounds) &&
+        metcon.targetRounds > 0;
+      const isTargetReached =
+        hasPositiveTarget &&
+        typeof metcon.roundsCompleted === 'number' &&
+        Number.isFinite(metcon.roundsCompleted) &&
+        metcon.roundsCompleted >= metcon.targetRounds!;
+      return isTargetReached ? 'protocol_finished' : 'time_cap_reached';
+    }
+    if (hasMetconExecutionProgress(metcon, nowMs) || metcon.executionStatus === 'started') {
+      return 'running';
+    }
+    return 'not_started';
+  }
+
+  if (metcon.type === 'emom') {
+    const totalEmom = getMetconEmomTotalDurationSec(metcon);
+    if (totalEmom !== undefined && totalEmom > 0 && effectiveElapsed >= totalEmom) {
+      return 'protocol_finished';
+    }
+    if (hasMetconExecutionProgress(metcon, nowMs) || metcon.executionStatus === 'started') {
+      return 'running';
+    }
+    return 'not_started';
+  }
+
+  if (metcon.type === 'tabata') {
+    const tabataTotal = getTabataTotalDurationSec(metcon);
+    if (tabataTotal !== undefined && tabataTotal > 0 && effectiveElapsed >= tabataTotal) {
+      return 'protocol_finished';
+    }
+    if (hasMetconExecutionProgress(metcon, nowMs) || metcon.executionStatus === 'started') {
+      return 'running';
+    }
+    return 'not_started';
+  }
+
+  if (metcon.type === 'interval') {
+    return computeIntervalTimerOutcome(metcon.intervalState);
+  }
+
+  if (hasMetconExecutionProgress(metcon, nowMs) || metcon.executionStatus === 'started') {
+    return 'running';
+  }
+  return 'not_started';
+}
+
+/**
+ * Resolves the canonical `MetconCompletionRecord` by delegating strictly to
+ * `resolveCompletionOutcome` from `metconDomainContracts`.
+ * - Passes `targetRounds` for `for_time` and `rounds_cap` (never for `amrap`, `emom`, `tabata`, `interval`).
+ * - Passes `stationResults` for `interval` (cursor alone never proves completion).
+ * - Preserves an explicit persisted `manualConfirmationApplied` unless explicitly overridden.
+ */
+export function resolveMetconCompletionRecord(
+  metcon: MetconResultLog,
+  nowMs = Date.now(),
+  options?: MetconCompletionRecordOptions
+): MetconCompletionRecord {
+  const timerOutcome = options?.timerOutcomeOverride ?? deriveMetconTimerOutcome(metcon, nowMs);
+  const userConfirmedComplete =
+    options?.userConfirmedComplete ??
+    (metcon.completionRecord?.manualConfirmationApplied === true);
+
+  if (metcon.type === 'interval') {
+    return resolveCompletionOutcome({
+      protocolKind: 'interval',
+      timerOutcome,
+      ...(metcon.intervalState?.stationResults
+        ? { stationResults: metcon.intervalState.stationResults }
+        : {}),
+      userConfirmedComplete
+    });
+  }
+
+  const hasValidTargetRounds =
+    (metcon.type === 'for_time' || metcon.type === 'rounds_cap') &&
+    typeof metcon.targetRounds === 'number' &&
+    Number.isInteger(metcon.targetRounds) &&
+    metcon.targetRounds > 0;
+
+  return resolveCompletionOutcome({
+    protocolKind: metcon.type,
+    timerOutcome,
+    ...(typeof metcon.roundsCompleted === 'number' && Number.isFinite(metcon.roundsCompleted)
+      ? { roundsCompleted: metcon.roundsCompleted }
+      : {}),
+    ...(hasValidTargetRounds ? { targetRounds: metcon.targetRounds } : {}),
+    ...(typeof metcon.partialReps === 'number' && Number.isFinite(metcon.partialReps)
+      ? { partialReps: metcon.partialReps }
+      : {}),
+    userConfirmedComplete
+  });
 }
 
 /**

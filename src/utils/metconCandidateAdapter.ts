@@ -3,7 +3,7 @@ import {
   ExerciseCategory,
   ExerciseVariant,
   JointImpactLevel,
-  MetconConfig,
+  LegacyMetconProtocolType,
   MetconEligibilityRestriction,
   MetconEligibilityStatus,
   MetconEmomMode,
@@ -41,7 +41,7 @@ export interface MetconCandidate {
   prescriptions: MetconPrescriptionRange[];
   isBodyweight: boolean;
   isCardio: boolean;
-  allowedFormats?: MetconConfig['type'][];
+  allowedFormats?: LegacyMetconProtocolType[];
   metadata: MetconExerciseMetadata;
   variant: ExerciseVariant;
   defaultWeightKg?: number;
@@ -50,7 +50,7 @@ export interface MetconCandidate {
 
 export interface MetconCandidateFilterOptions {
   bodyweightOnly?: boolean;
-  format?: MetconConfig['type'];
+  format?: LegacyMetconProtocolType;
   allowConditional?: boolean;
   intensity?: MetconIntensityLevel | 'moderate' | 'high' | 'beast';
 }
@@ -197,7 +197,7 @@ export function computeEffectiveEmomMovementWindowSec(
 export function scalePrescriptionForDuration(
   range: MetconPrescriptionRange,
   durationMin: number,
-  format?: MetconConfig['type'],
+  format?: LegacyMetconProtocolType,
   scalingContext?: PrescriptionScalingContext
 ): number | null {
   if (
@@ -354,7 +354,7 @@ interface CanonicalCatalogFingerprintEntry {
   enr: MetconEnvironmentRequirement[] | null;
   rg: string | null;
   er: MetconEligibilityRestriction[] | null;
-  af: MetconConfig['type'][] | null;
+  af: LegacyMetconProtocolType[] | null;
   rx: Array<{ u: MetconPrescriptionUnit; min: number; max: number }> | null;
 }
 

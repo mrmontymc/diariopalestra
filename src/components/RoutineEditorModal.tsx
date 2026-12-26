@@ -67,6 +67,8 @@ import {
   syncMovementWeightInRepsText,
   tryComputeEmomTiming
 } from '../utils/metconTiming';
+import { buildIntervalExecutionPlan } from '../utils/intervalEngine';
+import type { MetconIntervalSequenceSpec } from '../types/metconDomain';
 import {
   Save,
   Trash2,
@@ -139,7 +141,7 @@ interface RoutineMetconMetadataSnapshot {
   readonly technicalComplexity: MetconExerciseMetadata['technicalComplexity'];
   readonly eligibility: MetconExerciseMetadata['eligibility'];
   readonly eligibilityRestrictions: readonly MetconEligibilityRestriction[] | undefined;
-  readonly allowedFormats: readonly MetconConfig['type'][] | undefined;
+  readonly allowedFormats: readonly import('../types/workout').LegacyMetconProtocolType[] | undefined;
   readonly prescriptions: readonly Readonly<MetconPrescriptionRange>[] | undefined;
   readonly loadMode: MetconExerciseMetadata['loadMode'] | undefined;
   readonly equipmentRequirements: readonly (readonly MetconEquipmentToken[])[] | undefined;
@@ -566,7 +568,53 @@ export function hasStructuralMetconMovementChange(
   );
 }
 
-function hasStructuralMetconConfigChange(
+export function areIntervalSequencesEqual(
+  a?: MetconIntervalSequenceSpec,
+  b?: MetconIntervalSequenceSpec
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.repeatMode !== b.repeatMode ||
+    !Object.is(a.rounds, b.rounds) ||
+    a.restMode !== b.restMode ||
+    !Object.is(a.restAfterSequenceSec, b.restAfterSequenceSec) ||
+    !Object.is(a.restBetweenRoundsSec, b.restBetweenRoundsSec) ||
+    !Object.is(a.includeFinalRest, b.includeFinalRest) ||
+    a.stations.length !== b.stations.length
+  ) {
+    return false;
+  }
+
+  for (let i = 0; i < a.stations.length; i += 1) {
+    const stA = a.stations[i];
+    const stB = b.stations[i];
+    if (
+      stA.id !== stB.id ||
+      !Object.is(stA.order, stB.order) ||
+      !Object.is(stA.label, stB.label) ||
+      !Object.is(stA.rounds, stB.rounds) ||
+      stA.completionTrigger !== stB.completionTrigger ||
+      !Object.is(
+        stA.completionTrigger === 'duration' ? stA.workSec : undefined,
+        stB.completionTrigger === 'duration' ? stB.workSec : undefined
+      ) ||
+      !Object.is(stA.restAfterSec, stB.restAfterSec) ||
+      stA.movements.length !== stB.movements.length
+    ) {
+      return false;
+    }
+    for (let j = 0; j < stA.movements.length; j += 1) {
+      if (hasStructuralMetconMovementChange(stA.movements[j], stB.movements[j])) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+export function hasStructuralMetconConfigChange(
   prevMc: MetconConfig,
   nextMc: MetconConfig
 ): boolean {
@@ -585,7 +633,8 @@ function hasStructuralMetconConfigChange(
       normalizeOptionalPositiveMetric(prevMc.emomIntervalSec),
       normalizeOptionalPositiveMetric(nextMc.emomIntervalSec)
     ) ||
-    !Object.is(prevMc.emomMode, nextMc.emomMode)
+    !Object.is(prevMc.emomMode, nextMc.emomMode) ||
+    !areIntervalSequencesEqual(prevMc.intervalSequence, nextMc.intervalSequence)
   ) {
     return true;
   }
@@ -603,16 +652,28 @@ function hasStructuralMetconConfigChange(
   return false;
 }
 
-function computeNextRoutineMetconForTypeChange(
+export function computeNextRoutineMetconForTypeChange(
   prevMc: MetconConfig,
   nextType: MetconConfig['type']
 ): MetconConfig {
   if (nextType === prevMc.type) {
     return prevMc;
   }
-  if (nextType === 'free') {
+  const { intervalSequence: _removedIntervalSequence, ...restPrev } = prevMc;
+  if (nextType === 'interval') {
+    if (!prevMc.intervalSequence) {
+      return prevMc;
+    }
     return {
       ...prevMc,
+      type: 'interval',
+      emomIntervalSec: undefined,
+      emomMode: undefined
+    };
+  }
+  if (nextType === 'free') {
+    return {
+      ...restPrev,
       type: 'free',
       durationSec: 0,
       timeCapSec: undefined,
@@ -630,7 +691,7 @@ function computeNextRoutineMetconForTypeChange(
         : TABATA_DEFAULT_ROUNDS;
     const totalSec = rounds * TABATA_CYCLE_SEC;
     return {
-      ...prevMc,
+      ...restPrev,
       type: 'tabata',
       targetRounds: rounds,
       durationSec: totalSec,
@@ -647,7 +708,7 @@ function computeNextRoutineMetconForTypeChange(
         ? prevMc.timeCapSec
         : undefined;
     return {
-      ...prevMc,
+      ...restPrev,
       type: 'for_time',
       timeCapSec: existingCap,
       durationSec: existingCap ?? 0,
@@ -665,7 +726,7 @@ function computeNextRoutineMetconForTypeChange(
         ? prevMc.timeCapSec
         : 600;
     return {
-      ...prevMc,
+      ...restPrev,
       type: 'rounds_cap',
       timeCapSec: capSec,
       durationSec: capSec,
@@ -681,7 +742,7 @@ function computeNextRoutineMetconForTypeChange(
         ? prevMc.timeCapSec
         : 480;
     return {
-      ...prevMc,
+      ...restPrev,
       type: 'amrap',
       timeCapSec: capSec,
       durationSec: capSec,
@@ -691,7 +752,7 @@ function computeNextRoutineMetconForTypeChange(
     };
   }
   const nextEmom: MetconConfig = {
-    ...prevMc,
+    ...restPrev,
     type: 'emom',
     targetRounds:
       prevMc.targetRounds && prevMc.targetRounds >= 1
@@ -846,7 +907,29 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     }, 3500);
   };
 
+  const routineIntervalPlanState = useMemo(() => {
+    const mc = editedRoutine.metcon;
+    if (!mc || mc.type !== 'interval') return null;
+    if (!mc.intervalSequence) {
+      return {
+        ok: false as const,
+        errors: ['Sequenza INTERVAL mancante nella configurazione del circuito.'],
+      };
+    }
+    return buildIntervalExecutionPlan(mc.intervalSequence);
+  }, [editedRoutine.metcon]);
+
+  const isRoutineIntervalInvalid = Boolean(
+    editedRoutine.metcon?.type === 'interval' &&
+      routineIntervalPlanState !== null &&
+      !routineIntervalPlanState.ok
+  );
+
   const handleSave = () => {
+    if (isRoutineIntervalInvalid) {
+      notifyBanner('Sequenza INTERVAL non valida: impossibile salvare la scheda.', 'error');
+      return;
+    }
     updateRoutine(editedRoutine);
     onClose();
   };
@@ -1518,7 +1601,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
 
   const handleUpdateMetconMovement = (idx: number, patch: Partial<MetconMovementItem>) => {
     const currentMetcon = editedRoutine.metcon;
-    if (!currentMetcon) return;
+    if (!currentMetcon || currentMetcon.type === 'interval') return;
     const prevMov = currentMetcon.movements[idx];
     if (!prevMov) return;
     const computedNext = computeNextRoutineMetconMovement(prevMov, patch);
@@ -1527,7 +1610,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     }
     invalidateMetconDiagnostics();
     setEditedRoutine(prev => {
-      if (!prev.metcon) return prev;
+      if (!prev.metcon || prev.metcon.type === 'interval') return prev;
       const movements = prev.metcon.movements.map((m, i) =>
         i !== idx ? m : computeNextRoutineMetconMovement(m, patch)
       );
@@ -1536,10 +1619,10 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   };
 
   const handleAddMetconMovement = () => {
-    if (!editedRoutine.metcon) return;
+    if (!editedRoutine.metcon || editedRoutine.metcon.type === 'interval') return;
     invalidateMetconDiagnostics();
     setEditedRoutine(prev => {
-      if (!prev.metcon) return prev;
+      if (!prev.metcon || prev.metcon.type === 'interval') return prev;
       return {
         ...prev,
         metcon: syncRoutineEmomTiming({
@@ -1563,11 +1646,11 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
 
   const handleRemoveMetconMovement = (idx: number) => {
     const currentMetcon = editedRoutine.metcon;
-    if (!currentMetcon) return;
+    if (!currentMetcon || currentMetcon.type === 'interval') return;
     if (idx < 0 || idx >= currentMetcon.movements.length) return;
     invalidateMetconDiagnostics();
     setEditedRoutine(prev => {
-      if (!prev.metcon) return prev;
+      if (!prev.metcon || prev.metcon.type === 'interval') return prev;
       return {
         ...prev,
         metcon: syncRoutineEmomTiming({
@@ -2512,6 +2595,9 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                         }}
                         className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs text-white"
                       >
+                        {editedRoutine.metcon.type === 'interval' && (
+                          <option value="interval">Interval (Sequenza strutturata)</option>
+                        )}
                         <option value="amrap">AMRAP</option>
                         <option value="for_time">For Time</option>
                         <option value="rounds_cap">Giri Cap</option>
@@ -2879,6 +2965,32 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                           />
                         </div>
                       </>
+                    ) : editedRoutine.metcon.type === 'interval' ? (
+                      <div className="sm:col-span-2 flex flex-col justify-end gap-1 pb-1">
+                        {routineIntervalPlanState?.ok ? (
+                          <span
+                            data-testid="routine-interval-summary"
+                            className="text-[11px] font-mono text-orange-300"
+                          >
+                            {editedRoutine.metcon.intervalSequence?.stations.length ?? 0} stazioni ·{' '}
+                            {routineIntervalPlanState.value.stationSlots.length} slot (
+                            {editedRoutine.metcon.intervalSequence?.rounds ?? 1} giri) ·{' '}
+                            {routineIntervalPlanState.value.durationSummary.prescribedDurationSec !== null
+                              ? formatEmomDurationLabel(
+                                  routineIntervalPlanState.value.durationSummary.prescribedDurationSec
+                                )
+                              : 'misto/prescrizione'}
+                          </span>
+                        ) : (
+                          <div
+                            data-testid="routine-interval-invalid-alert"
+                            role="alert"
+                            className="p-2 rounded-lg bg-red-500/15 border border-red-500/40 text-[11px] text-red-200 font-semibold"
+                          >
+                            Sequenza INTERVAL non valida: {routineIntervalPlanState?.errors[0] || 'configurazione incompleta'}.
+                          </div>
+                        )}
+                      </div>
                     ) : (
                       <div className="sm:col-span-2 flex items-end pb-1">
                         <span className="text-[11px] text-zinc-400 italic">
@@ -2897,29 +3009,43 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                       <button
                         type="button"
                         onClick={handleAddMetconMovement}
-                        className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-orange-500/20 text-orange-300 text-[10px] font-bold flex items-center gap-1"
+                        disabled={editedRoutine.metcon.type === 'interval'}
+                        className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-orange-500/20 text-orange-300 text-[10px] font-bold flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <Plus className="w-3 h-3" />
                         <span>Aggiungi</span>
                       </button>
                     </div>
 
-                    {editedRoutine.metcon.movements.map((mov, mIdx) => (
+                    {editedRoutine.metcon.type === 'interval' && (
+                      <p
+                        data-testid="routine-interval-locked-notice"
+                        className="text-[11px] text-zinc-400 italic bg-zinc-950/60 border border-zinc-800 rounded-xl px-2.5 py-2"
+                      >
+                        La struttura delle stazioni INTERVAL in scheda è bloccata per preservare sequenza, tempi e recuperi (puoi comunque modificare titolo, note o cambiare formato).
+                      </p>
+                    )}
+
+                    {editedRoutine.metcon.movements.map((mov, mIdx) => {
+                      const isIntervalLocked = editedRoutine.metcon?.type === 'interval';
+                      return (
                       <div key={mIdx} className="bg-zinc-950/70 border border-zinc-800 rounded-xl p-2 space-y-1.5">
                         <div className="flex items-center gap-1.5">
                           <input
                             type="text"
                             value={mov.name}
+                            disabled={isIntervalLocked}
                             onFocus={e => e.currentTarget.select()}
                             onChange={e => handleUpdateMetconMovement(mIdx, { name: e.target.value })}
                             placeholder="Nome esercizio"
-                            className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs font-bold text-white"
+                            className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs font-bold text-white disabled:opacity-60 disabled:cursor-not-allowed"
                           />
                           <button
                             type="button"
+                            disabled={isIntervalLocked}
                             onClick={() => handleRemoveMetconMovement(mIdx)}
                             aria-label={`Rimuovi movimento ${mIdx + 1}`}
-                            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-zinc-500 hover:text-red-400 hover:bg-zinc-800 shrink-0"
+                            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-zinc-500 hover:text-red-400 hover:bg-zinc-800 shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -2931,10 +3057,11 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                             <input
                               type="text"
                               value={mov.repsOrDist}
+                              disabled={isIntervalLocked}
                               onFocus={e => e.currentTarget.select()}
                               onChange={e => handleUpdateMetconMovement(mIdx, { repsOrDist: e.target.value })}
                               placeholder="15 reps"
-                              className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-[11px] text-orange-300 font-mono"
+                              className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-[11px] text-orange-300 font-mono disabled:opacity-60 disabled:cursor-not-allowed"
                             />
                           </div>
                           <div>
@@ -2942,6 +3069,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                             <EditableNumberInput
                               allowDecimal
                               allowEmptyZero
+                              disabled={isIntervalLocked}
                               min={0}
                               max={METRIC_LIMITS.METCON_WEIGHT_KG_MAX}
                               value={mov.weightKg || 0}
@@ -2949,13 +3077,14 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                                 handleUpdateMetconMovement(mIdx, { weightKg: val > 0 ? val : undefined })
                               }
                               placeholder="0"
-                              className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono text-center"
+                              className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono text-center disabled:opacity-60 disabled:cursor-not-allowed"
                             />
                           </div>
                           <div>
                             <label className="block text-[9px] text-zinc-500">Cal (opz.)</label>
                             <EditableNumberInput
                               allowEmptyZero
+                              disabled={isIntervalLocked}
                               min={0}
                               max={METRIC_LIMITS.CALORIES_MAX}
                               value={mov.caloriesKcal || 0}
@@ -2963,12 +3092,13 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                                 handleUpdateMetconMovement(mIdx, { caloriesKcal: val > 0 ? val : undefined })
                               }
                               placeholder="0"
-                              className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono text-center"
+                              className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono text-center disabled:opacity-60 disabled:cursor-not-allowed"
                             />
                           </div>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   <div>
@@ -3166,8 +3296,9 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
           </button>
           <button
             type="button"
+            disabled={isRoutineIntervalInvalid}
             onClick={handleSave}
-            className="flex-1 min-h-[44px] py-3 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 transition-all active:scale-98"
+            className="flex-1 min-h-[44px] py-3 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 transition-all active:scale-98 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Save className="w-4 h-4" />
             Salva Modifiche

@@ -593,7 +593,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
 
       expect(exported.ok).toBe(true);
       if (!exported.ok) return;
-      expect(exported.backup.schemaVersion).toBe(1);
+      expect(exported.backup.schemaVersion).toBe(BACKUP_SCHEMA_VERSION);
 
       const parsed = validateAndParseBackup(exported.json, defaultFallbacks);
       expect(parsed.ok).toBe(true);

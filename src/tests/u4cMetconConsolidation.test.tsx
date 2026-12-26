@@ -584,9 +584,25 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
         vi.advanceTimersByTime(30_000);
       });
 
-      expect(screen.getByText('Tabata completato!')).toBeInTheDocument();
+      expect(screen.getByText('Timer Tabata terminato')).toBeInTheDocument();
+      expect(screen.getByText('Timer Terminato')).toBeInTheDocument();
       expect(workoutRef!.activeSession?.metconLog?.executionStatus).toBe('completed');
       expect(workoutRef!.activeSession?.metconLog?.activeTimerStartedAt).toBeUndefined();
+      expect(workoutRef!.activeSession?.metconLog?.completionRecord).toMatchObject({
+        timerOutcome: 'protocol_finished',
+        completionState: 'unverified',
+        evidenceKind: 'insufficient_evidence',
+        manualConfirmationApplied: false
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Conferma completamento' }));
+      expect(screen.getByText('Tabata confermato manualmente')).toBeInTheDocument();
+      expect(workoutRef!.activeSession?.metconLog?.completionRecord).toMatchObject({
+        timerOutcome: 'protocol_finished',
+        completionState: 'completed',
+        evidenceKind: 'user_confirmed',
+        manualConfirmationApplied: true
+      });
     });
   });
 

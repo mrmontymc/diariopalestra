@@ -735,10 +735,22 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                   {currentMetcon.targetRounds && (
                     <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-zinc-800 text-zinc-300 border border-zinc-700/60">
                       {currentMetcon.type === 'emom'
-                        ? `${currentMetcon.targetRounds} Rotazioni · ${
-                            currentMetcon.emomTotalIntervals ??
-                            currentMetcon.targetRounds * currentMetcon.allMovements.length
-                          } intervalli`
+                        ? (() => {
+                            const isAllMovements =
+                              currentMetcon.emomMode === 'all_movements';
+                            const expectedIntervals = isAllMovements
+                              ? currentMetcon.targetRounds
+                              : currentMetcon.targetRounds *
+                                currentMetcon.allMovements.length;
+                            const totalIntervals =
+                              typeof currentMetcon.emomTotalIntervals === 'number' &&
+                              currentMetcon.emomTotalIntervals === expectedIntervals
+                                ? currentMetcon.emomTotalIntervals
+                                : expectedIntervals;
+                            return isAllMovements
+                              ? `${totalIntervals} intervalli`
+                              : `${currentMetcon.targetRounds} Rotazioni · ${totalIntervals} intervalli`;
+                          })()
                         : `${currentMetcon.targetRounds} Giri`}
                     </span>
                   )}

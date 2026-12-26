@@ -39,6 +39,8 @@ import {
   finalizeLiveCardioIntervals,
   isLiveCardioTargetCompleted,
   getEffectiveMetconTimeCapSec,
+  deriveMetconTimerOutcome,
+  resolveMetconCompletionRecord,
   resolveMetconElapsedSec,
   resolveMetconExecutionStatus
 } from '../utils/calorieCalculator';
@@ -50,6 +52,17 @@ import {
   resolveTabataTimingForRuntime,
   tryComputeTabataSnapshot
 } from '../utils/metconTiming';
+import {
+  advanceIntervalStateByTime,
+  buildIntervalExecutionPlan,
+  createInitialIntervalExecutionState,
+  hasIntervalExecutionProgress,
+  startOrResumeIntervalState
+} from '../utils/intervalEngine';
+import type {
+  MetconIntervalExecutionState,
+  MetconIntervalSequenceSpec
+} from '../types/metconDomain';
 import {
   getEffectiveSetVolumeKg
 } from '../utils/bodyweight';
@@ -120,6 +133,19 @@ import {
   resumeRestTimerState
 } from '../utils/restTimerEngine';
 import { useOptionalTheme } from './ThemeContext';
+
+function cloneIntervalSequence(
+  seq?: MetconIntervalSequenceSpec
+): MetconIntervalSequenceSpec | undefined {
+  if (!seq) return undefined;
+  return {
+    ...seq,
+    stations: seq.stations.map(st => ({
+      ...st,
+      movements: st.movements.map(m => ({ ...m }))
+    }))
+  };
+}
 
 
 export interface RestTimerState {
@@ -708,6 +734,126 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
 
       const now = Date.now();
       const next = resolveMetconElapsedSec(current, now);
+
+      if (current.type === 'interval') {
+        const intervalPlanRes = current.intervalSequence
+          ? buildIntervalExecutionPlan(current.intervalSequence)
+          : null;
+        if (!intervalPlanRes || !intervalPlanRes.ok) {
+          setActiveSession(prev => {
+            if (!prev?.metconLog?.activeTimerStartedAt) return prev;
+            return {
+              ...prev,
+              metconLog: {
+                ...prev.metconLog,
+                activeTimerStartedAt: undefined
+              }
+            };
+          });
+          return;
+        }
+        const plan = intervalPlanRes.value;
+        const baseState = current.intervalState ?? createInitialIntervalExecutionState(plan);
+        const alignedBase =
+          (baseState.phase === 'work' || baseState.phase === 'rest') && !baseState.phaseStartedAtMs
+            ? { ...baseState, phaseStartedAtMs: current.activeTimerStartedAt }
+            : baseState;
+        const nextIntervalState = advanceIntervalStateByTime(plan, alignedBase, now);
+
+        const prevCue = lastMetconCueRef.current;
+        const prevElapsed =
+          prevCue && prevCue.sessionId === liveSession.id
+            ? prevCue.elapsed
+            : Math.max(0, Math.round(current.elapsedTimeSec || 0));
+
+        const transitionedStep =
+          nextIntervalState.cursorIndex !== baseState.cursorIndex ||
+          nextIntervalState.phase !== baseState.phase;
+
+        if (transitionedStep) {
+          lastMetconCueRef.current = { sessionId: liveSession.id, elapsed: next };
+          if (
+            nextIntervalState.phase === 'completed' ||
+            nextIntervalState.phase === 'awaiting_prescription'
+          ) {
+            playTimerFinishBeep();
+          } else if (nextIntervalState.phase === 'rest') {
+            playShortBeep(520, 0.14);
+          } else if (nextIntervalState.phase === 'work') {
+            playShortBeep(1046, 0.15);
+          }
+        } else if (next > prevElapsed) {
+          lastMetconCueRef.current = { sessionId: liveSession.id, elapsed: next };
+          if (
+            (nextIntervalState.phase === 'work' || nextIntervalState.phase === 'rest') &&
+            nextIntervalState.phaseRemainingSec !== null &&
+            nextIntervalState.phaseRemainingSec >= 1 &&
+            nextIntervalState.phaseRemainingSec <= 3
+          ) {
+            playCountdownWarningBeep();
+          }
+        } else if (!prevCue || prevCue.sessionId !== liveSession.id) {
+          lastMetconCueRef.current = { sessionId: liveSession.id, elapsed: next };
+        }
+
+        const shouldStopRunning =
+          nextIntervalState.phase === 'awaiting_prescription' ||
+          nextIntervalState.phase === 'completed';
+
+        if (transitionedStep || shouldStopRunning || !current.intervalState) {
+          setActiveSession(prev => {
+            if (!prev?.metconLog || prev.metconLog.type !== 'interval' || !prev.metconLog.activeTimerStartedAt) {
+              return prev;
+            }
+            const latestSeq = prev.metconLog.intervalSequence;
+            const latestPlanRes = latestSeq ? buildIntervalExecutionPlan(latestSeq) : null;
+            if (!latestPlanRes || !latestPlanRes.ok) {
+              return {
+                ...prev,
+                metconLog: {
+                  ...prev.metconLog,
+                  activeTimerStartedAt: undefined
+                }
+              };
+            }
+            const prevBase =
+              prev.metconLog.intervalState ?? createInitialIntervalExecutionState(latestPlanRes.value);
+            const prevAligned =
+              (prevBase.phase === 'work' || prevBase.phase === 'rest') && !prevBase.phaseStartedAtMs
+                ? { ...prevBase, phaseStartedAtMs: prev.metconLog.activeTimerStartedAt }
+                : prevBase;
+            const latestNext = advanceIntervalStateByTime(latestPlanRes.value, prevAligned, now);
+            const mustStop =
+              latestNext.phase === 'awaiting_prescription' ||
+              latestNext.phase === 'completed';
+            const updatedMetcon: MetconResultLog = {
+              ...prev.metconLog,
+              intervalState: latestNext,
+              ...(mustStop
+                ? {
+                    elapsedTimeSec: resolveMetconElapsedSec(prev.metconLog, now),
+                    activeTimerStartedAt: undefined
+                  }
+                : {})
+            };
+            const nextStatus = resolveMetconExecutionStatus(updatedMetcon, now);
+            const shouldUpdateCompletion =
+              latestNext.phase === 'completed' || prev.metconLog.completionRecord !== undefined;
+            return {
+              ...prev,
+              metconLog: {
+                ...updatedMetcon,
+                executionStatus: nextStatus,
+                ...(shouldUpdateCompletion
+                  ? { completionRecord: resolveMetconCompletionRecord(updatedMetcon, now) }
+                  : {})
+              }
+            };
+          });
+        }
+        return;
+      }
+
       const capToReach =
         current.type === 'free' ? undefined : getEffectiveMetconTimeCapSec(current);
 
@@ -789,7 +935,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
             ...prev,
             metconLog: {
               ...finalizedMetcon,
-              executionStatus: resolveMetconExecutionStatus(finalizedMetcon, now)
+              executionStatus: resolveMetconExecutionStatus(finalizedMetcon, now),
+              completionRecord: resolveMetconCompletionRecord(finalizedMetcon, now)
             }
           };
         });
@@ -1757,7 +1904,16 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
                   : mc.targetRounds === undefined && mc.durationSec && mc.durationSec > 0
                   ? mc.durationSec
                   : undefined
+                : mcType === 'interval'
+                ? mc.timeCapSec || (mc.durationSec > 0 ? mc.durationSec : undefined)
                 : mc.timeCapSec || mc.durationSec;
+            const clonedIntervalSeq =
+              mcType === 'interval' ? cloneIntervalSequence(mc.intervalSequence) : undefined;
+            const intervalPlanRes = clonedIntervalSeq
+              ? buildIntervalExecutionPlan(clonedIntervalSeq)
+              : null;
+            const initialIntervalState =
+              intervalPlanRes?.ok ? createInitialIntervalExecutionState(intervalPlanRes.value) : undefined;
             return {
               title: mc.title,
               type: mcType,
@@ -1774,6 +1930,8 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
               ...(mcType === 'emom' && mc.emomMode !== undefined
                 ? { emomMode: mc.emomMode }
                 : {}),
+              ...(clonedIntervalSeq ? { intervalSequence: clonedIntervalSeq } : {}),
+              ...(initialIntervalState ? { intervalState: initialIntervalState } : {}),
               executionStatus: 'planned' as const,
               ...(mc.generationMetadata
                 ? { generationMetadata: { ...mc.generationMetadata } }
@@ -1799,9 +1957,48 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   const startMetconWorkout = (metcon: MetconResultLog, sessionTitle?: string) => {
     const nowMs = Date.now();
+    const clonedIntervalSeq =
+      metcon.type === 'interval' ? cloneIntervalSequence(metcon.intervalSequence) : undefined;
+    const intervalPlanRes = clonedIntervalSeq
+      ? buildIntervalExecutionPlan(clonedIntervalSeq)
+      : null;
+
+    let resolvedIntervalState: MetconIntervalExecutionState | undefined = metcon.intervalState
+      ? {
+          ...metcon.intervalState,
+          stationResults: metcon.intervalState.stationResults.map(s => ({ ...s }))
+        }
+      : undefined;
+
+    let intervalCanRun = false;
+    if (metcon.type === 'interval' && intervalPlanRes?.ok) {
+      const baseState =
+        resolvedIntervalState ?? createInitialIntervalExecutionState(intervalPlanRes.value);
+      if (metcon.activeTimerStartedAt && (baseState.phase === 'work' || baseState.phase === 'rest')) {
+        const synced = advanceIntervalStateByTime(
+          intervalPlanRes.value,
+          baseState.phaseStartedAtMs
+            ? baseState
+            : { ...baseState, phaseStartedAtMs: metcon.activeTimerStartedAt },
+          nowMs
+        );
+        if (synced.phase === 'work' || synced.phase === 'rest') {
+          resolvedIntervalState = startOrResumeIntervalState(intervalPlanRes.value, synced, nowMs);
+          intervalCanRun = true;
+        } else {
+          resolvedIntervalState = synced;
+          intervalCanRun = false;
+        }
+      } else {
+        resolvedIntervalState = baseState;
+        intervalCanRun = false;
+      }
+    }
+
     const canStartMetconTimer =
       (metcon.type !== 'emom' || resolveEmomTimingForRuntime(metcon).ok) &&
-      (metcon.type !== 'tabata' || resolveTabataTimingForRuntime(metcon).ok);
+      (metcon.type !== 'tabata' || resolveTabataTimingForRuntime(metcon).ok) &&
+      (metcon.type !== 'interval' || intervalCanRun);
     const resolvedElapsed = resolveMetconElapsedSec(metcon, nowMs);
     const normalizedMetcon: MetconResultLog = {
       ...metcon,
@@ -1811,8 +2008,22 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       elapsedTimeSec: resolvedElapsed,
       activeTimerStartedAt:
         metcon.activeTimerStartedAt && canStartMetconTimer ? nowMs : undefined,
+      ...(clonedIntervalSeq ? { intervalSequence: clonedIntervalSeq } : {}),
+      ...(resolvedIntervalState ? { intervalState: resolvedIntervalState } : {}),
       ...(metcon.generationMetadata
         ? { generationMetadata: { ...metcon.generationMetadata } }
+        : {}),
+      ...(metcon.completionRecord
+        ? {
+            completionRecord: {
+              ...metcon.completionRecord,
+              ...(metcon.completionRecord.stationResults
+                ? {
+                    stationResults: metcon.completionRecord.stationResults.map(s => ({ ...s }))
+                  }
+                : {})
+            }
+          }
         : {})
     };
     const executionStatus: ActivityExecutionStatus =
@@ -2001,6 +2212,10 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       metcon: session.metconLog
         ? (() => {
             const m = session.metconLog;
+            const intervalPlanRes =
+              m.type === 'interval' && m.intervalSequence
+                ? buildIntervalExecutionPlan(m.intervalSequence)
+                : null;
             const resolvedDurationSec =
               m.type === 'free'
                 ? 0
@@ -2010,6 +2225,10 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
                   : 0
                 : m.type === 'tabata'
                 ? getTabataTotalDurationSec(m) ?? 0
+                : m.type === 'interval'
+                ? intervalPlanRes?.ok
+                  ? intervalPlanRes.value.durationSummary.prescribedDurationSec ?? 0
+                  : 0
                 : getEffectiveMetconTimeCapSec(m) ?? 0;
             return {
               id: `metcon_${uid}`,
@@ -2028,6 +2247,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
               emomIntervalSec: m.type === 'emom' ? m.emomIntervalSec : undefined,
               ...(m.type === 'emom' && m.emomMode !== undefined
                 ? { emomMode: m.emomMode }
+                : {}),
+              ...(m.type === 'interval' && m.intervalSequence
+                ? { intervalSequence: cloneIntervalSequence(m.intervalSequence) }
                 : {}),
               movements: m.movements.map(mv => ({ ...mv })),
               instructions: m.instructions || '',
@@ -2216,6 +2438,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     const clonedMetcon: MetconConfig = {
       ...metconConfig,
       movements: metconConfig.movements.map(m => ({ ...m })),
+      ...(metconConfig.intervalSequence
+        ? { intervalSequence: cloneIntervalSequence(metconConfig.intervalSequence) }
+        : {}),
       ...(metconConfig.generationMetadata
         ? { generationMetadata: { ...metconConfig.generationMetadata } }
         : {})
@@ -2312,18 +2537,48 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       const { activeTimerStartedAt: _removedTimerStartedAt, ...metconBase } =
         mergedSession.metconLog;
       const effectiveElapsed = resolveMetconElapsedSec(mergedSession.metconLog, now);
+      let finalizedIntervalState = mergedSession.metconLog.intervalState;
+      if (mergedSession.metconLog.type === 'interval' && mergedSession.metconLog.intervalSequence) {
+        const planRes = buildIntervalExecutionPlan(mergedSession.metconLog.intervalSequence);
+        if (planRes.ok && finalizedIntervalState) {
+          const syncedInterval = mergedSession.metconLog.activeTimerStartedAt
+            ? advanceIntervalStateByTime(
+                planRes.value,
+                finalizedIntervalState.phaseStartedAtMs
+                  ? finalizedIntervalState
+                  : { ...finalizedIntervalState, phaseStartedAtMs: mergedSession.metconLog.activeTimerStartedAt },
+                now
+              )
+            : finalizedIntervalState;
+          const { phaseStartedAtMs: _removedPhaseStartedAt, ...intervalStateNoTransient } =
+            syncedInterval;
+          finalizedIntervalState = intervalStateNoTransient;
+        }
+      }
       const finalizedMetcon: MetconResultLog = {
         ...metconBase,
-        elapsedTimeSec: effectiveElapsed
+        elapsedTimeSec: effectiveElapsed,
+        ...(finalizedIntervalState ? { intervalState: finalizedIntervalState } : {})
       };
       const resolvedStatus =
         mergedSession.metconLog.executionStatus === 'skipped'
           ? 'skipped'
           : resolveMetconExecutionStatus(finalizedMetcon, now);
       if (resolvedStatus !== 'planned' && resolvedStatus !== 'skipped') {
+        const naturalOutcome = deriveMetconTimerOutcome(finalizedMetcon, now);
+        const hasProgress =
+          effectiveElapsed > 0 ||
+          (finalizedMetcon.roundsCompleted || 0) > 0 ||
+          (finalizedMetcon.partialReps || 0) > 0 ||
+          hasIntervalExecutionProgress(finalizedMetcon.intervalState);
+        const completionRecord = resolveMetconCompletionRecord(finalizedMetcon, now, {
+          timerOutcomeOverride:
+            hasProgress && naturalOutcome === 'running' ? 'interrupted' : naturalOutcome
+        });
         resolvedMetconLog = {
           ...finalizedMetcon,
-          executionStatus: resolvedStatus
+          executionStatus: resolvedStatus,
+          completionRecord
         };
       }
     }

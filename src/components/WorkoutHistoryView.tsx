@@ -20,6 +20,7 @@ import { formatMetconMovementMeta } from '../utils/metconTiming';
 import {
   ExerciseTypeFilterOption,
   generateWorkoutStatisticsPdf,
+  getIntervalMetconStationMetrics,
   isExecutedCardioLog,
   isExecutedMetconLog,
   matchesExerciseTypeFilterSnapshotOnly,
@@ -521,6 +522,9 @@ export const WorkoutHistoryView: React.FC = () => {
     let totalEstimatedKcal = 0;
     let totalMetconRounds = 0;
     let metconSessionsCount = 0;
+    let intervalMetconSessionsCount = 0;
+    let intervalStationsCompleted = 0;
+    let intervalStationsTotal = 0;
     let hrSessionsCount = 0;
     let totalHrSum = 0;
     let overallMaxBpm = 0;
@@ -563,7 +567,16 @@ export const WorkoutHistoryView: React.FC = () => {
 
       if (includeMetconContrib && hasExecutedMetcon && s.metconLog) {
         metconSessionsCount++;
-        totalMetconRounds += s.metconLog.roundsCompleted || 0;
+        if (s.metconLog.type === 'interval') {
+          intervalMetconSessionsCount++;
+          const intervalMetrics = getIntervalMetconStationMetrics(s.metconLog);
+          if (intervalMetrics) {
+            intervalStationsCompleted += intervalMetrics.completedCount;
+            intervalStationsTotal += intervalMetrics.totalCount;
+          }
+        } else {
+          totalMetconRounds += s.metconLog.roundsCompleted || 0;
+        }
       }
 
       const matchingBlocks = s.exerciseLogs.filter(
@@ -845,6 +858,9 @@ export const WorkoutHistoryView: React.FC = () => {
       totalEstimatedKcal,
       totalMetconRounds,
       metconSessionsCount,
+      intervalMetconSessionsCount,
+      intervalStationsCompleted,
+      intervalStationsTotal,
       hrSessionsCount,
       avgHrOverall,
       overallMaxBpm,
@@ -1336,13 +1352,39 @@ export const WorkoutHistoryView: React.FC = () => {
                                   {formatSecsToDuration(log.durationSec)}
                                 </div>
                               </div>
-                              <div className="px-3 py-2.5 text-center">
-                                <div className="text-[11px] text-zinc-500">Giri chiusi</div>
-                                <div className="text-sm font-semibold text-amber-400 tabular-nums mt-0.5">
-                                  {log.metconLog.roundsCompleted}
-                                  {log.metconLog.partialReps > 0 ? ` +${log.metconLog.partialReps}` : ''}
+                              {log.metconLog.type === 'interval' ? (
+                                <div className="px-3 py-2.5 text-center">
+                                  <div className="text-[11px] text-zinc-500">Stazioni</div>
+                                  {(() => {
+                                    const mStats = getIntervalMetconStationMetrics(log.metconLog);
+                                    if (!mStats) {
+                                      return (
+                                        <div className="text-sm font-semibold text-amber-400 tabular-nums mt-0.5">
+                                          —
+                                        </div>
+                                      );
+                                    }
+                                    return (
+                                      <div className="text-sm font-semibold text-amber-400 tabular-nums mt-0.5">
+                                        {mStats.completedCount}/{mStats.totalCount}
+                                        {mStats.skippedCount > 0 ? (
+                                          <span className="text-[10px] text-zinc-400 font-normal ml-1">
+                                            ({mStats.skippedCount} salt.)
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                    );
+                                  })()}
                                 </div>
-                              </div>
+                              ) : (
+                                <div className="px-3 py-2.5 text-center">
+                                  <div className="text-[11px] text-zinc-500">Giri chiusi</div>
+                                  <div className="text-sm font-semibold text-amber-400 tabular-nums mt-0.5">
+                                    {log.metconLog.roundsCompleted}
+                                    {log.metconLog.partialReps > 0 ? ` +${log.metconLog.partialReps}` : ''}
+                                  </div>
+                                </div>
+                              )}
                               <div className="px-3 py-2.5 text-center">
                                 <div className="text-[11px] text-zinc-500">Formato</div>
                                 <div className="text-sm font-semibold text-zinc-200 uppercase truncate mt-0.5">
@@ -1786,10 +1828,31 @@ export const WorkoutHistoryView: React.FC = () => {
                                     Metcon · {log.metconLog.title}
                                   </span>
                                   <span className="text-xs font-mono text-zinc-300 shrink-0 tabular-nums">
-                                    {log.metconLog.roundsCompleted} giri
-                                    {log.metconLog.partialReps > 0
-                                      ? ` +${log.metconLog.partialReps}`
-                                      : ''}
+                                    {log.metconLog.type === 'interval'
+                                      ? (() => {
+                                          const results =
+                                            log.metconLog.intervalState?.stationResults ??
+                                            log.metconLog.completionRecord?.stationResults;
+                                          if (!results || results.length === 0) {
+                                            return 'INTERVAL';
+                                          }
+                                          const done = results.filter(
+                                            s =>
+                                              s.status === 'completed_by_timer' ||
+                                              s.status === 'confirmed_manual'
+                                          ).length;
+                                          const skipped = results.filter(
+                                            s => s.status === 'skipped'
+                                          ).length;
+                                          return `${done}/${results.length} stazioni${
+                                            skipped > 0 ? ` · ${skipped} saltate` : ''
+                                          }`;
+                                        })()
+                                      : `${log.metconLog.roundsCompleted} giri${
+                                          log.metconLog.partialReps > 0
+                                            ? ` +${log.metconLog.partialReps}`
+                                            : ''
+                                        }`}
                                   </span>
                                 </div>
 
@@ -2069,9 +2132,23 @@ export const WorkoutHistoryView: React.FC = () => {
                     </div>
                     <div className="text-right tabular-nums shrink-0">
                       <div className="text-sm font-semibold text-zinc-100">
-                        {filteredStats.totalMetconRounds} round
+                        {filteredStats.intervalMetconSessionsCount === 0
+                          ? `${filteredStats.totalMetconRounds} round`
+                          : filteredStats.intervalMetconSessionsCount ===
+                              filteredStats.metconSessionsCount
+                            ? filteredStats.intervalStationsTotal > 0
+                              ? `${filteredStats.intervalStationsCompleted}/${filteredStats.intervalStationsTotal} stazioni`
+                              : `${filteredStats.intervalMetconSessionsCount} sessioni`
+                            : `${filteredStats.totalMetconRounds} round · ${filteredStats.intervalStationsCompleted}/${filteredStats.intervalStationsTotal} staz.`}
                       </div>
-                      <div className="text-[11px] text-zinc-500">Giri completati</div>
+                      <div className="text-[11px] text-zinc-500">
+                        {filteredStats.intervalMetconSessionsCount === 0
+                          ? 'Giri completati'
+                          : filteredStats.intervalMetconSessionsCount ===
+                              filteredStats.metconSessionsCount
+                            ? 'Stazioni INTERVAL completate'
+                            : 'Giri e stazioni completati'}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -2488,7 +2565,13 @@ export const WorkoutHistoryView: React.FC = () => {
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-white">
-                    Backup verificato ({pendingImport.summary.sourceKind === 'legacy_unversioned' ? 'Legacy v0' : `v${pendingImport.summary.schemaVersion}`})
+                    Backup verificato (
+                    {pendingImport.summary.sourceKind === 'legacy_unversioned'
+                      ? 'Legacy v0'
+                      : pendingImport.summary.sourceKind === 'v1_migrated'
+                      ? 'v1 → v2'
+                      : `v${pendingImport.summary.schemaVersion}`}
+                    )
                   </div>
                   <p className="text-[11px] text-zinc-400 mt-0.5 tabular-nums">
                     Esportato: {new Date(pendingImport.summary.exportedAt).toLocaleString('it-IT')}

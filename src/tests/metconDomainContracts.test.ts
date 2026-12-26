@@ -373,7 +373,7 @@ describe('METCON V1 Domain Model & Validation Contracts (M.4.3.4-R1)', () => {
       { repeatMode: 'full_sequence', rounds: 4, stations: [timedA, timedB], restMode: 'none' },
       // none + per_station
       { repeatMode: 'per_station', rounds: 3, stations: [timedA, timedB], restMode: 'none' },
-      // after_each_station
+      // after_each_station + full_sequence (default includeFinalRest=false & explicit true)
       {
         repeatMode: 'full_sequence',
         rounds: 3,
@@ -382,6 +382,16 @@ describe('METCON V1 Domain Model & Validation Contracts (M.4.3.4-R1)', () => {
           { ...timedB, restAfterSec: 15 },
         ],
         restMode: 'after_each_station',
+      },
+      {
+        repeatMode: 'per_station',
+        rounds: 2,
+        stations: [
+          { ...timedA, restAfterSec: 20 },
+          { ...timedB, restAfterSec: 15 },
+        ],
+        restMode: 'after_each_station',
+        includeFinalRest: true,
       },
       // after_sequence + includeFinalRest
       {
@@ -392,9 +402,9 @@ describe('METCON V1 Domain Model & Validation Contracts (M.4.3.4-R1)', () => {
         restAfterSequenceSec: 60,
         includeFinalRest: true,
       },
-      // between_rounds + includeFinalRest: false
+      // between_rounds + full_sequence + includeFinalRest: false (D2/D3)
       {
-        repeatMode: 'per_station',
+        repeatMode: 'full_sequence',
         rounds: 4,
         stations: [timedA, timedB],
         restMode: 'between_rounds',
@@ -405,6 +415,30 @@ describe('METCON V1 Domain Model & Validation Contracts (M.4.3.4-R1)', () => {
     for (const seq of cases) {
       expect(validateIntervalSequence(seq)).toEqual([]);
     }
+
+    // D2: per_station + between_rounds deve essere rifiutato
+    expect(
+      validateIntervalSequence({
+        repeatMode: 'per_station',
+        rounds: 4,
+        stations: [timedA, timedB],
+        restMode: 'between_rounds',
+        restBetweenRoundsSec: 90,
+        includeFinalRest: false,
+      }).some(e => e.includes('between_rounds'))
+    ).toBe(true);
+
+    // D3: between_rounds + includeFinalRest=true deve essere rifiutato
+    expect(
+      validateIntervalSequence({
+        repeatMode: 'full_sequence',
+        rounds: 3,
+        stations: [timedA, timedB],
+        restMode: 'between_rounds',
+        restBetweenRoundsSec: 60,
+        includeFinalRest: true,
+      }).some(e => e.includes('includeFinalRest=true'))
+    ).toBe(true);
 
     // Recuperi contraddittori devono essere rifiutati
     expect(
@@ -803,8 +837,8 @@ describe('METCON V1 Domain Model & Validation Contracts (M.4.3.4-R1)', () => {
       timerOutcome: 'interrupted',
       roundsCompleted: 2,
     });
-    expect(interruptedWithWork.completionState).toBe('partial');
-    expect(interruptedWithWork.evidenceKind).toBe('objective_incomplete');
+    expect(interruptedWithWork.completionState).toBe('unverified');
+    expect(interruptedWithWork.evidenceKind).toBe('insufficient_evidence');
 
     const interruptedNoWork = resolveCompletionOutcome({
       protocolKind: 'emom',
@@ -834,9 +868,10 @@ describe('METCON V1 Domain Model & Validation Contracts (M.4.3.4-R1)', () => {
       roundsCompleted: 3,
       userConfirmedComplete: true,
     });
-    expect(overrideInterrupted.completionState).toBe('partial');
-    expect(overrideInterrupted.manualConfirmationApplied).toBe(false);
-    expect(overrideInterrupted.confirmationRejectedReason).toBeDefined();
+    expect(overrideInterrupted.completionState).toBe('completed');
+    expect(overrideInterrupted.evidenceKind).toBe('user_confirmed');
+    expect(overrideInterrupted.manualConfirmationApplied).toBe(true);
+    expect(overrideInterrupted.confirmationRejectedReason).toBeUndefined();
 
     const overrideMissingVolume = resolveCompletionOutcome({
       protocolKind: 'for_time',
@@ -896,10 +931,11 @@ describe('METCON V1 Domain Model & Validation Contracts (M.4.3.4-R1)', () => {
       originalName: 'Custom Odd Object',
     };
 
+    const legacyType = 'for_time' as const;
     const legacyConfig: MetconConfig = {
       id: 'legacy-1',
       title: '3 giri a tempo',
-      type: 'for_time',
+      type: legacyType,
       durationSec: 600,
       targetRounds: 3,
       timeCapSec: 600,
@@ -912,7 +948,7 @@ describe('METCON V1 Domain Model & Validation Contracts (M.4.3.4-R1)', () => {
 
     const legacyResult: MetconResultLog = {
       title: legacyConfig.title,
-      type: legacyConfig.type,
+      type: legacyType,
       movements: legacyConfig.movements,
       roundsCompleted: 3,
       partialReps: 0,
@@ -927,13 +963,13 @@ describe('METCON V1 Domain Model & Validation Contracts (M.4.3.4-R1)', () => {
     const bridgedWorkout = makeWorkout({
       id: legacyConfig.id,
       title: legacyConfig.title,
-      protocolKind: mapLegacyMetconTypeReadOnly(legacyConfig.type),
-      legacySourceType: legacyConfig.type,
+      protocolKind: mapLegacyMetconTypeReadOnly(legacyType),
+      legacySourceType: legacyType,
       blocks: [
         {
           order: 0,
           role: 'main',
-          protocolKind: mapLegacyMetconTypeReadOnly(legacyConfig.type),
+          protocolKind: mapLegacyMetconTypeReadOnly(legacyType),
           rounds: legacyConfig.targetRounds,
           timeCapSec: legacyConfig.timeCapSec,
           movements: legacyConfig.movements,

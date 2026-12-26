@@ -17,6 +17,7 @@ import { playShortBeep, playTimerFinishBeep } from '../utils/audio';
 import {
   getEffectiveMetconTimeCapSec,
   hasMetconExecutionProgress,
+  resolveMetconCompletionRecord,
   resolveMetconElapsedSec
 } from '../utils/calorieCalculator';
 import {
@@ -29,6 +30,20 @@ import {
   resolveTabataTimingForRuntime,
   tryComputeTabataSnapshot
 } from '../utils/metconTiming';
+import {
+  advanceIntervalStateByTime,
+  buildIntervalExecutionPlan,
+  confirmPrescriptionStation,
+  countCompletedIntervalStations,
+  createInitialIntervalExecutionState,
+  getIntervalNextStationPreview,
+  getStationDisplayLabel,
+  pauseIntervalState,
+  resetIntervalState,
+  skipCurrentIntervalStep,
+  startOrResumeIntervalState
+} from '../utils/intervalEngine';
+import { hasIntervalExecutionProgress } from '../utils/intervalEngine';
 
 interface MetconSectionProps {
   metconLog: MetconResultLog;
@@ -72,15 +87,65 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
     tabataTimingResult && !tabataTimingResult.ok ? tabataTimingResult.error : null;
 
   const elapsedSec = resolveMetconElapsedSec(metconLog, tickNow);
+  const completionRecord = resolveMetconCompletionRecord(metconLog, tickNow);
   const tabataSnapshot =
     metconLog.type === 'tabata' && tabataTiming
       ? tryComputeTabataSnapshot(metconLog, elapsedSec)
       : null;
 
+  const intervalPlanResult =
+    metconLog.type === 'interval'
+      ? metconLog.intervalSequence
+        ? buildIntervalExecutionPlan(metconLog.intervalSequence)
+        : null
+      : null;
+  const intervalPlan = intervalPlanResult?.ok ? intervalPlanResult.value : null;
+  const intervalPlanError =
+    metconLog.type === 'interval'
+      ? !metconLog.intervalSequence
+        ? 'Sequenza INTERVAL mancante.'
+        : intervalPlanResult && !intervalPlanResult.ok
+        ? intervalPlanResult.error
+        : null
+      : null;
+  const baseIntervalState = intervalPlan
+    ? metconLog.intervalState ?? createInitialIntervalExecutionState(intervalPlan)
+    : null;
+  const liveIntervalState =
+    intervalPlan && baseIntervalState
+      ? isRunning && (baseIntervalState.phase === 'work' || baseIntervalState.phase === 'rest')
+        ? advanceIntervalStateByTime(
+            intervalPlan,
+            baseIntervalState.phaseStartedAtMs
+              ? baseIntervalState
+              : { ...baseIntervalState, phaseStartedAtMs: metconLog.activeTimerStartedAt },
+            tickNow
+          )
+        : baseIntervalState
+      : null;
+  const currentIntervalStep =
+    intervalPlan &&
+    liveIntervalState &&
+    liveIntervalState.cursorIndex >= 0 &&
+    liveIntervalState.cursorIndex < intervalPlan.steps.length
+      ? intervalPlan.steps[liveIntervalState.cursorIndex]
+      : null;
+  const nextIntervalStation =
+    intervalPlan && liveIntervalState
+      ? getIntervalNextStationPreview(intervalPlan, liveIntervalState)
+      : null;
+  const intervalCounts = countCompletedIntervalStations(liveIntervalState ?? undefined);
+
   // Resync visual clock immediately whenever timer state changes (mount, resume, pause, reset)
   useEffect(() => {
     setTickNow(Date.now());
-  }, [metconLog.activeTimerStartedAt, metconLog.elapsedTimeSec, metconLog.type]);
+  }, [
+    metconLog.activeTimerStartedAt,
+    metconLog.elapsedTimeSec,
+    metconLog.type,
+    metconLog.intervalState?.cursorIndex,
+    metconLog.intervalState?.phase
+  ]);
 
   // Pure local visual ticker when running (WorkoutContext handles background cap stop, audio cues & persistence without unmount pause)
   useEffect(() => {
@@ -123,11 +188,72 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
     setTickNow(nowMs);
     setConfirmReset(false);
 
+    if (metconLog.type === 'interval') {
+      if (!intervalPlan) return;
+      if (isRunning) {
+        onUpdate(prev => {
+          const planRes = prev.intervalSequence
+            ? buildIntervalExecutionPlan(prev.intervalSequence)
+            : null;
+          if (!planRes || !planRes.ok) return prev;
+          const prevBase = prev.intervalState ?? createInitialIntervalExecutionState(planRes.value);
+          const aligned =
+            (prevBase.phase === 'work' || prevBase.phase === 'rest') && !prevBase.phaseStartedAtMs
+              ? { ...prevBase, phaseStartedAtMs: prev.activeTimerStartedAt }
+              : prevBase;
+          const pausedState = pauseIntervalState(planRes.value, aligned, nowMs);
+          return {
+            ...prev,
+            elapsedTimeSec: resolveMetconElapsedSec(prev, nowMs),
+            activeTimerStartedAt: undefined,
+            intervalState: pausedState,
+            ...(prev.completionRecord?.timerOutcome === 'interrupted'
+              ? { completionRecord: undefined }
+              : {})
+          };
+        });
+      } else {
+        if (
+          !liveIntervalState ||
+          liveIntervalState.phase === 'completed' ||
+          liveIntervalState.phase === 'awaiting_prescription'
+        ) {
+          return;
+        }
+        onUpdate(prev => {
+          const planRes = prev.intervalSequence
+            ? buildIntervalExecutionPlan(prev.intervalSequence)
+            : null;
+          if (!planRes || !planRes.ok) return prev;
+          const prevBase = prev.intervalState ?? createInitialIntervalExecutionState(planRes.value);
+          if (prevBase.phase === 'completed' || prevBase.phase === 'awaiting_prescription') {
+            return prev;
+          }
+          const resumedState = startOrResumeIntervalState(planRes.value, prevBase, nowMs);
+          const shouldStartTimer =
+            resumedState.phase === 'work' || resumedState.phase === 'rest';
+          return {
+            ...prev,
+            activeTimerStartedAt: shouldStartTimer ? nowMs : undefined,
+            executionStatus: 'started',
+            intervalState: resumedState,
+            ...(prev.completionRecord?.timerOutcome === 'interrupted'
+              ? { completionRecord: undefined }
+              : {})
+          };
+        });
+      }
+      return;
+    }
+
     if (isRunning) {
       onUpdate(prev => ({
         ...prev,
         elapsedTimeSec: resolveMetconElapsedSec(prev, nowMs),
-        activeTimerStartedAt: undefined
+        activeTimerStartedAt: undefined,
+        ...(prev.completionRecord?.timerOutcome === 'interrupted'
+          ? { completionRecord: undefined }
+          : {})
       }));
     } else {
       if (metconLog.type === 'emom' && !emomTiming) {
@@ -151,23 +277,165 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       onUpdate(prev => ({
         ...prev,
         activeTimerStartedAt: nowMs,
-        executionStatus: 'started'
+        executionStatus: 'started',
+        ...(prev.completionRecord?.timerOutcome === 'interrupted'
+          ? { completionRecord: undefined }
+          : {})
       }));
     }
+  };
+
+  const handleConfirmIntervalStation = () => {
+    if (!intervalPlan) return;
+    const nowMs = Date.now();
+    setTickNow(nowMs);
+    setConfirmReset(false);
+    playShortBeep(880, 0.12);
+    onUpdate(prev => {
+      const planRes = prev.intervalSequence
+        ? buildIntervalExecutionPlan(prev.intervalSequence)
+        : null;
+      if (!planRes || !planRes.ok) return prev;
+      const prevBase = prev.intervalState ?? createInitialIntervalExecutionState(planRes.value);
+      const nextState = confirmPrescriptionStation(planRes.value, prevBase, nowMs, true);
+      if (nextState === prevBase) return prev;
+      const hasTimedRunning =
+        (nextState.phase === 'work' || nextState.phase === 'rest') &&
+        Boolean(nextState.phaseStartedAtMs);
+      const nextMetcon: MetconResultLog = {
+        ...prev,
+        elapsedTimeSec: resolveMetconElapsedSec(prev, nowMs),
+        activeTimerStartedAt: hasTimedRunning ? nowMs : undefined,
+        executionStatus: nextState.phase === 'completed' ? 'completed' : 'started',
+        intervalState: nextState
+      };
+      if (nextState.phase === 'completed') {
+        playTimerFinishBeep();
+      }
+      const nextCompletion =
+        nextState.phase === 'completed' || prev.completionRecord
+          ? resolveMetconCompletionRecord(nextMetcon, nowMs)
+          : undefined;
+      return {
+        ...nextMetcon,
+        ...(nextCompletion ? { completionRecord: nextCompletion } : {})
+      };
+    });
+  };
+
+  const handleSkipIntervalStep = () => {
+    if (!intervalPlan) return;
+    const nowMs = Date.now();
+    setTickNow(nowMs);
+    setConfirmReset(false);
+    onUpdate(prev => {
+      const planRes = prev.intervalSequence
+        ? buildIntervalExecutionPlan(prev.intervalSequence)
+        : null;
+      if (!planRes || !planRes.ok) return prev;
+      const prevBase = prev.intervalState ?? createInitialIntervalExecutionState(planRes.value);
+      const wasRunning = Boolean(prev.activeTimerStartedAt);
+      const aligned =
+        wasRunning && (prevBase.phase === 'work' || prevBase.phase === 'rest')
+          ? advanceIntervalStateByTime(
+              planRes.value,
+              prevBase.phaseStartedAtMs
+                ? prevBase
+                : { ...prevBase, phaseStartedAtMs: prev.activeTimerStartedAt },
+              nowMs
+            )
+          : prevBase;
+      if (aligned.phase === 'completed') return prev;
+      const nextState = skipCurrentIntervalStep(planRes.value, aligned, nowMs, wasRunning);
+      const hasTimedRunning =
+        wasRunning &&
+        (nextState.phase === 'work' || nextState.phase === 'rest') &&
+        Boolean(nextState.phaseStartedAtMs);
+      if (nextState.phase === 'completed') {
+        playTimerFinishBeep();
+      } else {
+        playShortBeep(660, 0.1);
+      }
+      const nextMetcon: MetconResultLog = {
+        ...prev,
+        elapsedTimeSec: resolveMetconElapsedSec(prev, nowMs),
+        activeTimerStartedAt: hasTimedRunning ? nowMs : undefined,
+        executionStatus: 'started',
+        intervalState: nextState
+      };
+      const nextCompletion =
+        nextState.phase === 'completed' || prev.completionRecord
+          ? resolveMetconCompletionRecord(nextMetcon, nowMs)
+          : undefined;
+      return {
+        ...nextMetcon,
+        ...(nextCompletion ? { completionRecord: nextCompletion } : {})
+      };
+    });
+  };
+
+  const handleInterruptMetcon = () => {
+    const nowMs = Date.now();
+    setTickNow(nowMs);
+    setConfirmReset(false);
+    onUpdate(prev => {
+      let nextIntervalState = prev.intervalState;
+      if (prev.type === 'interval' && prev.intervalSequence && prev.intervalState) {
+        const { phaseStartedAtMs: _removed, ...restState } = prev.intervalState;
+        nextIntervalState = restState;
+      }
+      const next: MetconResultLog = {
+        ...prev,
+        elapsedTimeSec: resolveMetconElapsedSec(prev, nowMs),
+        activeTimerStartedAt: undefined,
+        ...(nextIntervalState ? { intervalState: nextIntervalState } : {})
+      };
+      return {
+        ...next,
+        completionRecord: resolveMetconCompletionRecord(next, nowMs, {
+          timerOutcomeOverride: 'interrupted'
+        })
+      };
+    });
+  };
+
+  const handleConfirmManualCompletion = () => {
+    const nowMs = Date.now();
+    setTickNow(nowMs);
+    onUpdate(prev => {
+      const current = resolveMetconCompletionRecord(prev, nowMs);
+      if (current.completionState !== 'unverified') {
+        return prev;
+      }
+      return {
+        ...prev,
+        completionRecord: resolveMetconCompletionRecord(prev, nowMs, {
+          userConfirmedComplete: true
+        })
+      };
+    });
   };
 
   const executeReset = () => {
     setConfirmReset(false);
     setTickNow(Date.now());
-    onUpdate(prev => ({
-      ...prev,
-      elapsedTimeSec: 0,
-      roundsCompleted: 0,
-      partialReps: 0,
-      finishedBeforeCap: false,
-      activeTimerStartedAt: undefined,
-      executionStatus: 'planned'
-    }));
+    onUpdate(prev => {
+      const freshIntervalState =
+        prev.type === 'interval' && prev.intervalSequence
+          ? resetIntervalState(prev.intervalSequence) ?? undefined
+          : undefined;
+      return {
+        ...prev,
+        elapsedTimeSec: 0,
+        roundsCompleted: 0,
+        partialReps: 0,
+        finishedBeforeCap: false,
+        activeTimerStartedAt: undefined,
+        executionStatus: 'planned',
+        completionRecord: undefined,
+        ...(prev.type === 'interval' ? { intervalState: freshIntervalState } : {})
+      };
+    });
   };
 
   const hasExecutedWork =
@@ -195,7 +463,21 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
 
   // Quick set AMRAP Cap
   const setAmrapCapMinutes = (mins: number) => {
-    onUpdate(prev => ({ ...prev, timeCapSec: mins * 60, finishedBeforeCap: false }));
+    const nowMs = Date.now();
+    setTickNow(nowMs);
+    onUpdate(prev => {
+      const next: MetconResultLog = { ...prev, timeCapSec: mins * 60, finishedBeforeCap: false };
+      if (!prev.completionRecord) return next;
+      const nextRecord = resolveMetconCompletionRecord(next, nowMs, {
+        userConfirmedComplete: false
+      });
+      return {
+        ...next,
+        completionRecord: nextRecord.timerOutcome === 'running' || nextRecord.timerOutcome === 'not_started'
+          ? undefined
+          : nextRecord
+      };
+    });
   };
 
   // --- Rounds Cap Calculations ---
@@ -237,26 +519,64 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       playShortBeep(880, 0.1);
     }
 
-    onUpdate(prev => ({
-      ...prev,
-      elapsedTimeSec: nextIntervalStartSec,
-      activeTimerStartedAt: reachedEnd
-        ? undefined
-        : prev.activeTimerStartedAt
-        ? nowMs
-        : undefined
-    }));
+    onUpdate(prev => {
+      const next: MetconResultLog = {
+        ...prev,
+        elapsedTimeSec: nextIntervalStartSec,
+        activeTimerStartedAt: reachedEnd
+          ? undefined
+          : prev.activeTimerStartedAt
+          ? nowMs
+          : undefined
+      };
+      return reachedEnd
+        ? {
+            ...next,
+            completionRecord: resolveMetconCompletionRecord(next, nowMs)
+          }
+        : next;
+    });
   };
 
   // Set EMOM interval fraction (e.g. 30s, 45s, 60s, 90s, 120s)
   const setEmomIntervalFraction = (secs: number) => {
-    onUpdate(prev => ({ ...prev, emomIntervalSec: secs }));
+    const nowMs = Date.now();
+    setTickNow(nowMs);
+    onUpdate(prev => {
+      const next: MetconResultLog = { ...prev, emomIntervalSec: secs };
+      if (!prev.completionRecord) return next;
+      const nextRecord = resolveMetconCompletionRecord(next, nowMs, {
+        userConfirmedComplete: false
+      });
+      return {
+        ...next,
+        completionRecord:
+          nextRecord.timerOutcome === 'running' || nextRecord.timerOutcome === 'not_started'
+            ? undefined
+            : nextRecord
+      };
+    });
   };
 
   // Adjust EMOM Target Rounds (M rounds x N exercises)
   const adjustEmomRounds = (delta: number) => {
     const newRounds = Math.max(1, effectiveEmomRounds + delta);
-    onUpdate(prev => ({ ...prev, targetRounds: newRounds }));
+    const nowMs = Date.now();
+    setTickNow(nowMs);
+    onUpdate(prev => {
+      const next: MetconResultLog = { ...prev, targetRounds: newRounds };
+      if (!prev.completionRecord) return next;
+      const nextRecord = resolveMetconCompletionRecord(next, nowMs, {
+        userConfirmedComplete: false
+      });
+      return {
+        ...next,
+        completionRecord:
+          nextRecord.timerOutcome === 'running' || nextRecord.timerOutcome === 'not_started'
+            ? undefined
+            : nextRecord
+      };
+    });
   };
 
   // --- For Time Calculations ---
@@ -287,7 +607,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
       const done = updatedRounds >= target;
       const cap = getEffectiveMetconTimeCapSec(prev);
       const finishedBefore = done && (!cap || resolvedElapsed < cap);
-      return {
+      const next: MetconResultLog = {
         ...prev,
         roundsCompleted: updatedRounds,
         finishedBeforeCap: finishedBefore,
@@ -298,21 +618,90 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
           ? nowMs
           : undefined
       };
+      return done || prev.completionRecord
+        ? {
+            ...next,
+            completionRecord: resolveMetconCompletionRecord(next, nowMs, {
+              userConfirmedComplete: false
+            })
+          }
+        : next;
     });
   };
 
   const adjustForTimeRounds = (delta: number) => {
     const newRounds = Math.max(1, targetRounds + delta);
-    onUpdate(prev => ({
-      ...prev,
-      targetRounds: newRounds,
-      finishedBeforeCap:
-        prev.roundsCompleted >= newRounds && Boolean(prev.finishedBeforeCap)
-    }));
+    const nowMs = Date.now();
+    setTickNow(nowMs);
+    onUpdate(prev => {
+      const next: MetconResultLog = {
+        ...prev,
+        targetRounds: newRounds,
+        finishedBeforeCap:
+          prev.roundsCompleted >= newRounds && Boolean(prev.finishedBeforeCap)
+      };
+      if (!prev.completionRecord) return next;
+      const nextRecord = resolveMetconCompletionRecord(next, nowMs, {
+        userConfirmedComplete: false
+      });
+      return {
+        ...next,
+        completionRecord:
+          nextRecord.timerOutcome === 'running' || nextRecord.timerOutcome === 'not_started'
+            ? undefined
+            : nextRecord
+      };
+    });
+  };
+
+  const canInterruptTimer =
+    !isRunning &&
+    (elapsedSec > 0 ||
+      (metconLog.type === 'interval' && hasIntervalExecutionProgress(liveIntervalState ?? undefined))) &&
+    completionRecord.timerOutcome === 'running';
+
+  const canConfirmManualCompletion =
+    completionRecord.completionState === 'unverified' &&
+    (completionRecord.timerOutcome === 'protocol_finished' ||
+      completionRecord.timerOutcome === 'time_cap_reached' ||
+      completionRecord.timerOutcome === 'interrupted');
+
+  const updateWorkWithCompletionSync = (
+    patchFn: (prev: MetconResultLog) => MetconResultLog
+  ) => {
+    const nowMs = Date.now();
+    setTickNow(nowMs);
+    onUpdate(prev => {
+      const next = patchFn(prev);
+      const countersChanged =
+        next.roundsCompleted !== prev.roundsCompleted ||
+        next.partialReps !== prev.partialReps;
+      const currentOutcome = resolveMetconCompletionRecord(
+        next,
+        nowMs,
+        countersChanged ? { userConfirmedComplete: false } : undefined
+      );
+      if (
+        prev.completionRecord ||
+        currentOutcome.timerOutcome === 'protocol_finished' ||
+        currentOutcome.timerOutcome === 'time_cap_reached'
+      ) {
+        return {
+          ...next,
+          completionRecord: currentOutcome
+        };
+      }
+      return next;
+    });
   };
 
   return (
-    <div className="bg-gradient-to-b from-orange-950/40 via-zinc-900 to-zinc-900 border border-orange-500/40 rounded-3xl p-4 shadow-xl">
+    <div
+      data-timer-outcome={completionRecord.timerOutcome}
+      data-completion-state={completionRecord.completionState}
+      data-evidence-kind={completionRecord.evidenceKind}
+      className="bg-gradient-to-b from-orange-950/40 via-zinc-900 to-zinc-900 border border-orange-500/40 rounded-3xl p-4 shadow-xl"
+    >
       {/* Header bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3 pb-2.5 border-b border-orange-500/20">
         <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -343,6 +732,17 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                     : 'Nessun Time Cap'
                   : metconLog.type === 'rounds_cap'
                   ? `Finestra ${formatEmomDurationLabel(roundsCapSec)}`
+                  : metconLog.type === 'interval'
+                  ? intervalPlan
+                    ? `${intervalPlan.durationSummary.totalWorkStations} stazioni · ${
+                        intervalPlan.durationSummary.durationEvaluability === 'evaluable' &&
+                        intervalPlan.durationSummary.prescribedDurationSec !== null
+                          ? `Durata ${formatEmomDurationLabel(intervalPlan.durationSummary.prescribedDurationSec)}`
+                          : intervalPlan.durationSummary.durationEvaluability === 'partially_evaluable'
+                          ? `Parziale (${formatEmomDurationLabel(intervalPlan.durationSummary.deterministicKnownDurationSec)} noti)`
+                          : 'A prescrizione'
+                      }`
+                    : 'Configurazione Interval non valida'
                   : effectiveCapSec
                   ? `Cap ${formatEmomDurationLabel(effectiveCapSec)}`
                   : ''}
@@ -404,6 +804,58 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
         </div>
       )}
 
+      {canInterruptTimer && (
+        <div
+          data-testid="metcon-paused-interrupt-bar"
+          className="mb-3 px-3 py-2 rounded-2xl bg-zinc-950/80 border border-zinc-700/80 flex flex-wrap items-center justify-between gap-2"
+        >
+          <span className="text-[11px] font-medium text-zinc-300">
+            Timer in pausa — riprendi oppure registra l&apos;interruzione
+          </span>
+          <button
+            type="button"
+            onClick={handleInterruptMetcon}
+            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-600/80 text-[11px] font-bold text-amber-200"
+          >
+            Interrompi
+          </button>
+        </div>
+      )}
+
+      {completionRecord.timerOutcome === 'interrupted' && (
+        <div
+          data-testid="metcon-interrupted-banner"
+          className="mb-3 p-2.5 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <div className="min-w-0">
+              <span className="text-xs font-bold text-amber-200 block">
+                Timer interrotto
+              </span>
+              <span className="text-[10px] text-amber-100/80 block">
+                {completionRecord.evidenceKind === 'user_confirmed'
+                  ? 'Completamento confermato manualmente'
+                  : completionRecord.completionState === 'partial'
+                  ? 'Lavoro parziale rispetto al target'
+                  : completionRecord.completionState === 'completed'
+                  ? 'Target oggettivo raggiunto'
+                  : 'Da verificare — nessuna conferma automatica'}
+              </span>
+            </div>
+          </div>
+          {canConfirmManualCompletion && (
+            <button
+              type="button"
+              onClick={handleConfirmManualCompletion}
+              className="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[11px] font-bold text-zinc-950 shrink-0"
+            >
+              Conferma completamento
+            </button>
+          )}
+        </div>
+      )}
+
       {/* ======================================================== */}
       {/* 1. AMRAP: TIMER COUNTDOWN + CONTAGIRI COMPLETO E PARZIALE */}
       {/* ======================================================== */}
@@ -438,14 +890,44 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             </button>
           </div>
 
-          {isAmrapDone && (
-            <div className="p-2.5 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-center">
-              <span className="text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                AMRAP completato! ({metconLog.roundsCompleted} giri
-                {metconLog.partialReps > 0 ? ` + ${metconLog.partialReps} reps` : ''})
-              </span>
-            </div>
+          {isAmrapDone && completionRecord.timerOutcome !== 'interrupted' && (
+            completionRecord.completionState === 'completed' &&
+            completionRecord.evidenceKind === 'objective_complete' ? (
+              <div className="p-2.5 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-center">
+                <span className="text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  AMRAP completato! ({metconLog.roundsCompleted} giri
+                  {metconLog.partialReps > 0 ? ` + ${metconLog.partialReps} reps` : ''})
+                </span>
+              </div>
+            ) : completionRecord.evidenceKind === 'user_confirmed' ? (
+              <div className="p-2.5 bg-sky-500/15 border border-sky-500/35 rounded-xl text-center">
+                <span className="text-xs font-bold text-sky-200 flex items-center justify-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-sky-300" />
+                  AMRAP confermato manualmente ({metconLog.roundsCompleted} giri
+                  {metconLog.partialReps > 0 ? ` + ${metconLog.partialReps} reps` : ''})
+                </span>
+              </div>
+            ) : (
+              <div className="p-2.5 bg-amber-500/15 border border-amber-500/35 rounded-xl text-center space-y-2">
+                <span className="text-xs font-bold text-amber-200 flex items-center justify-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  Finestra AMRAP terminata — nessun lavoro registrato
+                </span>
+                <span className="text-[10px] text-amber-100/80 block">
+                  Da verificare: registra giri/reps o conferma manualmente se completato.
+                </span>
+                {canConfirmManualCompletion && (
+                  <button
+                    type="button"
+                    onClick={handleConfirmManualCompletion}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[11px] font-bold text-zinc-950"
+                  >
+                    Conferma completamento
+                  </button>
+                )}
+              </div>
+            )
           )}
 
           {/* Quick Time Cap Selector */}
@@ -482,7 +964,10 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 type="button"
                 onClick={() => {
                   playShortBeep(880, 0.08);
-                  onUpdate(prev => ({ ...prev, roundsCompleted: prev.roundsCompleted + 1 }));
+                  updateWorkWithCompletionSync(prev => ({
+                    ...prev,
+                    roundsCompleted: prev.roundsCompleted + 1
+                  }));
                 }}
                 className="min-h-[44px] py-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-md shadow-orange-500/20"
               >
@@ -493,7 +978,12 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               {/* -1 Round button */}
               <button
                 type="button"
-                onClick={() => onUpdate(prev => ({ ...prev, roundsCompleted: Math.max(0, prev.roundsCompleted - 1) }))}
+                onClick={() =>
+                  updateWorkWithCompletionSync(prev => ({
+                    ...prev,
+                    roundsCompleted: Math.max(0, prev.roundsCompleted - 1)
+                  }))
+                }
                 className="min-h-[44px] py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1 border border-zinc-700"
               >
                 <Minus className="w-3.5 h-3.5" />
@@ -509,7 +999,12 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => onUpdate(prev => ({ ...prev, partialReps: Math.max(0, prev.partialReps - 1) }))}
+                  onClick={() =>
+                    updateWorkWithCompletionSync(prev => ({
+                      ...prev,
+                      partialReps: Math.max(0, prev.partialReps - 1)
+                    }))
+                  }
                   aria-label="Diminuisci ripetizioni parziali"
                   className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm"
                 >
@@ -520,7 +1015,12 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => onUpdate(prev => ({ ...prev, partialReps: prev.partialReps + 1 }))}
+                  onClick={() =>
+                    updateWorkWithCompletionSync(prev => ({
+                      ...prev,
+                      partialReps: prev.partialReps + 1
+                    }))
+                  }
                   aria-label="Aumenta ripetizioni parziali"
                   className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm"
                 >
@@ -697,14 +1197,60 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             </button>
           </div>
 
-          {isRoundsCapDone && (
-            <div className="p-2.5 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-center">
-              <span className="text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                Finestra Rounds Cap terminata! ({metconLog.roundsCompleted} giri completati
-                {metconLog.partialReps > 0 ? ` + ${metconLog.partialReps} reps` : ''})
-              </span>
-            </div>
+          {isRoundsCapDone && completionRecord.timerOutcome !== 'interrupted' && (
+            completionRecord.completionState === 'completed' &&
+            completionRecord.evidenceKind === 'objective_complete' ? (
+              <div className="p-2.5 bg-emerald-500/15 border border-emerald-500/30 rounded-xl text-center">
+                <span className="text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  Finestra Rounds Cap terminata! ({metconLog.roundsCompleted} giri completati
+                  {metconLog.partialReps > 0 ? ` + ${metconLog.partialReps} reps` : ''})
+                </span>
+              </div>
+            ) : completionRecord.completionState === 'partial' &&
+              completionRecord.evidenceKind === 'objective_incomplete' ? (
+              <div className="p-2.5 bg-amber-500/15 border border-amber-500/35 rounded-xl text-center space-y-1">
+                <span className="text-xs font-bold text-amber-200 flex items-center justify-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  Time Cap raggiunto ({formatMinSec(roundsCapSec)})
+                </span>
+                <span className="text-[10px] text-zinc-400 block font-mono">
+                  {metconLog.roundsCompleted} di {metconLog.targetRounds} giri completati
+                  {metconLog.partialReps > 0 ? ` + ${metconLog.partialReps} reps` : ''}
+                </span>
+              </div>
+            ) : completionRecord.evidenceKind === 'user_confirmed' ? (
+              <div className="p-2.5 bg-sky-500/15 border border-sky-500/35 rounded-xl text-center">
+                <span className="text-xs font-bold text-sky-200 flex items-center justify-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-sky-300" />
+                  Rounds Cap confermato manualmente ({metconLog.roundsCompleted} giri completati
+                  {metconLog.partialReps > 0 ? ` + ${metconLog.partialReps} reps` : ''})
+                </span>
+              </div>
+            ) : (
+              <div className="p-2.5 bg-amber-500/15 border border-amber-500/35 rounded-xl text-center space-y-2">
+                <span className="text-xs font-bold text-amber-200 flex items-center justify-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  {metconLog.roundsCompleted > 0 || metconLog.partialReps > 0
+                    ? `Finestra Rounds Cap terminata — target non definito (${metconLog.roundsCompleted} giri${metconLog.partialReps > 0 ? ` + ${metconLog.partialReps} reps` : ''})`
+                    : 'Finestra Rounds Cap terminata — nessun lavoro registrato'}
+                </span>
+                <span className="text-[10px] text-amber-100/80 block">
+                  {metconLog.roundsCompleted > 0 || metconLog.partialReps > 0
+                    ? 'Da verificare: nessun target di riferimento per certificare il completamento.'
+                    : 'Da verificare: registra giri/reps o conferma manualmente se completato.'}
+                </span>
+                {canConfirmManualCompletion && (
+                  <button
+                    type="button"
+                    onClick={handleConfirmManualCompletion}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[11px] font-bold text-zinc-950"
+                  >
+                    Conferma completamento
+                  </button>
+                )}
+              </div>
+            )
           )}
 
           <div className="bg-zinc-900/90 rounded-2xl p-3 border border-zinc-800">
@@ -727,7 +1273,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 type="button"
                 onClick={() => {
                   playShortBeep(880, 0.08);
-                  onUpdate(prev => ({
+                  updateWorkWithCompletionSync(prev => ({
                     ...prev,
                     roundsCompleted: prev.roundsCompleted + 1,
                     finishedBeforeCap: false
@@ -742,7 +1288,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  onUpdate(prev => ({
+                  updateWorkWithCompletionSync(prev => ({
                     ...prev,
                     roundsCompleted: Math.max(0, prev.roundsCompleted - 1),
                     finishedBeforeCap: false
@@ -762,7 +1308,12 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => onUpdate(prev => ({ ...prev, partialReps: Math.max(0, prev.partialReps - 1) }))}
+                  onClick={() =>
+                    updateWorkWithCompletionSync(prev => ({
+                      ...prev,
+                      partialReps: Math.max(0, prev.partialReps - 1)
+                    }))
+                  }
                   aria-label="Diminuisci ripetizioni parziali"
                   className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm"
                 >
@@ -773,7 +1324,12 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => onUpdate(prev => ({ ...prev, partialReps: prev.partialReps + 1 }))}
+                  onClick={() =>
+                    updateWorkWithCompletionSync(prev => ({
+                      ...prev,
+                      partialReps: prev.partialReps + 1
+                    }))
+                  }
                   aria-label="Aumenta ripetizioni parziali"
                   className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm"
                 >
@@ -986,13 +1542,34 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             )}
 
             {/* Finished state banner */}
-            {isEmomFinished && (
-              <div className="p-2.5 bg-emerald-500/20 border border-emerald-500/40 rounded-xl text-center mb-3">
-                <span className="text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  EMOM Completato con successo! Tutti i {totalEmomIntervals} intervalli conclusi.
-                </span>
-              </div>
+            {isEmomFinished && completionRecord.timerOutcome !== 'interrupted' && (
+              completionRecord.evidenceKind === 'user_confirmed' ? (
+                <div className="p-2.5 bg-sky-500/20 border border-sky-500/40 rounded-xl text-center mb-3">
+                  <span className="text-xs font-bold text-sky-200 flex items-center justify-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-sky-300" />
+                    EMOM confermato manualmente ({totalEmomIntervals} intervalli trascorsi)
+                  </span>
+                </div>
+              ) : (
+                <div className="p-2.5 bg-amber-500/15 border border-amber-500/35 rounded-xl text-center mb-3 space-y-2">
+                  <span className="text-xs font-bold text-amber-200 flex items-center justify-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-400" />
+                    Timer EMOM terminato — {totalEmomIntervals} intervalli trascorsi
+                  </span>
+                  <span className="text-[10px] text-amber-100/80 block">
+                    Da verificare: conferma manualmente se hai completato gli intervalli.
+                  </span>
+                  {canConfirmManualCompletion && (
+                    <button
+                      type="button"
+                      onClick={handleConfirmManualCompletion}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[11px] font-bold text-zinc-950"
+                    >
+                      Conferma completamento
+                    </button>
+                  )}
+                </div>
+              )
             )}
 
             {/* EMOM Controls: Play/Pause and FastForward */}
@@ -1084,14 +1661,18 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 <span
                   className={`inline-block text-[10px] uppercase font-black tracking-wider px-2 py-0.5 rounded-md border mb-1 ${
                     tabataSnapshot.isCompleted
-                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      ? completionRecord.evidenceKind === 'user_confirmed'
+                        ? 'bg-sky-500/20 text-sky-200 border-sky-500/40'
+                        : 'bg-amber-500/20 text-amber-200 border-amber-500/40'
                       : tabataSnapshot.phase === 'work'
                       ? 'bg-orange-500/20 text-orange-300 border-orange-500/40'
                       : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
                   }`}
                 >
                   {tabataSnapshot.isCompleted
-                    ? 'Tabata Completato'
+                    ? completionRecord.evidenceKind === 'user_confirmed'
+                      ? 'Tabata Confermato'
+                      : 'Timer Terminato'
                     : tabataSnapshot.phase === 'work'
                     ? 'Fase Lavoro · 20s'
                     : 'Fase Recupero · 10s'}
@@ -1152,19 +1733,336 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             </button>
           </div>
 
-          {tabataSnapshot.isCompleted && (
-            <div className="p-2.5 bg-emerald-500/20 border border-emerald-500/40 rounded-xl text-center">
-              <span className="text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                Tabata completato!
-              </span>
-            </div>
+          {tabataSnapshot.isCompleted && completionRecord.timerOutcome !== 'interrupted' && (
+            completionRecord.evidenceKind === 'user_confirmed' ? (
+              <div className="p-2.5 bg-sky-500/20 border border-sky-500/40 rounded-xl text-center">
+                <span className="text-xs font-bold text-sky-200 flex items-center justify-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-sky-300" />
+                  Tabata confermato manualmente
+                </span>
+              </div>
+            ) : (
+              <div className="p-2.5 bg-amber-500/15 border border-amber-500/35 rounded-xl text-center space-y-2">
+                <span className="text-xs font-bold text-amber-200 flex items-center justify-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  Timer Tabata terminato
+                </span>
+                <span className="text-[10px] text-amber-100/80 block">
+                  Da verificare: conferma manualmente se hai completato tutti i round.
+                </span>
+                {canConfirmManualCompletion && (
+                  <button
+                    type="button"
+                    onClick={handleConfirmManualCompletion}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[11px] font-bold text-zinc-950"
+                  >
+                    Conferma completamento
+                  </button>
+                )}
+              </div>
+            )
           )}
         </div>
       )}
 
       {/* ======================================================== */}
-      {/* 5. FREE TIMER */}
+      {/* 5. INTERVAL (PROTOCOLLO GENERICO A SEQUENZA)            */}
+      {/* ======================================================== */}
+      {metconLog.type === 'interval' && intervalPlanError && (
+        <div
+          role="alert"
+          data-testid="interval-invalid-config-banner"
+          className="bg-amber-950/35 border border-amber-500/40 rounded-2xl p-3.5 space-y-2"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1 min-w-0">
+              <div className="text-xs font-bold text-amber-200">
+                Configurazione Interval non valida
+              </div>
+              <p className="text-[11px] text-amber-100/80 leading-snug">{intervalPlanError}</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {metconLog.type === 'interval' && intervalPlan && liveIntervalState && (
+        <div className="space-y-3" data-testid="interval-protocol-panel">
+          <div
+            data-testid="interval-phase-card"
+            data-interval-phase={liveIntervalState.phase}
+            className={`rounded-2xl p-3.5 border transition-colors ${
+              liveIntervalState.phase === 'completed'
+                ? intervalCounts.allCompleted
+                  ? 'bg-emerald-950/30 border-emerald-500/40'
+                  : 'bg-amber-950/30 border-amber-500/40'
+                : liveIntervalState.phase === 'rest'
+                ? 'bg-cyan-950/35 border-cyan-500/50'
+                : liveIntervalState.phase === 'awaiting_prescription'
+                ? 'bg-amber-950/35 border-amber-500/50'
+                : 'bg-orange-950/35 border-orange-500/50'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2 mb-2.5">
+              <div className="min-w-0 flex-1">
+                <span
+                  className={`inline-block text-[10px] uppercase font-black tracking-wider px-2 py-0.5 rounded-md border mb-1 ${
+                    liveIntervalState.phase === 'completed'
+                      ? intervalCounts.allCompleted
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                        : 'bg-amber-500/20 text-amber-200 border-amber-500/40'
+                      : liveIntervalState.phase === 'rest'
+                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                      : liveIntervalState.phase === 'awaiting_prescription'
+                      ? 'bg-amber-500/20 text-amber-200 border-amber-500/40'
+                      : 'bg-orange-500/20 text-orange-300 border-orange-500/40'
+                  }`}
+                >
+                  {liveIntervalState.phase === 'completed'
+                    ? intervalCounts.allCompleted
+                      ? 'Completato'
+                      : 'Sequenza Terminata (Parziale)'
+                    : liveIntervalState.phase === 'rest'
+                    ? 'Recupero'
+                    : liveIntervalState.phase === 'awaiting_prescription'
+                    ? 'In Attesa Conferma'
+                    : 'Lavoro'}
+                </span>
+
+                <div className="text-sm font-bold text-white truncate">
+                  {currentIntervalStep
+                    ? currentIntervalStep.kind === 'rest'
+                      ? currentIntervalStep.nextLabel
+                        ? `Recupero prima di ${currentIntervalStep.nextLabel}`
+                        : 'Recupero finale'
+                      : currentIntervalStep.label ||
+                        getStationDisplayLabel(
+                          metconLog.intervalSequence!.stations.find(
+                            s => s.id === currentIntervalStep.stationId
+                          ) ?? metconLog.intervalSequence!.stations[0]
+                        )
+                    : `${intervalCounts.completedCount}/${intervalCounts.totalCount} stazioni completate`}
+                </div>
+
+                <div className="text-[11px] text-zinc-400 font-mono mt-0.5">
+                  {metconLog.intervalSequence?.repeatMode === 'full_sequence'
+                    ? `Round ${liveIntervalState.currentRound}/${metconLog.intervalSequence.rounds}`
+                    : currentIntervalStep && currentIntervalStep.kind !== 'rest'
+                    ? `Stazione ${liveIntervalState.currentStationOrder + 1} · Rip. ${currentIntervalStep.stationRepetition}/${currentIntervalStep.totalStationRepetitions}`
+                    : `Stazioni ${intervalCounts.completedCount}/${intervalCounts.totalCount}`}
+                  {nextIntervalStation
+                    ? ` · Prossima: ${nextIntervalStation.label || nextIntervalStation.stationId}`
+                    : ''}
+                </div>
+              </div>
+
+              <div className="text-right shrink-0">
+                <span className="text-[10px] uppercase font-bold text-zinc-400 block">
+                  {liveIntervalState.phase === 'awaiting_prescription'
+                    ? 'Prescrizione'
+                    : liveIntervalState.phase === 'completed'
+                    ? 'Trascorso'
+                    : 'Restante'}
+                </span>
+                <div
+                  data-testid="interval-phase-remaining"
+                  className={`text-2xl font-black font-mono ${
+                    liveIntervalState.phase === 'completed'
+                      ? 'text-emerald-300'
+                      : liveIntervalState.phase === 'rest'
+                      ? 'text-cyan-300'
+                      : liveIntervalState.phase === 'awaiting_prescription'
+                      ? 'text-amber-300'
+                      : 'text-orange-300'
+                  }`}
+                >
+                  {liveIntervalState.phase === 'awaiting_prescription'
+                    ? 'Manuale'
+                    : liveIntervalState.phase === 'completed'
+                    ? formatMinSec(elapsedSec)
+                    : `${liveIntervalState.phaseRemainingSec ?? 0}s`}
+                </div>
+              </div>
+            </div>
+
+            {currentIntervalStep && currentIntervalStep.kind !== 'rest' && (
+              <div className="mb-3 px-2.5 py-2 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-1">
+                {currentIntervalStep.movements.map((mv, mIdx) => (
+                  <div
+                    key={mIdx}
+                    className="flex items-center justify-between text-xs gap-2"
+                  >
+                    <span className="text-zinc-200 font-medium truncate">{mv.name}</span>
+                    <span className="font-mono text-orange-300 text-[11px] shrink-0">
+                      {formatMetconMovementMeta(mv)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              {(liveIntervalState.phase === 'work' || liveIntervalState.phase === 'rest') && (
+                <button
+                  type="button"
+                  onClick={toggleTimer}
+                  className={`flex-1 min-h-[44px] py-2.5 px-4 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-lg ${
+                    isRunning
+                      ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
+                      : 'bg-orange-500 hover:bg-orange-400 text-zinc-950'
+                  }`}
+                >
+                  {isRunning ? (
+                    <Pause className="w-4 h-4 fill-current" />
+                  ) : (
+                    <Play className="w-4 h-4 fill-current" />
+                  )}
+                  {isRunning
+                    ? 'Pausa'
+                    : liveIntervalState.phaseDurationSec !== null &&
+                      liveIntervalState.phaseRemainingSec !== null &&
+                      liveIntervalState.phaseRemainingSec < liveIntervalState.phaseDurationSec
+                    ? 'Riprendi'
+                    : 'Avvia'}
+                </button>
+              )}
+
+              {liveIntervalState.phase === 'awaiting_prescription' && (
+                <button
+                  type="button"
+                  onClick={handleConfirmIntervalStation}
+                  className="flex-1 min-h-[44px] py-2.5 px-4 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-lg"
+                >
+                  <Check className="w-4 h-4" />
+                  Conferma stazione
+                </button>
+              )}
+
+              {liveIntervalState.phase !== 'completed' && (
+                <button
+                  type="button"
+                  onClick={handleSkipIntervalStep}
+                  className="min-w-[44px] min-h-[44px] px-3 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 border border-zinc-700"
+                >
+                  <FastForward className="w-4 h-4 text-orange-400" />
+                  <span>
+                    {liveIntervalState.phase === 'rest' ? 'Salta pausa' : 'Salta stazione'}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Station completion checklist */}
+          <div
+            data-testid="interval-station-list"
+            className="bg-zinc-950/80 rounded-2xl p-3 border border-zinc-800 space-y-1.5"
+          >
+            <div className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1 flex items-center justify-between">
+              <span>Stazioni pianificate ({intervalCounts.totalCount})</span>
+              <span className="font-mono text-orange-300">
+                {intervalCounts.completedCount}/{intervalCounts.totalCount} completate
+                {intervalCounts.skippedCount > 0
+                  ? ` · ${intervalCounts.skippedCount} saltate`
+                  : ''}
+              </span>
+            </div>
+            {liveIntervalState.stationResults.map((slot, sIdx) => {
+              const matchedStation = metconLog.intervalSequence?.stations.find(
+                st => st.id === slot.stationId
+              );
+              const stationTitle = matchedStation
+                ? getStationDisplayLabel(matchedStation)
+                : slot.stationId;
+              const isCurrent =
+                currentIntervalStep !== null &&
+                currentIntervalStep.kind !== 'rest' &&
+                currentIntervalStep.stationResultIndex === sIdx;
+              return (
+                <div
+                  key={`${slot.stepIndex}_${slot.stationId}`}
+                  data-station-status={slot.status}
+                  className={`flex items-center justify-between gap-2 text-xs py-1.5 px-2 rounded-lg border ${
+                    isCurrent
+                      ? 'border-orange-500/40 bg-orange-950/25'
+                      : 'border-zinc-800/70 bg-zinc-900/40'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <span className="text-zinc-200 font-medium truncate block">
+                      {sIdx + 1}. {stationTitle}
+                    </span>
+                    <span className="text-[10px] text-zinc-500 font-mono">
+                      {metconLog.intervalSequence?.repeatMode === 'full_sequence'
+                        ? `Round ${slot.roundNumber}`
+                        : `Rip. ${slot.stationRepetition}/${slot.totalStationRepetitions}`}
+                      {' · '}
+                      {slot.completionTrigger === 'duration' ? 'Durata' : 'Prescrizione'}
+                    </span>
+                  </div>
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-md border shrink-0 ${
+                      slot.status === 'completed_by_timer'
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : slot.status === 'confirmed_manual'
+                        ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                        : slot.status === 'skipped'
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                        : 'bg-zinc-800 text-zinc-400 border-zinc-700'
+                    }`}
+                  >
+                    {slot.status === 'completed_by_timer'
+                      ? 'Completata'
+                      : slot.status === 'confirmed_manual'
+                      ? 'Confermata'
+                      : slot.status === 'skipped'
+                      ? 'Saltata'
+                      : 'In attesa'}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {completionRecord.completionState === 'completed' &&
+            completionRecord.evidenceKind === 'objective_complete' && (
+              <div
+                data-testid="interval-complete-banner"
+                className="p-2.5 bg-emerald-500/20 border border-emerald-500/40 rounded-xl text-center"
+              >
+                <span className="text-xs font-bold text-emerald-200 flex items-center justify-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-300" />
+                  Circuito Interval completato ({intervalCounts.completedCount}/{intervalCounts.totalCount} stazioni)
+                </span>
+              </div>
+            )}
+
+          {completionRecord.completionState === 'partial' &&
+            completionRecord.timerOutcome !== 'interrupted' && (
+              <div
+                data-testid="interval-partial-banner"
+                className="p-2.5 bg-amber-500/15 border border-amber-500/40 rounded-xl text-center space-y-1"
+              >
+                <span className="text-xs font-bold text-amber-200 flex items-center justify-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  Completamento parziale ({intervalCounts.completedCount}/{intervalCounts.totalCount} stazioni)
+                </span>
+                <span className="text-[10px] text-amber-100/80 block">
+                  {intervalCounts.skippedCount > 0
+                    ? `${intervalCounts.skippedCount} saltate`
+                    : ''}
+                  {intervalCounts.skippedCount > 0 && intervalCounts.pendingCount > 0 ? ' · ' : ''}
+                  {intervalCounts.pendingCount > 0
+                    ? `${intervalCounts.pendingCount} in attesa`
+                    : ''}
+                </span>
+              </div>
+            )}
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* 6. FREE TIMER */}
       {/* ======================================================== */}
       {metconLog.type === 'free' && (
         <div className="space-y-3">
@@ -1211,6 +2109,14 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               : metconLog.type === 'tabata'
               ? tabataTiming
                 ? `${tabataTiming.totalRounds} round · 20s/10s`
+                : 'Configurazione non valida'
+              : metconLog.type === 'interval'
+              ? intervalPlan
+                ? `${intervalCounts.totalCount} stazioni · ${
+                    metconLog.intervalSequence?.repeatMode === 'full_sequence'
+                      ? `${metconLog.intervalSequence.rounds} round`
+                      : 'Per stazione'
+                  }`
                 : 'Configurazione non valida'
               : metconLog.type === 'for_time'
               ? `${targetRounds} giri target`

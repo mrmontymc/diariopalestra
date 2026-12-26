@@ -16,9 +16,11 @@ import type {
   MetconEquipmentToken,
   MetconInventoryPresetId,
   MetconPrescriptionUnit,
+  MetconProtocolType,
   MetconResultLog,
   MetconSeedOrigin,
   MetconUserInventory,
+  LegacyMetconProtocolType,
   MuscleGroup,
   ProgressionApproachId,
   ProgressionLiftGoal,
@@ -57,9 +59,28 @@ import {
   parsePrescribedSecondsValue
 } from './metconTiming';
 import { validateMetconMovementSemanticSnapshot } from './metconSemanticSnapshot';
+import {
+  METCON_COMPLETION_STATES,
+  METCON_TIMER_OUTCOMES,
+  resolveCompletionOutcome,
+  validateIntervalSequence,
+} from './metconDomainContracts';
+import {
+  buildIntervalExecutionPlan,
+  type IntervalExecutionPlan,
+} from './intervalEngine';
+import type {
+  MetconCompletionRecord,
+  MetconIntervalExecutionState,
+  MetconIntervalPhase,
+  MetconIntervalSequenceSpec,
+  MetconIntervalStationResult,
+  MetconIntervalStationStatus,
+} from '../types/metconDomain';
 
 export const BACKUP_FORMAT = 'irontrack-backup' as const;
-export const BACKUP_SCHEMA_VERSION = 1 as const;
+export const BACKUP_SCHEMA_VERSION = 2 as const;
+export const LEGACY_V1_BACKUP_SCHEMA_VERSION = 1 as const;
 export const IRONTRACK_APP_VERSION = '0.0.0' as const;
 export const MAX_BACKUP_BYTES = 15 * 1024 * 1024; // 15 MB
 
@@ -85,7 +106,7 @@ export interface IronTrackBackupData {
   progressions: IronTrackBackupProgressions;
 }
 
-export interface IronTrackBackupFileV1 {
+export interface IronTrackBackupFileV2 {
   format: typeof BACKUP_FORMAT;
   schemaVersion: typeof BACKUP_SCHEMA_VERSION;
   appVersion: string;
@@ -93,8 +114,11 @@ export interface IronTrackBackupFileV1 {
   data: IronTrackBackupData;
 }
 
+/** Compatibility type alias kept for callers importing the previous symbol name. */
+export type IronTrackBackupFileV1 = IronTrackBackupFileV2;
+
 export interface BackupSummary {
-  sourceKind: 'v1' | 'legacy_unversioned';
+  sourceKind: 'v2' | 'v1_migrated' | 'legacy_unversioned';
   schemaVersion: number;
   appVersion: string;
   exportedAt: string;
@@ -231,13 +255,46 @@ const VALID_DEFAULT_UNITS = new Set<ExerciseVariant['defaultUnit']>([
   'calorie',
 ]);
 
-const VALID_METCON_TYPES = new Set<MetconConfig['type']>([
+const VALID_LEGACY_METCON_TYPES = new Set<LegacyMetconProtocolType>([
   'amrap',
   'for_time',
   'rounds_cap',
   'emom',
   'tabata',
   'free',
+]);
+
+const VALID_METCON_TYPES = new Set<MetconProtocolType>([
+  'amrap',
+  'for_time',
+  'rounds_cap',
+  'emom',
+  'tabata',
+  'free',
+  'interval',
+]);
+
+const VALID_INTERVAL_PHASES = new Set<MetconIntervalPhase>([
+  'work',
+  'rest',
+  'awaiting_prescription',
+  'completed',
+]);
+
+const VALID_INTERVAL_STATION_STATUSES = new Set<MetconIntervalStationStatus>([
+  'pending',
+  'completed_by_timer',
+  'confirmed_manual',
+  'skipped',
+]);
+
+const VALID_TIMER_OUTCOMES = new Set<string>(METCON_TIMER_OUTCOMES);
+const VALID_COMPLETION_STATES = new Set<string>(METCON_COMPLETION_STATES);
+const VALID_EVIDENCE_KINDS = new Set<string>([
+  'objective_complete',
+  'objective_incomplete',
+  'insufficient_evidence',
+  'user_confirmed',
 ]);
 
 const VALID_METCON_PRESCRIPTION_UNITS = new Set<MetconPrescriptionUnit>([
@@ -748,6 +805,545 @@ function validateMetconGenerationMetadata(value: unknown, path: string): string 
   return null;
 }
 
+function validateMetconIntervalStationResults(
+  value: unknown,
+  path: string
+): string | null {
+  if (!Array.isArray(value)) {
+    return failValidation(path, 'atteso array stationResults');
+  }
+  for (let i = 0; i < value.length; i++) {
+    const r = value[i];
+    const rPath = `${path}[${i}]`;
+    if (!isPlainObject(r)) return failValidation(rPath, 'atteso oggetto MetconIntervalStationResult');
+    if (typeof r.stepIndex !== 'number' || !Number.isInteger(r.stepIndex) || r.stepIndex < 0) {
+      return failValidation(`${rPath}.stepIndex`, 'intero >= 0 atteso');
+    }
+    if (!isNonEmptyString(r.stationId)) {
+      return failValidation(`${rPath}.stationId`, 'stationId mancante o vuoto');
+    }
+    if (typeof r.stationOrder !== 'number' || !Number.isInteger(r.stationOrder) || r.stationOrder < 0) {
+      return failValidation(`${rPath}.stationOrder`, 'intero >= 0 atteso');
+    }
+    if (typeof r.roundNumber !== 'number' || !Number.isInteger(r.roundNumber) || r.roundNumber < 1) {
+      return failValidation(`${rPath}.roundNumber`, 'intero >= 1 atteso');
+    }
+    if (
+      typeof r.stationRepetition !== 'number' ||
+      !Number.isInteger(r.stationRepetition) ||
+      r.stationRepetition < 1
+    ) {
+      return failValidation(`${rPath}.stationRepetition`, 'intero >= 1 atteso');
+    }
+    if (
+      typeof r.totalStationRepetitions !== 'number' ||
+      !Number.isInteger(r.totalStationRepetitions) ||
+      r.totalStationRepetitions < 1
+    ) {
+      return failValidation(`${rPath}.totalStationRepetitions`, 'intero >= 1 atteso');
+    }
+    if (r.completionTrigger !== 'duration' && r.completionTrigger !== 'prescription') {
+      return failValidation(`${rPath}.completionTrigger`, 'completionTrigger non valido');
+    }
+    if (
+      typeof r.status !== 'string' ||
+      !VALID_INTERVAL_STATION_STATUSES.has(r.status as MetconIntervalStationStatus)
+    ) {
+      return failValidation(`${rPath}.status`, 'stato stazione non valido');
+    }
+    if (r.actualWorkSec !== undefined && !isNonNegativeFinite(r.actualWorkSec)) {
+      return failValidation(`${rPath}.actualWorkSec`, 'actualWorkSec non valido');
+    }
+    if (r.completedAtMs !== undefined && !isNonNegativeFinite(r.completedAtMs)) {
+      return failValidation(`${rPath}.completedAtMs`, 'completedAtMs non valido');
+    }
+  }
+  return null;
+}
+
+function validateIntervalStationResultsAgainstPlan(
+  stationResults: readonly MetconIntervalStationResult[],
+  plan: IntervalExecutionPlan,
+  path: string
+): string | null {
+  if (stationResults.length !== plan.stationSlots.length) {
+    return failValidation(
+      path,
+      `lunghezza stationResults (${stationResults.length}) incoerente con il piano (${plan.stationSlots.length})`
+    );
+  }
+  for (let i = 0; i < plan.stationSlots.length; i++) {
+    const r = stationResults[i];
+    const expected = plan.stationSlots[i];
+    const rPath = `${path}[${i}]`;
+    if (
+      r.stepIndex !== expected.stepIndex ||
+      r.stationId !== expected.stationId ||
+      r.stationOrder !== expected.stationOrder ||
+      r.roundNumber !== expected.roundNumber ||
+      r.stationRepetition !== expected.stationRepetition ||
+      r.totalStationRepetitions !== expected.totalStationRepetitions ||
+      r.completionTrigger !== expected.completionTrigger
+    ) {
+      return failValidation(
+        rPath,
+        'slot stationResults non allineato al piano INTERVAL dichiarato'
+      );
+    }
+    if (r.completionTrigger === 'prescription' && r.status === 'completed_by_timer') {
+      return failValidation(
+        `${rPath}.status`,
+        'stazione a prescrizione non può avere status "completed_by_timer"'
+      );
+    }
+    if (r.completionTrigger === 'duration' && r.status === 'confirmed_manual') {
+      return failValidation(
+        `${rPath}.status`,
+        'stazione temporizzata non può avere status "confirmed_manual"'
+      );
+    }
+  }
+  return null;
+}
+
+function validateAndPlanMetconIntervalSequenceStrict(
+  value: unknown,
+  path: string
+): { error: string; plan?: undefined } | { error: null; plan: IntervalExecutionPlan } {
+  if (!isPlainObject(value)) {
+    return { error: failValidation(path, 'atteso oggetto MetconIntervalSequenceSpec') };
+  }
+  const errors = validateIntervalSequence(value as unknown as MetconIntervalSequenceSpec, {
+    requireStationIds: true,
+  });
+  if (errors.length > 0) {
+    return { error: failValidation(path, errors[0]) };
+  }
+  const rawStations = value.stations as unknown[];
+  for (let i = 0; i < rawStations.length; i++) {
+    const st = rawStations[i] as Record<string, unknown>;
+    const movErr = validateMetconMovements(st.movements, `${path}.stations[${i}].movements`);
+    if (movErr) return { error: movErr };
+  }
+  const planRes = buildIntervalExecutionPlan(value as unknown as MetconIntervalSequenceSpec);
+  if (!planRes.ok) {
+    return {
+      error: failValidation(
+        path,
+        planRes.errors[0] || 'sequenza INTERVAL non compatibile con il piano di esecuzione'
+      ),
+    };
+  }
+  return { error: null, plan: planRes.value };
+}
+
+function validateMetconIntervalStateStrict(
+  value: unknown,
+  path: string,
+  plan: IntervalExecutionPlan
+): string | null {
+  if (!isPlainObject(value)) {
+    return failValidation(path, 'atteso oggetto MetconIntervalExecutionState');
+  }
+  if (typeof value.currentRound !== 'number' || !Number.isInteger(value.currentRound) || value.currentRound < 1) {
+    return failValidation(`${path}.currentRound`, 'intero >= 1 atteso');
+  }
+  if (typeof value.currentStationId !== 'string') {
+    return failValidation(`${path}.currentStationId`, 'attesa stringa');
+  }
+  if (
+    typeof value.currentStationOrder !== 'number' ||
+    !Number.isInteger(value.currentStationOrder) ||
+    value.currentStationOrder < 0
+  ) {
+    return failValidation(`${path}.currentStationOrder`, 'intero >= 0 atteso');
+  }
+  if (
+    typeof value.currentStationRepetition !== 'number' ||
+    !Number.isInteger(value.currentStationRepetition) ||
+    value.currentStationRepetition < 1
+  ) {
+    return failValidation(`${path}.currentStationRepetition`, 'intero >= 1 atteso');
+  }
+  if (typeof value.cursorIndex !== 'number' || !Number.isInteger(value.cursorIndex) || value.cursorIndex < 0) {
+    return failValidation(`${path}.cursorIndex`, 'intero >= 0 atteso');
+  }
+  if (value.cursorIndex > plan.steps.length) {
+    return failValidation(
+      `${path}.cursorIndex`,
+      `cursorIndex (${value.cursorIndex}) oltre la lunghezza del piano (${plan.steps.length})`
+    );
+  }
+  if (typeof value.phase !== 'string' || !VALID_INTERVAL_PHASES.has(value.phase as MetconIntervalPhase)) {
+    return failValidation(`${path}.phase`, 'fase interval non valida');
+  }
+  if (value.phaseRemainingSec !== null && !isNonNegativeFinite(value.phaseRemainingSec)) {
+    return failValidation(`${path}.phaseRemainingSec`, 'atteso numero >= 0 oppure null');
+  }
+  if (value.phase === 'awaiting_prescription' && value.phaseRemainingSec !== null) {
+    return failValidation(
+      `${path}.phaseRemainingSec`,
+      'phaseRemainingSec deve essere null in awaiting_prescription'
+    );
+  }
+  if (value.phaseDurationSec !== null && !isNonNegativeFinite(value.phaseDurationSec)) {
+    return failValidation(`${path}.phaseDurationSec`, 'atteso numero >= 0 oppure null');
+  }
+  if (value.phaseStartedAtMs !== undefined && !isNonNegativeFinite(value.phaseStartedAtMs)) {
+    return failValidation(`${path}.phaseStartedAtMs`, 'timestamp non valido');
+  }
+  if (value.totalRestSecExecuted !== undefined && !isNonNegativeFinite(value.totalRestSecExecuted)) {
+    return failValidation(`${path}.totalRestSecExecuted`, 'numero >= 0 atteso');
+  }
+  const resultsErr = validateMetconIntervalStationResults(
+    value.stationResults,
+    `${path}.stationResults`
+  );
+  if (resultsErr) return resultsErr;
+
+  const typedState = value as unknown as MetconIntervalExecutionState;
+  const planResultsErr = validateIntervalStationResultsAgainstPlan(
+    typedState.stationResults,
+    plan,
+    `${path}.stationResults`
+  );
+  if (planResultsErr) return planResultsErr;
+
+  for (let i = 0; i < typedState.stationResults.length; i++) {
+    const slot = typedState.stationResults[i];
+    if (slot.stepIndex < typedState.cursorIndex && slot.status === 'pending') {
+      return failValidation(
+        `${path}.stationResults[${i}].status`,
+        'una stazione precedente al cursorIndex non può restare pending'
+      );
+    }
+    if (slot.stepIndex >= typedState.cursorIndex && slot.status !== 'pending') {
+      return failValidation(
+        `${path}.stationResults[${i}].status`,
+        'una stazione successiva o uguale al cursorIndex deve essere pending'
+      );
+    }
+  }
+
+  if (typedState.cursorIndex === plan.steps.length) {
+    if (typedState.phase !== 'completed') {
+      return failValidation(
+        `${path}.phase`,
+        'cursorIndex a fine piano richiede phase="completed"'
+      );
+    }
+    if (typedState.phaseRemainingSec !== 0) {
+      return failValidation(
+        `${path}.phaseRemainingSec`,
+        'phase="completed" richiede phaseRemainingSec=0'
+      );
+    }
+    if (typedState.phaseStartedAtMs !== undefined) {
+      return failValidation(
+        `${path}.phaseStartedAtMs`,
+        'phase="completed" non può avere phaseStartedAtMs attivo'
+      );
+    }
+    if (
+      plan.stationSlots.length > 0 &&
+      !plan.stationSlots.some(s => s.stationId === typedState.currentStationId)
+    ) {
+      return failValidation(
+        `${path}.currentStationId`,
+        'currentStationId non appartiene al piano INTERVAL'
+      );
+    }
+  } else {
+    if (typedState.phase === 'completed') {
+      return failValidation(
+        `${path}.phase`,
+        'phase="completed" incoerente con cursorIndex prima della fine del piano'
+      );
+    }
+    const step = plan.steps[typedState.cursorIndex];
+    if (step.kind === 'work') {
+      if (typedState.phase !== 'work') {
+        return failValidation(`${path}.phase`, `attesa phase="work" per step ${step.stepIndex}`);
+      }
+      if (
+        typedState.currentRound !== step.roundNumber ||
+        typedState.currentStationId !== step.stationId ||
+        typedState.currentStationOrder !== step.stationOrder ||
+        typedState.currentStationRepetition !== step.stationRepetition
+      ) {
+        return failValidation(path, 'coordinate stazione/round incoerenti con lo step work corrente');
+      }
+      if (typedState.phaseDurationSec !== step.durationSec) {
+        return failValidation(
+          `${path}.phaseDurationSec`,
+          'phaseDurationSec incoerente con workSec dello step'
+        );
+      }
+      if (typedState.phaseRemainingSec === null || typedState.phaseRemainingSec > step.durationSec) {
+        return failValidation(
+          `${path}.phaseRemainingSec`,
+          'phaseRemainingSec incoerente con phaseDurationSec dello step'
+        );
+      }
+    } else if (step.kind === 'awaiting_prescription') {
+      if (typedState.phase !== 'awaiting_prescription') {
+        return failValidation(
+          `${path}.phase`,
+          `attesa phase="awaiting_prescription" per step ${step.stepIndex}`
+        );
+      }
+      if (
+        typedState.currentRound !== step.roundNumber ||
+        typedState.currentStationId !== step.stationId ||
+        typedState.currentStationOrder !== step.stationOrder ||
+        typedState.currentStationRepetition !== step.stationRepetition
+      ) {
+        return failValidation(
+          path,
+          'coordinate stazione/round incoerenti con lo step awaiting_prescription corrente'
+        );
+      }
+      if (typedState.phaseDurationSec !== null) {
+        return failValidation(
+          `${path}.phaseDurationSec`,
+          'phaseDurationSec deve essere null in awaiting_prescription'
+        );
+      }
+      if (typedState.phaseStartedAtMs !== undefined) {
+        return failValidation(
+          `${path}.phaseStartedAtMs`,
+          'awaiting_prescription non può avere phaseStartedAtMs attivo'
+        );
+      }
+    } else {
+      if (typedState.phase !== 'rest') {
+        return failValidation(`${path}.phase`, `attesa phase="rest" per step ${step.stepIndex}`);
+      }
+      const expectedStationId =
+        step.stationId ?? plan.stationSlots[plan.stationSlots.length - 1]?.stationId ?? '';
+      const expectedStationOrder = step.stationOrder ?? 0;
+      if (
+        typedState.currentRound !== step.roundNumber ||
+        typedState.currentStationId !== expectedStationId ||
+        typedState.currentStationOrder !== expectedStationOrder ||
+        typedState.currentStationRepetition !== 1
+      ) {
+        return failValidation(path, 'coordinate stazione/round incoerenti con lo step rest corrente');
+      }
+      if (typedState.phaseDurationSec !== step.durationSec) {
+        return failValidation(
+          `${path}.phaseDurationSec`,
+          'phaseDurationSec incoerente con durata rest dello step'
+        );
+      }
+      if (typedState.phaseRemainingSec === null || typedState.phaseRemainingSec > step.durationSec) {
+        return failValidation(
+          `${path}.phaseRemainingSec`,
+          'phaseRemainingSec incoerente con durata rest dello step'
+        );
+      }
+    }
+  }
+
+  return null;
+}
+
+function validateMetconCompletionRecordStrict(
+  value: unknown,
+  path: string
+): string | null {
+  if (!isPlainObject(value)) {
+    return failValidation(path, 'atteso oggetto MetconCompletionRecord');
+  }
+  if (typeof value.timerOutcome !== 'string' || !VALID_TIMER_OUTCOMES.has(value.timerOutcome)) {
+    return failValidation(`${path}.timerOutcome`, 'timerOutcome non valido');
+  }
+  if (
+    typeof value.completionState !== 'string' ||
+    !VALID_COMPLETION_STATES.has(value.completionState)
+  ) {
+    return failValidation(`${path}.completionState`, 'completionState non valido');
+  }
+  if (typeof value.evidenceKind !== 'string' || !VALID_EVIDENCE_KINDS.has(value.evidenceKind)) {
+    return failValidation(`${path}.evidenceKind`, 'evidenceKind non valido');
+  }
+  if (typeof value.manualConfirmationApplied !== 'boolean') {
+    return failValidation(`${path}.manualConfirmationApplied`, 'atteso booleano');
+  }
+  if (
+    value.confirmationRejectedReason !== undefined &&
+    typeof value.confirmationRejectedReason !== 'string'
+  ) {
+    return failValidation(`${path}.confirmationRejectedReason`, 'attesa stringa');
+  }
+  if (value.roundsCompleted !== undefined && !isNonNegativeFinite(value.roundsCompleted)) {
+    return failValidation(`${path}.roundsCompleted`, 'numero non valido');
+  }
+  if (
+    value.targetRounds !== undefined &&
+    (!isPositiveFinite(value.targetRounds) || !Number.isInteger(value.targetRounds))
+  ) {
+    return failValidation(`${path}.targetRounds`, 'intero positivo atteso');
+  }
+  if (value.partialReps !== undefined && !isNonNegativeFinite(value.partialReps)) {
+    return failValidation(`${path}.partialReps`, 'numero non valido');
+  }
+  if (value.finishedBeforeCap !== undefined && typeof value.finishedBeforeCap !== 'boolean') {
+    return failValidation(`${path}.finishedBeforeCap`, 'atteso booleano');
+  }
+  if (value.stationResults !== undefined) {
+    const stErr = validateMetconIntervalStationResults(
+      value.stationResults,
+      `${path}.stationResults`
+    );
+    if (stErr) return stErr;
+  }
+  void (value as unknown as MetconCompletionRecord);
+  return null;
+}
+
+function validateMetconCompletionRecordConsistency(
+  metcon: MetconResultLog,
+  mPath: string,
+  intervalPlan?: IntervalExecutionPlan
+): string | null {
+  const cr = metcon.completionRecord;
+  if (!cr) return null;
+  const crPath = `${mPath}.completionRecord`;
+
+  if (metcon.type !== 'interval' && cr.stationResults !== undefined) {
+    return failValidation(
+      `${crPath}.stationResults`,
+      'stationResults in completionRecord consentito solo per type="interval"'
+    );
+  }
+
+  if (cr.roundsCompleted !== undefined && cr.roundsCompleted !== metcon.roundsCompleted) {
+    return failValidation(
+      `${crPath}.roundsCompleted`,
+      'roundsCompleted in completionRecord incoerente con metconLog.roundsCompleted'
+    );
+  }
+  if (cr.partialReps !== undefined && cr.partialReps !== metcon.partialReps) {
+    return failValidation(
+      `${crPath}.partialReps`,
+      'partialReps in completionRecord incoerente con metconLog.partialReps'
+    );
+  }
+  if (
+    cr.targetRounds !== undefined &&
+    metcon.targetRounds !== undefined &&
+    cr.targetRounds !== metcon.targetRounds
+  ) {
+    return failValidation(
+      `${crPath}.targetRounds`,
+      'targetRounds in completionRecord incoerente con metconLog.targetRounds'
+    );
+  }
+
+  if (metcon.type === 'interval') {
+    if (cr.stationResults !== undefined && intervalPlan) {
+      const planErr = validateIntervalStationResultsAgainstPlan(
+        cr.stationResults,
+        intervalPlan,
+        `${crPath}.stationResults`
+      );
+      if (planErr) return planErr;
+    }
+    if (metcon.intervalState) {
+      if (cr.timerOutcome === 'protocol_finished' && metcon.intervalState.phase !== 'completed') {
+        return failValidation(
+          `${crPath}.timerOutcome`,
+          'timerOutcome="protocol_finished" incoerente con intervalState non completato'
+        );
+      }
+      if (
+        cr.timerOutcome === 'not_started' &&
+        (metcon.intervalState.cursorIndex > 0 ||
+          metcon.intervalState.phase === 'completed' ||
+          metcon.intervalState.stationResults.some(s => s.status !== 'pending'))
+      ) {
+        return failValidation(
+          `${crPath}.timerOutcome`,
+          'timerOutcome="not_started" incoerente con intervalState già avviato'
+        );
+      }
+      if (cr.stationResults !== undefined) {
+        if (cr.stationResults.length !== metcon.intervalState.stationResults.length) {
+          return failValidation(
+            `${crPath}.stationResults`,
+            'stationResults in completionRecord incoerente con intervalState.stationResults'
+          );
+        }
+        for (let i = 0; i < cr.stationResults.length; i++) {
+          if (cr.stationResults[i].status !== metcon.intervalState.stationResults[i].status) {
+            return failValidation(
+              `${crPath}.stationResults[${i}].status`,
+              'status stazione in completionRecord incoerente con intervalState'
+            );
+          }
+        }
+      }
+    }
+  }
+
+  const stationResultsForOutcome =
+    metcon.type === 'interval'
+      ? (cr.stationResults ?? metcon.intervalState?.stationResults)
+      : undefined;
+  const targetRoundsForOutcome =
+    metcon.type === 'for_time' || metcon.type === 'rounds_cap'
+      ? typeof metcon.targetRounds === 'number' &&
+        Number.isInteger(metcon.targetRounds) &&
+        metcon.targetRounds > 0
+        ? metcon.targetRounds
+        : cr.targetRounds
+      : undefined;
+
+  const expectedOutcome = resolveCompletionOutcome({
+    protocolKind: metcon.type,
+    timerOutcome: cr.timerOutcome,
+    roundsCompleted: metcon.roundsCompleted,
+    ...(targetRoundsForOutcome !== undefined ? { targetRounds: targetRoundsForOutcome } : {}),
+    partialReps: metcon.partialReps,
+    ...(stationResultsForOutcome ? { stationResults: stationResultsForOutcome } : {}),
+    userConfirmedComplete:
+      cr.manualConfirmationApplied ||
+      (cr.completionState === 'completed' && cr.evidenceKind === 'user_confirmed'),
+  });
+
+  if (cr.completionState !== expectedOutcome.completionState) {
+    return failValidation(
+      `${crPath}.completionState`,
+      `completionState="${cr.completionState}" incoerente con l'evidenza canonica ("${expectedOutcome.completionState}")`
+    );
+  }
+  if (cr.evidenceKind !== expectedOutcome.evidenceKind) {
+    return failValidation(
+      `${crPath}.evidenceKind`,
+      `evidenceKind="${cr.evidenceKind}" incoerente con l'evidenza canonica ("${expectedOutcome.evidenceKind}")`
+    );
+  }
+  if (cr.manualConfirmationApplied !== expectedOutcome.manualConfirmationApplied) {
+    return failValidation(
+      `${crPath}.manualConfirmationApplied`,
+      'manualConfirmationApplied incoerente con l\'evidenza canonica del completamento'
+    );
+  }
+  if (
+    cr.finishedBeforeCap !== undefined &&
+    expectedOutcome.finishedBeforeCap !== undefined &&
+    cr.finishedBeforeCap !== expectedOutcome.finishedBeforeCap
+  ) {
+    return failValidation(
+      `${crPath}.finishedBeforeCap`,
+      'finishedBeforeCap incoerente con lo stato di completamento canonico'
+    );
+  }
+
+  return null;
+}
+
 function validateMetconConfig(value: unknown, path: string): string | null {
   if (!isPlainObject(value)) return failValidation(path, 'atteso oggetto MetconConfig');
   if (!isNonEmptyString(value.id)) return failValidation(`${path}.id`, 'id mancante');
@@ -766,6 +1362,21 @@ function validateMetconConfig(value: unknown, path: string): string | null {
     if (!VALID_METCON_EMOM_MODES.has(value.emomMode as MetconEmomMode)) {
       return failValidation(`${path}.emomMode`, 'emomMode non valido');
     }
+  }
+  if (value.type === 'interval') {
+    if (value.intervalSequence === undefined) {
+      return failValidation(`${path}.intervalSequence`, 'intervalSequence obbligatoria per type="interval"');
+    }
+    const seqRes = validateAndPlanMetconIntervalSequenceStrict(
+      value.intervalSequence,
+      `${path}.intervalSequence`
+    );
+    if (seqRes.error) return seqRes.error;
+  } else if (value.intervalSequence !== undefined) {
+    return failValidation(
+      `${path}.intervalSequence`,
+      'intervalSequence consentita solo per circuiti di tipo "interval"'
+    );
   }
   const movErr = validateMetconMovements(value.movements, `${path}.movements`);
   if (movErr) return movErr;
@@ -1114,6 +1725,55 @@ function validateSessionLog(value: unknown, path: string): string | null {
       if (!VALID_METCON_EMOM_MODES.has(m.emomMode as MetconEmomMode)) {
         return failValidation(`${mPath}.emomMode`, 'emomMode non valido');
       }
+    }
+    let intervalPlan: IntervalExecutionPlan | undefined;
+    if (m.type === 'interval') {
+      if (m.intervalSequence === undefined) {
+        return failValidation(
+          `${mPath}.intervalSequence`,
+          'intervalSequence obbligatoria per type="interval"'
+        );
+      }
+      const seqRes = validateAndPlanMetconIntervalSequenceStrict(
+        m.intervalSequence,
+        `${mPath}.intervalSequence`
+      );
+      if (seqRes.error !== null) return seqRes.error;
+      intervalPlan = seqRes.plan;
+      if (m.intervalState !== undefined) {
+        const stErr = validateMetconIntervalStateStrict(
+          m.intervalState,
+          `${mPath}.intervalState`,
+          intervalPlan
+        );
+        if (stErr) return stErr;
+      }
+    } else {
+      if (m.intervalSequence !== undefined) {
+        return failValidation(
+          `${mPath}.intervalSequence`,
+          'intervalSequence consentita solo per circuiti di tipo "interval"'
+        );
+      }
+      if (m.intervalState !== undefined) {
+        return failValidation(
+          `${mPath}.intervalState`,
+          'intervalState consentito solo per circuiti di tipo "interval"'
+        );
+      }
+    }
+    if (m.completionRecord !== undefined) {
+      const crErr = validateMetconCompletionRecordStrict(
+        m.completionRecord,
+        `${mPath}.completionRecord`
+      );
+      if (crErr) return crErr;
+      const crConsistencyErr = validateMetconCompletionRecordConsistency(
+        m as unknown as MetconResultLog,
+        mPath,
+        intervalPlan
+      );
+      if (crConsistencyErr) return crConsistencyErr;
     }
     if (m.instructions !== undefined && typeof m.instructions !== 'string') {
       return failValidation(`${mPath}.instructions`, 'attesa stringa');
@@ -1549,8 +2209,8 @@ export function isLegacyUnversionedBackup(raw: Record<string, unknown>): boolean
 }
 
 export function buildBackupSummary(
-  backup: IronTrackBackupFileV1,
-  sourceKind: BackupSummary['sourceKind'] = 'v1'
+  backup: IronTrackBackupFileV2,
+  sourceKind: BackupSummary['sourceKind'] = 'v2'
 ): BackupSummary {
   const { data } = backup;
   return {
@@ -1630,7 +2290,7 @@ export function createBackupExport(
       json,
       filename: formatBackupFilename(exportedDate),
       backup,
-      summary: buildBackupSummary(backup, 'v1'),
+      summary: buildBackupSummary(backup, 'v2'),
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1776,9 +2436,122 @@ function readLocalStateForLegacyPreservation(
   };
 }
 
+function validateNoIntervalInLegacyV1(data: IronTrackBackupData): string | null {
+  for (let i = 0; i < data.routines.length; i++) {
+    const mc = data.routines[i]?.metcon;
+    if (!mc) continue;
+    if (!VALID_LEGACY_METCON_TYPES.has(mc.type as LegacyMetconProtocolType)) {
+      return failValidation(
+        `routines[${i}].metcon.type`,
+        `formato "${String(mc.type)}" non ammesso in backup schema v1`
+      );
+    }
+    if (mc.intervalSequence !== undefined) {
+      return failValidation(
+        `routines[${i}].metcon.intervalSequence`,
+        'campo intervalSequence non ammesso in backup schema v1'
+      );
+    }
+  }
+  const allSessions: Array<{ s: WorkoutSessionLog | null; p: string }> = [
+    ...data.sessionLogs.map((s, idx) => ({ s, p: `sessionLogs[${idx}]` })),
+    ...(data.activeSession ? [{ s: data.activeSession, p: 'activeSession' }] : []),
+  ];
+  for (const { s, p } of allSessions) {
+    const ml = s?.metconLog;
+    if (!ml) continue;
+    if (!VALID_LEGACY_METCON_TYPES.has(ml.type as LegacyMetconProtocolType)) {
+      return failValidation(
+        `${p}.metconLog.type`,
+        `formato "${String(ml.type)}" non ammesso in backup schema v1`
+      );
+    }
+    if (ml.intervalSequence !== undefined || ml.intervalState !== undefined) {
+      return failValidation(
+        `${p}.metconLog`,
+        'campi interval non ammessi in backup schema v1'
+      );
+    }
+  }
+  return null;
+}
+
 /**
- * Valida un file JSON importato (v1 o legacy pre-versionamento) in modo completamente
- * indipendente dalla UI e senza modificare lo stato applicativo o localStorage.
+ * Explicit V1 → V2 backup migration (D5):
+ * - Preserves all legacy data untouched.
+ * - Rejects V1 payloads containing V2-only `interval` fields or invalid data.
+ * - Never invents `intervalSequence`, `intervalState`, or `completionRecord` on legacy records.
+ */
+function migrateBackupV1ToV2(
+  parsed: Record<string, unknown>,
+  defaults: BackupDefaultsFallback,
+  explicitStorage?: StorageLike | null
+): BackupValidationResult {
+  const dataErr = validateBackupDataObject(parsed.data);
+  if (dataErr) {
+    return {
+      ok: false,
+      code: 'VALIDATION_ERROR',
+      error: dataErr,
+    };
+  }
+
+  const clonedData = cloneData(parsed.data as IronTrackBackupData);
+  const v1GuardErr = validateNoIntervalInLegacyV1(clonedData);
+  if (v1GuardErr) {
+    return {
+      ok: false,
+      code: 'VALIDATION_ERROR',
+      error: v1GuardErr,
+    };
+  }
+
+  const sanitizedBuiltIns = sanitizeBackupVariantsBuiltIns(clonedData.variants);
+  clonedData.variants = sanitizedBuiltIns.variants;
+
+  const warnings: string[] = [
+    'Backup schema v1 migrato esplicitamente a v2: tutti i record storici sono stati preservati senza inventare dati INTERVAL.',
+  ];
+  if (sanitizedBuiltIns.strippedBuiltInCount > 0) {
+    warnings.push(
+      'Le varianti predefinite di sistema marcate come archiviate nel backup sono state ripristinate come attive.'
+    );
+  }
+
+  const preservedFields: LegacyPreservedField[] = [];
+  if (clonedData.preferences.metconInventory === undefined) {
+    preservedFields.push('metconInventory');
+    const localState = readLocalStateForLegacyPreservation(defaults, explicitStorage);
+    if (localState.metconInventory !== undefined) {
+      clonedData.preferences.metconInventory = localState.metconInventory;
+    }
+    warnings.push(
+      'Backup v1 precedente privo di inventario METCON: l’inventario locale corrente verrà preservato.'
+    );
+  }
+
+  const migratedBackup: IronTrackBackupFileV2 = {
+    format: BACKUP_FORMAT,
+    schemaVersion: BACKUP_SCHEMA_VERSION,
+    appVersion: typeof parsed.appVersion === 'string' ? parsed.appVersion : IRONTRACK_APP_VERSION,
+    exportedAt: parsed.exportedAt as string,
+    data: clonedData,
+  };
+
+  return {
+    ok: true,
+    payload: {
+      backup: migratedBackup,
+      summary: buildBackupSummary(migratedBackup, 'v1_migrated'),
+      warnings,
+      ...(preservedFields.length > 0 ? { legacyPreservedFields: preservedFields } : {}),
+    },
+  };
+}
+
+/**
+ * Valida un file JSON importato (v2, v1 con migrazione esplicita o legacy pre-versionamento)
+ * in modo completamente indipendente dalla UI e senza modificare lo stato applicativo o localStorage.
  */
 export function validateAndParseBackup(
   rawJsonText: string,
@@ -1925,9 +2698,18 @@ export function validateAndParseBackup(
       );
     }
 
+    const legacyV0GuardErr = validateNoIntervalInLegacyV1(normalizedData);
+    if (legacyV0GuardErr) {
+      return {
+        ok: false,
+        code: 'VALIDATION_ERROR',
+        error: legacyV0GuardErr,
+      };
+    }
+
     const legacyExportedAt =
       typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date(0).toISOString();
-    const convertedBackup: IronTrackBackupFileV1 = {
+    const convertedBackup: IronTrackBackupFileV2 = {
       format: BACKUP_FORMAT,
       schemaVersion: BACKUP_SCHEMA_VERSION,
       appVersion: 'legacy-v0',
@@ -1980,7 +2762,10 @@ export function validateAndParseBackup(
     };
   }
 
-  if (parsed.schemaVersion !== BACKUP_SCHEMA_VERSION) {
+  if (
+    parsed.schemaVersion !== BACKUP_SCHEMA_VERSION &&
+    parsed.schemaVersion !== LEGACY_V1_BACKUP_SCHEMA_VERSION
+  ) {
     return {
       ok: false,
       code: 'UNSUPPORTED_VERSION',
@@ -2004,6 +2789,10 @@ export function validateAndParseBackup(
     };
   }
 
+  if (parsed.schemaVersion === LEGACY_V1_BACKUP_SCHEMA_VERSION) {
+    return migrateBackupV1ToV2(parsed, defaults, explicitStorage);
+  }
+
   const dataErr = validateBackupDataObject(parsed.data);
   if (dataErr) {
     return {
@@ -2017,7 +2806,7 @@ export function validateAndParseBackup(
   const sanitizedBuiltIns = sanitizeBackupVariantsBuiltIns(clonedData.variants);
   clonedData.variants = sanitizedBuiltIns.variants;
 
-  const validatedBackup: IronTrackBackupFileV1 = {
+  const validatedBackup: IronTrackBackupFileV2 = {
     format: BACKUP_FORMAT,
     schemaVersion: BACKUP_SCHEMA_VERSION,
     appVersion: typeof parsed.appVersion === 'string' ? parsed.appVersion : IRONTRACK_APP_VERSION,
@@ -2040,7 +2829,7 @@ export function validateAndParseBackup(
       clonedData.preferences.metconInventory = localState.metconInventory;
     }
     warnings.push(
-      'Backup v1 precedente privo di inventario METCON: l’inventario locale corrente verrà preservato.'
+      'Backup precedente privo di inventario METCON: l’inventario locale corrente verrà preservato.'
     );
   }
 
@@ -2048,7 +2837,7 @@ export function validateAndParseBackup(
     ok: true,
     payload: {
       backup: validatedBackup,
-      summary: buildBackupSummary(validatedBackup, 'v1'),
+      summary: buildBackupSummary(validatedBackup, 'v2'),
       warnings,
       ...(preservedFields.length > 0 ? { legacyPreservedFields: preservedFields } : {}),
     },

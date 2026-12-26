@@ -11,7 +11,7 @@
  */
 
 import type {
-  MetconConfig,
+  LegacyMetconProtocolType as WorkoutLegacyMetconProtocolType,
   MetconEmomMode,
   MetconGenerationMetadata,
   MetconMovementItem,
@@ -21,7 +21,7 @@ import type {
  * Legacy 6-value union retained unchanged in `src/types/workout.ts`.
  * Exposed read-only here solely to document the compatibility boundary.
  */
-export type LegacyMetconProtocolType = MetconConfig['type'];
+export type LegacyMetconProtocolType = WorkoutLegacyMetconProtocolType;
 
 /**
  * Autonomous protocol identities (D6 / X2).
@@ -128,16 +128,20 @@ export type MetconIntervalRestMode =
  */
 export type MetconStation =
   | {
+      readonly id?: string;
       readonly order: number;
       readonly label?: string;
+      readonly rounds?: number;
       readonly completionTrigger: 'duration';
       readonly workSec: number;
       readonly restAfterSec?: number;
       readonly movements: readonly MetconMovementItem[];
     }
   | {
+      readonly id?: string;
       readonly order: number;
       readonly label?: string;
+      readonly rounds?: number;
       readonly completionTrigger: 'prescription';
       readonly restAfterSec?: number;
       readonly movements: readonly MetconMovementItem[];
@@ -270,6 +274,79 @@ export interface MetconBlockResult {
 }
 
 /**
+ * Active phase of a structured interval execution cursor (D4).
+ * `'completed'` represents reaching the end of the expanded timeline without
+ * advancing the cursor beyond the final step.
+ */
+export type MetconIntervalPhase =
+  | 'work'
+  | 'rest'
+  | 'awaiting_prescription'
+  | 'completed';
+
+/**
+ * Explicit execution result for each scheduled station slot (D4).
+ * Cursor position alone NEVER counts as proof of completion.
+ */
+export type MetconIntervalStationStatus =
+  | 'pending'
+  | 'completed_by_timer'
+  | 'confirmed_manual'
+  | 'skipped';
+
+/**
+ * Objective per-station result persisted separately from `roundsCompleted` (D4).
+ */
+export interface MetconIntervalStationResult {
+  readonly stepIndex: number;
+  readonly stationId: string;
+  readonly stationOrder: number;
+  readonly roundNumber: number;
+  readonly stationRepetition: number;
+  readonly totalStationRepetitions: number;
+  readonly completionTrigger: 'duration' | 'prescription';
+  readonly status: MetconIntervalStationStatus;
+  readonly actualWorkSec?: number;
+  readonly completedAtMs?: number;
+}
+
+/**
+ * Persistent runtime execution state for the generic INTERVAL protocol (D4).
+ */
+export interface MetconIntervalExecutionState {
+  readonly currentRound: number;
+  readonly currentStationId: string;
+  readonly currentStationOrder: number;
+  readonly currentStationRepetition: number;
+  readonly cursorIndex: number;
+  readonly phase: MetconIntervalPhase;
+  readonly phaseRemainingSec: number | null;
+  readonly phaseDurationSec: number | null;
+  readonly phaseStartedAtMs?: number;
+  readonly stationResults: readonly MetconIntervalStationResult[];
+  readonly totalRestSecExecuted?: number;
+}
+
+/**
+ * Deterministic duration summary for an interval sequence.
+ * Never invents rep-speed estimates for prescription-based stations.
+ */
+export interface MetconIntervalDurationSummary {
+  readonly totalRounds: number;
+  readonly totalWorkStations: number;
+  readonly timedStationsCount: number;
+  readonly prescriptionStationsCount: number;
+  readonly totalTimedWorkSec: number;
+  readonly totalPrescribedRestSec: number;
+  readonly includesFinalRest: boolean;
+  readonly finalRestSec: number;
+  readonly prescribedDurationSec: number | null;
+  readonly deterministicKnownDurationSec: number;
+  readonly estimatedDurationSec: number | null;
+  readonly durationEvaluability: MetconDurationEvaluability;
+}
+
+/**
  * Decoupled timer outcome + completion record (D2).
  */
 export interface MetconCompletionRecord {
@@ -283,6 +360,7 @@ export interface MetconCompletionRecord {
   readonly partialReps?: number;
   readonly finishedBeforeCap?: boolean;
   readonly blockResults?: readonly MetconBlockResult[];
+  readonly stationResults?: readonly MetconIntervalStationResult[];
 }
 
 /**

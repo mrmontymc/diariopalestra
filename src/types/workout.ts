@@ -1,3 +1,9 @@
+import type {
+  MetconCompletionRecord,
+  MetconIntervalExecutionState,
+  MetconIntervalSequenceSpec,
+} from './metconDomain';
+
 export type MuscleGroup =
   | 'gambe'
   | 'petto'
@@ -176,7 +182,7 @@ export interface MetconExerciseMetadata {
   technicalComplexity: TechnicalComplexityLevel;
   eligibility: MetconEligibilityStatus;
   eligibilityRestrictions?: MetconEligibilityRestriction[];
-  allowedFormats?: MetconConfig['type'][];
+  allowedFormats?: LegacyMetconProtocolType[];
   eligibilityNotes?: string;
   prescriptions?: MetconPrescriptionRange[];
   loadMode?: MetconLoadMode;
@@ -270,7 +276,7 @@ export interface ResolvedMetconMovementSemanticSnapshot {
   technicalComplexity?: TechnicalComplexityLevel;
   eligibility?: MetconEligibilityStatus;
   eligibilityRestrictions?: MetconEligibilityRestriction[];
-  allowedFormats?: MetconConfig['type'][];
+  allowedFormats?: LegacyMetconProtocolType[];
   eligibilityNotes?: string;
   prescriptions?: MetconPrescriptionRange[];
   isBodyweight?: boolean;
@@ -336,15 +342,33 @@ export interface MetconMovementItem {
 
 export type MetconEmomMode = 'alternating_station' | 'all_movements';
 
+/**
+ * Legacy 6-value union governing existing catalog metadata, generator engine,
+ * and `formulaVersion: 1` S1-R semantic snapshots (D6).
+ */
+export type LegacyMetconProtocolType =
+  | 'amrap'
+  | 'for_time'
+  | 'rounds_cap'
+  | 'emom'
+  | 'tabata'
+  | 'free';
+
+/**
+ * Persisted METCON protocol union extended with generic `'interval'` (D5).
+ */
+export type MetconProtocolType = LegacyMetconProtocolType | 'interval';
+
 export interface MetconConfig {
   id: string;
   title: string; // e.g. "AMRAP 8'", "3 giri a tempo (cap 10')", "4 giri (cap 10')", "EMOM 10'"
-  type: 'amrap' | 'for_time' | 'rounds_cap' | 'emom' | 'tabata' | 'free';
+  type: MetconProtocolType;
   durationSec: number; // 480 for 8', 600 for 10'
   targetRounds?: number;
   timeCapSec?: number;
   emomIntervalSec?: number;
   emomMode?: MetconEmomMode;
+  intervalSequence?: MetconIntervalSequenceSpec;
   movements: MetconMovementItem[];
   instructions: string;
   generationMetadata?: MetconGenerationMetadata;
@@ -429,7 +453,7 @@ export type ActivityExecutionStatus = 'planned' | 'started' | 'completed' | 'ski
 
 export interface MetconResultLog {
   title: string;
-  type: 'amrap' | 'for_time' | 'rounds_cap' | 'emom' | 'tabata' | 'free';
+  type: MetconProtocolType;
   movements: MetconMovementItem[];
   roundsCompleted: number;
   partialReps: number;
@@ -442,7 +466,10 @@ export interface MetconResultLog {
   timeCapSec?: number;
   emomIntervalSec?: number; // default 60s per exercise minute
   emomMode?: MetconEmomMode;
+  intervalSequence?: MetconIntervalSequenceSpec;
+  intervalState?: MetconIntervalExecutionState;
   executionStatus?: ActivityExecutionStatus;
+  completionRecord?: MetconCompletionRecord;
   activeTimerStartedAt?: number; // transient timestamp when timer is running; cleared on pause/finish
   generationMetadata?: MetconGenerationMetadata;
 }

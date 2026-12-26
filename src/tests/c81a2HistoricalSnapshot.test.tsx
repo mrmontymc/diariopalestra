@@ -636,7 +636,7 @@ describe('FASE C.8.1-A2.1 — Modello dati, snapshot storico e fix R-02', () => 
       throw new Error(`Export fallito: ${exported.error}`);
     }
     expect(exported.backup.schemaVersion).toBe(BACKUP_SCHEMA_VERSION);
-    expect(BACKUP_SCHEMA_VERSION).toBe(1);
+    expect(BACKUP_SCHEMA_VERSION).toBe(2);
 
     const parsed = workoutRef.prepareBackupImport(exported.json);
     if (!parsed.ok) {

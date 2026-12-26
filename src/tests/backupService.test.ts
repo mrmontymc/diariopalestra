@@ -219,7 +219,7 @@ describe('backupService — validazione rigorosa e compatibilità legacy', () =>
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.payload.summary.sourceKind).toBe('legacy_unversioned');
-    expect(res.payload.backup.schemaVersion).toBe(1);
+    expect(res.payload.backup.schemaVersion).toBe(BACKUP_SCHEMA_VERSION);
     expect(res.payload.warnings.length).toBe(1);
     expect(res.payload.backup.data.userProfile).toEqual(customLocalProfile);
     expect(res.payload.backup.data.activeSession?.id).toBe(sampleActiveSession.id);

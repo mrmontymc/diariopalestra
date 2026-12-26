@@ -10,7 +10,7 @@ import type {
   MetconEligibilityRestriction,
   MetconPrescriptionRange,
   MetconPrescriptionUnit,
-  MetconConfig,
+  LegacyMetconProtocolType,
   ExerciseVariant,
   MetconMovementSemanticSnapshot,
   ResolvedMetconMovementSemanticSnapshot,
@@ -73,7 +73,7 @@ export const VALID_STRESS_LOAD = new Set<StressLoadLevel>(STRESS_LOAD_LEVELS);
 export const VALID_TECHNICAL_COMPLEXITY = new Set<TechnicalComplexityLevel>(TECHNICAL_COMPLEXITY_LEVELS);
 export const VALID_ELIGIBILITY = new Set<MetconEligibilityStatus>(METCON_ELIGIBILITY_STATUSES);
 export const VALID_ELIGIBILITY_RESTRICTIONS = new Set<MetconEligibilityRestriction>(METCON_ELIGIBILITY_RESTRICTIONS);
-export const VALID_ALLOWED_FORMATS = new Set<MetconConfig['type']>(METCON_FORMAT_TYPES);
+export const VALID_ALLOWED_FORMATS = new Set<LegacyMetconProtocolType>(METCON_FORMAT_TYPES);
 export const VALID_PRESCRIPTION_UNITS = new Set<MetconPrescriptionUnit>(METCON_PRESCRIPTION_UNITS);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -365,7 +365,7 @@ export function validateMetconMovementSemanticSnapshot(
     }
     for (let i = 0; i < value.allowedFormats.length; i++) {
       const f = value.allowedFormats[i];
-      if (!VALID_ALLOWED_FORMATS.has(f as MetconConfig['type'])) {
+      if (!VALID_ALLOWED_FORMATS.has(f as LegacyMetconProtocolType)) {
         return failValidation(`${path}.allowedFormats[${i}]`, 'formato metcon non valido');
       }
     }

@@ -1,6 +1,6 @@
 import type {
   ExerciseVariant,
-  MetconConfig,
+  LegacyMetconProtocolType,
   MetconEligibilityRestriction,
   MetconEligibilityStatus,
   MetconEnvironmentRequirement,
@@ -70,7 +70,7 @@ export interface HardFilterInventoryResolution {
 export interface MetconHardFilterContext {
   inventory?: MetconUserInventory;
   contextAnalysis?: MetconContextAnalysis;
-  format?: MetconConfig['type'];
+  format?: LegacyMetconProtocolType;
   allowConditional?: boolean;
   bodyweightOnly?: boolean;
   userLevel?: TechnicalComplexityLevel;
@@ -595,7 +595,7 @@ function isTechnicalComplexityCompatible(
 }
 
 export interface ResolvedMetconHardPolicy {
-  readonly format?: MetconConfig['type'];
+  readonly format?: LegacyMetconProtocolType;
   readonly allowConditional: boolean;
   readonly bodyweightOnly: boolean;
   readonly userLevel: TechnicalComplexityLevel | null;
@@ -610,7 +610,7 @@ export interface MetconHardPolicyCandidateInput {
   readonly variantId: string;
   readonly variant?: ExerciseVariant | null;
   readonly metadata?: Partial<MetconExerciseMetadata> | null;
-  readonly allowedFormats?: readonly MetconConfig['type'][] | null;
+  readonly allowedFormats?: readonly LegacyMetconProtocolType[] | null;
   readonly prescriptions?: readonly MetconPrescriptionRange[] | null;
 }
 
@@ -773,12 +773,12 @@ export function resolveHardFilterPolicyFromConstraints(
   const formatItems = hardConstraints.filter(
     hc => hc && typeof hc === 'object' && hc.kind === 'allowed_format'
   );
-  let format: MetconConfig['type'] | undefined;
+  let format: LegacyMetconProtocolType | undefined;
   if (formatItems.length > 0) {
-    const parsedFormats = new Set<MetconConfig['type']>();
+    const parsedFormats = new Set<LegacyMetconProtocolType>();
     for (const fi of formatItems) {
-      if (typeof fi.value === 'string' && VALID_METCON_FORMAT_SET.has(fi.value as MetconConfig['type'])) {
-        parsedFormats.add(fi.value as MetconConfig['type']);
+      if (typeof fi.value === 'string' && VALID_METCON_FORMAT_SET.has(fi.value as LegacyMetconProtocolType)) {
+        parsedFormats.add(fi.value as LegacyMetconProtocolType);
       } else {
         hasInvalidConstraintPolicy = true;
       }
@@ -884,7 +884,7 @@ function evaluateMetadataAgainstHardPolicy(
   metadata: MetconExerciseMetadata,
   policy: ResolvedMetconHardPolicy,
   reasons: HardFilterExclusionReason[],
-  overrideAllowedFormats?: readonly MetconConfig['type'][] | null,
+  overrideAllowedFormats?: readonly LegacyMetconProtocolType[] | null,
   overridePrescriptions?: readonly MetconPrescriptionRange[] | null
 ): void {
   if (
