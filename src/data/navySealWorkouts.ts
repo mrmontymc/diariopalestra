@@ -1,4 +1,10 @@
-import { ExerciseVariant, MetconConfig, MetconMovementItem, MetconResultLog } from '../types/workout';
+import {
+  ExerciseVariant,
+  MetconConfig,
+  MetconEmomMode,
+  MetconMovementItem,
+  MetconResultLog
+} from '../types/workout';
 import { CROSSFIT_BENCHMARK_WODS } from './crossfitBenchmarkWods';
 import { INITIAL_EXERCISE_VARIANTS } from './defaultVariants';
 import { buildMetconMovementSemanticSnapshot } from '../utils/metconSemanticSnapshot';
@@ -22,6 +28,7 @@ export interface NavySealWorkout {
   timeCapSec: number;
   targetRounds?: number;
   emomIntervalSec?: number;
+  emomMode?: MetconEmomMode;
   difficulty: 'RX' | 'Elite' | 'Intermedio';
   summary: string;
   rxNote: string;
@@ -442,7 +449,10 @@ export function toNavySealMetconResultLog(wod: NavySealWorkout, variants?: reado
     instructions: `${wod.honoree} — ${wod.rxNote}`,
     timeCapSec: wod.timeCapSec,
     targetRounds: wod.targetRounds,
-    emomIntervalSec: wod.emomIntervalSec
+    emomIntervalSec: wod.emomIntervalSec,
+    ...(wod.type === 'emom' && wod.emomMode !== undefined
+      ? { emomMode: wod.emomMode }
+      : {})
   };
 }
 
@@ -457,6 +467,9 @@ export function toNavySealMetconConfig(wod: NavySealWorkout, variants?: readonly
     targetRounds: wod.targetRounds,
     timeCapSec: wod.timeCapSec,
     emomIntervalSec: wod.emomIntervalSec,
+    ...(wod.type === 'emom' && wod.emomMode !== undefined
+      ? { emomMode: wod.emomMode }
+      : {}),
     movements: wod.movements.map(m => ({
       ...m,
       semanticSnapshot: m.semanticSnapshot || buildMetconMovementSemanticSnapshot({

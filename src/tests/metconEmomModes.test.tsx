@@ -914,14 +914,16 @@ describe('FASE M.1.1b.3 — EMOM: doppia modalità, coerenza temporale e compati
       };
       expect(getEffectiveMetconTimeCapSec(roundsCapLog)).toBe(720);
 
-      // WOD storici (incluso CrossFit Chelsea EMOM) restano invariati senza forzare emomMode
+      // CrossFit Chelsea (EMOM) dichiara esplicitamente emomMode='all_movements' e lo propaga nei mapper
       const chelsea = CROSSFIT_BENCHMARK_WODS.find(w => w.id === 'cf_chelsea');
       expect(chelsea).toBeDefined();
+      expect(chelsea!.emomMode).toBe('all_movements');
       const chelseaCfg = toNavySealMetconConfig(chelsea!);
       const chelseaLog = toNavySealMetconResultLog(chelsea!);
-      expect('emomMode' in chelseaCfg).toBe(false);
-      expect('emomMode' in chelseaLog).toBe(false);
+      expect(chelseaCfg.emomMode).toBe('all_movements');
+      expect(chelseaLog.emomMode).toBe('all_movements');
 
+      // I WOD non-EMOM (es. Murph) restano invariati senza aggiungere emomMode
       const sealCfg = toNavySealMetconConfig(NAVY_SEAL_WORKOUTS[0]);
       const sealLog = toNavySealMetconResultLog(NAVY_SEAL_WORKOUTS[0]);
       expect('emomMode' in sealCfg).toBe(false);

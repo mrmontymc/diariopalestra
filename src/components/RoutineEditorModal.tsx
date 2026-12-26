@@ -63,7 +63,9 @@ import {
   TABATA_DEFAULT_ROUNDS,
   formatEmomDurationLabel,
   parsePrescribedSecondsValue,
-  syncMovementWeightInRepsText
+  resolveEffectiveEmomMode,
+  syncMovementWeightInRepsText,
+  tryComputeEmomTiming
 } from '../utils/metconTiming';
 import {
   Save,
@@ -688,15 +690,32 @@ function computeNextRoutineMetconForTypeChange(
       emomMode: undefined
     };
   }
-  return {
+  const nextEmom: MetconConfig = {
     ...prevMc,
     type: 'emom',
     targetRounds:
       prevMc.targetRounds && prevMc.targetRounds >= 1
         ? prevMc.targetRounds
         : 3,
-    emomIntervalSec: prevMc.emomIntervalSec,
-    emomMode: prevMc.emomMode
+    emomIntervalSec: prevMc.type === 'emom' ? prevMc.emomIntervalSec : undefined,
+    emomMode: prevMc.type === 'emom' ? prevMc.emomMode : undefined
+  };
+  return syncRoutineEmomTiming(nextEmom);
+}
+
+function syncRoutineEmomTiming(mc: MetconConfig): MetconConfig {
+  if (mc.type !== 'emom') return mc;
+  const computed = tryComputeEmomTiming({
+    movementsCount: mc.movements.length,
+    targetRounds: mc.targetRounds ?? 3,
+    emomIntervalSec: mc.emomIntervalSec,
+    emomMode: mc.emomMode
+  });
+  if (!computed.ok) return mc;
+  return {
+    ...mc,
+    durationSec: computed.value.totalDurationSec,
+    timeCapSec: computed.value.totalDurationSec
   };
 }
 
@@ -1523,7 +1542,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
       if (!prev.metcon) return prev;
       return {
         ...prev,
-        metcon: {
+        metcon: syncRoutineEmomTiming({
           ...prev.metcon,
           movements: [
             ...prev.metcon.movements,
@@ -1537,7 +1556,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
               })
             }
           ]
-        }
+        })
       };
     });
   };
@@ -1551,10 +1570,10 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
       if (!prev.metcon) return prev;
       return {
         ...prev,
-        metcon: {
+        metcon: syncRoutineEmomTiming({
           ...prev.metcon,
           movements: prev.metcon.movements.filter((_, i) => i !== idx)
-        }
+        })
       };
     });
   };
@@ -2512,10 +2531,12 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                               const nextInterval = e.target.value
                                 ? Number(e.target.value)
                                 : undefined;
-                              updateMetconStructurally(mc => ({
-                                ...mc,
-                                emomIntervalSec: nextInterval
-                              }));
+                              updateMetconStructurally(mc =>
+                                syncRoutineEmomTiming({
+                                  ...mc,
+                                  emomIntervalSec: nextInterval
+                                })
+                              );
                             }}
                             aria-label="Intervallo EMOM scheda"
                             className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono text-white"
@@ -2529,7 +2550,12 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                           </select>
                         </div>
                         <div>
-                          <label className="block text-[10px] text-zinc-400 mb-0.5">Giri Target</label>
+                          <label className="block text-[10px] text-zinc-400 mb-0.5">
+                            {resolveEffectiveEmomMode(editedRoutine.metcon.emomMode) ===
+                            'alternating_station'
+                              ? 'Rotazioni Target'
+                              : 'Intervalli Target'}
+                          </label>
                           <EditableNumberInput
                             min={1}
                             max={METRIC_LIMITS.METCON_ROUNDS_MAX}
@@ -2537,14 +2563,115 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
                             onChange={rounds => {
                               const displayedRounds = editedRoutine.metcon?.targetRounds || 3;
                               if (Object.is(rounds, displayedRounds)) return;
-                              updateMetconStructurally(mc => ({
-                                ...mc,
-                                targetRounds: rounds
-                              }));
+                              updateMetconStructurally(mc =>
+                                syncRoutineEmomTiming({
+                                  ...mc,
+                                  targetRounds: rounds
+                                })
+                              );
                             }}
                             ariaLabel="Giri Target EMOM scheda"
                             className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
                           />
+                        </div>
+                        <div className="sm:col-span-3 bg-zinc-950/70 border border-zinc-800 rounded-xl p-2 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="text-[10px] font-bold text-zinc-300 uppercase tracking-wider">
+                              Modalità EMOM
+                            </span>
+                            {editedRoutine.metcon.emomMode === undefined && (
+                              <span className="text-[10px] font-semibold text-amber-300 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 rounded-md">
+                                Fallback legacy: Alternating Station
+                              </span>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              aria-pressed={
+                                resolveEffectiveEmomMode(editedRoutine.metcon.emomMode) ===
+                                'alternating_station'
+                              }
+                              onClick={() => {
+                                const currentMode = resolveEffectiveEmomMode(
+                                  editedRoutine.metcon?.emomMode
+                                );
+                                if (currentMode === 'alternating_station') return;
+                                updateMetconStructurally(mc =>
+                                  syncRoutineEmomTiming({
+                                    ...mc,
+                                    emomMode: 'alternating_station'
+                                  })
+                                );
+                              }}
+                              className={`min-h-[44px] px-2.5 py-1.5 rounded-xl border text-left transition-all ${
+                                resolveEffectiveEmomMode(editedRoutine.metcon.emomMode) ===
+                                'alternating_station'
+                                  ? 'bg-orange-500/20 border-orange-500/50 text-orange-200'
+                                  : 'bg-zinc-900 border-zinc-700/70 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              <div className="text-[11px] font-bold">Alternating Station</div>
+                              <div className="text-[10px] opacity-80 leading-tight">
+                                1 movimento per intervallo
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={
+                                resolveEffectiveEmomMode(editedRoutine.metcon.emomMode) ===
+                                'all_movements'
+                              }
+                              onClick={() => {
+                                const currentMode = resolveEffectiveEmomMode(
+                                  editedRoutine.metcon?.emomMode
+                                );
+                                if (currentMode === 'all_movements') return;
+                                updateMetconStructurally(mc =>
+                                  syncRoutineEmomTiming({
+                                    ...mc,
+                                    emomMode: 'all_movements'
+                                  })
+                                );
+                              }}
+                              className={`min-h-[44px] px-2.5 py-1.5 rounded-xl border text-left transition-all ${
+                                resolveEffectiveEmomMode(editedRoutine.metcon.emomMode) ===
+                                'all_movements'
+                                  ? 'bg-orange-500/20 border-orange-500/50 text-orange-200'
+                                  : 'bg-zinc-900 border-zinc-700/70 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              <div className="text-[11px] font-bold">All Movements</div>
+                              <div className="text-[10px] opacity-80 leading-tight">
+                                Tutti i movimenti in ogni intervallo
+                              </div>
+                            </button>
+                          </div>
+                          {(() => {
+                            const timing = tryComputeEmomTiming({
+                              movementsCount: editedRoutine.metcon.movements.length,
+                              targetRounds: editedRoutine.metcon.targetRounds || 3,
+                              emomIntervalSec: editedRoutine.metcon.emomIntervalSec,
+                              emomMode: editedRoutine.metcon.emomMode
+                            });
+                            if (!timing.ok) {
+                              return (
+                                <p className="text-[10px] font-semibold text-amber-300">
+                                  {timing.error}
+                                </p>
+                              );
+                            }
+                            return (
+                              <p
+                                data-testid="emom-routine-summary"
+                                className="text-[10px] font-mono text-orange-300"
+                              >
+                                {timing.value.effectiveMode === 'alternating_station'
+                                  ? `${editedRoutine.metcon.movements.length} mov. × ${timing.value.targetRounds} rotazioni = ${timing.value.totalIntervals} intervalli · ${formatEmomDurationLabel(timing.value.totalDurationSec)} (${timing.value.totalDurationSec}s)`
+                                  : `${timing.value.totalIntervals} intervalli (tutti i ${editedRoutine.metcon.movements.length} mov.) · ${formatEmomDurationLabel(timing.value.totalDurationSec)} (${timing.value.totalDurationSec}s)`}
+                              </p>
+                            );
+                          })()}
                         </div>
                       </>
                     ) : editedRoutine.metcon.type === 'tabata' ? (

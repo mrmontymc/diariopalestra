@@ -289,7 +289,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       : 0
   );
   const [emomIntervalSec, setEmomIntervalSec] = useState<number | undefined>(
-    currentMetcon?.emomIntervalSec
+    currentMetcon?.type === 'emom' ? currentMetcon.emomIntervalSec : undefined
   );
   const [emomMode, setEmomMode] = useState<MetconEmomMode | undefined>(
     currentMetcon?.type === 'emom' ? currentMetcon.emomMode : undefined
@@ -363,7 +363,9 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
             ? currentMetcon.targetRounds
             : 0
         );
-        setEmomIntervalSec(currentMetcon.emomIntervalSec);
+        setEmomIntervalSec(
+          currentMetcon.type === 'emom' ? currentMetcon.emomIntervalSec : undefined
+        );
         setEmomMode(currentMetcon.type === 'emom' ? currentMetcon.emomMode : undefined);
         setInstructions(currentMetcon.instructions || '');
         if (currentMetcon.movements && currentMetcon.movements.length > 0) {
@@ -701,17 +703,21 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   };
 
   // Preset templates
-  const applyPreset = (presetKey: 'pdf_amrap8' | 'thruster_airbike' | 'core_cardio' | 'tabata_speed') => {
+  const applyPreset = (
+    presetKey: 'pdf_amrap8' | 'thruster_airbike' | 'core_cardio' | 'emom_10_alt'
+  ) => {
     setGeneratorFeedbackStatus(null);
     setExecutionProtectionAlert(null);
     invalidateMetconDiagnostics();
     setGenerationMetadata(undefined);
-    setEmomMode(presetKey === 'tabata_speed' ? 'alternating_station' : undefined);
+    setEmomMode(presetKey === 'emom_10_alt' ? 'alternating_station' : undefined);
     setHasForTimeCap(false);
+    setTabataRounds(TABATA_DEFAULT_ROUNDS);
     if (presetKey === 'pdf_amrap8') {
       setTitle("AMRAP 8' (PDF Day 1)");
       setType('amrap');
       setTimeCapMin(8);
+      setTargetRounds(3);
       setRoundsCapRefRounds(0);
       setEmomIntervalSec(undefined);
       setInstructions(
@@ -728,6 +734,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     } else if (presetKey === 'thruster_airbike') {
       setTitle('Metcon Thruster & Air Bike');
       setType('rounds_cap');
+      setTargetRounds(3);
       setRoundsCapRefRounds(3);
       setTimeCapMin(10);
       setEmomIntervalSec(undefined);
@@ -746,6 +753,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       setTitle('Core & Cardio Burn (Pallof + SkiErg)');
       setType('amrap');
       setTimeCapMin(10);
+      setTargetRounds(3);
       setRoundsCapRefRounds(0);
       setEmomIntervalSec(undefined);
       setInstructions(
@@ -760,7 +768,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
         ...m,
         semanticSnapshot: buildMetconMovementSemanticSnapshot({ variantId: m.variantId, name: m.name, variants })
       })));
-    } else if (presetKey === 'tabata_speed') {
+    } else if (presetKey === 'emom_10_alt') {
       setTitle('EMOM 10 Minuti');
       setType('emom');
       setTimeCapMin(10);
@@ -859,16 +867,17 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
     setGeneratorFeedbackStatus(null);
     setExecutionProtectionAlert(null);
     invalidateMetconDiagnostics();
-    const log = toNavySealMetconResultLog(wod);
+    const log = toNavySealMetconResultLog(wod, variants);
     setGenerationMetadata(undefined);
-    setEmomMode(log.emomMode);
+    setEmomMode(log.type === 'emom' ? log.emomMode : undefined);
     setTitle(log.title);
     setType(log.type);
     setHasForTimeCap(log.type === 'for_time' && Boolean(log.timeCapSec && log.timeCapSec > 0));
     setTimeCapMin(log.timeCapSec ? Math.round(log.timeCapSec / 60) : 30);
     setTargetRounds(log.targetRounds || 1);
+    setTabataRounds(TABATA_DEFAULT_ROUNDS);
     setRoundsCapRefRounds(log.type === 'rounds_cap' && log.targetRounds ? log.targetRounds : 0);
-    setEmomIntervalSec(log.emomIntervalSec);
+    setEmomIntervalSec(log.type === 'emom' ? log.emomIntervalSec : undefined);
     setMovements(log.movements.map(m => ({
       ...m,
       semanticSnapshot: m.semanticSnapshot || buildMetconMovementSemanticSnapshot({ variantId: m.variantId, name: m.name, variants })
@@ -952,7 +961,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => applyPreset('tabata_speed')}
+                onClick={() => applyPreset('emom_10_alt')}
                 className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 font-semibold whitespace-nowrap border border-zinc-700 shrink-0"
               >
                 ⏱️ EMOM 10 Min
@@ -1157,6 +1166,13 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
                           currentMetcon.timeCapSec > 0
                       )
                     );
+                    if (type === 'emom') {
+                      setTargetRounds(
+                        currentMetcon?.type === 'for_time' && currentMetcon.targetRounds
+                          ? currentMetcon.targetRounds
+                          : 3
+                      );
+                    }
                   } else if (nextType === 'rounds_cap' && type !== 'rounds_cap') {
                     setRoundsCapRefRounds(
                       currentMetcon?.type === 'rounds_cap' && currentMetcon.targetRounds

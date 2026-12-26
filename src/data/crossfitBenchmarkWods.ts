@@ -264,6 +264,7 @@ export const CROSSFIT_BENCHMARK_WODS: NavySealWorkout[] = [
     timeCapSec: 1800,
     targetRounds: 30,
     emomIntervalSec: 60,
+    emomMode: 'all_movements',
     difficulty: 'Elite',
     summary: 'La sorella EMOM di Cindy: 5 Pull-up, 10 Push-up, 15 Air Squat ogni minuto per 30 minuti.',
     rxNote: 'EMOM 30\': entro ogni minuto completa 5 Pull-up, 10 Push-up, 15 Air Squat.',
