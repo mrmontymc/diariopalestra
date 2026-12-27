@@ -14,8 +14,16 @@ import type {
   MetconContextMode
 } from '../types/metconContext';
 import type {
+  MetconIntervalDurationSummary,
+  MetconIntervalSequenceSpec,
+  MetconStation,
+  MetconTimingContract
+} from '../types/metconDomain';
+import type {
   ConditioningProfileId,
   ConditioningProfileRuleSet,
+  IntervalProfileCoherenceDiagnostic,
+  IntervalTemporalFeasibilityReport,
   MetconConstraintSet,
   MetconEngineContext,
   MetconEngineSupportedProfileFormat,
@@ -27,6 +35,8 @@ import type {
   MetconTemporalFeasibilityReport,
   NormalizedMetconGenerationRequest
 } from '../types/metconEngine';
+import type { IntervalExecutionPlan } from './intervalEngine';
+import type { IntervalStationOrderingApplied } from './metconIntervalComposer';
 import {
   adaptMetconCandidatePools,
   computeMetconReferenceCatalogFingerprint,
@@ -103,6 +113,7 @@ export const METCON_GENERATOR_RULES_VERSION = '2.3.0' as const;
 export const METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS = 64 as const;
 
 export type MetconSupportedGeneratorFormat = 'amrap' | 'for_time' | 'emom';
+export type MetconRuntimeValidationFormat = MetconSupportedGeneratorFormat | 'interval';
 export type MetconCardioPolicy = MetconCardioStructuralPolicy;
 
 export type MetconFallbackLevelId =
@@ -137,12 +148,9 @@ export interface MetconRuntimeSelectionDiagnostics extends MetconSelectionDiagno
   readonly filteredUnsupportedProfileFormats?: readonly MetconEngineSupportedProfileFormat[];
 }
 
-export interface GeneratedMetcon {
+export interface GeneratedMetconBase {
   id: string;
   title: string;
-  type: MetconSupportedGeneratorFormat;
-  durationMin: number;
-  timeCapSec: number;
   targetRounds?: number;
   emomIntervalSec?: number;
   emomMode?: MetconEmomMode;
@@ -174,6 +182,58 @@ export interface GeneratedMetcon {
   hardFilterReport?: MetconHardFilterReport;
   reasons?: string[];
   error?: string;
+}
+
+export interface LegacyGeneratedMetcon extends GeneratedMetconBase {
+  type: MetconSupportedGeneratorFormat;
+  durationMin: number;
+  timeCapSec: number;
+}
+
+/**
+ * In-memory D2 contract for generated INTERVAL proposals (`R5.2.2-C`).
+ * Enforces explicit nullability (`durationMin: number | null`, `timeCapSec: number | null`)
+ * without sentinel `0` or premature promotion of partial durations.
+ */
+export interface IntervalGeneratedMetcon extends GeneratedMetconBase {
+  type: 'interval';
+  durationMin: number | null;
+  timeCapSec: number | null;
+  intervalSequence?: MetconIntervalSequenceSpec;
+  timingContract?: MetconTimingContract;
+  intervalDurationSummary?: MetconIntervalDurationSummary;
+  temporalFeasibility?: IntervalTemporalFeasibilityReport;
+  stationOrderingApplied?: IntervalStationOrderingApplied;
+  intervalProfileCoherenceDiagnostic?: IntervalProfileCoherenceDiagnostic;
+  isPersistableToRoutine?: boolean;
+  persistenceBlockReason?: string;
+}
+
+/**
+ * Discriminated union spanning legacy METCON contracts and D2 INTERVAL proposals.
+ */
+export type AnyGeneratedMetcon = LegacyGeneratedMetcon | IntervalGeneratedMetcon;
+
+/**
+ * Public legacy generator output contract preserved during R5.2.2-C to keep
+ * existing UI consumers and Phase-E adapters unaffected until synchronized cutover in R5.2.2-E.
+ */
+export interface GeneratedMetcon extends LegacyGeneratedMetcon {}
+
+export function isIntervalGeneratedMetcon(
+  metcon: AnyGeneratedMetcon
+): metcon is IntervalGeneratedMetcon {
+  return metcon.type === 'interval';
+}
+
+export function isLegacyGeneratedMetcon(
+  metcon: AnyGeneratedMetcon
+): metcon is LegacyGeneratedMetcon {
+  return (
+    metcon.type === 'amrap' ||
+    metcon.type === 'for_time' ||
+    metcon.type === 'emom'
+  );
 }
 
 export interface GeneratorOptions {
@@ -514,7 +574,7 @@ function serializeExcludedRedundancyGroups(
 }
 
 function hasConditionalMovementInCandidate(
-  candidate: GeneratedMetcon,
+  candidate: AnyGeneratedMetcon,
   variantById: ReadonlyMap<string, ExerciseVariant>
 ): boolean {
   const allMovements = Array.isArray(candidate.allMovements) ? candidate.allMovements : [];
@@ -528,6 +588,154 @@ function hasConditionalMovementInCandidate(
     }
   }
   return false;
+}
+
+function serializeIntervalStationForValidation(station: MetconStation): string | null {
+  if (!station || typeof station !== 'object') {
+    return canonicalSerializeValue(station);
+  }
+  const serializedMovements = Array.isArray(station.movements)
+    ? station.movements.map(m => serializeMovementForValidation(m))
+    : null;
+  if (serializedMovements && serializedMovements.some(s => s === null)) {
+    return null;
+  }
+  return canonicalSerializeValue({
+    id: station.id,
+    order: station.order,
+    rounds: station.rounds,
+    completionTrigger: station.completionTrigger,
+    workSec:
+      station.completionTrigger === 'duration'
+        ? station.workSec
+        : 'workSec' in station
+          ? (station as { workSec?: unknown }).workSec
+          : undefined,
+    restAfterSec: station.restAfterSec,
+    movements: serializedMovements ?? station.movements
+  });
+}
+
+function serializeIntervalSequenceForValidation(
+  seq: MetconIntervalSequenceSpec | undefined
+): string | null {
+  if (seq === undefined) return 'u';
+  if (!seq || typeof seq !== 'object') {
+    return canonicalSerializeValue(seq);
+  }
+  let stationsKey: string | null;
+  if (!Array.isArray(seq.stations)) {
+    stationsKey = canonicalSerializeValue(seq.stations);
+  } else {
+    const parts: string[] = new Array(seq.stations.length);
+    for (let i = 0; i < seq.stations.length; i++) {
+      const s = serializeIntervalStationForValidation(seq.stations[i]);
+      if (s === null) return null;
+      parts[i] = s;
+    }
+    stationsKey = `a:[${parts.join(',')}]`;
+  }
+  if (stationsKey === null) return null;
+
+  return canonicalSerializeValue({
+    repeatMode: seq.repeatMode,
+    rounds: seq.rounds,
+    restMode: seq.restMode,
+    restAfterSequenceSec: seq.restAfterSequenceSec,
+    restBetweenRoundsSec: seq.restBetweenRoundsSec,
+    includeFinalRest: seq.includeFinalRest,
+    stationsKey
+  });
+}
+
+function serializePrecomputedPlanForValidation(
+  plan: IntervalExecutionPlan | undefined
+): string | null {
+  if (plan === undefined) return 'u';
+  if (!plan || typeof plan !== 'object') {
+    return canonicalSerializeValue(plan);
+  }
+  const stepsSummary = Array.isArray(plan.steps)
+    ? plan.steps.map(step => {
+        if (!step || typeof step !== 'object') return canonicalSerializeValue(step);
+        if (step.kind === 'rest') {
+          return canonicalSerializeValue({
+            stepIndex: step.stepIndex,
+            kind: step.kind,
+            durationSec: step.durationSec,
+            restReason: step.restReason,
+            isFinalRest: step.isFinalRest,
+            roundNumber: step.roundNumber,
+            totalRounds: step.totalRounds,
+            stationId: step.stationId,
+            stationOrder: step.stationOrder
+          });
+        }
+        return canonicalSerializeValue({
+          stepIndex: step.stepIndex,
+          kind: step.kind,
+          stationId: step.stationId,
+          stationOrder: step.stationOrder,
+          roundNumber: step.roundNumber,
+          totalRounds: step.totalRounds,
+          stationRepetition: step.stationRepetition,
+          totalStationRepetitions: step.totalStationRepetitions,
+          durationSec: step.kind === 'work' ? step.durationSec : undefined,
+          stationResultIndex: step.stationResultIndex,
+          movements: Array.isArray(step.movements)
+            ? step.movements.map((m: MetconMovementItem) => serializeMovementForValidation(m))
+            : step.movements
+        });
+      })
+    : canonicalSerializeValue(plan.steps);
+  if (Array.isArray(stepsSummary) && stepsSummary.some(s => s === null)) {
+    return null;
+  }
+  return canonicalSerializeValue({
+    effectiveIncludeFinalRest: plan.effectiveIncludeFinalRest,
+    durationSummary: plan.durationSummary,
+    stationSlots: plan.stationSlots,
+    stepsSummary
+  });
+}
+
+function buildIntervalSectionForValidationKey(
+  candidate: AnyGeneratedMetcon,
+  context: MetconValidationContext
+): string | null {
+  const intervalCandidate = candidate.type === 'interval' ? candidate : undefined;
+  const rawCandidateSequence = (candidate as { intervalSequence?: MetconIntervalSequenceSpec })
+    .intervalSequence;
+  const seqKey = serializeIntervalSequenceForValidation(rawCandidateSequence);
+  if (seqKey === null) return null;
+
+  const precomputedPlanKey = serializePrecomputedPlanForValidation(
+    context.precomputedIntervalPlan
+  );
+  if (precomputedPlanKey === null) return null;
+
+  const intervalOptionsKey = canonicalSerializeValue(context.intervalOptions);
+  if (intervalOptionsKey === null) return null;
+
+  const intervalMetaKey = canonicalSerializeValue({
+    timingContract: intervalCandidate?.timingContract,
+    intervalDurationSummary: intervalCandidate?.intervalDurationSummary,
+    temporalFeasibility: intervalCandidate?.temporalFeasibility
+      ? {
+          protocolType: intervalCandidate.temporalFeasibility.protocolType,
+          status: intervalCandidate.temporalFeasibility.status,
+          prescribedDurationSec: intervalCandidate.temporalFeasibility.prescribedDurationSec,
+          deterministicKnownDurationSec:
+            intervalCandidate.temporalFeasibility.deterministicKnownDurationSec,
+          temporalViolations: intervalCandidate.temporalFeasibility.temporalViolations,
+          hasHardViolations: intervalCandidate.temporalFeasibility.hasHardViolations,
+          isCertifiedFeasible: intervalCandidate.temporalFeasibility.isCertifiedFeasible
+        }
+      : undefined
+  });
+  if (intervalMetaKey === null) return null;
+
+  return `seq:${seqKey}|opts:${intervalOptionsKey}|plan:${precomputedPlanKey}|meta:${intervalMetaKey}`;
 }
 
 export interface CanonicalValidationKeyOptions {
@@ -546,7 +754,14 @@ export interface CanonicalValidationKeyOptions {
  * Includes every field read by `metconValidation.ts` and `evaluateCandidateHardConstraints()`
  * while excluding purely descriptive/diagnostic metadata (`id`, `title`, `instructions`, `reasons`,
  * `seed`, `generationMetadata`, `spaceDiagnostics`, `hardFilterReport`, `movement.note`,
- * `movement.weightKg`, `movement.semanticSnapshot`).
+ * `movement.weightKg`, `movement.semanticSnapshot`, `station.label`, `stationOrderingApplied`,
+ * `intervalProfileCoherenceDiagnostic`, `isPersistableToRoutine`, `persistenceBlockReason`).
+ *
+ * Legacy formats (`amrap`, `for_time`, `emom`) preserve the exact `v1|...` key untouched.
+ * For `candidate.type === 'interval'` or `context.expectedFormat === 'interval'`, emits
+ * an isolated `v2|interval|...` namespace including canonical serializations of `intervalSequence`,
+ * `intervalOptions`, `timingContract`, `intervalDurationSummary`, `temporalFeasibility`, and
+ * `precomputedIntervalPlan`.
  *
  * Sound `allowConditional` invariance:
  * Per `metconHardFilter.ts:638`, `hardFilterContext.allowConditional` is inspected ONLY when
@@ -558,7 +773,7 @@ export interface CanonicalValidationKeyOptions {
  * Returns `null` if any input contains cycles or non-serializable values (fail-open).
  */
 export function buildCanonicalMetconValidationKey(
-  candidate: GeneratedMetcon,
+  candidate: AnyGeneratedMetcon,
   context: MetconValidationContext,
   opts?: CanonicalValidationKeyOptions
 ): string | null {
@@ -668,6 +883,19 @@ export function buildCanonicalMetconValidationKey(
   });
   if (headerKey === null) return null;
 
+  const hasStrayLegacyIntervalSeq =
+    (candidate as { intervalSequence?: unknown }).intervalSequence !== undefined;
+  const isIntervalNamespace =
+    candidate.type === 'interval' ||
+    context.expectedFormat === 'interval' ||
+    hasStrayLegacyIntervalSeq;
+
+  if (isIntervalNamespace) {
+    const intervalSectionKey = buildIntervalSectionForValidationKey(candidate, context);
+    if (intervalSectionKey === null) return null;
+    return `v2|interval|${headerKey}|cr:${cardioKey}|fn:${fnKey}|all:${allKey}|iv:${intervalSectionKey}|${baseContextKey}`;
+  }
+
   return `v1|${headerKey}|cr:${cardioKey}|fn:${fnKey}|all:${allKey}|${baseContextKey}`;
 }
 
@@ -680,7 +908,7 @@ export interface MetconValidationCacheStats {
 
 export interface MetconValidationCache {
   validate(
-    candidate: GeneratedMetcon,
+    candidate: AnyGeneratedMetcon,
     context: MetconValidationContext
   ): {
     readonly result: MetconValidationResult;
@@ -782,18 +1010,18 @@ export function createMetconValidationCache(params?: {
   };
 }
 
-interface ValidationBudgetState {
+export interface ValidationBudgetState {
   used: number;
   rejected: number;
   readonly maxAttempts: number;
   exhausted: boolean;
-  attemptsByFormat: Partial<Record<MetconSupportedGeneratorFormat, number>>;
-  rejectedByFormat: Partial<Record<MetconSupportedGeneratorFormat, number>>;
-  attemptedFormats: MetconSupportedGeneratorFormat[];
-  skippedFormatsDueToBudget: MetconSupportedGeneratorFormat[];
+  attemptsByFormat: Partial<Record<MetconRuntimeValidationFormat, number>>;
+  rejectedByFormat: Partial<Record<MetconRuntimeValidationFormat, number>>;
+  attemptedFormats: MetconRuntimeValidationFormat[];
+  skippedFormatsDueToBudget: MetconRuntimeValidationFormat[];
 }
 
-function createGlobalValidationBudget(
+export function createGlobalValidationBudget(
   maxAttempts: number = METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS
 ): ValidationBudgetState {
   return {
@@ -808,7 +1036,7 @@ function createGlobalValidationBudget(
   };
 }
 
-function getGlobalBudgetDiagnosticsFields(
+export function getGlobalBudgetDiagnosticsFields(
   budget: ValidationBudgetState,
   validationCache: MetconValidationCache
 ) {
@@ -826,6 +1054,76 @@ function getGlobalBudgetDiagnosticsFields(
     validationCacheMisses: cacheStats.misses,
     validationUniqueInputs: cacheStats.uniqueInputs,
     validationDuplicateInputsSkipped: cacheStats.duplicateInputsSkipped
+  };
+}
+
+/**
+ * Runs a single validation through the shared global `64`-attempt budget and
+ * `MetconValidationCache`. Never introduces a separate format budget, checks the
+ * budget cap before validating, increments `used` exclusively on cache miss,
+ * and never increments beyond `budget.maxAttempts`.
+ */
+export function validateCandidateWithGlobalBudget(params: {
+  candidate: AnyGeneratedMetcon;
+  validationContext: MetconValidationContext;
+  format: MetconRuntimeValidationFormat;
+  validationBudget: ValidationBudgetState;
+  validationCache: MetconValidationCache;
+}): {
+  readonly ok: boolean;
+  readonly errors: string[];
+  readonly consumedValidationAttempt: boolean;
+  readonly cacheHit: boolean;
+  readonly budgetExhaustedBeforeValidation: boolean;
+} {
+  const {
+    candidate,
+    validationContext,
+    format,
+    validationBudget,
+    validationCache
+  } = params;
+
+  if (validationBudget.used >= validationBudget.maxAttempts) {
+    validationBudget.exhausted = true;
+    return {
+      ok: false,
+      errors: [
+        `Budget massimo di validazione (${validationBudget.maxAttempts} tentativi) esaurito prima della validazione finale.`
+      ],
+      consumedValidationAttempt: false,
+      cacheHit: false,
+      budgetExhaustedBeforeValidation: true
+    };
+  }
+
+  const { result: validation, cacheHit } = validationCache.validate(
+    candidate,
+    validationContext
+  );
+
+  if (!cacheHit) {
+    validationBudget.used++;
+    validationBudget.attemptsByFormat[format] =
+      (validationBudget.attemptsByFormat[format] ?? 0) + 1;
+  }
+
+  if (!validation.ok) {
+    return {
+      ok: false,
+      errors: validation.errors,
+      consumedValidationAttempt: !cacheHit,
+      cacheHit,
+      budgetExhaustedBeforeValidation: false
+    };
+  }
+
+  return {
+    ok: true,
+    errors: [],
+    consumedValidationAttempt: !cacheHit,
+    cacheHit,
+    budgetExhaustedBeforeValidation: false
   };
 }
 
@@ -2164,48 +2462,29 @@ function assembleAndValidateCandidate(params: {
     sourceVariants
   };
 
-  // Pre-check global validation budget ONLY if we will actually execute a new validation.
-  // Cache hits never consume budget, never increment validationAttempts, and never call
-  // validateGeneratedMetcon().
-  if (validationBudget.used >= validationBudget.maxAttempts) {
-    validationBudget.exhausted = true;
-    return {
-      ok: false,
-      errors: [
-        `Budget massimo di validazione (${validationBudget.maxAttempts} tentativi) esaurito prima della validazione finale.`
-      ],
-      hardFilterReport,
-      consumedValidationAttempt: false,
-      cacheHit: false
-    };
-  }
-
-  const { result: validation, cacheHit } = validationCache.validate(
+  const budgeted = validateCandidateWithGlobalBudget({
     candidate,
-    validationContext
-  );
+    validationContext,
+    format: type,
+    validationBudget,
+    validationCache
+  });
 
-  if (!cacheHit) {
-    validationBudget.used++;
-    validationBudget.attemptsByFormat[type] =
-      (validationBudget.attemptsByFormat[type] ?? 0) + 1;
-  }
-
-  if (!validation.ok) {
+  if (!budgeted.ok) {
     return {
       ok: false,
-      errors: validation.errors,
+      errors: budgeted.errors,
       hardFilterReport,
-      consumedValidationAttempt: !cacheHit,
-      cacheHit
+      consumedValidationAttempt: budgeted.consumedValidationAttempt,
+      cacheHit: budgeted.cacheHit
     };
   }
 
   return {
     ok: true,
     metcon: candidate,
-    consumedValidationAttempt: !cacheHit,
-    cacheHit
+    consumedValidationAttempt: budgeted.consumedValidationAttempt,
+    cacheHit: budgeted.cacheHit
   };
 }
 

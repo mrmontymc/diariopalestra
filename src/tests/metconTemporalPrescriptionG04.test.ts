@@ -874,4 +874,43 @@ describe('M.4.3.4-B3 — Temporal Prescription Unit Exposure & durationSec Contr
       }
     });
   });
+
+  describe('4. D2 Temporal Contract — INTERVAL nullability vs legacy numeric invariance (R5.2.2-C)', () => {
+    it('accetta durationMin=null e timeCapSec=null su INTERVAL non-evaluable/partially_evaluable mentre i formati legacy continuano a rifiutarli', () => {
+      const baseEmom = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        durationMin: 12,
+        seed: 'd2-legacy-vs-iv'
+      });
+      expect(baseEmom.status).toBe('complete');
+
+      const legacyCtx = {
+        sourceVariants: INITIAL_EXERCISE_VARIANTS,
+        hardFilterContext: { inventory: fullGym, format: 'emom' as const }
+      };
+
+      expect(
+        validateGeneratedMetcon(
+          { ...baseEmom, durationMin: 0 },
+          legacyCtx
+        ).ok
+      ).toBe(false);
+      expect(
+        validateGeneratedMetcon(
+          { ...baseEmom, timeCapSec: 0 },
+          legacyCtx
+        ).ok
+      ).toBe(false);
+      expect(
+        validateGeneratedMetcon(
+          { ...baseEmom, durationMin: null as unknown as number },
+          legacyCtx
+        ).ok
+      ).toBe(false);
+    });
+  });
 });

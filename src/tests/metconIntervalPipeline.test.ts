@@ -1,0 +1,1037 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
+import type { MetconIntervalSequenceSpec } from '../types/metconDomain';
+import type { MetconIntervalOptions } from '../types/metconEngine';
+import type { ExerciseVariant, MetconMovementItem } from '../types/workout';
+import * as intervalEngine from '../utils/intervalEngine';
+import {
+  adaptMetconCandidatePools,
+  toIntervalComposerCandidate
+} from '../utils/metconCandidateAdapter';
+import {
+  METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS,
+  createGlobalValidationBudget,
+  createMetconValidationCache,
+  generateRandomMetcon,
+  getGlobalBudgetDiagnosticsFields,
+  isIntervalGeneratedMetcon,
+  isLegacyGeneratedMetcon,
+  validateCandidateWithGlobalBudget,
+  type AnyGeneratedMetcon,
+  type IntervalGeneratedMetcon
+} from '../utils/metconGenerator';
+import {
+  composeIntervalSequence,
+  type IntervalComposerCandidate,
+  type IntervalComposerSuccess
+} from '../utils/metconIntervalComposer';
+import { createMetconInventoryFromPreset } from '../utils/metconInventory';
+import * as metconValidation from '../utils/metconValidation';
+import { validateGeneratedMetcon, type MetconValidationContext } from '../utils/metconValidation';
+
+const fullGym = createMetconInventoryFromPreset('full_gym');
+
+function getVariant(id: string): ExerciseVariant {
+  const found = INITIAL_EXERCISE_VARIANTS.find(v => v.id === id);
+  if (!found) {
+    throw new Error(`Variante non trovata nel catalogo: ${id}`);
+  }
+  return found;
+}
+
+function getTimedFunctionalFixtureVariant(): ExerciseVariant {
+  const base = getVariant('air_squat');
+  return {
+    ...base,
+    id: 'timed_functional_interval_fixture',
+    name: 'Timed Functional Interval Fixture',
+    defaultUnit: 'secondi',
+    primaryPattern: 'core_stability',
+    metconMetadata: {
+      ...base.metconMetadata!,
+      allowedFormats: undefined,
+      prescriptions: [{ unit: 'secondi', min: 30, max: 30 }]
+    }
+  };
+}
+
+function getVariantWithFixtures(id: string): ExerciseVariant {
+  if (id === 'timed_functional_interval_fixture') {
+    return getTimedFunctionalFixtureVariant();
+  }
+  return getVariant(id);
+}
+
+function toComposerCandidateFromCatalog(id: string): IntervalComposerCandidate {
+  const variant = getVariantWithFixtures(id);
+  const pools = adaptMetconCandidatePools([variant], {
+    allowConditional: variant.metconMetadata?.eligibility === 'conditional',
+    format: 'interval'
+  });
+  const candidate = pools.allEligibleCandidates[0];
+  if (!candidate) {
+    throw new Error(`Variante non adattabile a MetconCandidate: ${id}`);
+  }
+  return toIntervalComposerCandidate(candidate);
+}
+
+function buildIntervalCandidateFromComposer(params: {
+  functionalIds: readonly string[];
+  cardioIds?: readonly string[];
+  options: MetconIntervalOptions;
+  seed?: string;
+  preserveInputOrder?: boolean;
+}): {
+  composed: IntervalComposerSuccess;
+  candidate: IntervalGeneratedMetcon;
+  sourceVariants: ExerciseVariant[];
+} {
+  const functionalCandidates = params.functionalIds.map(toComposerCandidateFromCatalog);
+  const cardioCandidates = (params.cardioIds ?? []).map(toComposerCandidateFromCatalog);
+  const sourceVariants = [...params.functionalIds, ...(params.cardioIds ?? [])].map(
+    getVariantWithFixtures
+  );
+
+  const composed = composeIntervalSequence({
+    functionalCandidates,
+    ...(cardioCandidates.length > 0 ? { cardioCandidates } : {}),
+    seed: params.seed ?? 'r5-2-2-c-test',
+    options: params.options,
+    sourceVariants,
+    preserveInputOrder: params.preserveInputOrder
+  });
+  if (!composed.ok) {
+    throw new Error(`composeIntervalSequence fallito: ${composed.code} — ${composed.error}`);
+  }
+
+  const orderedStations = [...composed.intervalSequence.stations].sort(
+    (a, b) => a.order - b.order
+  );
+  const allMovements = orderedStations.flatMap(s => [...s.movements]);
+  const cardioIdSet = new Set(params.cardioIds ?? []);
+  const cardioMovements = allMovements.filter(m => m.variantId && cardioIdSet.has(m.variantId));
+  const functionalMovements = allMovements.filter(
+    m => !m.variantId || !cardioIdSet.has(m.variantId)
+  );
+
+  const candidate: IntervalGeneratedMetcon = {
+    id: `iv_cand_${params.seed ?? 'test'}`,
+    title: 'Circuito INTERVAL Test',
+    type: 'interval',
+    durationMin:
+      composed.durationSummary.durationEvaluability === 'evaluable' &&
+      composed.durationSummary.prescribedDurationSec !== null
+        ? composed.durationSummary.prescribedDurationSec / 60
+        : null,
+    timeCapSec: params.options.timeCapSec ?? null,
+    targetRounds: composed.intervalSequence.rounds,
+    cardioMovement: cardioMovements.length === 1 ? cardioMovements[0] : undefined,
+    functionalMovements,
+    allMovements,
+    instructions: 'Circuito a stazioni INTERVAL',
+    status: 'complete',
+    intervalSequence: composed.intervalSequence,
+    timingContract: composed.timingContract,
+    intervalDurationSummary: composed.durationSummary,
+    temporalFeasibility: composed.temporalFeasibility,
+    stationOrderingApplied: composed.stationOrderingApplied,
+    ...(composed.profileCoherenceDiagnostic
+      ? { profileCoherenceDiagnostic: composed.profileCoherenceDiagnostic }
+      : {})
+  };
+
+  return { composed, candidate, sourceVariants };
+}
+
+function makeValidationContext(
+  sourceVariants: readonly ExerciseVariant[],
+  composed: IntervalComposerSuccess,
+  options: MetconIntervalOptions,
+  overrides?: Partial<MetconValidationContext>
+): MetconValidationContext {
+  return {
+    expectedFormat: 'interval',
+    cardioPolicy: 'optional',
+    hardFilterContext: {
+      inventory: fullGym,
+      format: 'interval',
+      allowConditional: false
+    },
+    sourceVariants,
+    intervalOptions: options,
+    precomputedIntervalPlan: composed.executionPlan,
+    ...overrides
+  };
+}
+
+describe('M.4.3.4-R5.2.2-C — Interval Validation, Cache Key, Global Budget 64 & D2 Contract', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('C.1 — Dedicated type === "interval" branch in validateGeneratedMetcon()', () => {
+    it('accetta circuito INTERVAL N=1 mono-cardio temporizzato con timeCapSec=null (D1-A, D2, D3)', () => {
+      const airBike = getVariant('air_bike');
+      const bikeMov: MetconMovementItem = {
+        variantId: 'air_bike',
+        name: airBike.name,
+        repsOrDist: '30 sec',
+        prescriptionUnit: 'secondi',
+        durationSec: 30
+      };
+      const options: MetconIntervalOptions = {
+        repeatMode: 'full_sequence',
+        restMode: 'after_each_station',
+        restAfterSec: 15,
+        rounds: 3,
+        includeFinalRest: false,
+        prescriptionUnitMode: 'timed_only'
+      };
+      const seq: MetconIntervalSequenceSpec = {
+        repeatMode: 'full_sequence',
+        rounds: 3,
+        restMode: 'after_each_station',
+        includeFinalRest: false,
+        stations: [
+          {
+            id: 'st_bike_mono',
+            order: 0,
+            completionTrigger: 'duration',
+            workSec: 30,
+            restAfterSec: 15,
+            movements: [bikeMov]
+          }
+        ]
+      };
+      const planRes = intervalEngine.buildIntervalExecutionPlan(seq);
+      expect(planRes.ok).toBe(true);
+      if (!planRes.ok) return;
+
+      const candidate: IntervalGeneratedMetcon = {
+        id: 'iv_mono_cardio_1',
+        title: 'Mono-Cardio INTERVAL',
+        type: 'interval',
+        durationMin: planRes.value.durationSummary.prescribedDurationSec! / 60,
+        timeCapSec: null,
+        targetRounds: 3,
+        cardioMovement: bikeMov,
+        functionalMovements: [],
+        allMovements: [bikeMov],
+        instructions: '30s lavoro / 15s recupero x 3 round',
+        status: 'complete',
+        intervalSequence: seq,
+        intervalDurationSummary: planRes.value.durationSummary,
+        timingContract: {
+          durationEvaluability: planRes.value.durationSummary.durationEvaluability,
+          prescribedDurationSec: planRes.value.durationSummary.prescribedDurationSec!,
+          estimatedDurationSec: null
+        },
+        temporalFeasibility: {
+          protocolType: 'interval',
+          status: 'evaluable',
+          prescribedDurationSec: planRes.value.durationSummary.prescribedDurationSec!,
+          deterministicKnownDurationSec: planRes.value.durationSummary.deterministicKnownDurationSec,
+          temporalViolations: [],
+          missingData: [],
+          hasHardViolations: false,
+          isCertifiedFeasible: true,
+          rationale: ['Mono-cardio N=1 D3 test']
+        }
+      };
+
+      expect(candidate.functionalMovements).toEqual([]);
+      expect(candidate.allMovements).toHaveLength(1);
+      expect(candidate.cardioMovement?.variantId).toBe('air_bike');
+      expect(candidate.durationMin).toBeGreaterThan(0);
+      expect(candidate.timeCapSec).toBeNull();
+
+      const ctx: MetconValidationContext = {
+        expectedFormat: 'interval',
+        cardioPolicy: 'required',
+        hardFilterContext: { inventory: fullGym, format: 'interval', allowConditional: false },
+        sourceVariants: [airBike],
+        intervalOptions: options,
+        precomputedIntervalPlan: planRes.value
+      };
+      const res = validateGeneratedMetcon(candidate, ctx);
+      expect(res.ok).toBe(true);
+      expect(res.errors).toEqual([]);
+    });
+
+    it('accetta sequenze multi-stazione evaluable, partially_evaluable (durationMin=null) e not_evaluable (durationMin=null)', () => {
+      // 1) Evaluable (timed_only: air_bike + timed_functional_interval_fixture)
+      const evalOptions: MetconIntervalOptions = {
+        repeatMode: 'full_sequence',
+        restMode: 'between_rounds',
+        restBetweenRoundsSec: 30,
+        rounds: 3,
+        prescriptionUnitMode: 'timed_only'
+      };
+      const evalBuilt = buildIntervalCandidateFromComposer({
+        functionalIds: ['timed_functional_interval_fixture'],
+        cardioIds: ['air_bike'],
+        options: evalOptions,
+        seed: 'multi-eval'
+      });
+      expect(evalBuilt.composed.durationSummary.durationEvaluability).toBe('evaluable');
+      expect(evalBuilt.candidate.durationMin).toBe(
+        evalBuilt.composed.durationSummary.prescribedDurationSec! / 60
+      );
+      expect(
+        validateGeneratedMetcon(
+          evalBuilt.candidate,
+          makeValidationContext(evalBuilt.sourceVariants, evalBuilt.composed, evalOptions)
+        ).ok
+      ).toBe(true);
+
+      // 2) Partially evaluable (air_bike timed + air_squat reps + explicit timeCapSec: 600)
+      const partialOptions: MetconIntervalOptions = {
+        repeatMode: 'full_sequence',
+        restMode: 'after_each_station',
+        restAfterSec: 15,
+        rounds: 3,
+        prescriptionUnitMode: 'timed_if_available',
+        timeCapSec: 600
+      };
+      const partialBuilt = buildIntervalCandidateFromComposer({
+        functionalIds: ['air_squat'],
+        cardioIds: ['air_bike'],
+        options: partialOptions,
+        seed: 'multi-partial'
+      });
+      expect(partialBuilt.composed.durationSummary.durationEvaluability).toBe('partially_evaluable');
+      expect(partialBuilt.composed.durationSummary.deterministicKnownDurationSec).toBeGreaterThan(0);
+      expect(partialBuilt.candidate.durationMin).toBeNull();
+      expect(partialBuilt.candidate.timeCapSec).toBe(600);
+      expect(
+        validateGeneratedMetcon(
+          partialBuilt.candidate,
+          makeValidationContext(partialBuilt.sourceVariants, partialBuilt.composed, partialOptions)
+        ).ok
+      ).toBe(true);
+
+      // 3) Not evaluable (prescription_only: air_squat + push_up)
+      const nonEvalOptions: MetconIntervalOptions = {
+        repeatMode: 'full_sequence',
+        restMode: 'none',
+        rounds: 4,
+        prescriptionUnitMode: 'prescription_only'
+      };
+      const nonEvalBuilt = buildIntervalCandidateFromComposer({
+        functionalIds: ['air_squat', 'push_up'],
+        options: nonEvalOptions,
+        seed: 'multi-noteval'
+      });
+      expect(nonEvalBuilt.composed.durationSummary.durationEvaluability).toBe('not_evaluable');
+      expect(nonEvalBuilt.candidate.durationMin).toBeNull();
+      expect(nonEvalBuilt.candidate.timeCapSec).toBeNull();
+      expect(
+        validateGeneratedMetcon(
+          nonEvalBuilt.candidate,
+          makeValidationContext(nonEvalBuilt.sourceVariants, nonEvalBuilt.composed, nonEvalOptions, {
+            cardioPolicy: 'prohibited'
+          })
+        ).ok
+      ).toBe(true);
+    });
+
+    it('supporta D4: cardio accettato in indice 0, intermedio (1) o finale (N-1) purché coerente con stations', () => {
+      const options: MetconIntervalOptions = {
+        repeatMode: 'full_sequence',
+        restMode: 'none',
+        rounds: 2,
+        prescriptionUnitMode: 'timed_if_available'
+      };
+      const base = buildIntervalCandidateFromComposer({
+        functionalIds: ['air_squat', 'push_up'],
+        cardioIds: ['air_bike'],
+        options,
+        seed: 'd4-positions'
+      });
+
+      const cardioMov = base.candidate.cardioMovement!;
+      const fnMovA = base.candidate.functionalMovements[0];
+      const fnMovB = base.candidate.functionalMovements[1];
+      const placements: Array<readonly MetconMovementItem[]> = [
+        [cardioMov, fnMovA, fnMovB], // index 0
+        [fnMovA, cardioMov, fnMovB], // middle index 1
+        [fnMovA, fnMovB, cardioMov] // last index 2
+      ];
+
+      for (const orderedMovs of placements) {
+        const seq: MetconIntervalSequenceSpec = {
+          repeatMode: 'full_sequence',
+          rounds: 2,
+          restMode: 'none',
+          includeFinalRest: false,
+          stations: orderedMovs.map((mov, idx): import('../types/metconDomain').MetconStation =>
+            mov.prescriptionUnit === 'secondi' && mov.durationSec
+              ? {
+                  id: `st_${idx}`,
+                  order: idx,
+                  completionTrigger: 'duration',
+                  workSec: mov.durationSec,
+                  movements: [mov]
+                }
+              : {
+                  id: `st_${idx}`,
+                  order: idx,
+                  completionTrigger: 'prescription',
+                  movements: [mov]
+                }
+          )
+        };
+        const plan = intervalEngine.buildIntervalExecutionPlan(seq);
+        expect(plan.ok).toBe(true);
+        if (!plan.ok) return;
+
+        const candidate: IntervalGeneratedMetcon = {
+          ...base.candidate,
+          allMovements: [...orderedMovs],
+          functionalMovements: [fnMovA, fnMovB],
+          cardioMovement: cardioMov,
+          intervalSequence: seq,
+          intervalDurationSummary: plan.value.durationSummary,
+          temporalFeasibility: {
+            protocolType: 'interval',
+            status: plan.value.durationSummary.durationEvaluability,
+            prescribedDurationSec: plan.value.durationSummary.prescribedDurationSec,
+            deterministicKnownDurationSec: plan.value.durationSummary.deterministicKnownDurationSec,
+            temporalViolations: [],
+            missingData: [],
+            hasHardViolations: false,
+            isCertifiedFeasible: false,
+            rationale: ['D4 placement test']
+          },
+          timingContract: {
+            durationEvaluability: plan.value.durationSummary.durationEvaluability,
+            estimatedDurationSec: null,
+            ...(plan.value.durationSummary.prescribedDurationSec !== null
+              ? { prescribedDurationSec: plan.value.durationSummary.prescribedDurationSec }
+              : {})
+          }
+        };
+
+        const ctx: MetconValidationContext = {
+          expectedFormat: 'interval',
+          cardioPolicy: 'required',
+          hardFilterContext: { inventory: fullGym, format: 'interval', allowConditional: false },
+          sourceVariants: base.sourceVariants,
+          intervalOptions: options,
+          precomputedIntervalPlan: plan.value
+        };
+
+        const res = validateGeneratedMetcon(candidate, ctx);
+        expect(res.ok).toBe(true);
+      }
+
+      // Misclassified cardio inside functionalMovements must fail
+      const misclassified = validateGeneratedMetcon(
+        {
+          ...base.candidate,
+          functionalMovements: [cardioMov, fnMovA, fnMovB],
+          cardioMovement: undefined
+        },
+        makeValidationContext(base.sourceVariants, base.composed, options)
+      );
+      expect(misclassified.ok).toBe(false);
+    });
+
+    it('riusa context.precomputedIntervalPlan senza chiamare buildIntervalExecutionPlan() e rifiuta piani manomessi', () => {
+      const options: MetconIntervalOptions = {
+        repeatMode: 'full_sequence',
+        restMode: 'after_each_station',
+        restAfterSec: 15,
+        rounds: 2,
+        prescriptionUnitMode: 'timed_only'
+      };
+      const { composed, candidate, sourceVariants } = buildIntervalCandidateFromComposer({
+        functionalIds: ['timed_functional_interval_fixture'],
+        cardioIds: ['air_bike'],
+        options,
+        seed: 'reuse-plan'
+      });
+
+      const planSpy = vi.spyOn(intervalEngine, 'buildIntervalExecutionPlan');
+
+      const withPrecomputed = validateGeneratedMetcon(
+        candidate,
+        makeValidationContext(sourceVariants, composed, options)
+      );
+      expect(withPrecomputed.ok).toBe(true);
+      expect(planSpy).not.toHaveBeenCalled();
+
+      // Without precomputed plan -> invokes buildIntervalExecutionPlan once
+      const withoutPrecomputed = validateGeneratedMetcon(
+        candidate,
+        makeValidationContext(sourceVariants, composed, options, {
+          precomputedIntervalPlan: undefined
+        })
+      );
+      expect(withoutPrecomputed.ok).toBe(true);
+      expect(planSpy).toHaveBeenCalledTimes(1);
+
+      // Tampered precomputed plan (wrong step duration) -> rejected without trusting stale plan
+      const tamperedPlan: intervalEngine.IntervalExecutionPlan = {
+        ...composed.executionPlan,
+        steps: composed.executionPlan.steps.map((s, idx) =>
+          idx === 0 && s.kind === 'work' ? { ...s, durationSec: s.durationSec + 10 } : s
+        )
+      };
+      const tamperedRes = validateGeneratedMetcon(
+        candidate,
+        makeValidationContext(sourceVariants, composed, options, {
+          precomputedIntervalPlan: tamperedPlan
+        })
+      );
+      expect(tamperedRes.ok).toBe(false);
+      expect(tamperedRes.errors.some(e => e.includes('precomputedIntervalPlan'))).toBe(true);
+    });
+
+    it('rifiuta sentinelle 0, promozione di durata parziale/cap, invenzione di timeCapSec e campi EMOM spuri (D2)', () => {
+      const partialOptions: MetconIntervalOptions = {
+        repeatMode: 'full_sequence',
+        restMode: 'none',
+        rounds: 3,
+        prescriptionUnitMode: 'timed_if_available'
+      };
+      const partialBuilt = buildIntervalCandidateFromComposer({
+        functionalIds: ['air_squat'],
+        cardioIds: ['air_bike'],
+        options: partialOptions,
+        seed: 'd2-rejects'
+      });
+      const baseCtx = makeValidationContext(
+        partialBuilt.sourceVariants,
+        partialBuilt.composed,
+        partialOptions
+      );
+
+      // Sentinel durationMin: 0
+      const zeroDuration = validateGeneratedMetcon(
+        { ...partialBuilt.candidate, durationMin: 0 },
+        baseCtx
+      );
+      expect(zeroDuration.ok).toBe(false);
+
+      // Sentinel timeCapSec: 0
+      const zeroCap = validateGeneratedMetcon(
+        { ...partialBuilt.candidate, timeCapSec: 0 },
+        baseCtx
+      );
+      expect(zeroCap.ok).toBe(false);
+
+      // Partial duration promoted into durationMin
+      const promotedPartial = validateGeneratedMetcon(
+        {
+          ...partialBuilt.candidate,
+          durationMin: partialBuilt.composed.durationSummary.deterministicKnownDurationSec / 60
+        },
+        baseCtx
+      );
+      expect(promotedPartial.ok).toBe(false);
+
+      // Invented timeCapSec when options.timeCapSec is undefined
+      const inventedCap = validateGeneratedMetcon(
+        { ...partialBuilt.candidate, timeCapSec: 600 },
+        baseCtx
+      );
+      expect(inventedCap.ok).toBe(false);
+
+      // targetDurationSec alias in intervalOptions
+      const aliasRes = validateGeneratedMetcon(partialBuilt.candidate, {
+        ...baseCtx,
+        intervalOptions: {
+          ...partialOptions,
+          targetDurationSec: 300
+        } as unknown as MetconIntervalOptions
+      });
+      expect(aliasRes.ok).toBe(false);
+
+      // Stray EMOM fields on interval candidate
+      const strayEmom = validateGeneratedMetcon(
+        { ...partialBuilt.candidate, emomMode: 'alternating_station', emomIntervalSec: 60 },
+        baseCtx
+      );
+      expect(strayEmom.ok).toBe(false);
+    });
+
+    it('rispetta D1-A hard filter (rifiuta varianti legacy-only e conditional non autorizzate) e unicità varianti', () => {
+      const options: MetconIntervalOptions = {
+        repeatMode: 'full_sequence',
+        restMode: 'none',
+        rounds: 3,
+        prescriptionUnitMode: 'timed_if_available'
+      };
+      const base = buildIntervalCandidateFromComposer({
+        functionalIds: ['air_squat'],
+        cardioIds: ['air_bike'],
+        options,
+        seed: 'd1a-check'
+      });
+
+      // Inject legacy-only vogatore_metcon (allowedFormats excludes 'interval')
+      const legacyRowVariant = getVariant('vogatore_metcon');
+      const legacyRowMov: MetconMovementItem = {
+        variantId: 'vogatore_metcon',
+        name: legacyRowVariant.name,
+        repsOrDist: '30 sec',
+        prescriptionUnit: 'secondi',
+        durationSec: 30
+      };
+      const badSeq: MetconIntervalSequenceSpec = {
+        ...base.composed.intervalSequence,
+        stations: [
+          {
+            id: 'st_bad_row',
+            order: 0,
+            completionTrigger: 'duration',
+            workSec: 30,
+            movements: [legacyRowMov]
+          },
+          {
+            ...base.composed.intervalSequence.stations[1],
+            order: 1
+          }
+        ]
+      };
+      const badPlan = intervalEngine.buildIntervalExecutionPlan(badSeq);
+      expect(badPlan.ok).toBe(true);
+      if (!badPlan.ok) return;
+
+      const injectedLegacyRow = validateGeneratedMetcon(
+        {
+          ...base.candidate,
+          cardioMovement: legacyRowMov,
+          allMovements: [legacyRowMov, ...base.candidate.functionalMovements],
+          intervalSequence: badSeq,
+          intervalDurationSummary: badPlan.value.durationSummary
+        },
+        {
+          expectedFormat: 'interval',
+          hardFilterContext: { inventory: fullGym, format: 'interval', allowConditional: false },
+          sourceVariants: [legacyRowVariant, getVariant('air_squat')],
+          intervalOptions: options,
+          precomputedIntervalPlan: badPlan.value
+        }
+      );
+      expect(injectedLegacyRow.ok).toBe(false);
+      expect(injectedLegacyRow.errors.some(e => e.includes('Hard Filter'))).toBe(true);
+
+      // Inject conditional front_squat with allowConditional: false -> must fail
+      const frontSquatVariant = getVariant('front_squat');
+      const condMov: MetconMovementItem = {
+        variantId: 'front_squat',
+        name: frontSquatVariant.name,
+        repsOrDist: '8 rip',
+        prescriptionUnit: 'ripetizioni',
+        repsNum: 8
+      };
+      const condSeq: MetconIntervalSequenceSpec = {
+        ...base.composed.intervalSequence,
+        stations: [
+          base.composed.intervalSequence.stations[0],
+          {
+            id: 'st_cond',
+            order: 1,
+            completionTrigger: 'prescription',
+            movements: [condMov]
+          }
+        ]
+      };
+      const condPlan = intervalEngine.buildIntervalExecutionPlan(condSeq);
+      expect(condPlan.ok).toBe(true);
+      if (!condPlan.ok) return;
+
+      const condRejected = validateGeneratedMetcon(
+        {
+          ...base.candidate,
+          functionalMovements: [condMov],
+          allMovements: [base.candidate.cardioMovement!, condMov],
+          intervalSequence: condSeq,
+          intervalDurationSummary: condPlan.value.durationSummary
+        },
+        {
+          expectedFormat: 'interval',
+          hardFilterContext: { inventory: fullGym, format: 'interval', allowConditional: false },
+          sourceVariants: [getVariant('air_bike'), frontSquatVariant],
+          intervalOptions: options,
+          precomputedIntervalPlan: condPlan.value
+        }
+      );
+      expect(condRejected.ok).toBe(false);
+      expect(condRejected.errors.some(e => e.includes('Hard Filter'))).toBe(true);
+
+      // Duplicate variantId across two stations
+      const dupSeq: MetconIntervalSequenceSpec = {
+        ...base.composed.intervalSequence,
+        stations: [
+          { ...base.composed.intervalSequence.stations[1], order: 0 },
+          { ...base.composed.intervalSequence.stations[1], id: 'st_dup', order: 1 }
+        ]
+      };
+      const dupPlan = intervalEngine.buildIntervalExecutionPlan(dupSeq);
+      expect(dupPlan.ok).toBe(true);
+      if (dupPlan.ok) {
+        const dupRes = validateGeneratedMetcon(
+          {
+            ...base.candidate,
+            cardioMovement: undefined,
+            functionalMovements: [base.candidate.functionalMovements[0], base.candidate.functionalMovements[0]],
+            allMovements: [base.candidate.functionalMovements[0], base.candidate.functionalMovements[0]],
+            intervalSequence: dupSeq,
+            intervalDurationSummary: dupPlan.value.durationSummary
+          },
+          {
+            expectedFormat: 'interval',
+            hardFilterContext: { inventory: fullGym, format: 'interval', allowConditional: false },
+            sourceVariants: [getVariant('air_squat')],
+            intervalOptions: options,
+            precomputedIntervalPlan: dupPlan.value
+          }
+        );
+        expect(dupRes.ok).toBe(false);
+        expect(dupRes.errors.some(e => e.includes('Movimento duplicato'))).toBe(true);
+      }
+
+      // RedundancyGroup collision
+      const vA: ExerciseVariant = {
+        ...getVariant('air_squat'),
+        id: 'rg_var_a',
+        metconMetadata: {
+          ...getVariant('air_squat').metconMetadata!,
+          redundancyGroup: 'squat_chain'
+        }
+      };
+      const vB: ExerciseVariant = {
+        ...getVariant('push_up'),
+        id: 'rg_var_b',
+        metconMetadata: {
+          ...getVariant('push_up').metconMetadata!,
+          redundancyGroup: 'squat_chain'
+        }
+      };
+      const rgMovA: MetconMovementItem = {
+        variantId: 'rg_var_a',
+        name: vA.name,
+        repsOrDist: '10 rip',
+        prescriptionUnit: 'ripetizioni',
+        repsNum: 10
+      };
+      const rgMovB: MetconMovementItem = {
+        variantId: 'rg_var_b',
+        name: vB.name,
+        repsOrDist: '10 rip',
+        prescriptionUnit: 'ripetizioni',
+        repsNum: 10
+      };
+      const rgSeq: MetconIntervalSequenceSpec = {
+        repeatMode: 'full_sequence',
+        rounds: 3,
+        restMode: 'none',
+        includeFinalRest: false,
+        stations: [
+          { id: 'st_rga', order: 0, completionTrigger: 'prescription', movements: [rgMovA] },
+          { id: 'st_rgb', order: 1, completionTrigger: 'prescription', movements: [rgMovB] }
+        ]
+      };
+      const rgRes = validateGeneratedMetcon(
+        {
+          ...base.candidate,
+          durationMin: null,
+          timeCapSec: null,
+          cardioMovement: undefined,
+          functionalMovements: [rgMovA, rgMovB],
+          allMovements: [rgMovA, rgMovB],
+          intervalSequence: rgSeq
+        },
+        {
+          expectedFormat: 'interval',
+          hardFilterContext: { inventory: fullGym, format: 'interval', allowConditional: false },
+          sourceVariants: [vA, vB],
+          intervalOptions: { rounds: 3, prescriptionUnitMode: 'prescription_only' }
+        }
+      );
+      expect(rgRes.ok).toBe(false);
+      expect(rgRes.errors.some(e => e.includes('redundancyGroup'))).toBe(true);
+    });
+
+    it('rifiuta mismatch desiredDurationSec, prescriptionUnitMode incompatibile e intervalSequence su formati legacy', () => {
+      const timedBuilt = buildIntervalCandidateFromComposer({
+        functionalIds: ['timed_functional_interval_fixture'],
+        cardioIds: ['air_bike'],
+        options: {
+          repeatMode: 'full_sequence',
+          restMode: 'none',
+          rounds: 2,
+          prescriptionUnitMode: 'timed_only'
+        },
+        seed: 'mismatch-opts'
+      });
+
+      const badDesired = validateGeneratedMetcon(timedBuilt.candidate, {
+        expectedFormat: 'interval',
+        hardFilterContext: { inventory: fullGym, format: 'interval', allowConditional: false },
+        sourceVariants: timedBuilt.sourceVariants,
+        intervalOptions: {
+          repeatMode: 'full_sequence',
+          restMode: 'none',
+          rounds: 2,
+          prescriptionUnitMode: 'timed_only',
+          desiredDurationSec: timedBuilt.composed.durationSummary.prescribedDurationSec! + 60
+        },
+        precomputedIntervalPlan: timedBuilt.composed.executionPlan
+      });
+      expect(badDesired.ok).toBe(false);
+      expect(badDesired.errors.some(e => e.includes('desiredDurationSec'))).toBe(true);
+
+      const badUnitMode = validateGeneratedMetcon(timedBuilt.candidate, {
+        expectedFormat: 'interval',
+        hardFilterContext: { inventory: fullGym, format: 'interval', allowConditional: false },
+        sourceVariants: timedBuilt.sourceVariants,
+        intervalOptions: {
+          repeatMode: 'full_sequence',
+          restMode: 'none',
+          rounds: 2,
+          prescriptionUnitMode: 'prescription_only'
+        },
+        precomputedIntervalPlan: timedBuilt.composed.executionPlan
+      });
+      expect(badUnitMode.ok).toBe(false);
+      expect(badUnitMode.errors.some(e => e.includes('prescriptionUnitMode'))).toBe(true);
+
+      const legacyAmrap = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'amrap',
+        durationMin: 12,
+        seed: 'stray-iv-on-legacy'
+      });
+      const strayOnLegacy = validateGeneratedMetcon(
+        {
+          ...legacyAmrap,
+          intervalSequence: timedBuilt.composed.intervalSequence
+        } as unknown as AnyGeneratedMetcon,
+        {
+          requestedDurationMin: 12,
+          expectedFormat: 'amrap',
+          sourceVariants: INITIAL_EXERCISE_VARIANTS,
+          hardFilterContext: { inventory: fullGym, format: 'amrap' }
+        }
+      );
+      expect(strayOnLegacy.ok).toBe(false);
+      expect(strayOnLegacy.errors.some(e => e.includes('intervalSequence'))).toBe(true);
+    });
+  });
+
+  describe('C.2 & C.4 — D2 AnyGeneratedMetcon discrimination & Single Global Budget 64', () => {
+    it('discrimina LegacyGeneratedMetcon e IntervalGeneratedMetcon tramite type guard puri', () => {
+      const legacy = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'amrap',
+        durationMin: 12,
+        seed: 'legacy-type-guard'
+      });
+      const intervalBuilt = buildIntervalCandidateFromComposer({
+        functionalIds: ['air_squat'],
+        cardioIds: ['air_bike'],
+        options: { rounds: 3 },
+        seed: 'iv-type-guard'
+      });
+
+      const items: AnyGeneratedMetcon[] = [legacy, intervalBuilt.candidate];
+      expect(isLegacyGeneratedMetcon(items[0])).toBe(true);
+      expect(isIntervalGeneratedMetcon(items[0])).toBe(false);
+      expect(isIntervalGeneratedMetcon(items[1])).toBe(true);
+      expect(isLegacyGeneratedMetcon(items[1])).toBe(false);
+    });
+
+    it('impone un unico budget globale da 64 tentativi condiviso su amrap/for_time/emom/interval senza reset né superamento', () => {
+      expect(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS).toBe(64);
+      const budget = createGlobalValidationBudget();
+      expect(budget.maxAttempts).toBe(64);
+      expect(budget.used).toBe(0);
+      expect(budget.exhausted).toBe(false);
+
+      const cache = createMetconValidationCache({
+        sourceVariants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym
+      });
+
+      const amrap = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'amrap',
+        durationMin: 12,
+        seed: 'budget-amrap'
+      });
+      const forTime = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'for_time',
+        durationMin: 12,
+        seed: 'budget-ft'
+      });
+      const emom = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        durationMin: 12,
+        seed: 'budget-emom'
+      });
+      const ivOptions: MetconIntervalOptions = {
+        repeatMode: 'full_sequence',
+        restMode: 'none',
+        rounds: 3,
+        prescriptionUnitMode: 'timed_if_available'
+      };
+      const ivBuilt = buildIntervalCandidateFromComposer({
+        functionalIds: ['air_squat'],
+        cardioIds: ['air_bike'],
+        options: ivOptions,
+        seed: 'budget-iv'
+      });
+
+      // Consume 4 unique attempts across all 4 formats in the same shared budget
+      const r1 = validateCandidateWithGlobalBudget({
+        candidate: amrap,
+        validationContext: {
+          requestedDurationMin: 12,
+          expectedFormat: 'amrap',
+          sourceVariants: INITIAL_EXERCISE_VARIANTS,
+          hardFilterContext: { inventory: fullGym, format: 'amrap' }
+        },
+        format: 'amrap',
+        validationBudget: budget,
+        validationCache: cache
+      });
+      const r2 = validateCandidateWithGlobalBudget({
+        candidate: forTime,
+        validationContext: {
+          requestedDurationMin: 12,
+          expectedFormat: 'for_time',
+          sourceVariants: INITIAL_EXERCISE_VARIANTS,
+          hardFilterContext: { inventory: fullGym, format: 'for_time' }
+        },
+        format: 'for_time',
+        validationBudget: budget,
+        validationCache: cache
+      });
+      const r3 = validateCandidateWithGlobalBudget({
+        candidate: emom,
+        validationContext: {
+          requestedDurationMin: 12,
+          expectedFormat: 'emom',
+          expectedEmomMode: 'alternating_station',
+          expectedEmomIntervalSec: 60,
+          sourceVariants: INITIAL_EXERCISE_VARIANTS,
+          hardFilterContext: { inventory: fullGym, format: 'emom' }
+        },
+        format: 'emom',
+        validationBudget: budget,
+        validationCache: cache
+      });
+      const r4 = validateCandidateWithGlobalBudget({
+        candidate: ivBuilt.candidate,
+        validationContext: makeValidationContext(
+          ivBuilt.sourceVariants,
+          ivBuilt.composed,
+          ivOptions
+        ),
+        format: 'interval',
+        validationBudget: budget,
+        validationCache: cache
+      });
+
+      expect([r1.ok, r2.ok, r3.ok, r4.ok]).toEqual([true, true, true, true]);
+      expect(budget.used).toBe(4);
+      expect(budget.attemptsByFormat).toEqual({
+        amrap: 1,
+        for_time: 1,
+        emom: 1,
+        interval: 1
+      });
+
+      // Duplicate interval check hits cache and does NOT consume budget
+      const dupIv = validateCandidateWithGlobalBudget({
+        candidate: ivBuilt.candidate,
+        validationContext: makeValidationContext(
+          ivBuilt.sourceVariants,
+          ivBuilt.composed,
+          ivOptions
+        ),
+        format: 'interval',
+        validationBudget: budget,
+        validationCache: cache
+      });
+      expect(dupIv.ok).toBe(true);
+      expect(dupIv.cacheHit).toBe(true);
+      expect(dupIv.consumedValidationAttempt).toBe(false);
+      expect(budget.used).toBe(4);
+
+      // Consume remaining 60 attempts with distinct rounds values (100..159) -> total used = 64
+      for (let i = 0; i < 60; i++) {
+        const distinctSeq: MetconIntervalSequenceSpec = {
+          ...ivBuilt.composed.intervalSequence,
+          rounds: 100 + i
+        };
+        const res = validateCandidateWithGlobalBudget({
+          candidate: {
+            ...ivBuilt.candidate,
+            targetRounds: 100 + i,
+            intervalSequence: distinctSeq
+          },
+          validationContext: makeValidationContext(
+            ivBuilt.sourceVariants,
+            ivBuilt.composed,
+            { ...ivOptions, rounds: 100 + i },
+            { precomputedIntervalPlan: undefined }
+          ),
+          format: 'interval',
+          validationBudget: budget,
+          validationCache: cache
+        });
+        expect(res.consumedValidationAttempt).toBe(true);
+      }
+
+      expect(budget.used).toBe(64);
+      expect(budget.exhausted).toBe(false);
+
+      // 65th distinct validation hits pre-check WITHOUT calling validateGeneratedMetcon
+      const validatorSpy = vi.spyOn(metconValidation, 'validateGeneratedMetcon');
+      const blocked = validateCandidateWithGlobalBudget({
+        candidate: {
+          ...ivBuilt.candidate,
+          targetRounds: 999,
+          intervalSequence: { ...ivBuilt.composed.intervalSequence, rounds: 999 }
+        },
+        validationContext: makeValidationContext(
+          ivBuilt.sourceVariants,
+          ivBuilt.composed,
+          { ...ivOptions, rounds: 999 },
+          { precomputedIntervalPlan: undefined }
+        ),
+        format: 'interval',
+        validationBudget: budget,
+        validationCache: cache
+      });
+
+      expect(validatorSpy).not.toHaveBeenCalled();
+      expect(blocked.ok).toBe(false);
+      expect(blocked.budgetExhaustedBeforeValidation).toBe(true);
+      expect(blocked.consumedValidationAttempt).toBe(false);
+      expect(budget.used).toBe(64);
+      expect(budget.exhausted).toBe(true);
+
+      const diag = getGlobalBudgetDiagnosticsFields(budget, cache);
+      expect(diag.validationAttempts).toBe(64);
+      expect(diag.maxValidationAttempts).toBe(64);
+      expect(diag.remainingValidationAttempts).toBe(0);
+      expect(diag.validationBudgetExhausted).toBe(true);
+      expect(diag.validationCacheHits).toBe(1);
+    });
+  });
+});

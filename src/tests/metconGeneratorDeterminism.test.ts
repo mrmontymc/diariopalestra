@@ -15,9 +15,15 @@ import {
 import * as metconGenerator from '../utils/metconGenerator';
 import {
   GeneratedMetcon,
+  IntervalGeneratedMetcon,
+  buildCanonicalMetconValidationKey,
+  createMetconValidationCache,
   generateRandomMetcon,
   toMetconConfig
 } from '../utils/metconGenerator';
+import { composeIntervalSequence } from '../utils/metconIntervalComposer';
+import { toIntervalComposerCandidate } from '../utils/metconCandidateAdapter';
+import type { MetconIntervalOptions } from '../types/metconEngine';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { DEFAULT_WEEKLY_ROUTINES } from '../data/defaultProgram';
 import { ExerciseVariant, WorkoutRoutine } from '../types/workout';
@@ -564,6 +570,230 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
           'Non è stato trovato un movimento cardio compatibile con i requisiti della generazione.'
         ).length
       ).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  describe('9.8 Chiave canonica di validazione INTERVAL v2 vs invariante legacy v1 (R5.2.2-C)', () => {
+    it('mantiene v1| invariato sui formati legacy ed emette chiavi v2|interval| prive di collisioni su tutte le dimensioni INTERVAL', () => {
+      const legacy = generateRandomMetcon({
+        seed: 'legacy-key-v1',
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+        preferredType: 'amrap',
+        durationMin: 12
+      });
+      const legacyKey = buildCanonicalMetconValidationKey(legacy, {
+        requestedDurationMin: 12,
+        expectedFormat: 'amrap',
+        sourceVariants: INITIAL_EXERCISE_VARIANTS,
+        hardFilterContext: { inventory: fullGymInventory, format: 'amrap' }
+      });
+      expect(legacyKey).not.toBeNull();
+      expect(legacyKey!.startsWith('v1|')).toBe(true);
+
+      const pools = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS);
+      const getComposerCandidate = (id: string) => {
+        const found = pools.allEligibleCandidates.find(c => c.variantId === id);
+        if (!found) throw new Error(`Missing candidate ${id}`);
+        return toIntervalComposerCandidate(found);
+      };
+
+      const bike = getComposerCandidate('air_bike');
+      const squat = getComposerCandidate('air_squat');
+      const pushUp = getComposerCandidate('push_up');
+      const timedHoldVariant: ExerciseVariant = {
+        ...INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'air_squat')!,
+        id: 'timed_hold_interval_test',
+        name: 'Timed Hold Interval Fixture',
+        defaultUnit: 'secondi',
+        primaryPattern: 'core_stability',
+        metconMetadata: {
+          ...INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'air_squat')!.metconMetadata!,
+          allowedFormats: undefined,
+          prescriptions: [{ unit: 'secondi', min: 30, max: 30 }]
+        }
+      };
+      const variantsSubset = [
+        ...INITIAL_EXERCISE_VARIANTS.filter(v =>
+          ['air_bike', 'air_squat', 'push_up'].includes(v.id)
+        ),
+        timedHoldVariant
+      ];
+      const timedHoldPool = adaptMetconCandidates([timedHoldVariant]).allEligibleCandidates[0];
+      const timedHold = toIntervalComposerCandidate(timedHoldPool);
+
+      const buildIntervalSample = (
+        options: MetconIntervalOptions,
+        preserveInputOrder = false
+      ) => {
+        const usePrescriptionOnly = options.prescriptionUnitMode === 'prescription_only';
+        const composed = composeIntervalSequence({
+          functionalCandidates: usePrescriptionOnly ? [squat, pushUp] : [timedHold],
+          cardioCandidates: usePrescriptionOnly ? undefined : [bike],
+          seed: 'iv-key-sample',
+          options,
+          sourceVariants: variantsSubset,
+          preserveInputOrder
+        });
+        if (!composed.ok) {
+          throw new Error(`Compose error: ${composed.code} ${composed.error}`);
+        }
+        const stations = [...composed.intervalSequence.stations].sort(
+          (a, b) => a.order - b.order
+        );
+        const allMovements = stations.flatMap(s => [...s.movements]);
+        const cardioMov = allMovements.find(m => m.variantId === 'air_bike');
+        const fnMovs = allMovements.filter(m => m.variantId !== 'air_bike');
+        const candidate: IntervalGeneratedMetcon = {
+          id: 'iv_key_test',
+          title: 'Interval Key Test',
+          type: 'interval',
+          durationMin:
+            composed.durationSummary.durationEvaluability === 'evaluable' &&
+            composed.durationSummary.prescribedDurationSec !== null
+              ? composed.durationSummary.prescribedDurationSec / 60
+              : null,
+          timeCapSec: options.timeCapSec ?? null,
+          targetRounds: composed.intervalSequence.rounds,
+          cardioMovement: cardioMov,
+          functionalMovements: fnMovs,
+          allMovements,
+          instructions: 'Interval instructions',
+          status: 'complete',
+          intervalSequence: composed.intervalSequence,
+          timingContract: composed.timingContract,
+          intervalDurationSummary: composed.durationSummary,
+          temporalFeasibility: composed.temporalFeasibility
+        };
+        const ctx = {
+          expectedFormat: 'interval' as const,
+          sourceVariants: variantsSubset,
+          hardFilterContext: { inventory: fullGymInventory, format: 'interval' as const },
+          intervalOptions: options,
+          precomputedIntervalPlan: composed.executionPlan
+        };
+        return { composed, candidate, ctx };
+      };
+
+      const optA: MetconIntervalOptions = {
+        repeatMode: 'per_station',
+        restMode: 'after_each_station',
+        restAfterByVariantId: { air_bike: 15, timed_hold_interval_test: 20 },
+        stationRoundsByVariantId: { air_bike: 2, timed_hold_interval_test: 3 },
+        includeFinalRest: false,
+        prescriptionUnitMode: 'timed_only'
+      };
+      const optAReorderedMaps: MetconIntervalOptions = {
+        repeatMode: 'per_station',
+        restMode: 'after_each_station',
+        restAfterByVariantId: { timed_hold_interval_test: 20, air_bike: 15 },
+        stationRoundsByVariantId: { timed_hold_interval_test: 3, air_bike: 2 },
+        includeFinalRest: false,
+        prescriptionUnitMode: 'timed_only'
+      };
+
+      const baseSample = buildIntervalSample(optA);
+      const reorderedMapSample = buildIntervalSample(optAReorderedMaps);
+
+      const keyBase = buildCanonicalMetconValidationKey(baseSample.candidate, baseSample.ctx);
+      const keyReordered = buildCanonicalMetconValidationKey(
+        reorderedMapSample.candidate,
+        reorderedMapSample.ctx
+      );
+      expect(keyBase).not.toBeNull();
+      expect(keyBase!.startsWith('v2|interval|')).toBe(true);
+      expect(keyBase).toBe(keyReordered);
+
+      // Zero false hits across distinct configurations
+      const cache = createMetconValidationCache({
+        sourceVariants: variantsSubset,
+        inventory: fullGymInventory
+      });
+      const firstCacheRes = cache.validate(baseSample.candidate, baseSample.ctx);
+      expect(firstCacheRes.cacheHit).toBe(false);
+      expect(firstCacheRes.result.ok).toBe(true);
+
+      const reorderedCacheRes = cache.validate(reorderedMapSample.candidate, reorderedMapSample.ctx);
+      expect(reorderedCacheRes.cacheHit).toBe(true);
+      expect(reorderedCacheRes.result.ok).toBe(true);
+
+      // Distinct configurations must produce distinct keys and cacheHit: false
+      const distinctSamples = [
+        buildIntervalSample({
+          repeatMode: 'per_station',
+          restMode: 'after_each_station',
+          restAfterSec: 15,
+          rounds: 2,
+          includeFinalRest: false,
+          prescriptionUnitMode: 'timed_only'
+        }),
+        buildIntervalSample({
+          repeatMode: 'per_station',
+          restMode: 'after_each_station',
+          restAfterSec: 15,
+          rounds: 2,
+          includeFinalRest: true,
+          prescriptionUnitMode: 'timed_only'
+        }),
+        buildIntervalSample({
+          repeatMode: 'full_sequence',
+          restMode: 'after_sequence',
+          restAfterSequenceSec: 30,
+          rounds: 2,
+          prescriptionUnitMode: 'timed_only'
+        }),
+        buildIntervalSample({
+          repeatMode: 'full_sequence',
+          restMode: 'between_rounds',
+          restBetweenRoundsSec: 45,
+          rounds: 2,
+          prescriptionUnitMode: 'timed_only'
+        }),
+        buildIntervalSample({
+          repeatMode: 'full_sequence',
+          restMode: 'none',
+          rounds: 3,
+          prescriptionUnitMode: 'timed_only',
+          timeCapSec: 420
+        }),
+        buildIntervalSample({
+          repeatMode: 'full_sequence',
+          restMode: 'none',
+          rounds: 3,
+          prescriptionUnitMode: 'prescription_only'
+        })
+      ];
+
+      const seenKeys = new Set<string>([keyBase!]);
+      for (const sample of distinctSamples) {
+        const k = buildCanonicalMetconValidationKey(sample.candidate, sample.ctx);
+        expect(k).not.toBeNull();
+        expect(k!.startsWith('v2|interval|')).toBe(true);
+        expect(seenKeys.has(k!)).toBe(false);
+        seenKeys.add(k!);
+
+        const res = cache.validate(sample.candidate, sample.ctx);
+        expect(res.cacheHit).toBe(false);
+      }
+
+      // Tampering precomputedIntervalPlan without changing sequence changes the cache key and fails validation
+      const tamperedPlan = {
+        ...baseSample.composed.executionPlan,
+        steps: baseSample.composed.executionPlan.steps.map((s, idx) =>
+          idx === 0 && s.kind === 'work' ? { ...s, durationSec: s.durationSec + 5 } : s
+        )
+      };
+      const keyTampered = buildCanonicalMetconValidationKey(baseSample.candidate, {
+        ...baseSample.ctx,
+        precomputedIntervalPlan: tamperedPlan
+      });
+      expect(keyTampered).not.toBe(keyBase);
+      const tamperedCacheRes = cache.validate(baseSample.candidate, {
+        ...baseSample.ctx,
+        precomputedIntervalPlan: tamperedPlan
+      });
+      expect(tamperedCacheRes.cacheHit).toBe(false);
+      expect(tamperedCacheRes.result.ok).toBe(false);
     });
   });
 });
