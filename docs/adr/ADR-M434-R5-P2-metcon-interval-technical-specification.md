@@ -418,6 +418,21 @@ Tutte e sei le decisioni aperte di `R5-P2.1` sono state formalmente **`[APPROVED
 | **OD-R5-05** | Come persistere i metadati di riproducibilità sui workout INTERVAL generati? | **A:** nuovo schema metadati. **B:** riutilizzare `MetconGenerationMetadata` esistente (`engine`, `rulesVersion`, `seed`, `seedOrigin`, `catalogFingerprint`). | **B** — riutilizzare i metadati esistenti, senza introdurre campi duplicati o `engineId`. | Piena compatibilità con Backup V2 (`validateMetconGenerationMetadata`) e zero migrazioni. | R5.2 (non ancora implementata) | `[APPROVED]` |
 | **OD-R5-06** | Modificare il budget globale `METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS = 64`? | **A:** aumentarlo. **B:** mantenerlo a 64, con perimetro e contabilità chiariti (solo cache miss di `validateGeneratedMetcon`). | **B** — mantenere 64 con perimetro e contabilità chiariti. | Mantiene prestazioni prevedibili e invarianti esistenti; monitorabile in R5.4. | Invariato a `64` | `[APPROVED]` |
 
+### 13.1 Decisioni Approvate per il Composer INTERVAL (`DD-R5.2-01` .. `DD-R5.2-08` — `M.4.3.4-R5.2.1`)
+
+Le seguenti otto decisioni emerse dall'audit `R5.2-D0` sono formalmente **`[APPROVED]`** e vincolanti per `R5.2.1` e fasi successive:
+
+| ID | Decisione Approvata | Vincoli Chiave | Perimetro Attuativo | Stato |
+|---|---|---|---|---|
+| **DD-R5.2-01** | **Recuperi esclusivamente espliciti** | Nessun recupero inventato dal composer; nessun campo `restSec`/`workSec`/`recoverySec` presunto nel catalogo; default `restMode: 'none'` se non specificato; validazione rigorosa R4 senza correzioni automatiche (`per_station + between_rounds` vietato; `none` e `between_rounds` vietano `includeFinalRest: true`). | R5.2.1 (composer puro) | `[APPROVED]` |
+| **DD-R5.2-02** | **Compatibilità `allowedFormats`: `'interval'` deve essere esplicito** | Nessun bypass di `allowedFormats`, nessuna conversione silenziosa di formati legacy, rispetto integrale di `specific_formats_only`; nessuna modifica agli snapshot storici `S1-R` / `formulaVersion: 1`. Modifica catalogo e integrazione filtri rinviate a `R5.2.2`. | R5.2.1 (rifiuto input non conformi) / R5.2.2 (catalogo e filtri) | `[APPROVED]` |
+| **DD-R5.2-03** | **Contratto opzionale `intervalOptions` in `GeneratorOptions`** | Oggetto tipizzato `MetconIntervalOptions` isolato dagli altri formati e privo di dipendenze circolari; non utilizzato nella pipeline in `R5.2.1`. | R5.2.1 (contratto) / R5.2.2 (pipeline) | `[APPROVED]` |
+| **DD-R5.2-04** | **Modalità di selezione unità configurabile (`timed_if_available` default)** | Tre modalità: `timed_if_available` (default), `prescription_only`, `timed_only`. Nessuna conversione arbitraria di ripetizioni/metri/calorie in secondi né stime non approvate. | R5.2.1 (composer puro) | `[APPROVED]` |
+| **DD-R5.2-05** | **Durata desiderata canonica (`desiredDurationSec`)** | Nome canonico `desiredDurationSec` (nessun alias `targetDurationSec`); nessun pool casuale, nessun `Math.round()` forzato, nessuna alterazione di round/recuperi. Richiede corrispondenza esatta su sequenza 100% valutabile; rifiuto esplicito se mista/non valutabile, se irraggiungibile o se mancano sia `desiredDurationSec` sia round deterministici. `timeCapSec` resta distinto da `desiredDurationSec`. | R5.2.1 (composer puro) | `[APPROVED]` |
+| **DD-R5.2-06** | **Nullabilità e compatibilità contratti (no sentinel `0`)** | Nessun sentinel numerico `0` per valori sconosciuti/assenti. Non modificare `MetconConfig.durationSec` se rompe la validazione Backup V2 (`backupService.ts:1354`) o richiede migrazione schema V3. `GeneratedMetcon.durationMin`/`timeCapSec` restano invariati in `R5.2.1` finché tutti i consumatori UI/pipeline non vengono adeguati in `R5.2.2`. | R5.2.1 (verifica) / R5.2.2 (adeguamento consumatori) | `[APPROVED]` |
+| **DD-R5.2-07** | **Coerenza diagnostica minima `power_sprint` senza recuperi espliciti** | Quando `power_sprint` riceve una struttura INTERVAL senza recuperi espliciti (`restMode === 'none'`), `satisfiesWorkRestCharacter: false` e diagnostica `partial_approximation`; nessun rapporto W:R obbligatorio né recuperi inventati. Selezione automatica e compatibilità avanzata rinviate a `R5.3`. | R5.2.1 (diagnostica minima) / R5.3 (profili avanzati) | `[APPROVED]` |
+| **DD-R5.2-08** | **Report discriminato `IntervalTemporalFeasibilityReport`** | Aggiunto alla union `MetconTemporalFeasibilityReport` con `protocolType: 'interval'`, `status`, `prescribedDurationSec: number \| null`, `deterministicKnownDurationSec`, `temporalViolations`, `missingData`, `hasHardViolations`, `isCertifiedFeasible`, `rationale`. Non duplica i 6 campi di `MetconTimingContract`; `isCertifiedFeasible` non può mai essere `true` quando `status !== 'evaluable'` o in presenza di violazioni hard. | R5.2.1 (tipo e composer) | `[APPROVED]` |
+
 ---
 
 ## 14. Sintesi dei Gate di Accettazione (`docs/audit/R5-P2-metcon-acceptance-matrix.md`)
@@ -426,17 +441,17 @@ La matrice completa contiene **66 scenari verificabili** suddivisi in 9 aree:
 
 | Area | ID Scenari | Conteggio | Copertura Principale | Fase Principale |
 |---|---|---|---|---|
-| **A. Contratti INTERVAL R4** | `TC-CON-01` .. `TC-CON-07` | 7 | `repeatMode`, `restMode`, `station.rounds`, `includeFinalRest`, `completionTrigger`, `after_sequence`/`between_rounds` | R5.2 |
-| **B. Policy Temporale** | `TC-DUR-01` .. `TC-DUR-09` | 9 | Rimozione 9–15 min, matematica verificata, `MetconTimingContract` (6 campi) vs `durationSummary` vs `temporalFeasibility`, assenza soglie arbitrarie, invariante `timeCapSec` non universale | R5.1 / R5.2 |
+| **A. Contratti INTERVAL R4** | `TC-CON-01` .. `TC-CON-07` | 7 | `repeatMode`, `restMode`, `station.rounds`, `includeFinalRest`, `completionTrigger`, `after_sequence`/`between_rounds` | R5.2.1 |
+| **B. Policy Temporale** | `TC-DUR-01` .. `TC-DUR-09` | 9 | Rimozione 9–15 min, matematica verificata, `MetconTimingContract` (6 campi) vs `durationSummary` vs `temporalFeasibility`, assenza soglie arbitrarie, invariante `timeCapSec` non universale | R5.1 / R5.2.1 / R5.2.2 |
 | **C. Profili & Compatibilità** | `TC-PRF-01` .. `TC-PRF-06` | 6 | Compatibilità condizionata, nessun W:R fisso, `low_impact_aerobic` dichiarativo, preservazione formato esplicito, standalone default | R5.3 |
-| **D. Composizione Stazioni** | `TC-CMP-01` .. `TC-CMP-06` | 6 | Stazioni 3/4, ID univoci, alternanza condizionata, inventario, `bodyweightOnly`, calcolo round esatto con `includeFinalRest` | R5.2 |
-| **E. Determinismo & Metadati** | `TC-DET-01` .. `TC-DET-05` | 5 | Riproducibilità seed, indipendenza ordine catalogo, seed diversi, normalizzazione seed, `MetconGenerationMetadata` reale (5 campi) | R5.2 |
-| **F. Fallback & Budget 64** | `TC-FLB-01` .. `TC-FLB-05` | 5 | L1 solo con `functionalCount === undefined`, L2 solo con `allowConditional === undefined`, divieto `not_eligible`, errore esplicito, contabilità cache hit/miss del budget 64 | R5.2 |
+| **D. Composizione Stazioni** | `TC-CMP-01` .. `TC-CMP-06` | 6 | Stazioni variabili, ID univoci, alternanza condizionata, inventario, `bodyweightOnly`, calcolo round esatto con `includeFinalRest` | R5.2.1 / R5.2.2 |
+| **E. Determinismo & Metadati** | `TC-DET-01` .. `TC-DET-05` | 5 | Riproducibilità seed, indipendenza ordine catalogo, seed diversi, normalizzazione seed, `MetconGenerationMetadata` reale (5 campi) | R5.2.1 / R5.2.2 |
+| **F. Fallback & Budget 64** | `TC-FLB-01` .. `TC-FLB-05` | 5 | L1 solo con `functionalCount === undefined`, L2 solo con `allowConditional === undefined`, divieto `not_eligible`, errore esplicito, contabilità cache hit/miss del budget 64 | R5.2.2 |
 | **G. Scoring & Pareto** | `TC-SCR-01` .. `TC-SCR-04` | 4 | 5 dimensioni e `totalScore: null`, frontiera Pareto, nessun bypass vincoli hard, `partially_evaluable`/`not_evaluable` non coerciti a 0, indipendenza dall'ordine | R5.3 |
-| **H. Persistenza, Lifecycle & S1-R** | `TC-PST-01` .. `TC-PST-10` | 10 | Snapshot S1-R reale (`classifyMetconMovementSemanticSnapshot`), `toMetconConfig`, `toMetconResultLog`, `RoutineEditor`, `MetconCustomizer`, sessione attiva & ripristino, `intervalState`, `completionRecord`, Backup V2, migrazione V1 → V2 | R5.2 / R5.4 |
+| **H. Persistenza, Lifecycle & S1-R** | `TC-PST-01` .. `TC-PST-10` | 10 | Snapshot S1-R reale (`classifyMetconMovementSemanticSnapshot`), `toMetconConfig`, `toMetconResultLog`, `RoutineEditor`, `MetconCustomizer`, sessione attiva & ripristino, `intervalState`, `completionRecord`, Backup V2, migrazione V1 → V2 | R5.2.2 / R5.4 |
 | **I. Non-Regressione** | `TC-REG-01` .. `TC-REG-14` | 14 | AMRAP, For Time, Rounds For Time distinto, EMOM Alternating/All Movements (Chelsea), Tabata preesistente, Navy SEAL, Multi-event, Free, Cardio, Rest Timer, Progressioni, Storico & PDF, suite completa (zero regressioni) | R5.1 .. R5.4 |
 | **TOTALE** | | **66** | | |
 
 ---
 
-*Documento aggiornato in modalità DOCUMENTATION-ONLY (M.4.3.4-R5-P2.1). Nessun file di codice applicativo, test, configurazione, dipendenza o schema di persistenza è stato modificato.*
+*Documento aggiornato in fase `M.4.3.4-R5.2.1` per formalizzare `DD-R5.2-01..08` (`APPROVED`) e riallineare le fasi della sintesi di accettazione.*

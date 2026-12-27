@@ -30,6 +30,10 @@ import type {
   MetconContextWarning,
   SessionHeartRateSummary,
 } from './metconContext';
+import type {
+  MetconIntervalRepeatMode,
+  MetconIntervalRestMode,
+} from './metconDomain';
 
 export type ConditioningProfileId =
   | 'aerobic_endurance'
@@ -587,15 +591,67 @@ export interface ContinuousTemporalFeasibilityReport {
   readonly rationale: readonly string[];
 }
 
+export interface IntervalTemporalFeasibilityReport {
+  readonly protocolType: 'interval';
+  readonly status: MetconTemporalFeasibilityStatus;
+  readonly prescribedDurationSec: number | null;
+  readonly deterministicKnownDurationSec: number;
+  readonly temporalViolations: readonly string[];
+  readonly missingData: readonly string[];
+  readonly hasHardViolations: boolean;
+  readonly isCertifiedFeasible: boolean;
+  readonly rationale: readonly string[];
+}
+
 export type MetconTemporalFeasibilityReport =
   | EmomTemporalFeasibilityReport
-  | ContinuousTemporalFeasibilityReport;
+  | ContinuousTemporalFeasibilityReport
+  | IntervalTemporalFeasibilityReport;
+
+export type MetconIntervalPrescriptionUnitMode =
+  | 'timed_if_available'
+  | 'prescription_only'
+  | 'timed_only';
+
+/**
+ * Optional, isolated configuration contract for INTERVAL composition (DD-R5.2-03).
+ * Uses canonical `desiredDurationSec` (no `targetDurationSec` alias) and keeps
+ * `timeCapSec` strictly distinct from `desiredDurationSec`.
+ * Not consumed by `metconGenerator.ts` pipeline during R5.2.1.
+ */
+export interface MetconIntervalOptions {
+  readonly repeatMode?: MetconIntervalRepeatMode;
+  readonly restMode?: MetconIntervalRestMode;
+  readonly rounds?: number;
+  readonly stationRoundsByVariantId?: Readonly<Record<string, number>>;
+  readonly restAfterSec?: number;
+  readonly restAfterByVariantId?: Readonly<Record<string, number>>;
+  readonly restAfterSequenceSec?: number;
+  readonly restBetweenRoundsSec?: number;
+  readonly includeFinalRest?: boolean;
+  readonly desiredDurationSec?: number;
+  readonly timeCapSec?: number;
+  readonly prescriptionUnitMode?: MetconIntervalPrescriptionUnitMode;
+}
 
 export type MetconProtocolWorkRestCompatibility =
   | 'aligned'
   | 'soft_mismatch'
   | 'partial_approximation'
   | 'incompatible';
+
+/**
+ * Minimal profile/INTERVAL coherence diagnostic used by R5.2.1 (DD-R5.2-07).
+ * Never enforces mandatory W:R ratios or invents rest durations.
+ */
+export interface IntervalProfileCoherenceDiagnostic {
+  readonly profileId: ConditioningProfileId;
+  readonly workRestCharacter: ConditioningProfileWorkRestCharacter;
+  readonly compatibility: MetconProtocolWorkRestCompatibility;
+  readonly satisfiesWorkRestCharacter: boolean;
+  readonly summary: string;
+  readonly rationale: readonly string[];
+}
 
 export type MetconProtocolFamily = 'continuous' | 'structured_interval';
 

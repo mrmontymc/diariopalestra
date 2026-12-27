@@ -21,6 +21,7 @@ import type {
   MetconEngineSupportedProfileFormat,
   MetconIntensityInput,
   MetconIntensityLevel,
+  MetconIntervalOptions,
   MetconProfileSource,
   MetconProtocolProfileCoherenceReport,
   MetconTemporalFeasibilityReport,
@@ -195,6 +196,11 @@ export interface GeneratorOptions {
   cardioPolicy?: MetconCardioPolicy;
   excludeHighImpactPostFatigue?: boolean;
   excludedRedundancyGroups?: readonly string[];
+  /**
+   * Optional isolated contract for future INTERVAL composition (DD-R5.2-03).
+   * Intentionally NOT consumed by the generator pipeline during R5.2.1.
+   */
+  intervalOptions?: MetconIntervalOptions;
 }
 
 const SUPPORTED_GENERATOR_FORMATS: readonly MetconSupportedGeneratorFormat[] = [

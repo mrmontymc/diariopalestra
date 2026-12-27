@@ -732,6 +732,9 @@ export function mapTemporalFeasibilityToUi(
   if (report.protocolType === 'emom') {
     return mapEmomTemporalFeasibility(report);
   }
+  if (report.protocolType === 'interval') {
+    return null;
+  }
   return mapContinuousTemporalFeasibility(report);
 }
 
