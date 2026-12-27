@@ -136,7 +136,7 @@ const EMOM_SCALING_MAX_WINDOW_SEC = 120;
  * - `all_movements`: `emomIntervalSec / movementsCount`
  * - When called without explicit EMOM context: values `< 3` min are treated as an explicit
  *   per-movement window in minutes; total WOD durations `>= 3` min default to the standard
- *   60s station interval rather than scaling a single interval across 9-15 minutes.
+ *   60s station interval rather than scaling a single interval across the full workout duration.
  */
 export function computeEffectiveEmomMovementWindowSec(
   durationMin: number,

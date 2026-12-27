@@ -15,6 +15,7 @@ import {
   tryComputeEmomTiming,
   VALID_METCON_EMOM_MODES
 } from './metconTiming';
+import { requiresDurationEqualsTimeCap } from './metconDurationPolicy';
 import type {
   GeneratedMetcon,
   MetconCardioPolicy,
@@ -196,9 +197,22 @@ export function validateGeneratedMetcon(
     Number.isFinite(candidate.timeCapSec) &&
     Math.abs(candidate.timeCapSec - candidate.durationMin * 60) > 1e-6
   ) {
-    errors.push(
-      `Incoerenza interna tra durationMin (${candidate.durationMin}) e timeCapSec (${candidate.timeCapSec}).`
-    );
+    // Domain invariant for amrap/emom (window/total duration === timeCapSec).
+    // For legacy GeneratedMetcon `for_time`, `durationMin` currently stores the cap in minutes
+    // (NOT a prescribed duration); domain-level `MetconTimingContract` keeps them distinct.
+    const isLegacyForTimeCap = candidate.type === 'for_time';
+    if (
+      (candidate.type === 'amrap' || candidate.type === 'emom') &&
+      requiresDurationEqualsTimeCap(candidate.type)
+    ) {
+      errors.push(
+        `Incoerenza interna tra durationMin (${candidate.durationMin}) e timeCapSec (${candidate.timeCapSec}).`
+      );
+    } else if (isLegacyForTimeCap) {
+      errors.push(
+        `Incoerenza interna nel time cap For Time: durationMin (${candidate.durationMin}) vs timeCapSec (${candidate.timeCapSec}).`
+      );
+    }
   }
 
   if (context.requestedDurationMin !== undefined) {

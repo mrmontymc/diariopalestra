@@ -824,5 +824,104 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
       vi.useRealTimers();
     });
   });
+
+  describe('M.4.3.4-R5.1 — UI Durata contestuale e input personalizzato (OD-R5-01)', () => {
+    it('rimuove il badge e le etichette 9-15 MIN e adatta la label al protocollo selezionato', () => {
+      writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+      renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+
+      expect(screen.queryByText(/9-15 MIN/i)).not.toBeInTheDocument();
+      expect(screen.getByText(/DURATA LIBERA/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+      expect(screen.queryByText(/range 9 - 15 minuti/i)).not.toBeInTheDocument();
+      expect(screen.getByText(/Durata target \/ cap/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'AMRAP' }));
+      expect(screen.getByText(/Finestra di lavoro AMRAP/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'For Time' }));
+      expect(screen.getByText(/Time cap For Time/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'EMOM' }));
+      expect(screen.getByText(/Durata totale EMOM/i)).toBeInTheDocument();
+    });
+
+    it('invia durate personalizzate fuori 9-15 (es. 20 e 12,5) e preserva la selezione cambiando protocollo', () => {
+      writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+      vi.useFakeTimers();
+
+      renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+      const generateSpy = vi.spyOn(metconGenerator, 'generateRandomMetcon');
+
+      fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+      const customInput = screen.getByLabelText(/Durata target \/ cap/i) as HTMLInputElement;
+      fireEvent.change(customInput, { target: { value: '20' } });
+      expect(customInput.value).toBe('20');
+
+      fireEvent.click(screen.getByRole('button', { name: 'AMRAP' }));
+      expect(customInput.value).toBe('20');
+
+      fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+
+      expect(generateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          preferredType: 'amrap',
+          durationMin: 20
+        })
+      );
+
+      fireEvent.change(customInput, { target: { value: '12,5' } });
+      fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+
+      expect(generateSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          preferredType: 'amrap',
+          durationMin: 12.5
+        })
+      );
+
+      vi.useRealTimers();
+    });
+
+    it('mostra errore esplicito e blocca la generazione su input invalido senza coercizioni silenziose', () => {
+      writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+      vi.useFakeTimers();
+
+      renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+      const generateSpy = vi.spyOn(metconGenerator, 'generateRandomMetcon');
+      const generateBtn = screen.getByRole('button', { name: /Genera Nuovo Metcon/i });
+
+      fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+      const customInput = screen.getByLabelText(/Durata target \/ cap/i) as HTMLInputElement;
+
+      for (const bad of ['0', '-5', 'abc']) {
+        fireEvent.change(customInput, { target: { value: bad } });
+        expect(customInput.value).toBe(bad);
+        expect(screen.getByRole('alert')).toBeInTheDocument();
+        expect(generateBtn).toBeDisabled();
+      }
+
+      fireEvent.click(generateBtn);
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(generateSpy).not.toHaveBeenCalled();
+
+      // Ripristino valido riabilita il pulsante
+      fireEvent.change(customInput, { target: { value: '6' } });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(generateBtn).not.toBeDisabled();
+
+      vi.useRealTimers();
+    });
+  });
 });
+
 

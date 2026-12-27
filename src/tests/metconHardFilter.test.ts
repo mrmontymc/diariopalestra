@@ -1312,7 +1312,7 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
         const resInvalidOptions = generateRandomMetcon({
           variants: INITIAL_EXERCISE_VARIANTS,
           inventory: fullGym,
-          durationMin: 5,
+          durationMin: -5,
           seed: 'r3-invalid-opts'
         });
         expect(resInvalidOptions.status).toBe('invalid_options');

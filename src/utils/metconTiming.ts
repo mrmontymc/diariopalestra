@@ -1284,8 +1284,8 @@ export function evaluateWorkRestCharacterFormatCoherence(
         compatibility: 'incompatible',
         satisfiesWorkRestCharacter: false,
         engineCapabilityLimit:
-          'Il motore corrente non dispone di un protocollo intervallato workSec/restSec per sforzi brevi ad ampio recupero (short_burst_high_rest): un formato continuo di 9–15 minuti non soddisfa lo stimolo esplosivo alattacido.',
-        explanation: `Incompatibilità strutturale: il profilo power_sprint richiede sforzi brevi ad ampio recupero (short_burst_high_rest), mentre il formato continuo ${format === 'amrap' ? 'AMRAP' : 'For Time'} 9–15' non prevede pause strutturate né recuperi ampi.`
+          'Il motore corrente non dispone di un protocollo intervallato workSec/restSec per sforzi brevi ad ampio recupero (short_burst_high_rest): un formato continuo non soddisfa lo stimolo esplosivo alattacido.',
+        explanation: `Incompatibilità strutturale: il profilo power_sprint richiede sforzi brevi ad ampio recupero (short_burst_high_rest), mentre il formato continuo ${format === 'amrap' ? 'AMRAP' : 'For Time'} non prevede pause strutturate né recuperi ampi.`
       };
   }
 }

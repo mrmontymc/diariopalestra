@@ -23,6 +23,10 @@ import {
   type MetconUiDiagnosticsState
 } from '../utils/metconUiOptions';
 import {
+  getContextualDurationQuickOptions,
+  parseCustomDurationMinutesInput
+} from '../utils/metconDurationPolicy';
+import {
   MetconGenerationDiagnosticsBanner,
   MetconGenerationOptionsPanel
 } from './MetconGenerationOptionsPanel';
@@ -146,6 +150,8 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
 
   // Generator filter settings
   const [durationFilter, setDurationFilter] = useState<number | 'random'>('random');
+  const [customDurationInput, setCustomDurationInput] = useState<string>('');
+  const [customDurationError, setCustomDurationError] = useState<string | null>(null);
   const [functionalCountFilter, setFunctionalCountFilter] = useState<2 | 3 | 'random'>('random');
   const [typeFilter, setTypeFilter] = useState<'amrap' | 'for_time' | 'emom' | 'random'>('random');
   const [bodyweightOnlyFilter, setBodyweightOnlyFilter] = useState(false);
@@ -227,6 +233,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
     metconInventory,
     playedVolleyballFriday,
     durationFilter,
+    customDurationError,
     functionalCountFilter,
     typeFilter,
     bodyweightOnlyFilter,
@@ -237,6 +244,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
     metconInventory,
     playedVolleyballFriday,
     durationFilter,
+    customDurationError,
     functionalCountFilter,
     typeFilter,
     bodyweightOnlyFilter,
@@ -384,6 +392,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
     : routines.find(r => !r.isRestDay)?.id || routines[0]?.id || '';
 
   const handleRollNew = (overrideBodyweight?: boolean) => {
+    if (latestInputsRef.current.customDurationError !== null) {
+      return;
+    }
     cancelPendingRoll();
     const requestId = ++requestSeqRef.current;
     isRollingRef.current = true;
@@ -452,6 +463,24 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   const generatorDiagnostics = isRolling ? null : proposalState.diagnostics;
 
   const isProposalActionDisabled = !isComplete || isRolling;
+  const durationUiOptions = getContextualDurationQuickOptions(typeFilter);
+
+  const handleSelectQuickDuration = (optId: number | 'random') => {
+    setDurationFilter(optId);
+    setCustomDurationInput(optId === 'random' ? '' : String(optId));
+    setCustomDurationError(null);
+  };
+
+  const handleCustomDurationChange = (rawValue: string) => {
+    setCustomDurationInput(rawValue);
+    const parsed = parseCustomDurationMinutesInput(rawValue);
+    if (parsed.ok) {
+      setDurationFilter(parsed.value);
+      setCustomDurationError(null);
+    } else {
+      setCustomDurationError(parsed.error);
+    }
+  };
 
   const handleApplyToRoutine = () => {
     if (!isComplete || isRolling || isRollingRef.current || !effectiveSelectedRoutineId) return;
@@ -526,7 +555,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                   Generatore Metcon
                 </span>
                 <span className="px-1.5 py-0.2 text-[9px] font-black rounded bg-orange-500/15 text-orange-300 border border-orange-500/25">
-                  9-15 MIN
+                  DURATA LIBERA
                 </span>
               </div>
               <h2 id={titleId} className="text-sm sm:text-base font-bold text-white truncate">
@@ -545,8 +574,8 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
             <button
               type="button"
               onClick={() => handleRollNew()}
-              disabled={isRolling}
-              className="flex-1 min-w-0 py-2.5 px-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black text-xs uppercase tracking-wider rounded-xl shadow-md shadow-orange-500/20 flex items-center justify-center gap-1.5 transition-all truncate"
+              disabled={isRolling || customDurationError !== null}
+              className="flex-1 min-w-0 py-2.5 px-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black text-xs uppercase tracking-wider rounded-xl shadow-md shadow-orange-500/20 flex items-center justify-center gap-1.5 transition-all truncate disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Dices className={`w-4 h-4 shrink-0 ${isRolling ? 'animate-spin' : ''}`} />
               <span className="truncate">Genera Nuovo Metcon</span>
@@ -582,34 +611,82 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                 <span className="text-[10px] text-zinc-400">1 Cardio + 2/3 Funz.</span>
               </div>
 
-              {/* Duration Filter */}
-              <div>
-                <label className="block text-[10px] text-zinc-400 font-semibold mb-1">
-                  Durata (range 9 - 15 minuti):
+              {/* Duration Filter (OD-R5-01: contextual quick chips + custom input) */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="metcon-custom-duration-input"
+                  className="block text-[10px] text-zinc-300 font-semibold"
+                >
+                  {durationUiOptions.label}
                 </label>
                 <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-                  {([
-                    { id: 'random', label: '🎲 Qualsiasi' },
-                    { id: 9, label: "9'" },
-                    { id: 10, label: "10'" },
-                    { id: 12, label: "12'" },
-                    { id: 14, label: "14'" },
-                    { id: 15, label: "15'" }
-                  ] as const).map(opt => (
+                  {durationUiOptions.allowRandom && (
                     <button
-                      key={String(opt.id)}
+                      key="random"
                       type="button"
-                      onClick={() => setDurationFilter(opt.id)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 border transition-all ${
-                        durationFilter === opt.id
+                      onClick={() => handleSelectQuickDuration('random')}
+                      className={`min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 border transition-all ${
+                        durationFilter === 'random' && customDurationError === null
                           ? 'bg-orange-500 text-zinc-950 border-orange-400'
                           : 'bg-zinc-800 text-zinc-400 border-zinc-700/60 hover:text-white'
                       }`}
                     >
-                      {opt.label}
+                      🎲 Qualsiasi
+                    </button>
+                  )}
+                  {durationUiOptions.quickValuesMin.map(mins => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => handleSelectQuickDuration(mins)}
+                      className={`min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 border transition-all ${
+                        durationFilter === mins && customDurationError === null
+                          ? 'bg-orange-500 text-zinc-950 border-orange-400'
+                          : 'bg-zinc-800 text-zinc-400 border-zinc-700/60 hover:text-white'
+                      }`}
+                    >
+                      {`${mins}'`}
                     </button>
                   ))}
                 </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="metcon-custom-duration-input"
+                    type="text"
+                    inputMode="decimal"
+                    value={customDurationInput}
+                    onChange={e => handleCustomDurationChange(e.target.value)}
+                    placeholder={durationUiOptions.customPlaceholder}
+                    aria-invalid={customDurationError !== null}
+                    aria-describedby={
+                      customDurationError
+                        ? 'metcon-custom-duration-error'
+                        : 'metcon-custom-duration-hint'
+                    }
+                    className={`w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-zinc-950 border text-xs font-mono text-white placeholder:text-zinc-500 focus:outline-none transition-colors ${
+                      customDurationError
+                        ? 'border-red-500/80 focus:border-red-400'
+                        : 'border-zinc-700/80 focus:border-orange-500/70'
+                    }`}
+                  />
+                  <span className="text-[11px] font-bold text-zinc-400 shrink-0">min</span>
+                </div>
+                {customDurationError ? (
+                  <p
+                    id="metcon-custom-duration-error"
+                    role="alert"
+                    className="text-[10px] text-red-400 font-medium"
+                  >
+                    {customDurationError}
+                  </p>
+                ) : (
+                  <p
+                    id="metcon-custom-duration-hint"
+                    className="text-[10px] text-zinc-400 leading-snug"
+                  >
+                    {durationUiOptions.helperText}
+                  </p>
+                )}
               </div>
 
               {/* Functional count & type */}
@@ -730,7 +807,9 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                     <Clock className="w-3 h-3 text-orange-400" />
                     {currentMetcon.type === 'emom'
                       ? `${currentMetcon.durationMin}' (${currentMetcon.timeCapSec}s)`
-                      : `${currentMetcon.durationMin}' (${currentMetcon.timeCapSec}s cap)`}
+                      : currentMetcon.type === 'amrap'
+                        ? `${currentMetcon.durationMin}' (${currentMetcon.timeCapSec}s finestra)`
+                        : `${currentMetcon.durationMin}' (${currentMetcon.timeCapSec}s cap)`}
                   </span>
                   {currentMetcon.targetRounds && (
                     <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-zinc-800 text-zinc-300 border border-zinc-700/60">

@@ -441,8 +441,8 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
   });
 
   describe('9.6 Validazione esplicita di durationMin', () => {
-    it('rispetta valori validi ai limiti (9, 15) e intermedi (12)', () => {
-      for (const durationMin of [9, 12, 15]) {
+    it('rispetta valori validi inclusi quelli precedentemente fuori range (8, 9, 12, 15, 16)', () => {
+      for (const durationMin of [8, 9, 12, 15, 16]) {
         const gen = generateRandomMetcon({
           seed: `dur-${durationMin}`,
           durationMin,
@@ -455,8 +455,8 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
       }
     });
 
-    it('rifiuta valori invalidi o fuori range senza sostituzioni casuali silenziose', () => {
-      const invalidDurations = [0, -5, NaN, Infinity, -Infinity, 8, 16];
+    it('rifiuta valori non positivi o non finiti senza sostituzioni casuali silenziose', () => {
+      const invalidDurations = [0, -5, NaN, Infinity, -Infinity];
 
       for (const badDuration of invalidDurations) {
         const gen = generateRandomMetcon({

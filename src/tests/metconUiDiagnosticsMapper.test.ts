@@ -275,7 +275,7 @@ describe('FASE M.4.3.3.5 — Mapper diagnostico METCON (metconUiOptions)', () =>
 
   it('4. mappa compatibilità incompatible come errore primario mantenendo isComplete vero', () => {
     const rawLimit =
-      'Il motore corrente non dispone di un protocollo intervallato workSec/restSec per sforzi brevi ad ampio recupero (short_burst_high_rest): un formato continuo di 9–15 minuti non soddisfa lo stimolo esplosivo alattacido.';
+      'Il motore corrente non dispone di un protocollo intervallato workSec/restSec per sforzi brevi ad ampio recupero (short_burst_high_rest): un formato continuo non soddisfa lo stimolo esplosivo alattacido.';
     const gen = makeBaseGeneratedMetcon({
       type: 'for_time',
       profileId: 'power_sprint',
@@ -290,7 +290,7 @@ describe('FASE M.4.3.3.5 — Mapper diagnostico METCON (metconUiOptions)', () =>
         satisfiesWorkRestCharacter: false,
         engineCapabilityLimit: rawLimit,
         summary:
-          "Incompatibilità strutturale: il profilo power_sprint richiede sforzi brevi ad ampio recupero (short_burst_high_rest), mentre il formato continuo For Time 9–15' non prevede pause strutturate né recuperi ampi."
+          'Incompatibilità strutturale: il profilo power_sprint richiede sforzi brevi ad ampio recupero (short_burst_high_rest), mentre il formato continuo For Time non prevede pause strutturate né recuperi ampi.'
       })
     });
 

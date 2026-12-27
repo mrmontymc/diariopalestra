@@ -162,7 +162,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
       const invalidOpts = generateRandomMetcon({
         variants: INITIAL_EXERCISE_VARIANTS,
         inventory: fullGymInventory,
-        durationMin: 5
+        durationMin: 0
       });
       expect(invalidOpts.status).toBe('invalid_options');
       expect(invalidOpts.generationMetadata).toBeUndefined();
@@ -260,7 +260,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
       const incomplete = generateRandomMetcon({
         variants: INITIAL_EXERCISE_VARIANTS,
         inventory: fullGymInventory,
-        durationMin: 40
+        durationMin: -5
       });
       expect(() => toMetconConfig(incomplete)).toThrow();
       expect(() => toMetconResultLog(incomplete)).toThrow();
