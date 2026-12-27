@@ -390,3 +390,15 @@ Le seguenti questioni rimangono aperte per definizione formale prima delle fasi 
 ---
 
 *Documento formalizzato in modalità READ-ONLY. Nessun codice applicativo o file di test è stato modificato.*
+
+---
+
+## Nota di Rettifica Formale (`M.4.3.4-R5-P2.1`)
+
+Senza modificare le decisioni architetturali approvate **ADR-R5-D1..D6**, si annotano le seguenti precisazioni formali rispetto al codice reale verificate in `M.4.3.4-R5-P2.1`:
+
+1. **Snapshot semantico S1-R (Sezione 11.1):** i campi reali di `ResolvedMetconMovementSemanticSnapshot` (`src/types/workout.ts:262–284`, `src/utils/metconSemanticSnapshot.ts:150–189`) includono `resolvedVariantId`, `originalName`, `category`, `equipment`, `primaryMuscleGroup`, `primaryPattern`, `secondaryPatterns`, `secondaryMuscles`, `jointImpact`, `lumbarLoad`, `axialLoad`, `technicalComplexity`, `isBodyweight`, `isCardio` (non esistono `stressLoads` né `loadMode`).
+2. **Pipeline del generatore (Sezione 5):** il commento architetturale effettivo in `src/utils/metconGenerator.ts:2203–2214` descrive **10 passaggi concreti** (+ pre-validazioni `0a`/`0b`); la mappatura esplicita con i macro-stadi architetturali è riportata in `docs/adr/ADR-M434-R5-P2-metcon-interval-technical-specification.md` (Sezione 4.1).
+3. **Budget di validazione `64` (Sezione 16):** `METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS = 64` conta esclusivamente i cache miss che eseguono `validateGeneratedMetcon()`; nessuna stima temporale non misurata va assunta come requisito.
+4. **Riferimento normativo operativo:** per tutti i dettagli tecnici, i contratti esatti e la matrice di accettazione riconciliata fare riferimento a `docs/adr/ADR-M434-R5-P2-metcon-interval-technical-specification.md` e `docs/audit/R5-P2-metcon-acceptance-matrix.md`.
+
