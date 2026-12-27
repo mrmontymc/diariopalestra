@@ -26,8 +26,13 @@ import {
   isEnvironmentRequirementSatisfied,
   isEquipmentRequirementSatisfied,
   isLoadModeCompatible,
-  resolveHardFilterInventory
+  resolveHardFilterInventory,
+  resolveHardFilterPolicyFromConstraints
 } from '../utils/metconHardFilter';
+import {
+  METCON_EQUIPMENT_TOKENS,
+  METCON_ENVIRONMENT_REQUIREMENTS
+} from '../utils/metconCatalog';
 import {
   generateRandomMetcon,
   toMetconConfig,
@@ -1458,4 +1463,141 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       expect(genConditional.catalogFingerprint).toBe(genNominal.catalogFingerprint);
     });
   });
+
+  describe('R5.2.2-B — Politica D1-A per formato esplicito interval', () => {
+    const completeInventory: MetconUserInventory = {
+      availabilityState: 'specified',
+      availableEquipment: [...METCON_EQUIPMENT_TOKENS],
+      availableEnvironment: [...METCON_ENVIRONMENT_REQUIREMENTS],
+      presetId: 'custom',
+      isCustomized: true,
+      updatedAt: 1000
+    };
+
+    it('applica D1-A su tutto il catalogo: 43 ammesse (40 funzionali + 3 cardio), 14 eligible escluse, 16 conditional escluse senza doppi conteggi', () => {
+      const resDefault = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
+        inventory: completeInventory,
+        format: 'interval',
+        userLevel: 'advanced',
+        allowConditional: false
+      });
+      const resAllowCond = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
+        inventory: completeInventory,
+        format: 'interval',
+        userLevel: 'advanced',
+        allowConditional: true
+      });
+
+      expect(resDefault.report.totalEvaluated).toBe(101);
+      expect(resDefault.report.admittedCount).toBe(43);
+      expect(resDefault.report.admittedFunctionalCount).toBe(40);
+      expect(resDefault.report.admittedCardioCount).toBe(3);
+      expect(resDefault.admittedCardioVariants.map(v => v.id).sort()).toEqual([
+        'air_bike',
+        'jump_rope_du',
+        'shuttle_run_metcon'
+      ]);
+
+      // allowConditional: true non sblocca nessuna delle 16 varianti conditional in D1-A
+      expect(resAllowCond.report.admittedCount).toBe(43);
+      expect(resAllowCond.admittedVariants.map(v => v.id).sort()).toEqual(
+        resDefault.admittedVariants.map(v => v.id).sort()
+      );
+
+      // Partizione disgiunta senza doppi conteggi
+      const admittedIds = new Set(resAllowCond.admittedVariants.map(v => v.id));
+      const conditionalExcludedIds: string[] = [];
+      const eligibleFormatExcludedIds: string[] = [];
+      const incompleteOrOtherIds: string[] = [];
+
+      for (const ev of resAllowCond.evaluations) {
+        if (admittedIds.has(ev.variantId)) continue;
+        if (ev.eligibility === 'conditional') {
+          expect(ev.reasons).toContain('format_incompatible');
+          conditionalExcludedIds.push(ev.variantId);
+        } else if (ev.eligibility === 'eligible') {
+          expect(ev.reasons).toContain('format_incompatible');
+          eligibleFormatExcludedIds.push(ev.variantId);
+        } else {
+          incompleteOrOtherIds.push(ev.variantId);
+        }
+      }
+
+      expect(conditionalExcludedIds).toHaveLength(16);
+      expect(eligibleFormatExcludedIds).toHaveLength(14);
+      expect(incompleteOrOtherIds).toHaveLength(28);
+      expect(
+        admittedIds.size +
+          conditionalExcludedIds.length +
+          eligibleFormatExcludedIds.length +
+          incompleteOrOtherIds.length
+      ).toBe(101);
+    });
+
+    it('risolve allowed_format="interval" nei vincoli e mantiene invariati i formati legacy', () => {
+      const policy = resolveHardFilterPolicyFromConstraints({
+        mode: 'standalone',
+        contextStatus: 'ready',
+        profileId: null,
+        userLevel: 'advanced',
+        excludeHighImpactPostFatigue: false,
+        highImpactExclusionSources: [],
+        declaredLimitations: [],
+        excludedRedundancyGroups: [],
+        restrictionPolicies: {
+          low_fatigue_context: 'unverifiable',
+          heavy_barbell_cycling: 'requires_composition_evaluation',
+          machine_or_rack_setup: 'unsupported_inventory_token',
+          isolation_non_metcon: 'excluded',
+          technical_skill_required: 'requires_advanced_level',
+          high_impact_excluded_post_fatigue: 'active_if_flagged',
+          specific_formats_only: 'requires_explicit_allowed_formats'
+        },
+        hardConstraints: [
+          {
+            id: 'hard_allowed_format',
+            kind: 'allowed_format',
+            origin: 'request',
+            description: 'interval',
+            value: 'interval'
+          },
+          {
+            id: 'hard_inventory_required',
+            kind: 'inventory_required',
+            origin: 'request',
+            description: 'inv',
+            value: [...METCON_EQUIPMENT_TOKENS, ...METCON_ENVIRONMENT_REQUIREMENTS.map(e => `env:${e}`)]
+          }
+        ],
+        softPreferences: [],
+        unresolvedConstraints: [],
+        diagnostics: []
+      });
+
+      expect(policy.format).toBe('interval');
+      expect(policy.hasInvalidConstraintPolicy).toBe(false);
+
+      // Variante eligible senza allowedFormats esplicito resta ammessa per interval
+      const airBikeEval = evaluateCandidateHardConstraints(getVariant('air_bike'), {
+        inventory: completeInventory,
+        format: 'interval'
+      });
+      expect(airBikeEval.admitted).toBe(true);
+
+      // Variante eligible con allowedFormats legacy esplicito resta esclusa per interval ma ammessa per amrap
+      const rowerIntervalEval = evaluateCandidateHardConstraints(getVariant('vogatore_metcon'), {
+        inventory: completeInventory,
+        format: 'interval'
+      });
+      expect(rowerIntervalEval.admitted).toBe(false);
+      expect(rowerIntervalEval.reasons).toContain('format_incompatible');
+
+      const rowerAmrapEval = evaluateCandidateHardConstraints(getVariant('vogatore_metcon'), {
+        inventory: completeInventory,
+        format: 'amrap'
+      });
+      expect(rowerAmrapEval.admitted).toBe(true);
+    });
+  });
 });
+

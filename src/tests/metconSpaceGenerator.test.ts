@@ -2610,4 +2610,124 @@ describe('M.4.3.4-B1B — Hard Filter Policy Unification & Direct-Caller Integri
       expect(reachableConditionals.has(id)).toBe(false);
     }
   });
+
+  it('R5.2.2-B: allowZeroFunctionals è strettamente opt-in, ammette solo tuple mono-cardio valide con target 0 e non rilassa target non nulli o policy prohibited', () => {
+    const pools = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS);
+    const intervalConstraints = makeTestConstraints({
+      userLevel: 'advanced',
+      hardConstraints: [
+        {
+          id: 'hard_user_technical_level_cap',
+          kind: 'user_technical_level_cap',
+          origin: 'request',
+          description: 'advanced',
+          value: 'advanced',
+        },
+        {
+          id: 'hard_conditional_admission_gate',
+          kind: 'conditional_admission_gate',
+          origin: 'safety_policy',
+          description: 'false',
+          value: false,
+        },
+        {
+          id: 'hard_allowed_format',
+          kind: 'allowed_format',
+          origin: 'request',
+          description: 'interval',
+          value: 'interval',
+        },
+        {
+          id: 'hard_inventory_required',
+          kind: 'inventory_required',
+          origin: 'request',
+          description: 'full inventory',
+          value: DEFAULT_TEST_INVENTORY_TOKENS,
+        },
+      ],
+    });
+
+    // Default (omesso) e false preservano comportamento legacy vuoto
+    const omitted = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: pools.functionalCandidates,
+      cardioCandidates: pools.cardioCandidates,
+      targetFunctionalCount: 0,
+      constraints: intervalConstraints,
+    });
+    expect(omitted.tuples).toEqual([]);
+
+    const explicitFalse = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: pools.functionalCandidates,
+      cardioCandidates: pools.cardioCandidates,
+      targetFunctionalCount: 0,
+      constraints: intervalConstraints,
+      options: { allowZeroFunctionals: false },
+    });
+    expect(explicitFalse.tuples).toEqual([]);
+
+    // Opt-in con target 0 e formato interval: solo le 3 cardio ammesse da D1-A, nessuna tupla vuota
+    const monoCardioOptional = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: pools.functionalCandidates,
+      cardioCandidates: pools.cardioCandidates,
+      targetFunctionalCount: 0,
+      constraints: intervalConstraints,
+      options: {
+        allowZeroFunctionals: true,
+        cardioPolicy: 'optional',
+        seed: 'mono_cardio_opt_in',
+      },
+    });
+    expect(monoCardioOptional.tuples).toHaveLength(3);
+    expect(monoCardioOptional.diagnostics.boundedFunctionalPoolCount).toBe(0);
+    expect(monoCardioOptional.diagnostics.boundedCardioPoolCount).toBe(3);
+    for (const tuple of monoCardioOptional.tuples) {
+      expect(tuple.functionals).toEqual([]);
+      expect(tuple.cardio?.isCardio).toBe(true);
+    }
+    expect(monoCardioOptional.tuples.map(t => t.cardio?.variantId).sort()).toEqual([
+      'air_bike',
+      'jump_rope_du',
+      'shuttle_run_metcon',
+    ]);
+
+    // prohibited blocca sempre mono-cardio
+    const prohibited = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: pools.functionalCandidates,
+      cardioCandidates: pools.cardioCandidates,
+      targetFunctionalCount: 0,
+      constraints: intervalConstraints,
+      options: {
+        allowZeroFunctionals: true,
+        cardioPolicy: 'prohibited',
+      },
+    });
+    expect(prohibited.tuples).toEqual([]);
+
+    // Nessun cardio -> nessuna tupla vuota
+    const noCardio = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: pools.functionalCandidates,
+      cardioCandidates: [],
+      targetFunctionalCount: 0,
+      constraints: intervalConstraints,
+      options: {
+        allowZeroFunctionals: true,
+        cardioPolicy: 'optional',
+      },
+    });
+    expect(noCardio.tuples).toEqual([]);
+
+    // Target diverso da zero non viene rilassato
+    const nonZeroTarget = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: [],
+      cardioCandidates: pools.cardioCandidates,
+      targetFunctionalCount: 2,
+      constraints: intervalConstraints,
+      options: {
+        allowZeroFunctionals: true,
+        cardioPolicy: 'required',
+      },
+    });
+    expect(nonZeroTarget.tuples).toEqual([]);
+  });
 });
+

@@ -524,4 +524,114 @@ describe('M.3.2.9.3.3 — Pareto Composition Selector Unit Tests', () => {
     );
     expect(withPartial.selected?.scored.totalScore).toBeNull();
   });
+
+  it('R5.2.2-B: allowCardioOnly è strettamente opt-in, esclude tuple vuote o non cardio e preserva le 5 dimensioni Pareto e totalScore=null', () => {
+    const cardioCand = makeCandidate('air_bike', true);
+    const fakeCardioCand = makeCandidate('not_really_cardio', false);
+
+    const cardioOnlyEntry: ScoredCandidateEntry = {
+      tuple: { functionals: [], cardio: cardioCand },
+      scored: {
+        totalScore: null,
+        hasCardio: true,
+        candidateVariantIds: ['air_bike'],
+        summaryRationale: [],
+        breakdown: {
+          motorPattern: makeDim(0.8, 'fully_evaluable'),
+          muscleDistribution: makeDim(0.6, 'fully_evaluable'),
+          jointSpinalStress: makeDim(0.9, 'fully_evaluable'),
+          profileAffinity: makeDim(0.7, 'fully_evaluable'),
+          contextSynergy: {
+            ...makeDim(null, 'not_applicable'),
+            contextMode: 'none',
+          },
+        },
+      },
+    };
+
+    const completelyEmptyEntry: ScoredCandidateEntry = {
+      tuple: { functionals: [] },
+      scored: {
+        ...cardioOnlyEntry.scored,
+        hasCardio: false,
+        candidateVariantIds: [],
+      },
+    };
+
+    const invalidCardioEntry: ScoredCandidateEntry = {
+      tuple: { functionals: [], cardio: fakeCardioCand },
+      scored: {
+        ...cardioOnlyEntry.scored,
+        hasCardio: false,
+        candidateVariantIds: ['not_really_cardio'],
+      },
+    };
+
+    // Default (omesso) e false mantengono il filtro legacy
+    const omitted = selectScoredComposition({
+      candidates: [cardioOnlyEntry, completelyEmptyEntry, invalidCardioEntry],
+      seed: 'cardio_only_omitted',
+    });
+    expect(omitted.selected).toBeNull();
+    expect(omitted.diagnostics.validCount).toBe(0);
+
+    const explicitFalse = selectScoredComposition({
+      candidates: [cardioOnlyEntry, completelyEmptyEntry, invalidCardioEntry],
+      allowCardioOnly: false,
+      seed: 'cardio_only_false',
+    });
+    expect(explicitFalse.selected).toBeNull();
+    expect(explicitFalse.diagnostics.validCount).toBe(0);
+
+    // Opt-in accetta solo la tupla cardio-only valida, esclude vuote e non-cardio
+    const optIn = selectScoredComposition({
+      candidates: [completelyEmptyEntry, invalidCardioEntry, cardioOnlyEntry],
+      allowCardioOnly: true,
+      seed: 'cardio_only_true',
+    });
+    expect(optIn.diagnostics.validCount).toBe(1);
+    expect(optIn.diagnostics.paretoFrontierCount).toBe(1);
+    expect(optIn.selected?.scored.candidateVariantIds).toEqual(['air_bike']);
+    expect(optIn.selected?.scored.hasCardio).toBe(true);
+    expect(optIn.diagnostics.selectedHasCardio).toBe(true);
+    expect(optIn.selected?.scored.totalScore).toBeNull();
+    expect(optIn.selected?.scored.breakdown.contextSynergy.score).toBeNull();
+    expect(optIn.selected?.scored.breakdown.contextSynergy.evaluability).toBe('not_applicable');
+    expect(Object.keys(optIn.selected!.scored.breakdown).sort()).toEqual([
+      'contextSynergy',
+      'jointSpinalStress',
+      'motorPattern',
+      'muscleDistribution',
+      'profileAffinity',
+    ]);
+
+    // Con tutte le dimensioni non valutabili non converte mai null in 0
+    const nonEvaluableCardioOnly: ScoredCandidateEntry = {
+      tuple: { functionals: [], cardio: cardioCand },
+      scored: {
+        totalScore: null,
+        hasCardio: true,
+        candidateVariantIds: ['air_bike'],
+        summaryRationale: [],
+        breakdown: {
+          motorPattern: makeDim(null, 'not_evaluable'),
+          muscleDistribution: makeDim(null, 'not_evaluable'),
+          jointSpinalStress: makeDim(null, 'partially_evaluable'),
+          profileAffinity: makeDim(null, 'not_applicable'),
+          contextSynergy: { ...makeDim(null, 'not_applicable'), contextMode: 'none' },
+        },
+      },
+    };
+    const nonEvalRes = selectScoredComposition({
+      candidates: [nonEvaluableCardioOnly],
+      allowCardioOnly: true,
+      seed: 'cardio_only_non_eval',
+    });
+    expect(nonEvalRes.selected?.scored.candidateVariantIds).toEqual(['air_bike']);
+    expect(nonEvalRes.selected?.scored.totalScore).toBeNull();
+    expect(nonEvalRes.diagnostics.allDimensionsNonEvaluable).toBe(true);
+    expect(nonEvalRes.selected?.scored.breakdown.motorPattern.score).toBeNull();
+    expect(nonEvalRes.selected?.scored.breakdown.jointSpinalStress.score).toBeNull();
+  });
 });
+

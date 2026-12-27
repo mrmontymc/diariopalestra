@@ -11,6 +11,7 @@ import {
   MetconLoadMode,
   MetconPrescriptionRange,
   MetconPrescriptionUnit,
+  MetconProtocolType,
   MovementPattern,
   MuscleGroup,
   StressLoadLevel,
@@ -723,7 +724,7 @@ export function isVariantMetconClassified(
 }
 
 export interface MetconAutoEligibilityOptions {
-  format?: LegacyMetconProtocolType;
+  format?: MetconProtocolType;
   allowConditional?: boolean;
 }
 
@@ -749,7 +750,7 @@ export function isVariantMetconAutoEligible(
   }
 
   if (options.format && allowedFormats && allowedFormats.length > 0) {
-    return allowedFormats.includes(options.format);
+    return options.format !== 'interval' && allowedFormats.includes(options.format);
   }
 
   return true;

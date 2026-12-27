@@ -28,6 +28,7 @@ export interface MetconCompositionSelectorParams {
   readonly cardioPolicy?: MetconCardioStructuralPolicy;
   readonly intensity?: MetconIntensityLevel | null;
   readonly seed: string;
+  readonly allowCardioOnly?: boolean;
 }
 
 export interface MetconSelectionDiagnostics {
@@ -211,7 +212,14 @@ export function computeParetoFrontier<
 export function selectScoredComposition(
   params: MetconCompositionSelectorParams
 ): MetconSelectionResult {
-  const { candidates, constraints, profile, cardioPolicy, seed } = params;
+  const {
+    candidates,
+    constraints,
+    profile,
+    cardioPolicy,
+    seed,
+    allowCardioOnly = false,
+  } = params;
   const effectiveCardioPolicy = resolveCardioPolicy(constraints, { cardioPolicy });
 
   const hadPriorContextCardio =
@@ -219,15 +227,26 @@ export function selectScoredComposition(
       p => p.kind === 'context_cardio_presence_to_consider'
     ) ?? false;
 
-  const structurallyValid = candidates.filter(
-    entry =>
-      entry &&
-      entry.tuple &&
-      entry.scored &&
-      entry.scored.totalScore === null &&
-      Array.isArray(entry.tuple.functionals) &&
-      entry.tuple.functionals.length > 0
-  );
+  const isAllowCardioOnly = allowCardioOnly === true;
+  const structurallyValid = candidates.filter(entry => {
+    if (
+      !entry ||
+      !entry.tuple ||
+      !entry.scored ||
+      entry.scored.totalScore !== null ||
+      !Array.isArray(entry.tuple.functionals)
+    ) {
+      return false;
+    }
+    if (entry.tuple.functionals.length > 0) {
+      return true;
+    }
+    if (!isAllowCardioOnly) {
+      return false;
+    }
+    const cardio = entry.tuple.cardio;
+    return Boolean(cardio && typeof cardio === 'object' && cardio.isCardio === true);
+  });
 
   if (structurallyValid.length === 0) {
     return {

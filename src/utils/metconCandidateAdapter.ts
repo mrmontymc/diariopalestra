@@ -13,12 +13,14 @@ import {
   MetconLoadMode,
   MetconPrescriptionRange,
   MetconPrescriptionUnit,
+  MetconProtocolType,
   MovementPattern,
   MuscleGroup,
   StressLoadLevel,
   TechnicalComplexityLevel
 } from '../types/workout';
 import type { MetconIntensityLevel } from '../types/metconEngine';
+import type { IntervalComposerCandidate } from './metconIntervalComposer';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import {
   isVariantMetconAutoEligible,
@@ -50,7 +52,7 @@ export interface MetconCandidate {
 
 export interface MetconCandidateFilterOptions {
   bodyweightOnly?: boolean;
-  format?: LegacyMetconProtocolType;
+  format?: MetconProtocolType;
   allowConditional?: boolean;
   intensity?: MetconIntensityLevel | 'moderate' | 'high' | 'beast';
 }
@@ -671,3 +673,85 @@ export function adaptMetconCandidates(
     catalogFingerprint
   };
 }
+
+function cloneMetconExerciseMetadata(
+  metadata: MetconExerciseMetadata
+): MetconExerciseMetadata {
+  return {
+    ...metadata,
+    ...(metadata.eligibilityRestrictions !== undefined
+      ? { eligibilityRestrictions: [...metadata.eligibilityRestrictions] }
+      : {}),
+    ...(metadata.allowedFormats !== undefined
+      ? { allowedFormats: [...metadata.allowedFormats] }
+      : {}),
+    ...(metadata.prescriptions !== undefined
+      ? { prescriptions: metadata.prescriptions.map(p => ({ ...p })) }
+      : {}),
+    ...(metadata.equipmentRequirements !== undefined
+      ? { equipmentRequirements: metadata.equipmentRequirements.map(group => [...group]) }
+      : {}),
+    ...(metadata.environmentRequirements !== undefined
+      ? { environmentRequirements: [...metadata.environmentRequirements] }
+      : {})
+  };
+}
+
+function cloneExerciseVariantForAdapter(variant: ExerciseVariant): ExerciseVariant {
+  return {
+    ...variant,
+    ...(variant.secondaryPatterns !== undefined
+      ? { secondaryPatterns: [...variant.secondaryPatterns] }
+      : {}),
+    ...(variant.secondaryMuscles !== undefined
+      ? { secondaryMuscles: [...variant.secondaryMuscles] }
+      : {}),
+    ...(variant.metconMetadata !== undefined
+      ? { metconMetadata: cloneMetconExerciseMetadata(variant.metconMetadata) }
+      : {})
+  };
+}
+
+/**
+ * Pure, deterministic adapter converting a pipeline `MetconCandidate` into the
+ * `IntervalComposerCandidate` contract consumed by `metconIntervalComposer.ts`.
+ *
+ * Guarantees:
+ * - Zero mutations of source candidate, metadata, variant, or nested arrays/objects.
+ * - Preserves `allowedFormats`, `eligibility`, and `eligibilityRestrictions` strictly
+ *   without inventing values, prescriptions, or legacy-to-interval format conversions.
+ * - Never invokes `composeIntervalSequence()`.
+ */
+export function toIntervalComposerCandidate(
+  candidate: MetconCandidate
+): IntervalComposerCandidate {
+  const sourceAllowedFormats =
+    candidate.allowedFormats !== undefined
+      ? candidate.allowedFormats
+      : candidate.metadata?.allowedFormats;
+  const sourceRestrictions = candidate.metadata?.eligibilityRestrictions;
+
+  return {
+    variantId: candidate.variantId,
+    name: candidate.name,
+    primaryPattern: candidate.primaryPattern,
+    prescriptions: Array.isArray(candidate.prescriptions)
+      ? candidate.prescriptions.map(p => ({ ...p }))
+      : [],
+    isCardio: candidate.isCardio,
+    ...(Array.isArray(sourceAllowedFormats)
+      ? { allowedFormats: [...sourceAllowedFormats] }
+      : {}),
+    ...(candidate.metadata?.eligibility !== undefined
+      ? { eligibility: candidate.metadata.eligibility }
+      : {}),
+    ...(Array.isArray(sourceRestrictions)
+      ? { eligibilityRestrictions: [...sourceRestrictions] }
+      : {}),
+    ...(candidate.note !== undefined ? { note: candidate.note } : {}),
+    ...(candidate.variant !== undefined
+      ? { variant: cloneExerciseVariantForAdapter(candidate.variant) }
+      : {})
+  };
+}
+

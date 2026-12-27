@@ -3,7 +3,9 @@ import {
   adaptMetconCandidates,
   computeMetconReferenceCatalogFingerprint,
   isCandidateBodyweight,
-  scalePrescriptionForDuration
+  scalePrescriptionForDuration,
+  toIntervalComposerCandidate,
+  type MetconCandidate
 } from '../utils/metconCandidateAdapter';
 import {
   generateRandomMetcon,
@@ -847,3 +849,97 @@ describe('FASE M.3.2.6.1.2 — Catalog Fingerprint indipendente dall auto-eleggi
     expect(fpA1).toBe(fpB);
   });
 });
+
+describe('R5.2.2-B — D1-A format="interval" & toIntervalComposerCandidate', () => {
+  it('adatta esattamente 43 candidati (40 funzionali + 3 cardio) per format="interval" anche con allowConditional=true senza alterare catalogFingerprint', () => {
+    const baseFp = computeMetconReferenceCatalogFingerprint(INITIAL_EXERCISE_VARIANTS);
+    const poolsDefault = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS, {
+      format: 'interval'
+    });
+    const poolsAllowCond = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS, {
+      format: 'interval',
+      allowConditional: true
+    });
+
+    expect(poolsDefault.catalogFingerprint).toBe(baseFp);
+    expect(poolsAllowCond.catalogFingerprint).toBe(baseFp);
+    expect(poolsDefault.allEligibleCandidates).toHaveLength(43);
+    expect(poolsDefault.functionalCandidates).toHaveLength(40);
+    expect(poolsDefault.cardioCandidates).toHaveLength(3);
+    expect(poolsDefault.cardioCandidates.map(c => c.variantId).sort()).toEqual([
+      'air_bike',
+      'jump_rope_du',
+      'shuttle_run_metcon'
+    ]);
+    expect(poolsAllowCond.allEligibleCandidates.map(c => c.variantId)).toEqual(
+      poolsDefault.allEligibleCandidates.map(c => c.variantId)
+    );
+    expect(
+      poolsAllowCond.allEligibleCandidates.some(
+        c => c.metadata.eligibility === 'conditional'
+      )
+    ).toBe(false);
+  });
+
+  it('toIntervalComposerCandidate converte in modo puro, deterministico e immutabile preservando identità cardio, prescrizioni, allowedFormats e restrizioni', () => {
+    const pools = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS);
+    const airBike = pools.cardioCandidates.find(c => c.variantId === 'air_bike')!;
+    const rower = pools.cardioCandidates.find(c => c.variantId === 'vogatore_metcon')!;
+    const pushUp = pools.functionalCandidates.find(c => c.variantId === 'push_up')!;
+
+    const mappedAirBike1 = toIntervalComposerCandidate(airBike);
+    const mappedAirBike2 = toIntervalComposerCandidate(airBike);
+    expect(mappedAirBike1).toEqual(mappedAirBike2);
+    expect(mappedAirBike1.variantId).toBe(airBike.variantId);
+    expect(mappedAirBike1.name).toBe(airBike.name);
+    expect(mappedAirBike1.primaryPattern).toBe(airBike.primaryPattern);
+    expect(mappedAirBike1.isCardio).toBe(true);
+    expect(mappedAirBike1.allowedFormats).toBeUndefined();
+    expect(mappedAirBike1.eligibility).toBe('eligible');
+    expect(mappedAirBike1.prescriptions).toEqual(airBike.prescriptions);
+    expect(mappedAirBike1.note).toBe(airBike.note);
+    expect('movement' in mappedAirBike1).toBe(false);
+
+    const mappedPushUp = toIntervalComposerCandidate(pushUp);
+    expect(mappedPushUp.isCardio).toBe(false);
+    expect(mappedPushUp.primaryPattern).toBe(pushUp.primaryPattern);
+
+    // Preserva allowedFormats legacy senza inventare 'interval'
+    const mappedRower = toIntervalComposerCandidate(rower);
+    expect(mappedRower.allowedFormats).toEqual(rower.allowedFormats);
+    expect(mappedRower.allowedFormats).not.toContain('interval');
+
+    // Immutabilità: mutare l'output non modifica il candidato sorgente
+    const origPrescriptionMin = rower.prescriptions[0].min;
+    const origAllowedCount = rower.allowedFormats!.length;
+    const mutablePrescriptions = mappedRower.prescriptions as unknown as Array<{ min: number }>;
+    const mutableAllowedFormats = mappedRower.allowedFormats as unknown as string[];
+    mutablePrescriptions[0].min = 9999;
+    mutableAllowedFormats.push('interval');
+    expect(rower.prescriptions[0].min).toBe(origPrescriptionMin);
+    expect(rower.allowedFormats).toHaveLength(origAllowedCount);
+    expect(rower.allowedFormats).not.toContain('interval');
+
+    // Fallback a metadata.allowedFormats se top-level allowedFormats è assente
+    const metaAllowedFormats: MetconCandidate['metadata']['allowedFormats'] = ['emom', 'amrap'];
+    const metaRestrictions: MetconCandidate['metadata']['eligibilityRestrictions'] = [
+      'specific_formats_only'
+    ];
+    const restrictedSource: MetconCandidate = {
+      ...pushUp,
+      allowedFormats: undefined,
+      metadata: {
+        ...pushUp.metadata,
+        allowedFormats: metaAllowedFormats,
+        eligibilityRestrictions: metaRestrictions
+      }
+    };
+    const mappedRestricted = toIntervalComposerCandidate(restrictedSource);
+    expect(mappedRestricted.allowedFormats).toEqual(['emom', 'amrap']);
+    expect(mappedRestricted.eligibilityRestrictions).toEqual(['specific_formats_only']);
+    expect(mappedRestricted.allowedFormats).not.toBe(metaAllowedFormats);
+    expect(mappedRestricted.eligibilityRestrictions).not.toBe(metaRestrictions);
+    expect(mappedRestricted.variant?.metconMetadata?.allowedFormats).not.toBe(metaAllowedFormats);
+  });
+});
+

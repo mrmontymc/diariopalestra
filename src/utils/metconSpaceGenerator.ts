@@ -35,6 +35,7 @@ export interface MetconSpaceGeneratorOptions {
   readonly maxExplorationSteps?: number;
   readonly seed?: string;
   readonly freezeTuples?: boolean;
+  readonly allowZeroFunctionals?: boolean;
 }
 
 export interface GenerateMetconSpaceParams {
@@ -888,7 +889,12 @@ export function generateCandidateSpaceWithDiagnostics(
     },
   });
 
-  if (targetFunctionalCount <= 0 || !Number.isInteger(targetFunctionalCount)) {
+  const allowZeroFunctionals = options?.allowZeroFunctionals === true;
+
+  if (!Number.isInteger(targetFunctionalCount) || targetFunctionalCount < 0) {
+    return buildEmptyResult(0);
+  }
+  if (targetFunctionalCount === 0 && !allowZeroFunctionals) {
     return buildEmptyResult(0);
   }
 
@@ -902,22 +908,25 @@ export function generateCandidateSpaceWithDiagnostics(
   const boundingSeed = options?.seed ?? 'canonical_default_bound';
 
   // 1. Pool coherence check + deterministic deduplication for functional candidates
-  const conformantFunctionals = functionalCandidates.filter(c => c && c.isCardio === false);
-  const deduplicatedFunctionals = deduplicateCandidatePool(conformantFunctionals);
-
+  const isZeroFunctionalMode = targetFunctionalCount === 0;
   const validFunctionalsAll: MetconCandidate[] = [];
-  for (const candidate of deduplicatedFunctionals) {
-    if (
-      isCandidateCompatibleWithConstraints(
-        candidate,
-        hardPolicy,
-        excludedVariantIdsSet
-      )
-    ) {
-      validFunctionalsAll.push(candidate);
+  if (!isZeroFunctionalMode) {
+    const conformantFunctionals = functionalCandidates.filter(c => c && c.isCardio === false);
+    const deduplicatedFunctionals = deduplicateCandidatePool(conformantFunctionals);
+
+    for (const candidate of deduplicatedFunctionals) {
+      if (
+        isCandidateCompatibleWithConstraints(
+          candidate,
+          hardPolicy,
+          excludedVariantIdsSet
+        )
+      ) {
+        validFunctionalsAll.push(candidate);
+      }
     }
+    validFunctionalsAll.sort(compareCandidatesByVariantId);
   }
-  validFunctionalsAll.sort(compareCandidatesByVariantId);
 
   // 2. Pool coherence check + deterministic deduplication for cardio candidates
   const conformantCardio = cardioCandidates.filter(c => c && c.isCardio === true);
@@ -937,11 +946,12 @@ export function generateCandidateSpaceWithDiagnostics(
   }
   validCardioAll.sort(compareCandidatesByVariantId);
 
-  const candidatesRejectedByConstraints =
-    Math.max(0, initialFunctionalCount - validFunctionalsAll.length) +
-    Math.max(0, initialCardioCount - validCardioAll.length);
+  const candidatesRejectedByConstraints = isZeroFunctionalMode
+    ? Math.max(0, initialCardioCount - validCardioAll.length)
+    : Math.max(0, initialFunctionalCount - validFunctionalsAll.length) +
+      Math.max(0, initialCardioCount - validCardioAll.length);
 
-  if (validFunctionalsAll.length < targetFunctionalCount) {
+  if (!isZeroFunctionalMode && validFunctionalsAll.length < targetFunctionalCount) {
     return buildEmptyResult(candidatesRejectedByConstraints);
   }
 
@@ -954,8 +964,9 @@ export function generateCandidateSpaceWithDiagnostics(
 
   const hasFnPoolCap =
     maxFnPool !== undefined && validFunctionalsAll.length > maxFnPool;
-  const searchOrderFunctionals =
-    hasFnPoolCap || maxTuplesBudget !== null || explicitMaxExplorationSteps !== undefined
+  const searchOrderFunctionals = isZeroFunctionalMode
+    ? []
+    : hasFnPoolCap || maxTuplesBudget !== null || explicitMaxExplorationSteps !== undefined
       ? buildStratifiedSearchOrder(validFunctionalsAll, maxFnPool, boundingSeed, 'functional')
       : [...validFunctionalsAll];
 
@@ -982,6 +993,18 @@ export function generateCandidateSpaceWithDiagnostics(
     maxTuplesBudget,
     explicitMaxExplorationSteps,
   });
+
+  if (
+    isZeroFunctionalMode &&
+    (effectiveCardioPolicy === 'prohibited' || searchOrderCardio.length === 0)
+  ) {
+    return buildEmptyResult(
+      candidatesRejectedByConstraints,
+      0,
+      searchOrderCardio.length,
+      maxExplorationBudget
+    );
+  }
 
   if (effectiveCardioPolicy === 'required' && searchOrderCardio.length === 0) {
     return buildEmptyResult(
@@ -1088,6 +1111,13 @@ export function generateCandidateSpaceWithDiagnostics(
         }
         compatibleCardio.push(cardio);
       }
+    }
+
+    if (isZeroFunctionalMode) {
+      for (const cardio of compatibleCardio) {
+        if (!tryEmitTuple(canonicalFunctionals, cardio)) return;
+      }
+      return;
     }
 
     if (effectiveCardioPolicy === 'required') {

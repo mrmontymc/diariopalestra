@@ -9,6 +9,7 @@ import type {
   MetconExerciseMetadata,
   MetconLoadMode,
   MetconPrescriptionRange,
+  MetconProtocolType,
   MetconUserInventory,
   TechnicalComplexityLevel,
 } from '../types/workout';
@@ -70,7 +71,7 @@ export interface HardFilterInventoryResolution {
 export interface MetconHardFilterContext {
   inventory?: MetconUserInventory;
   contextAnalysis?: MetconContextAnalysis;
-  format?: LegacyMetconProtocolType;
+  format?: MetconProtocolType;
   allowConditional?: boolean;
   bodyweightOnly?: boolean;
   userLevel?: TechnicalComplexityLevel;
@@ -595,7 +596,7 @@ function isTechnicalComplexityCompatible(
 }
 
 export interface ResolvedMetconHardPolicy {
-  readonly format?: LegacyMetconProtocolType;
+  readonly format?: MetconProtocolType;
   readonly allowConditional: boolean;
   readonly bodyweightOnly: boolean;
   readonly userLevel: TechnicalComplexityLevel | null;
@@ -773,12 +774,16 @@ export function resolveHardFilterPolicyFromConstraints(
   const formatItems = hardConstraints.filter(
     hc => hc && typeof hc === 'object' && hc.kind === 'allowed_format'
   );
-  let format: LegacyMetconProtocolType | undefined;
+  let format: MetconProtocolType | undefined;
   if (formatItems.length > 0) {
-    const parsedFormats = new Set<LegacyMetconProtocolType>();
+    const parsedFormats = new Set<MetconProtocolType>();
     for (const fi of formatItems) {
-      if (typeof fi.value === 'string' && VALID_METCON_FORMAT_SET.has(fi.value as LegacyMetconProtocolType)) {
-        parsedFormats.add(fi.value as LegacyMetconProtocolType);
+      if (
+        typeof fi.value === 'string' &&
+        (VALID_METCON_FORMAT_SET.has(fi.value as LegacyMetconProtocolType) ||
+          fi.value === 'interval')
+      ) {
+        parsedFormats.add(fi.value as MetconProtocolType);
       } else {
         hasInvalidConstraintPolicy = true;
       }
@@ -928,7 +933,7 @@ function evaluateMetadataAgainstHardPolicy(
   if (
     policy.format &&
     hasAllowedFormats &&
-    !effectiveAllowedFormats!.includes(policy.format)
+    (policy.format === 'interval' || !effectiveAllowedFormats!.includes(policy.format))
   ) {
     reasons.push('format_incompatible');
   }
@@ -936,7 +941,11 @@ function evaluateMetadataAgainstHardPolicy(
   if (restrictions.includes('specific_formats_only')) {
     if (!hasAllowedFormats) {
       reasons.push('specific_formats_missing_allowed_formats');
-    } else if (!policy.format || !effectiveAllowedFormats!.includes(policy.format)) {
+    } else if (
+      !policy.format ||
+      policy.format === 'interval' ||
+      !effectiveAllowedFormats!.includes(policy.format)
+    ) {
       reasons.push('format_incompatible');
     }
   }

@@ -725,4 +725,64 @@ describe('M.3.2.9.2 — ConstraintBuilder', () => {
       coherent.unresolvedConstraints.some(u => u.key === 'profile')
     ).toBe(false);
   });
+
+  it('R5.2.2-B: preserva preferredFormat="interval" come hard_allowed_format senza fallback, senza auto-selezione e mantenendo specific_formats_only', () => {
+    const reqInterval = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      profileId: 'aerobic_endurance',
+      preferredFormat: 'interval',
+      inventory: FULL_INVENTORY,
+    });
+    expect(reqInterval.ok).toBe(true);
+    if (!reqInterval.ok) return;
+
+    const constraints = buildMetconConstraints({
+      request: reqInterval.value,
+      context: bridgeMetconContextAnalysis({ requestedMode: 'standalone' }),
+      profile: getConditioningProfile('aerobic_endurance'),
+    });
+
+    const allowedFormatHc = constraints.hardConstraints.find(
+      h => h.kind === 'allowed_format'
+    );
+    expect(allowedFormatHc?.value).toBe('interval');
+    expect(constraints.restrictionPolicies.specific_formats_only).toBe(
+      'requires_explicit_allowed_formats'
+    );
+    expect(
+      constraints.hardConstraints.some(
+        h => h.id === 'hard_policy_specific_formats_only'
+      )
+    ).toBe(true);
+
+    const profilePrefFormats = constraints.softPreferences.find(
+      p => p.kind === 'profile_preferred_formats'
+    );
+    expect(profilePrefFormats?.target).not.toContain('interval');
+    expect(
+      constraints.diagnostics.some(d => d.code === 'profile_format_mismatch_soft')
+    ).toBe(true);
+
+    // Richiesta legacy senza preferredFormat non introduce mai interval
+    const reqLegacy = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      profileId: 'aerobic_endurance',
+      inventory: FULL_INVENTORY,
+    });
+    expect(reqLegacy.ok).toBe(true);
+    if (!reqLegacy.ok) return;
+    const legacyConstraints = buildMetconConstraints({
+      request: reqLegacy.value,
+      context: bridgeMetconContextAnalysis({ requestedMode: 'standalone' }),
+      profile: getConditioningProfile('aerobic_endurance'),
+    });
+    expect(
+      legacyConstraints.hardConstraints.some(h => h.kind === 'allowed_format')
+    ).toBe(false);
+    const legacyPrefFormats = legacyConstraints.softPreferences.find(
+      p => p.kind === 'profile_preferred_formats'
+    );
+    expect(legacyPrefFormats?.target).not.toContain('interval');
+  });
 });
+
