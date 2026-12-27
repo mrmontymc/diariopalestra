@@ -3,7 +3,6 @@ import type {
   ConditioningProfileRuleSet,
   LegacyMetconIntensityInput,
   MetconEngineDiagnostic,
-  MetconEngineFormat,
   MetconEngineResolution,
   MetconGenerationRequest,
   MetconIntensityInput,
@@ -13,7 +12,11 @@ import type {
   NormalizedMetconGenerationRequest,
 } from '../types/metconEngine';
 import type { MetconContextMode } from '../types/metconContext';
-import type { MetconEmomMode, TechnicalComplexityLevel } from '../types/workout';
+import type {
+  MetconEmomMode,
+  MetconProtocolType,
+  TechnicalComplexityLevel,
+} from '../types/workout';
 import {
   METCON_FORMAT_TYPES,
   TECHNICAL_COMPLEXITY_LEVELS,
@@ -137,6 +140,10 @@ const VALID_PROFILE_ID_SET = new Set<string>(CONDITIONING_PROFILE_IDS);
 const VALID_CANONICAL_INTENSITY_SET = new Set<string>(METCON_INTENSITY_LEVELS);
 const VALID_TECHNICAL_LEVEL_SET = new Set<string>(TECHNICAL_COMPLEXITY_LEVELS);
 const VALID_FORMAT_SET = new Set<string>(METCON_FORMAT_TYPES);
+const VALID_REQUEST_FORMAT_SET = new Set<string>([
+  ...METCON_FORMAT_TYPES,
+  'interval',
+]);
 
 export const CONDITIONING_PROFILE_REGISTRY: Readonly<
   Record<ConditioningProfileId, ConditioningProfileRuleSet>
@@ -527,12 +534,14 @@ export function normalizeMetconGenerationRequest(
     userLevelSource = 'explicit';
   }
 
-  // Format (explicit choice is never overridden by profile)
-  let preferredFormat: MetconEngineFormat | 'random' | null = null;
+  // Format (explicit choice is never overridden by profile; legacy VALID_FORMAT_SET stays untouched)
+  let preferredFormat: MetconProtocolType | 'random' | null = null;
   if (req.preferredFormat !== undefined) {
     if (
       typeof req.preferredFormat !== 'string' ||
-      (req.preferredFormat !== 'random' && !VALID_FORMAT_SET.has(req.preferredFormat))
+      (req.preferredFormat !== 'random' &&
+        !VALID_FORMAT_SET.has(req.preferredFormat) &&
+        !VALID_REQUEST_FORMAT_SET.has(req.preferredFormat))
     ) {
       diagnostics.push({
         code: 'invalid_format',
@@ -541,7 +550,7 @@ export function normalizeMetconGenerationRequest(
         message: `Formato richiesto non valido: "${String(req.preferredFormat)}".`,
       });
     } else {
-      preferredFormat = req.preferredFormat as MetconEngineFormat | 'random';
+      preferredFormat = req.preferredFormat as MetconProtocolType | 'random';
     }
   }
 

@@ -32,6 +32,13 @@ import {
   validateRepScheme,
   validateTimingContract,
 } from '../utils/metconDomainContracts';
+import { METCON_FORMAT_TYPES } from '../utils/metconCatalog';
+import { getConditioningProfile } from '../utils/metconProfiles';
+import {
+  evaluateProtocolProfileCoherence,
+  getMetconProtocolFamily,
+} from '../utils/metconTiming';
+import { mapProtocolCoherenceToUi } from '../utils/metconUiOptions';
 
 function makeMovement(overrides: Partial<MetconMovementItem> = {}): MetconMovementItem {
   return {
@@ -990,4 +997,63 @@ describe('METCON V1 Domain Model & Validation Contracts (M.4.3.4-R1)', () => {
     expect(bridgedWorkout.blocks[0].movements[0].semanticSnapshot).toEqual(s1Resolved);
     expect(bridgedWorkout.blocks[0].movements[1].semanticSnapshot).toEqual(s1Unresolved);
   });
+
+  it('R5.2.2-A: mantiene separati i formati legacy da INTERVAL e supporta la coerenza profilo esplicita per interval', () => {
+    expect(METCON_FORMAT_TYPES as readonly string[]).not.toContain('interval');
+    expect(getMetconProtocolFamily('interval')).toBe('structured_interval');
+    expect(getMetconProtocolFamily('emom')).toBe('structured_interval');
+    expect(getMetconProtocolFamily('tabata')).toBe('structured_interval');
+    expect(getMetconProtocolFamily('amrap')).toBe('continuous');
+    expect(getMetconProtocolFamily('for_time')).toBe('continuous');
+
+    const aerobic = getConditioningProfile('aerobic_endurance')!;
+    const intervalReport = evaluateProtocolProfileCoherence({
+      profile: aerobic,
+      format: 'interval',
+    })!;
+    expect(intervalReport.selectedFormat).toBe('interval');
+    expect(intervalReport.protocolFamily).toBe('structured_interval');
+    expect(intervalReport.compatibility).toBe('partial_approximation');
+    expect(intervalReport.satisfiesWorkRestCharacter).toBe(false);
+    expect(intervalReport.isPreferredSupportedFormat).toBe(false);
+    expect(intervalReport.engineCapabilityLimit).toBeNull();
+    expect(
+      intervalReport.rationale.some(r =>
+        r.includes('fuori dai formati preferiti del profilo')
+      )
+    ).toBe(true);
+
+    const uiInterval = mapProtocolCoherenceToUi(intervalReport)!;
+    expect(uiInterval.selectedFormat).toBe('interval');
+    expect(uiInterval.selectedFormatLabel).toBe('Intervalli');
+    expect(uiInterval.protocolFamily).toBe('structured_interval');
+
+    // Comportamento legacy invariato
+    const legacyAmrap = evaluateProtocolProfileCoherence({
+      profile: aerobic,
+      format: 'amrap',
+    })!;
+    expect(legacyAmrap.selectedFormat).toBe('amrap');
+    expect(legacyAmrap.compatibility).toBe('aligned');
+    expect(legacyAmrap.satisfiesWorkRestCharacter).toBe(true);
+    expect(legacyAmrap.isPreferredSupportedFormat).toBe(true);
+
+    const powerSprint = getConditioningProfile('power_sprint')!;
+    const intervalPower = evaluateProtocolProfileCoherence({
+      profile: powerSprint,
+      format: 'interval',
+    })!;
+    expect(intervalPower.selectedFormat).toBe('interval');
+    expect(intervalPower.compatibility).toBe('partial_approximation');
+    expect(intervalPower.satisfiesWorkRestCharacter).toBe(false);
+    expect(intervalPower.engineCapabilityLimit).toBeNull();
+
+    const legacyPowerForTime = evaluateProtocolProfileCoherence({
+      profile: powerSprint,
+      format: 'for_time',
+    })!;
+    expect(legacyPowerForTime.compatibility).toBe('incompatible');
+    expect(legacyPowerForTime.satisfiesWorkRestCharacter).toBe(false);
+  });
 });
+

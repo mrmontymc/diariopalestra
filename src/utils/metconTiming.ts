@@ -1,11 +1,15 @@
-import { MetconEmomMode, MetconMovementItem, MetconResultLog } from '../types/workout';
+import {
+  MetconEmomMode,
+  MetconMovementItem,
+  MetconProtocolType,
+  MetconResultLog
+} from '../types/workout';
 import type {
   ConditioningProfileRuleSet,
   ConditioningProfileWorkRestCharacter,
   ContinuousTemporalFeasibilityReport,
   EmomMovementTemporalEvaluation,
   EmomTemporalFeasibilityReport,
-  MetconEngineFormat,
   MetconEngineSupportedProfileFormat,
   MetconProtocolFamily,
   MetconProtocolProfileCoherenceReport,
@@ -1176,20 +1180,31 @@ export function evaluateContinuousTemporalFeasibility(params: {
 }
 
 export function getMetconProtocolFamily(
-  format: MetconEngineFormat
+  format: MetconProtocolType
 ): MetconProtocolFamily {
-  return format === 'emom' || format === 'tabata' ? 'structured_interval' : 'continuous';
+  return format === 'emom' || format === 'tabata' || format === 'interval'
+    ? 'structured_interval'
+    : 'continuous';
 }
 
 export function evaluateWorkRestCharacterFormatCoherence(
   workRestCharacter: ConditioningProfileWorkRestCharacter,
-  format: 'amrap' | 'for_time' | 'emom'
+  format: 'amrap' | 'for_time' | 'emom' | 'interval'
 ): {
   readonly compatibility: MetconProtocolWorkRestCompatibility;
   readonly satisfiesWorkRestCharacter: boolean;
   readonly engineCapabilityLimit: string | null;
   readonly explanation: string;
 } {
+  if (format === 'interval') {
+    return {
+      compatibility: 'partial_approximation',
+      satisfiesWorkRestCharacter: false,
+      engineCapabilityLimit: null,
+      explanation: `Il formato INTERVAL struttura stazioni e recuperi espliciti, ma la coerenza rispetto al carattere "${workRestCharacter}" non è certificabile dal solo tipo di formato senza la sequenza concreta e regole W:R approvate.`
+    };
+  }
+
   switch (workRestCharacter) {
     case 'continuous_sustainable':
       if (format === 'amrap') {
@@ -1292,7 +1307,7 @@ export function evaluateWorkRestCharacterFormatCoherence(
 
 export function evaluateProtocolProfileCoherence(params: {
   profile: ConditioningProfileRuleSet | null;
-  format: 'amrap' | 'for_time' | 'emom';
+  format: 'amrap' | 'for_time' | 'emom' | 'interval';
   temporalFeasibility?: MetconTemporalFeasibilityReport;
   preferredUnsupportedFormats?: readonly MetconEngineSupportedProfileFormat[];
 }): MetconProtocolProfileCoherenceReport | undefined {
@@ -1301,7 +1316,8 @@ export function evaluateProtocolProfileCoherence(params: {
 
   const evalRes = evaluateWorkRestCharacterFormatCoherence(profile.workRestCharacter, format);
   const protocolFamily = getMetconProtocolFamily(format);
-  const isPreferredSupportedFormat = profile.preferredFormats.includes(format);
+  const isPreferredSupportedFormat =
+    format !== 'interval' && profile.preferredFormats.includes(format);
   const rationale: string[] = [evalRes.explanation];
 
   if (preferredUnsupportedFormats.length > 0) {

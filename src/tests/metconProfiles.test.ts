@@ -331,4 +331,60 @@ describe('M.3.2.9.2 — Conditioning Profiles & Request Normalization', () => {
       expect(Object.isFrozen(res.diagnostics)).toBe(true);
     }
   });
+
+  it('R5.2.2-A: accetta preferredFormat="interval" esplicito senza alterare formati legacy, undefined, random o auto-selezione profili', () => {
+    const explicitInterval = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      profileId: 'aerobic_endurance',
+      preferredFormat: 'interval',
+    });
+    expect(explicitInterval.ok).toBe(true);
+    if (explicitInterval.ok) {
+      expect(explicitInterval.value.preferredFormat).toBe('interval');
+      expect(explicitInterval.value.profileId).toBe('aerobic_endurance');
+      expect(
+        explicitInterval.diagnostics.some(d => d.code === 'invalid_format')
+      ).toBe(false);
+    }
+
+    for (const legacyFormat of [
+      'amrap',
+      'for_time',
+      'emom',
+      'rounds_cap',
+      'tabata',
+      'free',
+    ] as const) {
+      const legacyRes = normalizeMetconGenerationRequest({
+        mode: 'standalone',
+        preferredFormat: legacyFormat,
+      });
+      expect(legacyRes.ok).toBe(true);
+      if (legacyRes.ok) {
+        expect(legacyRes.value.preferredFormat).toBe(legacyFormat);
+      }
+    }
+
+    const omitted = normalizeMetconGenerationRequest({ mode: 'standalone' });
+    expect(omitted.ok).toBe(true);
+    if (omitted.ok) {
+      expect(omitted.value.preferredFormat).toBeNull();
+    }
+
+    const random = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      preferredFormat: 'random',
+    });
+    expect(random.ok).toBe(true);
+    if (random.ok) {
+      expect(random.value.preferredFormat).toBe('random');
+    }
+
+    for (const profile of listConditioningProfiles()) {
+      expect(profile.preferredFormats as readonly string[]).not.toContain(
+        'interval'
+      );
+    }
+  });
 });
+

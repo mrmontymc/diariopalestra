@@ -12,6 +12,7 @@ import type {
   MetconInventoryAvailabilityState,
   MetconInventoryPresetId,
   MetconPrescriptionUnit,
+  MetconProtocolType,
   MetconSeedOrigin,
   MetconSnapshotCategory,
   MetconSnapshotClassificationStatus,
@@ -205,7 +206,7 @@ export interface MetconGenerationRequest {
   readonly profileId?: ConditioningProfileId | null;
   readonly intensity?: MetconIntensityInput | null;
   readonly userLevel?: TechnicalComplexityLevel;
-  readonly preferredFormat?: MetconEngineFormat | 'random';
+  readonly preferredFormat?: MetconProtocolType | 'random';
   readonly durationMin?: number;
   readonly functionalCount?: 2 | 3;
   readonly emomMode?: MetconEmomMode;
@@ -230,7 +231,7 @@ export interface NormalizedMetconGenerationRequest {
   readonly legacyIntensityInput: LegacyMetconIntensityInput | null;
   readonly userLevel: TechnicalComplexityLevel;
   readonly userLevelSource: MetconUserLevelSource;
-  readonly preferredFormat: MetconEngineFormat | 'random' | null;
+  readonly preferredFormat: MetconProtocolType | 'random' | null;
   readonly durationMin: number | null;
   readonly functionalCount: 2 | 3 | null;
   readonly emomMode: MetconEmomMode | null;
@@ -658,7 +659,7 @@ export type MetconProtocolFamily = 'continuous' | 'structured_interval';
 export interface MetconProtocolProfileCoherenceReport {
   readonly profileId: ConditioningProfileId;
   readonly workRestCharacter: ConditioningProfileWorkRestCharacter;
-  readonly selectedFormat: MetconEngineFormat;
+  readonly selectedFormat: MetconProtocolType;
   readonly protocolFamily: MetconProtocolFamily;
   readonly compatibility: MetconProtocolWorkRestCompatibility;
   readonly satisfiesWorkRestCharacter: boolean;

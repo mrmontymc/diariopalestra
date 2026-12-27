@@ -3,7 +3,6 @@ import type {
   ConditioningProfileWorkRestCharacter,
   ContinuousTemporalFeasibilityReport,
   EmomTemporalFeasibilityReport,
-  MetconEngineFormat,
   MetconEngineSupportedProfileFormat,
   MetconIntensityLevel,
   MetconProfileSource,
@@ -16,6 +15,7 @@ import type {
 import type {
   MetconEmomMode,
   MetconPrescriptionUnit,
+  MetconProtocolType,
   TechnicalComplexityLevel
 } from '../types/workout';
 import type {
@@ -87,7 +87,7 @@ export interface MetconUiEngineCapabilityLimit {
 export interface MetconUiProtocolCoherence {
   readonly profileId: ConditioningProfileId;
   readonly profileLabel: string;
-  readonly selectedFormat: MetconEngineFormat;
+  readonly selectedFormat: MetconProtocolType;
   readonly selectedFormatLabel: string;
   readonly protocolFamily: MetconProtocolFamily;
   readonly protocolFamilyLabel: string;
@@ -223,13 +223,14 @@ export const METCON_USER_LEVEL_OPTIONS: readonly {
   { value: 'advanced', label: 'Advanced' }
 ];
 
-const METCON_FORMAT_HUMAN_LABELS: Readonly<Record<MetconEngineFormat, string>> = {
+const METCON_FORMAT_HUMAN_LABELS: Readonly<Record<MetconProtocolType, string>> = {
   amrap: 'AMRAP',
   for_time: 'For Time',
   emom: 'EMOM',
   rounds_cap: 'Giri a tempo',
   tabata: 'Tabata',
-  free: 'Libero'
+  free: 'Libero',
+  interval: 'Intervalli'
 };
 
 const UNSUPPORTED_FORMAT_HUMAN_LABELS: Readonly<
@@ -312,7 +313,7 @@ function getProfileHumanLabel(profileId: ConditioningProfileId): string {
   return getConditioningProfile(profileId)?.label ?? profileId;
 }
 
-export function formatMetconFormatLabel(format: MetconEngineFormat): string {
+export function formatMetconFormatLabel(format: MetconProtocolType): string {
   return METCON_FORMAT_HUMAN_LABELS[format] ?? format;
 }
 
@@ -403,7 +404,7 @@ function formatProtocolCoherenceSummary(
 function mapEngineCapabilityLimit(
   sourceLimit: string | null | undefined,
   workRestCharacter: ConditioningProfileWorkRestCharacter,
-  selectedFormat: MetconEngineFormat
+  selectedFormat: MetconProtocolType
 ): MetconUiEngineCapabilityLimit | null {
   if (typeof sourceLimit !== 'string') {
     return null;
