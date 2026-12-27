@@ -2,15 +2,15 @@
 
 **Progetto:** IronTrack (`diariopalestra`)  
 **Workspace:** `/app/applet`  
-**Fase:** `M.4.3.4-R5.2.2 — INTEGRATION PRE-IMPLEMENTATION ANALYSIS`  
+**Fase:** `M.4.3.4-R5.2.2 — INTEGRATION PRE-IMPLEMENTATION ANALYSIS` (con integrazione **Architectural Clarifications & Roadmap Reconciliation**)  
 **Modalità:** **STRICT READ-ONLY** (nessuna modifica a codice applicativo, test, configurazioni, ADR, matrice di accettazione, versioni o dipendenze)  
 **Deliverable autorizzato:** esclusivamente questo documento (`docs/audit/R5-2-2-integration-preimplementation-analysis.md`)
 
 > **Legenda epistemologica obbligatoria**
-> - **`FATTO VERIFICATO`**: comportamento o firma ispezionata direttamente nel repository corrente durante questa analisi.
+> - **`FATTO VERIFICATO`**: comportamento, conteggio o firma ispezionata direttamente nel repository corrente durante questa analisi.
 > - **`DEDUZIONE ARCHITETTURALE`**: conseguenza tecnica derivata logicamente dai fatti verificati.
 > - **`RACCOMANDAZIONE`**: proposta progettuale non ancora approvata dall'utente.
-> - **`DECISIONE DA SOTTOPORRE ALL'UTENTE`**: scelta architetturale o di prodotto bloccante che richiede approvazione esplicita prima dell'implementazione.
+> - **`DECISIONE RICHIESTA ALL'UTENTE`**: scelta architetturale o di prodotto bloccante che richiede approvazione esplicita prima dell'implementazione.
 
 ---
 
@@ -212,7 +212,64 @@ Inserire `'interval'` direttamente in `defaultVariants.ts` senza decidere la str
 2. introdurre un nuovo campo opt-in di metadati catalogo (es. fuori da `formulaVersion: 1`, lasciando invariato S1-R per i record esistenti);
 3. estendere `allowedFormats` a `MetconProtocolType` con bumping esplicito di `formulaVersion` / migrazione retrocompatibile della validazione S1-R (impatto elevato su Backup V2 e fingerprint).
 
-**`RACCOMANDAZIONE`:** Opzione 1 (impatto minimo, zero rotture S1-R, zero cambiamento retroattivo a `defaultVariants.ts` e `catalogFingerprint`, conservazione rigorosa del blocco sulle 4 varianti `specific_formats_only` e sulle 11 varianti conditional).
+**`RACCOMANDAZIONE`:** Opzione 1 (impatto minimo, zero rotture S1-R, zero cambiamento retroattivo a `defaultVariants.ts` e `catalogFingerprint`, conservazione rigorosa delle 16 varianti conditional e delle 4 varianti `specific_formats_only`).
+
+### 6.4 Approfondimento Quantitativo D1-A sul Catalogo Reale (`src/data/defaultVariants.ts`)
+
+**`FATTO VERIFICATO`** (calcolato staticamente in modalità read-only importando `INITIAL_EXERCISE_VARIANTS`, `normalizeVariantMetconMetadata`, `hasCompleteMetconEquipmentMetadata` e `isVariantMetconAutoEligible` tramite `npx tsx -e`, senza modificare alcun file):
+
+#### Tabella 1 — Partizione disgiunta del catalogo (somma esatta = `101`, zero doppi conteggi)
+
+| # | Categoria (mutuamente esclusiva) | Conteggio | Note / dettaglio verificato |
+|---|---|---:|---|
+| 1 | Varianti totali in `INITIAL_EXERCISE_VARIANTS` | **101** | Totale catalogo corrente |
+| 1a | Varianti archiviate (`isArchived === true`) | **0** | Nessuna |
+| 1b | `not_eligible` (tutte prive di metadati equipaggiamento completi) | **28** | `incompleteNorm = 0`, `missingEquip = 28`, `completeAndEquip = 0` |
+| 1c | `conditional` con `specific_formats_only` | **4** | `goblet_squat_pausa`, `plank_isometrico`, `floor_press_manubri`, `air_squat_fermo` — tutte con `allowedFormats` esplicito privo di `'interval'` |
+| 1d | `conditional` con altri `allowedFormats` espliciti (senza `specific_formats_only`) | **12** | `front_squat`, `stacco_manubri`, `stacco_rumeno_manubri`, `power_clean_bilanciere`, `kb_snatch`, `stacco_terra_bilanciere`, `push_press_bilanciere`, `handstand_pushup`, `clean_and_jerk_bilanciere`, `overhead_squat`, `snatch_bilanciere`, `muscle_up` — tutte prive di `'interval'` |
+| 1e | `conditional` senza `allowedFormats` esplicito | **0** | Tutte le 16 `conditional` dichiarano `allowedFormats` esplicito |
+| 1f | `eligible` con `allowedFormats` esplicito privo di `'interval'` | **14** | **Escluse da D1-A:** 7 cardio classici (`vogatore_metcon`, `skierg`, `tapis_roulant`, `curved_treadmill`, `air_runner`, `tapis_salita_camminata`, `corsa_libera`) + 7 funzionali (`thruster_bilanciere`, `devil_press`, `dball_carry`, `man_makers_db`, `farmer_walk`, `farmer_walk_suitcase`, `farmer_walk_rack`) |
+| 1g | `eligible` senza `allowedFormats` — funzionali (potenzialmente eleggibili D1-A) | **40** | Tutte con `prescriptions` presenti e valide |
+| 1h | `eligible` senza `allowedFormats` — cardio (potenzialmente eleggibili D1-A) | **3** | `air_bike`, `shuttle_run_metcon`, `jump_rope_du` |
+| — | **Somma di controllo partizione (`1a..1h`)** | **101** | `0 + 28 + 4 + 12 + 0 + 14 + 40 + 3 = 101` |
+
+#### Tabella 2 — Rilevazioni trasversali non disgiunte (esplicite per evitare doppi conteggi)
+
+| Metrica trasversale | Conteggio | Confronto / contesto |
+|---|---:|---|
+| Varianti con `allowedFormats` esplicito non vuoto | **30** | `4` (1c) + `12` (1d) + `14` (1f); nessuna contiene `'interval'` |
+| Varianti con `allowedFormats` array vuoto `[]` | **0** | Nessuna |
+| Varianti con `allowedFormats === undefined` | **71** | `28` (1b `not_eligible`) + `40` (1g) + `3` (1h) |
+| `isVariantMetconAutoEligible(v, { format: 'amrap' / 'emom' / 'for_time' })` | **57** | Per ciascuno dei 3 formati legacy (`allowConditional: false`) |
+| `isVariantMetconAutoEligible(v, {})` / `{ allowConditional: true }` | **57 / 73** | Senza filtro formato |
+| `isVariantMetconAutoEligible(v, { format: 'interval' })` | **43** | `40` funzionali + `3` cardio (`-14` rispetto ai formati legacy) |
+| `isVariantMetconAutoEligible(v, { format: 'interval', allowConditional: true })` | **43** | **0 varianti conditional sbloccate**, perché tutte e 16 hanno `allowedFormats` esplicito senza `'interval'` |
+
+#### Distinzione dei livelli di eleggibilità sulle 43 varianti potenzialmente eleggibili D1-A (`FATTO VERIFICATO`)
+
+1. **Eleggibilità teorica (statica D1-A):** **43 varianti** (`40` funzionali + `3` cardio). Tutte possiedono `prescriptions` (`ripetizioni`: 42 occorrenze, `metri`: 3, `secondi`: 3, `calorie`: 1; 3 varianti hanno prescrizione in `'secondi'`). `technicalComplexity`: `beginner` 24, `intermediate` 19. `jointImpact`: `low` 29, `moderate` 9, `high` 5.
+2. **Eleggibilità condizionata da `inventory`, `environment`, `bodyweightOnly`, `userLevel`, `excludeHighImpactPostFatigue` (dipende dai parametri utente a runtime):**
+   - `loadMode`: `none` 19, `required` 21, `optional` 3 (in modalità `bodyweightOnly: true` il pool teorico si riduce al massimo a **19** varianti).
+   - `environmentRequirements`: `[]` 38, `['linear_space']` 3, `['elevated_surface']` 1, `['wall_target']` 1.
+   - `equipmentRequirements` vuoti (`[]`, zero attrezzatura): **9** varianti totali (`push_up`, `push_up_piedi_rialzati`, `sit_up`, `shuttle_run_metcon`, `hand_release_pushup`, `v_up`, `air_squat`, `burpees_classici`, `affondi_corpo_libero`).
+   - Combinazione `loadMode === 'none'` + `equipmentRequirements = []` + `environmentRequirements = []`: **7** varianti funzionali e **0 varianti cardio** (`shuttle_run_metcon` richiede `linear_space`, `air_bike` richiede `air_bike`, `jump_rope_du` richiede `corda`).
+   - `equipmentRequirements` distinti sulle 43 varianti: **12** set distinti.
+3. **Eleggibilità effettiva in generazione:** **non determinabile staticamente** perché dipende da `inventory` utente, `contextAnalysis`, `userLevel`, `bodyweightOnly`, `excludeHighImpactPostFatigue`, `excludedRedundancyGroups`, `cardioPolicy` e unità richiesta da `intervalOptions.prescriptionUnitMode`. Per verificarla occorre eseguire i test mirati di `filterMetconCandidatesWithDiagnostics` e `generateRandomMetcon` su profili inventory rappresentativi (da eseguire in `R5.2.2-B` / `R5.2.2-F`).
+
+#### Riutilizzo di `isVariantMetconAutoEligible()` e `evaluateMetadataAgainstHardPolicy()` (`FATTO VERIFICATO`)
+
+- `isVariantMetconAutoEligible()` (`src/utils/metconCatalog.ts:736–756`) **può** essere riusata come semantica coerente con D1-A (allargando la firma di `options.format` da `LegacyMetconProtocolType` a `MetconProtocolType`), perché:
+  - rifiuta `eligibility === 'not_eligible'` (`:746`);
+  - rifiuta `eligibility === 'conditional'` salvo `allowConditional === true` (`:747–749`);
+  - quando `options.format` è valorizzato e `allowedFormats` è non vuoto, restituisce `allowedFormats.includes(options.format)` (`:751–753`) → esclude automaticamente sia le 14 `eligible` con `allowedFormats` legacy sia tutte le 16 `conditional` (incluse le 4 `specific_formats_only`).
+- `evaluateMetadataAgainstHardPolicy()` (`src/utils/metconHardFilter.ts:883–970`, spec. `:928–942`) applica **già** la medesima regola fail-closed: se `policy.format` è valorizzato e `effectiveAllowedFormats` è non vuoto, esclude con `'format_incompatible'` (`:928–934`); e per `'specific_formats_only'` esclude anche se `allowedFormats` mancasse (`:936–942`). Non occorre alcun bypass né ramo permissivo ad hoc.
+- **Nota sul conteggio conditional storico:** nelle linee precedenti si citava «11 varianti conditional» come riferimento storico di B1B/B1C; nel catalogo live corrente `defaultVariants.ts` sono presenti **16** varianti con `eligibility: 'conditional'` (di cui **4** con `specific_formats_only`), tutte con `allowedFormats` esplicito senza `'interval'`. Quindi con D1-A **0** di quelle 16 varianti possono entrare in `'interval'`, nemmeno con `allowConditional: true`.
+
+#### Valutazione conclusiva su sufficienza del catalogo D1-A (`DEDUZIONE ARCHITETTURALE` + `RACCOMANDAZIONE`)
+
+- **Sufficienza per validare R5.2.2 (integrazione tecnica senza rotture S1-R):** **SÌ.** 43 varianti (`40` funzionali su tutti i pattern principali + `3` cardio con prescrizioni variegate `calorie`/`metri`/`ripetizioni`/`secondi`) sono tecnicamente sufficienti per testare e usare l'integrazione end-to-end preservando `formulaVersion: 1` e `catalogFingerprint`.
+- **Limite funzionale noto e documentato per R5.3 / fase catalogo dedicata:** l'esclusione delle **7 varianti cardio più iconiche** (`vogatore_metcon`, `skierg`, `tapis_roulant`, `curved_treadmill`, `air_runner`, `tapis_salita_camminata`, `corsa_libera`) e di **7 funzionali classici** (`thruster_bilanciere`, `devil_press`, `farmer_walk*`, ecc.) rappresenta un compromesso di prodotto sensibile — soprattutto per **INTERVAL mono-cardio**, dove un utente con vogatore o corsa ma senza `air_bike`/`corda`/`linear_space` non vedrebbe stazioni cardio ammesse finché non verrà aperta una fase esplicita di aggiornamento catalogo/snapshot.
+- **Raccomandazione:** confermare **D1-A** per chiudere **R5.2.2** in sicurezza (zero rotture Backup V2/S1-R) e registrare come debito di prodotto esplicito per una futura fase dedicata l'ammissione controllata delle 14 varianti `eligible` oggi escluse da `allowedFormats` legacy.
 
 ---
 
@@ -273,13 +330,48 @@ Senza estendere la chiave canonica (`v2|...` oppure sezione `interval:{...}` inc
 - `totalScore: null` rigorosamente imposto.
 - Scoring indipendente dall'ordine di input (`getCanonicalMovements` / `getCanonicalFunctionals` ordinano per `variantId` ASCII).
 - Nessuna coercizione di `null` / `'not_applicable'` / `'partially_evaluable'` / `'not_evaluable'` a `0`.
-- `metconCompositionSelector.ts:229` verifica `entry.tuple.functionals.length > 0` (già compatibile con `N >= 1` stazione!).
+- `metconCompositionSelector.ts:229` verifica **`entry.tuple.functionals.length > 0`** (**ATTENZIONE — rettifica rispetto alla stesura precedente:** questa guardia è compatibile con `>= 1` funzionale, **MA ESCLUDE** le composizioni mono-stazione esclusivamente cardio `functionals: []`, `cardio: c`! Vedi Sezione 9.1).
 - `selectCandidateFormatOrder` (`metconGenerator.ts:864–945`) gestisce la selezione automatica del formato quando `preferredType === 'random'` o omesso.
 
 **`DEDUZIONE ARCHITETTURALE`:**
 - Il modello di scoring **non richiede alcuna 6ª dimensione** né ripesature o bias per `'interval'`.
 - L'ordine sequenziale delle stazioni calcolato da `composeIntervalSequence()` (`primaryPattern` alternato) è ortogonale al vettore Pareto (che è indipendente dall'ordine): si possono valutare le tuple valide nello stesso selettore Pareto a 5 assi senza alterare la logica di scoring.
 - La selezione **automatica** di `'interval'` in `selectCandidateFormatOrder` appartiene a **R5.3** (`OD-R5-02`), NON a R5.2.2.
+
+### 9.1 Approfondimento D3 — Percorso Completo INTERVAL Mono-Stazione Cardio
+
+Traccia end-to-end di una composizione con `functionalCandidates = []`, `cardioCandidates = [un candidato cardio valido]`, **1 stazione complessiva**, opzioni temporali valide e seed deterministico:
+
+| # | Stadio | File / funzione / riga | Comportamento attuale (`FATTO VERIFICATO`) | Stato per mono-cardio |
+|---|---|---|---|---|
+| 1 | `CandidateTuple` | `src/utils/metconSpaceGenerator.ts:23–26, 737–749` | Tipo strutturale `{ functionals: readonly MetconCandidate[]; cardio?: MetconCandidate }`. `makeTuple([], cardio, true)` è **già rappresentabile** a livello di tipo. | OK (tipo) |
+| 2 | Generazione spazio candidati | `src/utils/metconSpaceGenerator.ts:891–893, 944–946, 1117–1120` | **BLOCCO 1:** `if (targetFunctionalCount <= 0)` ritorna vuoto (`:891`); `if (validFunctionalsAll.length < targetFunctionalCount)` ritorna vuoto (`:944`); il DFS emette solo quando `currentSelection.length === targetFunctionalCount` (`:1117`). Non esiste emissione di `{ functionals: [], cardio }`. | **BLOCCANTE** |
+| 3 | `MetconCandidate` / adapter | `src/utils/metconCandidateAdapter.ts:44, 53` | `allowedFormats` e `filter.format` sono tipizzati `LegacyMetconProtocolType`. `adaptMetconCandidatePools` separa correttamente `cardioCandidates` e `functionalCandidates`. | Richiede estensione tipo (D1) |
+| 4 | Hard filter | `src/utils/metconHardFilter.ts:73, 613, 928–942` | Valuta singolarmente ogni variante (cardio incluso) senza richiedere presenza di movimenti funzionali. Bloccato solo dal tipo `LegacyMetconProtocolType`. | Richiede estensione tipo (D1) |
+| 5 | Constraint builder | `src/utils/metconConstraintBuilder.ts:254–262` | Propaga `preferredFormat` come vincolo hard senza imporre presenza di funzionali. | Richiede estensione tipo (D5) |
+| 6 | Orchestratore pipeline (`targetCount`, prefilter) | `src/utils/metconGenerator.ts:182, 1069, 1291, 1348, 1667, 2278–2284` | **BLOCCO 2:** `functionalCount` ammette solo `2 \| 3` (`:182, 2278–2284`), `targetCount: 2 \| 3` (`:1069`), `if (crBuild.buildable.length > 0 && fnBuild.buildable.length >= targetCount)` (`:1291`), `if (buildableFunctionals.length < targetCount) return insufficient_candidates` (`:1348`). | **BLOCCANTE** |
+| 7 | Scoring Pareto (5 dimensioni) | `src/utils/metconCompositionScorer.ts:147, 325, 542–553, 743, 1484–1534` | **NON blocca e NON inventa valori:** con `functionals = []`, `scoreMotorPattern` (`:147`), `scoreMuscleDistribution` (`:325`) e `scoreProfileAffinity` (`:743`) restituiscono `evaluability: 'not_evaluable', score: null`; `scoreJointSpinalStress` (`:542`) e `scoreContextSynergy` (`:1488`) valutano `canonicalAllMovements` (= `[cardio]`). `totalScore` resta `null`, zero coercizioni a `0`! | **OK (nessuna modifica)** |
+| 8 | Selettore Pareto | `src/utils/metconCompositionSelector.ts:222–230, 268–314` | **BLOCCO 3:** `structurallyValid` filtra `entry.tuple.functionals.length > 0` (`:229`), **scartando ogni tupla mono-cardio**! Se il filtro venisse esteso a `entry.tuple.functionals.length + (entry.tuple.cardio ? 1 : 0) > 0` solo quando consentito dal chiamante/formato, il selettore saprebbe già gestire sia candidati parzialmente valutabili sia candidati con tutte le dimensioni `not_evaluable` (`:268–314`). | **BLOCCANTE** |
+| 9 | Composer + Validatore + Output | `src/utils/metconIntervalComposer.ts:92–102` / `src/utils/metconValidation.ts:229–234, 422–427` / `src/utils/metconGenerator.ts:140–177` | Il composer gestisce già `functionalCandidates: []` + `cardioCandidates: [c]` (`N >= 1`). `validateGeneratedMetcon` blocca oggi `< 2` movimenti (`:229–234`) e impone `cardioMovement` a indice `0`. | Composer OK; validatore/output da aggiornare (D3/D4/D2) |
+
+#### Verdetto Esplicito Mono-Cardio
+
+**`MONO-CARDIO INTERVAL REQUIRES CONTROLLED CHANGE`**
+
+**Motivazione sintetica (`DEDUZIONE ARCHITETTURALE`):** il composer `composeIntervalSequence()` e lo scorer a 5 dimensioni supportano già `functionals: [], cardio: [c]` senza inventare valori né alterare `totalScore: null`. Tuttavia il percorso end-to-end è oggi bloccato in **tre punti puntuali** (oltre a `metconValidation.ts` già tracciato in D3):
+1. `metconSpaceGenerator.ts` (`:891, 944, 1117`) non consente `targetFunctionalCount === 0` con `cardioPolicy === 'required'`;
+2. `metconCompositionSelector.ts` (`:229`) esclude `entry.tuple.functionals.length === 0`;
+3. `metconGenerator.ts` (`:182, 1069, 1291, 1348, 2278–2284`) restringe `functionalCount`/`targetCount` a `2 | 3`.
+
+**Modifica minima e circoscritta richiesta (zero impatto sui formati legacy):**
+- `metconSpaceGenerator.ts`: abilitare emissione di `{ functionals: [], cardio }` **solo** quando `targetFunctionalCount === 0 && effectiveCardioPolicy !== 'prohibited'` (preferibilmente dietro opzione esplicita `allowZeroFunctionals?: boolean` default `false`, così tutti i chiamanti legacy mantengono il comportamento identico).
+- `metconCompositionSelector.ts`: estendere la guardia di riga `:229` con parametro opzionale `allowCardioOnly?: boolean` (default `false`) → se `true`, ammette `entry.tuple.functionals.length > 0 || entry.tuple.cardio !== undefined`.
+- `metconGenerator.ts`: per il solo ramo `type === 'interval'`, permettere `targetCount` `0` (con `cardioPolicy === 'required'` o stazione singola cardio richiesta) / `1` / `2` / `3` senza toccare la validazione `2 | 3` dei formati `amrap`/`for_time`/`emom`.
+- **Nota operativa su D1-A:** con D1-A, le stazioni mono-cardio selezionabili da catalogo sono oggi le **3** varianti `air_bike`, `shuttle_run_metcon` e `jump_rope_du` (mentre `vogatore_metcon`, `corsa_libera`, `skierg`, `tapis_roulant` ecc. restano escluse finché non si apre una fase catalogo).
+- **Test end-to-end richiesti:**
+  1. spazio candidati con `allowZeroFunctionals: true`, `targetFunctionalCount: 0`, `cardioCandidates: [air_bike]` → emette esattamente 1 tupla `{ functionals: [], cardio: air_bike }`; con `allowZeroFunctionals` omesso/`false` → `0` tuple (invarianza legacy);
+  2. `scoreComposition` + `selectScoredComposition` con `allowCardioOnly: true` → seleziona la tupla mono-cardio, `motorPattern`/`muscleDistribution`/`profileAffinity` restano `not_evaluable` con `score: null`, `totalScore: null`, zero coercizioni a `0`; con `allowCardioOnly` omesso/`false` → esclusa (invarianza legacy);
+  3. `generateRandomMetcon({ preferredType: 'interval', cardioPolicy: 'required', ... })` con solo cardio valido → output `complete`, deterministico, validato da `validateGeneratedMetcon` e compatibile con `buildIntervalExecutionPlan()`.
 
 ---
 
@@ -299,14 +391,32 @@ Per un INTERVAL `not_evaluable` o `partially_evaluable` privo di `timeCapSec` es
 
 Per questo punto è obbligatoria una **decisione esplicita dell'utente** (Sezione 17, D2).
 
-**Campi aggiuntivi raccomandati su `GeneratedMetcon` (opzionali, non persistenti finché non mappati dagli adapter):**
-- `intervalSequence?: MetconIntervalSequenceSpec` (propagato da `toMetconConfig` e `toMetconResultLog`)
-- `timingContract?: MetconTimingContract`
-- `intervalDurationSummary?: MetconIntervalDurationSummary`
-- `temporalFeasibility?: IntervalTemporalFeasibilityReport`
-- `stationOrderingApplied?: IntervalStationOrderingApplied`
-- `intervalProfileCoherenceDiagnostic?: IntervalProfileCoherenceDiagnostic`
-- Nessun campo extra dentro `MetconGenerationMetadata` (mantenuti i 5 campi canonici).
+### 10.1 Specifica Dettagliata della Proposta D2 (Contratti, Nullability, Guardia di Persistenza, Consumer)
+
+**`RACCOMANDAZIONE`** (nessuna modifica a `BACKUP_SCHEMA_VERSION = 2` né a `MetconConfig.durationSec` persistente):
+
+1. **Quali tipi cambiano (solo contratti in-memory di generazione, NON persistenti):**
+   - `GeneratedMetcon` (`src/utils/metconGenerator.ts:140–177`):
+     - `durationMin: number | null` (`null` consentito **solo** per `type === 'interval'` quando non esiste una durata totale deterministica né una durata prescritta);
+     - `timeCapSec: number | null` (`null` consentito **solo** per `type === 'interval'` quando non è stato prescritto alcun cap esplicito — **mai** riempito copiando la durata totale o con `0`);
+     - nuovi campi opzionali effimeri: `intervalSequence?: MetconIntervalSequenceSpec`, `timingContract?: MetconTimingContract`, `intervalDurationSummary?: MetconIntervalDurationSummary`, `temporalFeasibility?: IntervalTemporalFeasibilityReport`, `stationOrderingApplied?: IntervalStationOrderingApplied`, `intervalProfileCoherenceDiagnostic?: IntervalProfileCoherenceDiagnostic`, `isPersistableToRoutine?: boolean`, `persistenceBlockReason?: string`.
+   - **Invarianti legacy preservate:** per `amrap`, `for_time`, `emom` (in `validateGeneratedMetcon` e a livello di type guard `isLegacyGeneratedMetcon` o discriminated check) `durationMin` e `timeCapSec` restano obbligatoriamente numeri finiti `> 0`.
+2. **Distinzione errore di composizione vs risultato generato non persistibile:**
+   - Una composizione `interval` valida con stazioni a ripetizioni/distanza senza `timeCapSec` **non è un errore di composizione**: `generateRandomMetcon()` restituisce `status: 'complete'` con `durationMin: null` / `timeCapSec: null` (o con `durationMin` valorizzato solo se `durationSummary.totalDurationSec` è deterministico/completo), `isPersistableToRoutine: false` e `persistenceBlockReason` esplicito.
+   - Una durata minima conosciuta (`deterministicKnownDurationSec` in presenza di stazioni non valutabili in secondi) **non** viene mai promossa a durata totale né a `MetconConfig.durationSec`.
+3. **Dove e come viene applicata la guardia di persistenza:**
+   - **`toMetconConfig(gen, variants)`** (`src/utils/metconGenerator.ts:2818–2852`):
+     - per `gen.type === 'interval'`:
+       - verifica presenza di `gen.intervalSequence` (altrimenti lancia errore esplicito);
+       - calcola `persistedDurationSec` esclusivamente da `gen.intervalDurationSummary?.exactTotalDurationSec` (se durata totale deterministica e completa) **oppure** da `gen.timeCapSec` (se cap esplicito `> 0`);
+       - se **nessuno** dei due è disponibile → **rifiuta la persistenza con errore esplicito** (nessun sentinel `0`, nessun cast silenzioso);
+       - propaga `timeCapSec: gen.timeCapSec ?? undefined` (non inventa mai un `timeCapSec` dalla durata totale).
+   - **`toMetconResultLog(gen, variants)`** (`src/utils/metconGenerator.ts:2777–2813`):
+     - clona `intervalSequence` (obbligatoria per Backup V2 in `:1731–1735`), **non** crea `intervalState`, propaga `timeCapSec: gen.timeCapSec ?? undefined`.
+4. **Consumer UI esistenti (`FATTO VERIFICATO`):**
+   - `src/components/MetconGeneratorModal.tsx:809–812, 1114` e `src/components/MetconCustomizerModal.tsx:960–961` leggono oggi `durationMin` e `timeCapSec` come `number`.
+   - **Nota:** in `R5.2.2` non si introducono modifiche UX o chip dinamici (appartenenti a R5.3). Eventuali guardie TypeScript minime sui consumer (`!== null`) si eseguono esclusivamente in `R5.2.2-E` se `GeneratedMetcon` espone `number | null`, lasciando invariata la UI per i formati legacy. (In alternativa, per isolare totalmente i consumer fino a R5.3, `GeneratedMetcon` potrebbe essere modellato come unione discriminata `LegacyGeneratedMetcon | IntervalGeneratedMetcon` — scelta implementativa dettagliata da fissare al momento di approvare D2.)
+5. **Preservazione Backup V2:** `BACKUP_SCHEMA_VERSION = 2`, `MetconConfig.durationSec` (`src/types/workout.ts:366`, validato `isNonNegativeFinite` in `backupService.ts:1354`) e `MetconGenerationMetadata` (5 campi) restano **totalmente invariati**.
 
 ---
 
@@ -351,6 +461,8 @@ Per questo punto è obbligatoria una **decisione esplicita dell'utente** (Sezion
 | R-08 | **P2** | `catalogFingerprint` | Qualunque modifica ai metadati `defaultVariants.ts` cambia l'hash `fingerprintFormatVersion: 2`. | Evitare modifiche a `defaultVariants.ts` in R5.2.2 (Opzione 1 di D1). |
 | R-09 | **P2** | `metconProfiles.ts` | `normalizeMetconGenerationRequest` rifiuta `preferredFormat: 'interval'` (`:531–544`) e `evaluateProtocolProfileCoherence` tipizza `selectedFormat: MetconEngineFormat` (`:661`). | Estendere in modo controllato i contratti per `preferredFormat: 'interval'` esplicito senza abilitare la auto-selezione R5.3. |
 | R-10 | **P2** | `specific_formats_only` | Le 4 varianti con `specific_formats_only` non elencano `'interval'`. | Mantenere il blocco conservativo (escluse da `'interval'`) salvo futura decisione esplicita di catalogo. |
+| R-11 | **P1** | Mono-cardio D3 | `metconSpaceGenerator.ts` (`:891, 944, 1117`), `metconCompositionSelector.ts` (`:229`) e `metconGenerator.ts` (`:182, 1069, 1291, 1348, 2278–2284`) impediscono oggi `functionals: [], cardio: [c]`. | Applicare le tre guardie opt-in retrocompatibili descritte in Sezione 9.1 (`allowZeroFunctionals`, `allowCardioOnly`, arity `0..3` solo per `'interval'`). |
+| R-12 | **P2** | Copertura catalogo D1-A | D1-A esclude 14 varianti `eligible` (7 cardio classici tra cui `vogatore_metcon`, `skierg`, `corsa_libera`, `tapis_roulant` e 7 funzionali) lasciando 3 cardio (`air_bike`, `shuttle_run_metcon`, `jump_rope_du`) e 0 cardio bodyweight senza vincoli ambiente. | Documentare esplicitamente il limite in R5.2.2; pianificare eventuale revisione catalogo/snapshot in una fase dedicata successiva. |
 
 ---
 
@@ -361,83 +473,108 @@ File di test esistenti verificati in `src/tests/` (**`FATTO VERIFICATO`**): 44 f
 | # | Area | Stato | File di test coinvolti / da introdurre |
 |---|---|---|---|
 | 1 | Contratti formato e `preferredType: 'interval'` | **Da aggiornare / aggiungere** | `metconProfiles.test.ts`, nuovo `metconIntervalPipeline.test.ts` (verifica accettazione esplicita e NON auto-selezione su `'random'`) |
-| 2 | Catalogo, hard filter, `specific_formats_only`, varianti conditional | **Da aggiornare + invariati** | `metconHardFilter.test.ts`, `m1MetconCatalogEnrichment.test.ts`, `metconSemanticSnapshot.test.ts` (invariant S1-R `formulaVersion: 1`) |
-| 3 | Adattamento `MetconCandidate` / `CandidateTuple` → composer | **Da aggiungere** | `metconIntervalComposer.test.ts` o nuovo `metconIntervalPipeline.test.ts` |
-| 4 | Validazione `validateGeneratedMetcon` (`type='interval'`, `N>=1`, cardio non-index-0) | **Da aggiornare / aggiungere** | nuovo `metconIntervalPipeline.test.ts`, invarianza di `metconTemporalPrescriptionG04.test.ts` e `metconFormatsAndTiming.test.ts` |
+| 2 | Catalogo, hard filter, D1-A (43 ammesse, 14 `eligible` + 16 `conditional` escluse) | **Da aggiornare + invariati** | `metconHardFilter.test.ts`, `m1MetconCatalogEnrichment.test.ts`, `metconSemanticSnapshot.test.ts` (invariant S1-R `formulaVersion: 1`, `allowConditional: true` non sblocca nessuna delle 16 conditional) |
+| 3 | Adattamento `MetconCandidate` / `CandidateTuple` → composer (incl. mono-cardio `allowZeroFunctionals`) | **Da aggiungere** | `metconSpaceGenerator.test.ts`, `metconIntervalComposer.test.ts`, nuovo `metconIntervalPipeline.test.ts` |
+| 4 | Validazione `validateGeneratedMetcon` (`type='interval'`, `N>=1`, cardio non-index-0, nullability D2) | **Da aggiornare / aggiungere** | nuovo `metconIntervalPipeline.test.ts`, invarianza di `metconTemporalPrescriptionG04.test.ts` e `metconFormatsAndTiming.test.ts` |
 | 5 | `validationCache` key & prevenzione collisioni INTERVAL | **Da aggiungere** | `metconGeneratorDeterminism.test.ts` (due opzioni INTERVAL diverse con stessi movimenti → cache miss distinti) |
 | 6 | Budget globale `64` e cache hit/miss | **Da aggiungere / verificare** | `metconGeneratorDeterminism.test.ts`, `metconIntervalPipeline.test.ts` (`used <= 64`, nessun budget parallelo) |
-| 7 | Scoring Pareto 5 dimensioni (`totalScore: null`, order independence) | **Invariati + verifica** | `metconCompositionScorer.test.ts`, `metconCompositionSelector.test.ts` |
+| 7 | Scoring Pareto 5 dimensioni (`totalScore: null`, order independence, mono-cardio `allowCardioOnly`) | **Da aggiungere + invariati** | `metconCompositionScorer.test.ts`, `metconCompositionSelector.test.ts` (verifica `not_evaluable`/`score: null` su mono-cardio senza coercizione a `0`) |
 | 8 | Determinismo seed / ripetibilità / fallback L0-L1-L2 | **Da aggiungere** | `metconIntervalPipeline.test.ts`, invarianza `metconGeneratorDeterminism.test.ts` |
-| 9 | Diagnostica `temporalFeasibility` / `durationSummary` / `timingContract` | **Da aggiungere** | `metconIntervalPipeline.test.ts`, `metconUiDiagnosticsMapper.test.ts` (guardia esaustiva già verificata in R5.2.1) |
-| 10 | Output adapter `toMetconConfig` / `toMetconResultLog` (nessun sentinel `0`) | **Da aggiungere** | `metconIntervalPipeline.test.ts` |
-| 11 | Compatibilità runtime R4 (`buildIntervalExecutionPlan`, `intervalState`) | **Invariati + integrazione** | `metconIntervalR4.test.ts`, `metconIntervalIntegrationR42.test.tsx`, round-trip su output generato |
+| 9 | Diagnostica `temporalFeasibility` / `durationSummary` / `timingContract` / `isPersistableToRoutine` | **Da aggiungere** | `metconIntervalPipeline.test.ts`, `metconUiDiagnosticsMapper.test.ts` (guardia esaustiva già verificata in R5.2.1) |
+| 10 | Output adapter `toMetconConfig` / `toMetconResultLog` (D2: guardia persistenza, nessun sentinel `0`) | **Da aggiungere** | `metconIntervalPipeline.test.ts` (rifiuto esplicito se privo di durata totale/cap; propagazione corretta se deterministica; separazione da errore di composizione) |
+| 11 | Compatibilità runtime R4 (`buildIntervalExecutionPlan`, `intervalState`) | **Invariati + integrazione** | `metconIntervalR4.test.ts`, `metconIntervalIntegrationR42.test.tsx`, round-trip su output generato (incl. mono-cardio) |
 | 12 | Compatibilità Backup V2 & migrazione V1→V2 & S1-R | **Invariati + integrazione** | `backupService.test.ts`, `backupContextIntegration.test.tsx` (round-trip `MetconConfig`/`MetconResultLog` generati, rifiuto V1) |
 
 ---
 
-## 15. Roadmap Atomica R5.2.2 (Una Sottofase per Prompt ACT)
+## 15. Roadmap Atomica R5.2.2 Riconciliata (Una Sottofase per Prompt ACT)
 
-Ogni sottofase è atomica, verificabile, reversibile e non anticipa R5.3 (UI chip dinamici / selezione automatica `preferredType: 'random'`).
+La sequenza `R5.2.2-A..F` è stata riconciliata per eliminare l'incongruenza precedente su **D2** in `R5.2.2-A`: **D2** NON richiede modifiche di tipo anticipate in `R5.2.2-A` (nessun impatto su `GeneratedMetcon` né sui consumer in A); viene implementata esclusivamente in **`R5.2.2-C`** (validazione nullability/temporal contract) e **`R5.2.2-E`** (adapter di output, guardia di persistenza `toMetconConfig`, eventuali guardie di tipo sui consumer). L'adattamento opt-in per mono-cardio **D3** è collocato in **`R5.2.2-B`** (spazio candidati + selettore Pareto) e **`R5.2.2-C`/`D`** (validatore e arity pipeline). Nessuna sottofase anticipa R5.3.
 
-### `R5.2.2-A` — Contratti Formato, Coerenza Profilo e Strategia S1-R
-- **Obiettivo:** allineare i tipi per accettare `'interval'` esplicito in ingresso alla pipeline secondo le decisioni D1 e D2 approvate.
+### `R5.2.2-A` — Contratti Formato e Coerenza Profilo (solo ingresso esplicito)
+- **Decisioni necessarie:** **D1, D5** (D2 esplicitamente **NON** richiesta in questa fase; nessuna modifica a `GeneratedMetcon` né ai consumer).
+- **Sottofasi precedenti:** nessuna.
+- **Obiettivo:** allineare i tipi per accettare `preferredFormat: 'interval'` esplicito e aggiornare `selectedFormat` in `MetconProtocolProfileCoherenceReport`, senza abilitare la auto-selezione (`'random'`).
 - **File coinvolti:** `src/types/metconEngine.ts`, `src/utils/metconProfiles.ts`, `src/utils/metconTiming.ts` (solo firma `evaluateProtocolProfileCoherence`).
-- **Modifiche:** consentire `preferredFormat: 'interval'` (senza inserirlo nei formati auto-selezionabili di R5.3); aggiornare `selectedFormat` in `MetconProtocolProfileCoherenceReport` per gestire `'interval'`.
-- **Dipendenze:** approvazione **D1** e **D5**.
-- **Rischi:** rottura test `metconProfiles.test.ts` se viene alterata la lista formati supportati in modalità `'random'`.
-- **Test:** `metconProfiles.test.ts`, `metconDomainContracts.test.ts`.
-- **Criteri di completamento:** `tsc --noEmit` exit `0`, test mirati verdi, nessuna modifica a `defaultVariants.ts` / `metconSemanticSnapshot.ts`.
-- **Decisioni richieste:** D1, D5.
+- **File esplicitamente esclusi:** `src/data/defaultVariants.ts`, `src/utils/metconSemanticSnapshot.ts`, `src/utils/metconGenerator.ts`, `src/components/*`, `src/utils/intervalEngine.ts`, `src/utils/backupService.ts`.
+- **Test richiesti:** `metconProfiles.test.ts`, `metconDomainContracts.test.ts`.
+- **Criteri di completamento:** `tsc --noEmit` exit `0`, test mirati verdi, `'interval'` non presente tra i formati auto-selezionabili.
+- **Condizioni di STOP:** emergere di dipendenze su `defaultVariants.ts`, `formulaVersion: 1` o consumer UI.
 
-### `R5.2.2-B` — Adattamento Hard Filter, Constraint Builder e Candidate Adapter
-- **Obiettivo:** permettere al filtro hard, al builder dei vincoli e all'adattatore di valutare candidati per `format: 'interval'` preservando tutti i blocchi conditional / `specific_formats_only` / inventario.
-- **File coinvolti:** `src/utils/metconHardFilter.ts`, `src/utils/metconConstraintBuilder.ts`, `src/utils/metconCandidateAdapter.ts`.
-- **Modifiche:** supportare `format: MetconProtocolType` (o branch controllato per `'interval'`); aggiungere helper puro `toIntervalComposerCandidate(candidate: MetconCandidate)`.
-- **Dipendenze:** `R5.2.2-A`, approvazione **D1**.
-- **Rischi:** sblocco involontario delle 11 varianti conditional o delle 4 `specific_formats_only`.
-- **Test:** `metconHardFilter.test.ts`, `metconConstraintBuilder.test.ts`, `metconCandidateAdapter.test.ts`.
-- **Criteri di completamento:** tutte le esclusioni esistenti preservate, `catalogFingerprint` invariato (se Opzione 1 di D1), `tsc --noEmit` exit `0`.
-- **Decisioni richieste:** D1.
+### `R5.2.2-B` — Hard Filter, Constraint Builder, Candidate Adapter e Supporto Opt-in Mono-Cardio
+- **Decisioni necessarie:** **D1, D3** (se D3 = `N >= 1` mono-cardio incluso).
+- **Sottofasi precedenti:** `R5.2.2-A`.
+- **Obiettivo:** applicare la politica D1-A (riutilizzo `isVariantMetconAutoEligible` / `evaluateMetadataAgainstHardPolicy`, zero sblocchi conditional o `specific_formats_only`), aggiungere `toIntervalComposerCandidate(candidate: MetconCandidate)`, e introdurre le due guardie opt-in retrocompatibili (`allowZeroFunctionals` in `metconSpaceGenerator.ts`, `allowCardioOnly` in `metconCompositionSelector.ts`).
+- **File coinvolti:** `src/utils/metconCatalog.ts` (solo allargamento firma `options.format` se necessario), `src/utils/metconHardFilter.ts`, `src/utils/metconConstraintBuilder.ts`, `src/utils/metconCandidateAdapter.ts`, `src/utils/metconSpaceGenerator.ts`, `src/utils/metconCompositionSelector.ts`.
+- **File esplicitamente esclusi:** `src/data/defaultVariants.ts`, `src/utils/metconSemanticSnapshot.ts`, `src/utils/metconCompositionScorer.ts` (le 5 dimensioni restano intatte!), `src/utils/intervalEngine.ts`, `src/utils/backupService.ts`, `src/components/*`.
+- **Test richiesti:** `metconHardFilter.test.ts`, `metconConstraintBuilder.test.ts`, `metconCandidateAdapter.test.ts`, `metconSpaceGenerator.test.ts`, `metconCompositionSelector.test.ts` (verifica 43 ammesse / 14+16 escluse sotto D1-A, mono-cardio opt-in con `allowZeroFunctionals`/`allowCardioOnly` e rifiuto quando `false`/omesso).
+- **Criteri di completamento:** `catalogFingerprint` invariato, tutte le 16 conditional e le 14 `eligible` con `allowedFormats` legacy escluse, mono-cardio preservato con `totalScore: null` senza coercizione `null -> 0`.
+- **Condizioni di STOP:** qualsiasi variazione del `catalogFingerprint`, sblocco di varianti conditional, alterazione dei punteggi legacy.
 
-### `R5.2.2-C` — Validatore `validateGeneratedMetcon`, Chiave `validationCache` e Budget `64`
-- **Obiettivo:** aggiungere il ramo di validazione `'interval'` senza sentinel `0`, estendere la chiave canonica della cache per evitare collisioni e tipizzare `ValidationBudgetState` mantenendo il budget globale `64`.
-- **File coinvolti:** `src/utils/metconValidation.ts`, `src/utils/metconGenerator.ts` (solo `buildCanonicalMetconValidationKey`, `ValidationBudgetState`, tipi condivisi).
-- **Modifiche:** validazione `'interval'` (`N >= 1` se D3 approvato, cardio a qualsiasi indice se D4 approvato, riuso piano precomputato, controlli `intervalSequence`); estensione chiave cache con `intervalSequence` + `intervalOptions` (mantenendo invariata `v1\|...` per formati legacy).
-- **Dipendenze:** `R5.2.2-B`, approvazione **D2, D3, D4**.
-- **Rischi:** collisioni in `validationCache`, doppia validazione costosa, rottura test sui formati legacy.
-- **Test:** nuovi test mirati cache key + validation + budget; invariati test determinism e G04.
+### `R5.2.2-C` — Validatore `validateGeneratedMetcon`, Chiave `validationCache`, Budget `64` e Contratto D2
+- **Decisioni necessarie:** **D2, D3, D4**.
+- **Sottofasi precedenti:** `R5.2.2-B`.
+- **Obiettivo:** introdurre il ramo di validazione `'interval'` (`N >= 1`, cardio a qualsiasi indice, riuso piano precomputato, nullability D2 senza sentinel `0`, invarianti legacy intatte), estendere `buildCanonicalMetconValidationKey` con `intervalSequence` + `intervalOptions` (preservando `v1|...` per legacy) e aggiornare `ValidationBudgetState` mantenendo il budget globale unico `64`.
+- **File coinvolti:** `src/utils/metconValidation.ts`, `src/utils/metconGenerator.ts` (solo tipi `GeneratedMetcon` per D2, `buildCanonicalMetconValidationKey`, `ValidationBudgetState`, tipi condivisi `MetconSupportedGeneratorFormat` o tipo runtime esteso).
+- **File esplicitamente esclusi:** `src/data/defaultVariants.ts`, `src/utils/metconSemanticSnapshot.ts`, `src/utils/intervalEngine.ts`, `src/utils/backupService.ts`, `src/utils/metconCompositionScorer.ts`. *(Se la nullability D2 su `GeneratedMetcon` richiede guardie TS immediate sui consumer per mantenere `tsc --noEmit` verde, isolare solo la modifica minima di tipo oppure rinviare il cambio firma pubblica di `GeneratedMetcon` a `R5.2.2-E` usando un'estensione compatibile — raccomandata unione discriminata o aggiornamento sincrono dichiarato in `R5.2.2-E`.)*
+- **Test richiesti:** nuovi test mirati su cache key (zero collisioni), budget globale `64`, `validateGeneratedMetcon` per `N=1` mono-cardio e cardio non-index-0, invarianti `durationMin`/`timeCapSec` per `amrap`/`for_time`/`emom`; invarianza `metconGeneratorDeterminism.test.ts`, `metconTemporalPrescriptionG04.test.ts`.
 - **Criteri di completamento:** zero false cache hit su opzioni INTERVAL distinte, `budget.used <= 64`, `tsc --noEmit` exit `0`.
-- **Decisioni richieste:** D2, D3, D4.
+- **Condizioni di STOP:** modifica del budget `64`, introduzione di un secondo budget, collisione di cache o sentinel `0`.
 
-### `R5.2.2-D` — Innesto `composeIntervalSequence()` nella Pipeline (`preferredType: 'interval'` Esplicito)
-- **Obiettivo:** collegare `composeIntervalSequence()` dentro `generateRandomMetcon()` esclusivamente quando `options.preferredType === 'interval'`, preservando L0/L1/L2, scoring Pareto a 5 dimensioni e `totalScore: null`.
+### `R5.2.2-D` — Integrazione Pipeline (`preferredType: 'interval'` Esplicito)
+- **Decisioni necessarie:** **D3, D5** (con D1/D2/D4 già implementate in A–C).
+- **Sottofasi precedenti:** `R5.2.2-C`.
+- **Obiettivo:** collegare `composeIntervalSequence()` in `generateRandomMetcon()` esclusivamente quando `options.preferredType === 'interval'`, abilitando `targetCount` `0..3` per solo `'interval'` (mono-cardio con `allowZeroFunctionals`/`allowCardioOnly`), preservando L0/L1/L2, scoring Pareto a 5 assi, `totalScore: null` e `selectCandidateFormatOrder` intatto (no auto-selezione R5.3).
 - **File coinvolti:** `src/utils/metconGenerator.ts`.
-- **Modifiche:** accettare `'interval'` solo se esplicito in Stage 0b (`selectCandidateFormatOrder` NON toccato → R5.3); invocare `composeIntervalSequence()` sulle tuple della `validationWindow`; collegare il risultato validato al selettore Pareto a 5 assi invariato; mappare `IntervalComposerFailure` nella diagnostica di rifiuto/fallback; popolare i campi diagnostici INTERVAL su `GeneratedMetcon`.
-- **Dipendenze:** `R5.2.2-C`.
-- **Rischi:** regressioni sui flussi `amrap`/`for_time`/`emom`, alterazione dell'ordine canonico o superamento budget `64`.
-- **Test:** nuovo `src/tests/metconIntervalPipeline.test.ts` (determinismo, errori espliciti, fallback, zero auto-selezione su `'random'`).
-- **Criteri di completamento:** generazione deterministica `'interval'` completa e fallimenti puliti senza fallback silenziosi.
-- **Decisioni richieste:** D5.
+- **File esplicitamente esclusi:** `src/utils/metconIntervalComposer.ts` (composer già puro!), `src/utils/metconCompositionScorer.ts`, `src/utils/intervalEngine.ts`, `src/utils/backupService.ts`, `src/data/defaultVariants.ts`, `src/components/*`.
+- **Test richiesti:** nuovo `src/tests/metconIntervalPipeline.test.ts` (multi-stazione, mono-funzionale, mono-cardio, determinismo da seed, errori espliciti `IntervalComposerFailure`, non auto-selezione con `preferredType: 'random'` o omesso, fallback L0/L1/L2).
+- **Criteri di completamento:** generazione deterministica completa, nessuna regressione su `amrap`/`for_time`/`emom`, `budget.used <= 64`.
+- **Condizioni di STOP:** necessità di modificare `metconIntervalComposer.ts` o `selectCandidateFormatOrder`.
 
-### `R5.2.2-E` — Propagazione Output (`toMetconConfig`, `toMetconResultLog`) e Compatibilità Consumer
-- **Obiettivo:** rendere sicuro il salvataggio e l'attivazione di un `'interval'` generato propagando `intervalSequence` e rispettando rigorosamente la decisione D2 per `durationSec`/`durationMin`/`timeCapSec`.
-- **File coinvolti:** `src/utils/metconGenerator.ts` (`toMetconConfig`, `toMetconResultLog`, eventuale interfaccia `GeneratedMetcon`), eventuali guardie di compatibilità tipi minime nei consumer che leggono `.durationMin`/`.timeCapSec` (solo se reso opzionale da D2, senza modifiche di UX).
-- **Modifiche:** clonare `intervalSequence` in `toMetconConfig` e `toMetconResultLog`; non aggiungere campi effimeri ai tipi persistenti né modificare `MetconGenerationMetadata` (5 campi); non inventare `intervalState` alla generazione.
-- **Dipendenze:** `R5.2.2-D`, approvazione **D2**.
-- **Rischi:** rifiuto in Backup V2 o sentinel `0` involontario per INTERVAL privi di `timeCapSec`.
-- **Test:** round-trip `toMetconConfig` / `toMetconResultLog` → `backupService` validation (Backup V2), compatibilità runtime R4 `buildIntervalExecutionPlan`.
-- **Criteri di completamento:** nessun sentinel `0`, `BACKUP_SCHEMA_VERSION = 2` invariato, round-trip completo verde.
-- **Decisioni richieste:** D2.
+### `R5.2.2-E` — Adapter Output (`toMetconConfig`, `toMetconResultLog`), Guardie D2 e Consumer
+- **Decisioni necessarie:** **D2**.
+- **Sottofasi precedenti:** `R5.2.2-D`.
+- **Obiettivo:** propagare `intervalSequence` (clonata, priva di `intervalState`) in `toMetconConfig` e `toMetconResultLog`; applicare la guardia di persistenza D2 (`toMetconConfig` rifiuta salvataggio se non esiste durata totale deterministica né `timeCapSec`, zero sentinel `0`, `timeCapSec` mai inventato); aggiornare le guardie minime nei consumer UI che leggono `.durationMin`/`.timeCapSec` se nullable (nessuna UX R5.3).
+- **File coinvolti:** `src/utils/metconGenerator.ts` (`toMetconConfig`, `toMetconResultLog`), guardie TS minime in `src/components/MetconGeneratorModal.tsx` / `src/components/MetconCustomizerModal.tsx` solo se rese necessarie dai tipi D2.
+- **File esplicitamente esclusi:** `src/utils/backupService.ts`, `src/types/workout.ts` (`MetconConfig.durationSec` invariato), `src/utils/intervalEngine.ts`, `src/utils/metconSemanticSnapshot.ts`.
+- **Test richiesti:** round-trip `toMetconConfig` / `toMetconResultLog` → `backupService` validation (Backup V2), verifica rifiuto persistenza senza durata totale/cap, verifica distinzione da errore di composizione, round-trip runtime R4 `buildIntervalExecutionPlan`.
+- **Criteri di completamento:** `BACKUP_SCHEMA_VERSION = 2` e `MetconGenerationMetadata` (5 campi) invariati, zero `intervalState` inventato alla generazione, zero sentinel `0`.
+- **Condizioni di STOP:** necessità di cambiare `BACKUP_SCHEMA_VERSION` o aggiungere campi persistenti non autorizzati.
 
-### `R5.2.2-F` — Verifica End-to-End, Regressione Completa e Audit Finale R5.2.2
-- **Obiettivo:** validare l'intera suite applicativa, TypeScript, build PWA e round-trip R4/Backup V2 e produrre il report finale di chiusura R5.2.2.
-- **File coinvolti:** solo suite di test `src/tests/metconIntervalPipeline.test.ts` (completamento copertura 12 aree) e documento di audit finale.
-- **Modifiche:** nessuna modifica al codice applicativo salvo fix autorizzati.
-- **Dipendenze:** `R5.2.2-E`.
-- **Rischi:** regressioni latenti su `metconGeneratorModal.test.tsx`, `backupService.test.ts`, `metconFormatsAndTiming.test.ts`.
-- **Test:** `npx tsc --noEmit`, suite completa Vitest, `npm run build` (inclusa generazione PWA).
-- **Criteri di completamento:** 0 errori TS, 100% test verdi, build exit `0`, zero modifiche non autorizzate a R4/R5.1/Backup V2.
-- **Decisioni richieste:** nessuna (verifica conclusiva).
+### `R5.2.2-F` — Audit Finale, Regressione Completa e Chiusura R5.2.2
+- **Decisioni necessarie:** **D6** (chiusura della sequenza).
+- **Sottofasi precedenti:** `R5.2.2-E`.
+- **Obiettivo:** eseguire verifica end-to-end (tutte le 12 aree di test), `npx tsc --noEmit`, suite completa Vitest, `npm run build` PWA e verificare tutte le 15 invarianti non negoziabili.
+- **File coinvolti:** solo `src/tests/metconIntervalPipeline.test.ts` (completamento casi) e nuovo report finale di chiusura R5.2.2.
+- **File esplicitamente esclusi:** qualsiasi file di produzione salvo fix autorizzati da un'eventuale regressione.
+- **Test richiesti:** `npx tsc --noEmit`, suite completa Vitest, `npm run build`.
+- **Criteri di completamento:** 0 errori TS, 100% test verdi, build exit `0`, zero regressioni sui formati legacy e sui flussi Backup V2/R4.
+- **Condizioni di STOP:** qualsiasi test fallito, errore build o violazione di una delle 15 invarianti.
+
+### 15.1 Grafo delle Dipendenze (`D1–D6` → `R5.2.2-A..F`)
+
+```mermaid
+flowchart LR
+    D1[D1-A: allowedFormats legacy<br/>& S1-R formulaVersion=1] --> A
+    D5[D5: preferredType='interval'<br/>solo esplicito - no R5.3] --> A
+    D1 --> B
+    D3[D3: N >= 1<br/>+ mono-cardio opt-in] --> B
+    D2[D2: nullability in-memory<br/>+ guardia toMetconConfig] --> C
+    D3 --> C
+    D4[D4: cardio non vincolato<br/>a indice 0] --> C
+    D3 --> D
+    D5 --> D
+    D2 --> E
+    D6[D6: Approvazione sequenza<br/>atomica A..F] --> F
+
+    A[R5.2.2-A<br/>Contratti Formato & Profilo<br/>NO modifiche D2] --> B[R5.2.2-B<br/>Hard Filter, Adapter &<br/>Mono-Cardio opt-in]
+    B --> C[R5.2.2-C<br/>Validazione, Cache Key,<br/>Budget 64 & Contratto D2]
+    C --> D[R5.2.2-D<br/>Integrazione Pipeline<br/>composeIntervalSequence]
+    D --> E[R5.2.2-E<br/>Adapter Output, Guardie D2<br/>& Consumer minimi]
+    E --> F[R5.2.2-F<br/>Audit Finale, Full Suite<br/>& Build PWA]
+```
+
+**Nota di verifica coerenza:** `D2` è stata rimossa dalle dipendenze/obiettivo di `R5.2.2-A` ed esplicitamente assegnata a `R5.2.2-C` (contratti/validatore) e `R5.2.2-E` (adapter `toMetconConfig`/`toMetconResultLog` e consumer). Ogni sottofase è atomica e mantiene isolabili eventuali regressioni.
 
 ---
 
@@ -461,45 +598,53 @@ Ogni sottofase è atomica, verificabile, reversibile e non anticipa R5.3 (UI chi
 
 ---
 
-## 17. Questioni Ancora Aperte (`DECISIONE DA SOTTOPORRE ALL'UTENTE`)
+## 17. Matrice D1–D6 Riconciliata e Registro Decisioni (`DECISIONE RICHIESTA ALL'UTENTE`)
 
-Prima di autorizzare **`R5.2.2-A`**, occorre approvazione esplicita su queste **6 decisioni**:
+| Decisione | Scelta proposta (`RACCOMANDAZIONE`) | Motivazione | Sottofasi coinvolte | Vincoli non negoziabili |
+|---|---|---|---|---|
+| **D1** | **Opzione A** — `allowedFormats` resta legacy, zero modifiche a `defaultVariants.ts`, `VALID_ALLOWED_FORMATS` e `catalogFingerprint` | Evita rotture S1-R `formulaVersion: 1` e Backup V2; lascia **43** varianti potenzialmente eleggibili (`40` funzionali + `3` cardio), escludendo tutte le **16** conditional e le **14** `eligible` con `allowedFormats` legacy (inclusi 7 cardio classici come debito noto post-R5.2.2) | `R5.2.2-A`, `R5.2.2-B` | Zero sblocco conditional / `specific_formats_only`; `formulaVersion: 1` e `catalogFingerprint` invariati |
+| **D2** | **Nullability in-memory + guardia esplicita `toMetconConfig()`** (`BACKUP_SCHEMA_VERSION = 2` invariato) | Rispetta `DD-R5.2-06` (zero sentinel `0`), distingue «non persistibile» da «errore di composizione», propaga solo durata totale deterministica o `timeCapSec` esplicito senza inventare cap | `R5.2.2-C`, `R5.2.2-E` *(non A)* | Invarianti legacy `durationMin`/`timeCapSec > 0` intatte; nessuna modifica a `MetconConfig.durationSec` |
+| **D3** | **`N >= 1` stazioni**, incluso percorso **mono-cardio** tramite guardie opt-in retrocompatibili | Allinea pipeline al composer puro; sblocca i 3 blocchi verificati (`metconSpaceGenerator`, `metconCompositionSelector`, `metconGenerator`) senza toccare formati legacy né scoring a 5 assi | `R5.2.2-B`, `R5.2.2-C`, `R5.2.2-D` | Zero modifiche alle 5 dimensioni Pareto; `totalScore: null`; default legacy invariati |
+| **D4** | **Nessun vincolo di indice `0` per `cardioMovement`** in `type === 'interval'` | Preserva l'ordinamento deterministico ad alternanza di `primaryPattern` prodotto da `composeIntervalSequence()` | `R5.2.2-C` | Solo per `'interval'`; invariato per `amrap`/`for_time`/`emom` |
+| **D5** | **`preferredType: 'interval'` esclusivamente esplicito** | Isola R5.2.2 dal lavoro UX e auto-selezione di R5.3 (`OD-R5-02`); `selectCandidateFormatOrder` non modificata | `R5.2.2-A`, `R5.2.2-D` | Zero auto-selezione su `'random'` o omesso |
+| **D6** | **Esecuzione sequenziale atomica `R5.2.2-A` → `R5.2.2-F`** (un prompt ACT per sottofase) | Isola rischi e regressioni, facilita verifica per step e rollback | `R5.2.2-A..F` | Nessun accorpamento che riduca verificabilità; STOP su ogni violazione invarianti |
 
-1. **D1 — Strategia `allowedFormats` vs snapshot S1-R (`formulaVersion: 1`) e `catalogFingerprint` (P0):**
-   - **Opzione A (Raccomandata):** lasciare `allowedFormats`, `defaultVariants.ts`, `VALID_ALLOWED_FORMATS` (`formulaVersion: 1`) e `catalogFingerprint` **invariati**. In `format: 'interval'`, l'hard filter applica tutte le regole di eleggibilità standard e continua a escludere le varianti marcate `specific_formats_only` (che non elencano `'interval'`) e le `conditional` non sbloccate.
-   - **Opzione B:** introdurre un campo metadati catalogo separato e opt-in fuori dallo snapshot `formulaVersion: 1`.
-   - **Opzione C:** estendere `allowedFormats` a `MetconProtocolType` con bumping di `formulaVersion` nello snapshot S1-R e gestione migrazione retrocompatibile Backup V2.
+### 17.1 Registro Decisioni Ancora da Approvare
 
-2. **D2 — Contratto temporale `GeneratedMetcon.durationMin`/`timeCapSec` e `MetconConfig.durationSec` per INTERVAL `not_evaluable` / `partially_evaluable` (P0):**
-   - **Opzione A (Raccomandata):** su `GeneratedMetcon` rendere chiari i valori mancanti (`durationMin: number | null` / `timeCapSec: number | null` solo per `'interval'`, oppure campo `hasPrescribedDuration` + esplicita opzionalità), e in `toMetconConfig` **rifiutare con errore esplicito** il salvataggio di un `'interval'` generato senza `timeCapSec` e privo di durata deterministica totale finché l'utente non imposta un cap o una durata — zero sentinel `0`, zero cambio schema Backup V2.
-   - **Opzione B:** valorizzare `MetconConfig.durationSec` con `deterministicKnownDurationSec` (dichiarando semanticamente che in presenza di stazioni a ripetizioni/distanza è un limite inferiore noto, non una durata totale).
-   - **Opzione C:** rinviare il salvataggio di INTERVAL `not_evaluable` a una futura evoluzione `BACKUP_SCHEMA_VERSION = 3` con `durationSec` opzionale.
+Stato al termine di questa revisione: **tutte `DECISIONE RICHIESTA ALL'UTENTE` — NESSUNA ancora approvata.**
 
-3. **D3 — Numero minimo di stazioni in `validateGeneratedMetcon()` per `type === 'interval'` (P1):**
-   - **Opzione A (Raccomandata):** consentire `>= 1` stazione (allineato a `metconIntervalComposer.ts` che supporta intervalli mono-stazione, es. ripetute Run/Row/AirBike).
-   - **Opzione B:** imporre `>= 2` stazioni anche per `'interval'` (allineato ai formati legacy).
+- [ ] **D1** (Opzione A — politica `allowedFormats` legacy + debito documentato sulle 14 `eligible` escluse)
+- [ ] **D2** (Nullability `GeneratedMetcon` per `'interval'` + guardia di persistenza `toMetconConfig()` + scelta implementativa tipo `GeneratedMetcon` / unione discriminata in `R5.2.2-C`/`E`)
+- [ ] **D3** (`N >= 1` stazioni + 3 guardie opt-in retrocompatibili per mono-cardio)
+- [ ] **D4** (Nessun vincolo `cardioMovement` all'indice `0` per `'interval'`)
+- [ ] **D5** (`preferredType: 'interval'` solo esplicito, nessuna auto-selezione R5.3)
+- [ ] **D6** (Sequenza atomica `R5.2.2-A..F`)
 
-4. **D4 — Posizione di `cardioMovement` in `allMovements` per `type === 'interval'` (P1):**
-   - **Opzione A (Raccomandata):** non imporre `cardioMovement` all'indice `0` per `'interval'`; rispettare fedelmente l'ordine delle stazioni prodotto da `composeIntervalSequence()` (alternanza `primaryPattern`) verificando solo corrispondenza d'insieme (1:1 per `variantId`/prescrizione).
-   - **Opzione B:** forzare sempre `cardioMovement` all'indice `0` anche per `'interval'`.
+### 17.2 Verifiche Non Eseguibili in Modalità `STRICT READ-ONLY`
 
-5. **D5 — Perimetro R5.2.2 rispetto alla selezione formato (P2):**
-   - **Opzione A (Raccomandata):** in R5.2.2 abilitare `'interval'` **esclusivamente** su richiesta esplicita (`preferredType: 'interval'`). Lasciare intatto `selectCandidateFormatOrder` per `'random'` / omesso (che appartiene a **R5.3** / `OD-R5-02`).
-
-6. **D6 — Approvazione sequenza atomica `R5.2.2-A` → `R5.2.2-F`:**
-   - Confermare l'esecuzione sequenziale con un singolo prompt ACT per sottofase (`R5.2.2-A` come prima fase esecutiva).
+1. Esecuzione runtime di `filterMetconCandidatesWithDiagnostics` e `generateRandomMetcon` su profili reali di `inventory` utente, `contextAnalysis` e `intervalOptions` (verificabile solo dopo l'implementazione in `R5.2.2-B` / `R5.2.2-D`).
+2. Verifica dell'effettiva copertura della suite Vitest, `npx tsc --noEmit` e `npm run build` post-integrazione (non eseguiti perché nessun codice è stato modificato; i risultati R5.2.1 restano **DICHIARATI** dal report precedente).
+3. Verifica manuale nel browser / PWA reale.
+4. Ispezione del diff Git (`NO_GIT` nel workspace `/app/applet`).
+5. Verifica lint ESLint (`NO_ESLINT_CONFIG` nel workspace `/app/applet`).
 
 ---
 
 ## 18. Verdetto Tecnico Finale
 
-**`R5.2.2 ANALYSIS COMPLETED — READY FOR ARCHITECTURAL APPROVAL`**
+**`R5.2.2 CLARIFICATIONS COMPLETED — READY FOR ARCHITECTURAL APPROVAL`**
 
-Motivazione sintetica: l'architettura attuale, il composer `metconIntervalComposer.ts`, il runtime R4 e la validazione Backup V2 sono integralmente mappati e compatibili con l'integrazione. Non emergono impossibilità tecniche, ma sono stati isolati con precisione tre punti **P0** (S1-R `VALID_ALLOWED_FORMATS`, chiave `validationCache` e sentinel `0` su `durationSec`/`durationMin`/`timeCapSec`) e i relativi compromessi decisionali (**D1–D6**).
+Motivazione sintetica:
+1. **D1-A quantificata senza doppi conteggi** (`101 = 0 + 28 + 4 + 12 + 0 + 14 + 40 + 3`): **43** varianti potenzialmente eleggibili (`40` funzionali + `3` cardio), **0** sblocchi sulle 16 conditional (anche con `allowConditional: true`), **14** varianti `eligible` escluse (inclusi 7 cardio classici) documentate come limite noto per fase catalogo dedicata.
+2. **Fattibilità mono-cardio determinata con verdetto inequivocabile:** **`MONO-CARDIO INTERVAL REQUIRES CONTROLLED CHANGE`** — composer e scoring a 5 dimensioni sono già pronti, mentre `metconSpaceGenerator.ts`, `metconCompositionSelector.ts` e `metconGenerator.ts` richiedono 3 modifiche minime opt-in e retrocompatibili (mappate in `R5.2.2-B` e `R5.2.2-D`).
+3. **Dipendenze D1–D6 e roadmap `R5.2.2-A..F` riconciliate** (eliminata l'incongruenza D2 in `R5.2.2-A`, aggiunto grafo Mermaid, file esclusi e condizioni STOP per ogni sottofase).
+4. **Tutti i rischi P0** (S1-R `VALID_ALLOWED_FORMATS`, chiave `validationCache`, sentinel `0` su `durationMin`/`timeCapSec`/`durationSec`) dispongono di mitigazioni esplicite.
 
 ---
 
 ## STOP OBBLIGATORIO
 
-Analisi **`M.4.3.4-R5.2.2`** completata in modalità **STRICT READ-ONLY**. Nessun file applicativo, test, configurazione, ADR o schema di persistenza è stato modificato.  
-**STOP** in attesa di revisione utente e approvazione esplicita delle decisioni **D1–D6** prima di avviare `R5.2.2-A`.
+Approfondimento **`M.4.3.4-R5.2.2 — Architectural Clarifications & Roadmap Reconciliation`** completato in modalità **STRICT READ-ONLY**.  
+È stato aggiornato esclusivamente `docs/audit/R5-2-2-integration-preimplementation-analysis.md`: **nessun codice applicativo, test, configurazione, dipendenza, catalogo, snapshot o schema di persistenza è stato modificato.**  
+**STOP** — non iniziare `R5.2.2-A` né produrre prompt ACT fino alla revisione e approvazione esplicita di **D1–D6** da parte dell'utente.
+
