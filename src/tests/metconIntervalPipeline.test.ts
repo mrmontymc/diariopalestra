@@ -10,6 +10,7 @@ import {
 } from '../utils/metconCandidateAdapter';
 import {
   METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS,
+  buildCanonicalMetconValidationKey,
   createGlobalValidationBudget,
   createMetconValidationCache,
   generateRandomMetcon,
@@ -1032,6 +1033,430 @@ describe('M.4.3.4-R5.2.2-C — Interval Validation, Cache Key, Global Budget 64 
       expect(diag.remainingValidationAttempts).toBe(0);
       expect(diag.validationBudgetExhausted).toBe(true);
       expect(diag.validationCacheHits).toBe(1);
+    });
+  });
+
+  describe('R1 — Cache Lookup Before Budget Enforcement (Tests A–E)', () => {
+    it('Test A: restituisce cache hit (anche per esito invalido) con budget globale a 64 senza validare né incrementare', () => {
+      const budget = createGlobalValidationBudget();
+      const cache = createMetconValidationCache({
+        sourceVariants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym
+      });
+
+      const ivOptions: MetconIntervalOptions = {
+        repeatMode: 'full_sequence',
+        restMode: 'none',
+        rounds: 3,
+        prescriptionUnitMode: 'timed_if_available'
+      };
+      const built = buildIntervalCandidateFromComposer({
+        functionalIds: ['air_squat'],
+        cardioIds: ['air_bike'],
+        options: ivOptions,
+        seed: 'r1-test-a-valid'
+      });
+      const validCtx = makeValidationContext(
+        built.sourceVariants,
+        built.composed,
+        ivOptions
+      );
+
+      // Candidate 1 (valid) -> 1st attempt, cached
+      const initialValid = validateCandidateWithGlobalBudget({
+        candidate: built.candidate,
+        validationContext: validCtx,
+        format: 'interval',
+        validationBudget: budget,
+        validationCache: cache
+      });
+      expect(initialValid.ok).toBe(true);
+      expect(initialValid.cacheHit).toBe(false);
+      expect(initialValid.consumedValidationAttempt).toBe(true);
+      expect(cache.lookupCached(built.candidate, validCtx).cacheHit).toBe(true);
+
+      // Candidate 2 (invalid sentinel durationMin: 0) -> 2nd attempt, cached invalid outcome
+      const invalidCandidate: IntervalGeneratedMetcon = {
+        ...built.candidate,
+        durationMin: 0
+      };
+      const initialInvalid = validateCandidateWithGlobalBudget({
+        candidate: invalidCandidate,
+        validationContext: validCtx,
+        format: 'interval',
+        validationBudget: budget,
+        validationCache: cache
+      });
+      expect(initialInvalid.ok).toBe(false);
+      expect(initialInvalid.cacheHit).toBe(false);
+      expect(initialInvalid.consumedValidationAttempt).toBe(true);
+      expect(cache.lookupCached(invalidCandidate, validCtx).cacheHit).toBe(true);
+
+      // Fill remaining 62 attempts cleanly up to 64
+      for (let i = 0; i < 62; i++) {
+        const distinctSeq: MetconIntervalSequenceSpec = {
+          ...built.composed.intervalSequence,
+          rounds: 200 + i
+        };
+        const stepRes = validateCandidateWithGlobalBudget({
+          candidate: {
+            ...built.candidate,
+            targetRounds: 200 + i,
+            intervalSequence: distinctSeq
+          },
+          validationContext: makeValidationContext(
+            built.sourceVariants,
+            built.composed,
+            { ...ivOptions, rounds: 200 + i },
+            { precomputedIntervalPlan: undefined }
+          ),
+          format: 'interval',
+          validationBudget: budget,
+          validationCache: cache
+        });
+        expect(stepRes.consumedValidationAttempt).toBe(true);
+      }
+
+      expect(budget.used).toBe(64);
+      const statsAt64 = cache.getStats();
+      expect(statsAt64.misses).toBe(64);
+      expect(statsAt64.uniqueInputs).toBe(64);
+
+      const validatorSpy = vi.spyOn(metconValidation, 'validateGeneratedMetcon');
+
+      // Re-request previously cached VALID candidate at budget === 64
+      const hitValidAt64 = validateCandidateWithGlobalBudget({
+        candidate: built.candidate,
+        validationContext: validCtx,
+        format: 'interval',
+        validationBudget: budget,
+        validationCache: cache
+      });
+      expect(hitValidAt64.ok).toBe(true);
+      expect(hitValidAt64.cacheHit).toBe(true);
+      expect(hitValidAt64.consumedValidationAttempt).toBe(false);
+      expect(hitValidAt64.budgetExhaustedBeforeValidation).toBe(false);
+
+      // Trigger exhausted=true via an uncached miss, then confirm cached HIT still succeeds cleanly
+      const missBlocked = validateCandidateWithGlobalBudget({
+        candidate: {
+          ...built.candidate,
+          targetRounds: 888,
+          intervalSequence: { ...built.composed.intervalSequence, rounds: 888 }
+        },
+        validationContext: makeValidationContext(
+          built.sourceVariants,
+          built.composed,
+          { ...ivOptions, rounds: 888 },
+          { precomputedIntervalPlan: undefined }
+        ),
+        format: 'interval',
+        validationBudget: budget,
+        validationCache: cache
+      });
+      expect(missBlocked.budgetExhaustedBeforeValidation).toBe(true);
+      expect(budget.exhausted).toBe(true);
+
+      // Re-request cached INVALID candidate even with budget.exhausted === true
+      const hitInvalidAt64 = validateCandidateWithGlobalBudget({
+        candidate: invalidCandidate,
+        validationContext: validCtx,
+        format: 'interval',
+        validationBudget: budget,
+        validationCache: cache
+      });
+      expect(hitInvalidAt64.ok).toBe(false);
+      expect(hitInvalidAt64.errors.length).toBeGreaterThan(0);
+      expect(hitInvalidAt64.cacheHit).toBe(true);
+      expect(hitInvalidAt64.consumedValidationAttempt).toBe(false);
+      expect(hitInvalidAt64.budgetExhaustedBeforeValidation).toBe(false);
+
+      expect(validatorSpy).not.toHaveBeenCalled();
+      expect(budget.used).toBe(64);
+      expect(budget.attemptsByFormat.interval).toBe(64);
+    });
+
+    it('Test B: blocca cache miss con budget a 64 senza invocare validateGeneratedMetcon né creare entry in cache', () => {
+      const budget = createGlobalValidationBudget();
+      const cache = createMetconValidationCache({
+        sourceVariants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym
+      });
+      const ivOptions: MetconIntervalOptions = {
+        repeatMode: 'full_sequence',
+        restMode: 'none',
+        rounds: 3,
+        prescriptionUnitMode: 'timed_if_available'
+      };
+      const built = buildIntervalCandidateFromComposer({
+        functionalIds: ['air_squat'],
+        cardioIds: ['air_bike'],
+        options: ivOptions,
+        seed: 'r1-test-b'
+      });
+
+      for (let i = 0; i < 64; i++) {
+        validateCandidateWithGlobalBudget({
+          candidate: {
+            ...built.candidate,
+            targetRounds: 300 + i,
+            intervalSequence: { ...built.composed.intervalSequence, rounds: 300 + i }
+          },
+          validationContext: makeValidationContext(
+            built.sourceVariants,
+            built.composed,
+            { ...ivOptions, rounds: 300 + i },
+            { precomputedIntervalPlan: undefined }
+          ),
+          format: 'interval',
+          validationBudget: budget,
+          validationCache: cache
+        });
+      }
+
+      expect(budget.used).toBe(64);
+      const beforeMissStats = cache.getStats();
+
+      const uncachedCandidate: IntervalGeneratedMetcon = {
+        ...built.candidate,
+        targetRounds: 777,
+        intervalSequence: { ...built.composed.intervalSequence, rounds: 777 }
+      };
+      const uncachedCtx = makeValidationContext(
+        built.sourceVariants,
+        built.composed,
+        { ...ivOptions, rounds: 777 },
+        { precomputedIntervalPlan: undefined }
+      );
+
+      expect(cache.lookupCached(uncachedCandidate, uncachedCtx).cacheHit).toBe(false);
+
+      const validatorSpy = vi.spyOn(metconValidation, 'validateGeneratedMetcon');
+      const blocked = validateCandidateWithGlobalBudget({
+        candidate: uncachedCandidate,
+        validationContext: uncachedCtx,
+        format: 'interval',
+        validationBudget: budget,
+        validationCache: cache
+      });
+
+      expect(blocked.ok).toBe(false);
+      expect(blocked.cacheHit).toBe(false);
+      expect(blocked.consumedValidationAttempt).toBe(false);
+      expect(blocked.budgetExhaustedBeforeValidation).toBe(true);
+      expect(blocked.errors[0]).toContain('Budget massimo di validazione');
+      expect(budget.used).toBe(64);
+      expect(budget.exhausted).toBe(true);
+      expect(validatorSpy).not.toHaveBeenCalled();
+
+      // No cache entry created and stats not polluted
+      expect(cache.lookupCached(uncachedCandidate, uncachedCtx).cacheHit).toBe(false);
+      expect(cache.getStats()).toEqual(beforeMissStats);
+    });
+
+    it('Test C: più cache hit successive non incrementano mai validationBudget.used', () => {
+      const budget = createGlobalValidationBudget();
+      const cache = createMetconValidationCache({
+        sourceVariants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym
+      });
+      const amrap = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'amrap',
+        durationMin: 12,
+        seed: 'r1-test-c'
+      });
+      const ctx: MetconValidationContext = {
+        requestedDurationMin: 12,
+        expectedFormat: 'amrap',
+        sourceVariants: INITIAL_EXERCISE_VARIANTS,
+        hardFilterContext: { inventory: fullGym, format: 'amrap' }
+      };
+
+      const first = validateCandidateWithGlobalBudget({
+        candidate: amrap,
+        validationContext: ctx,
+        format: 'amrap',
+        validationBudget: budget,
+        validationCache: cache
+      });
+      expect(first.consumedValidationAttempt).toBe(true);
+      expect(budget.used).toBe(1);
+
+      const validatorSpy = vi.spyOn(metconValidation, 'validateGeneratedMetcon');
+      for (let i = 0; i < 5; i++) {
+        const hit = validateCandidateWithGlobalBudget({
+          candidate: amrap,
+          validationContext: ctx,
+          format: 'amrap',
+          validationBudget: budget,
+          validationCache: cache
+        });
+        expect(hit.ok).toBe(true);
+        expect(hit.cacheHit).toBe(true);
+        expect(hit.consumedValidationAttempt).toBe(false);
+        expect(hit.budgetExhaustedBeforeValidation).toBe(false);
+      }
+
+      expect(validatorSpy).not.toHaveBeenCalled();
+      expect(budget.used).toBe(1);
+      expect(budget.attemptsByFormat).toEqual({ amrap: 1 });
+      expect(cache.getStats().hits).toBe(5);
+      expect(cache.getStats().misses).toBe(1);
+    });
+
+    it('Test D: cache miss con budget < 64 esegue esattamente una validazione e consuma un solo tentativo', () => {
+      const budget = createGlobalValidationBudget();
+      const cache = createMetconValidationCache({
+        sourceVariants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym
+      });
+      const built = buildIntervalCandidateFromComposer({
+        functionalIds: ['air_squat'],
+        cardioIds: ['air_bike'],
+        options: { rounds: 3 },
+        seed: 'r1-test-d'
+      });
+      const ctx = makeValidationContext(built.sourceVariants, built.composed, { rounds: 3 });
+
+      const validatorSpy = vi.spyOn(metconValidation, 'validateGeneratedMetcon');
+      const res = validateCandidateWithGlobalBudget({
+        candidate: built.candidate,
+        validationContext: ctx,
+        format: 'interval',
+        validationBudget: budget,
+        validationCache: cache
+      });
+
+      expect(validatorSpy).toHaveBeenCalledTimes(1);
+      expect(res.ok).toBe(true);
+      expect(res.cacheHit).toBe(false);
+      expect(res.consumedValidationAttempt).toBe(true);
+      expect(res.budgetExhaustedBeforeValidation).toBe(false);
+      expect(budget.used).toBe(1);
+      expect(budget.attemptsByFormat.interval).toBe(1);
+      expect(cache.getStats().misses).toBe(1);
+      expect(cache.getStats().uniqueInputs).toBe(1);
+      expect(cache.lookupCached(built.candidate, ctx).cacheHit).toBe(true);
+    });
+
+    it('Test E: preserva chiavi v1| legacy, v2|interval|, isolamento contesti e riutilizzo/invalidazione precomputedIntervalPlan', () => {
+      const budget = createGlobalValidationBudget();
+      const cache = createMetconValidationCache({
+        sourceVariants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym
+      });
+
+      const amrap = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'amrap',
+        durationMin: 12,
+        seed: 'r1-test-e-amrap'
+      });
+      const amrapCtx: MetconValidationContext = {
+        requestedDurationMin: 12,
+        expectedFormat: 'amrap',
+        sourceVariants: INITIAL_EXERCISE_VARIANTS,
+        hardFilterContext: { inventory: fullGym, format: 'amrap' }
+      };
+      const legacyKey = buildCanonicalMetconValidationKey(amrap, amrapCtx);
+      expect(legacyKey).not.toBeNull();
+      expect(legacyKey!.startsWith('v1|')).toBe(true);
+
+      const ivOptions: MetconIntervalOptions = {
+        repeatMode: 'full_sequence',
+        restMode: 'none',
+        rounds: 2,
+        prescriptionUnitMode: 'timed_only'
+      };
+      const built = buildIntervalCandidateFromComposer({
+        functionalIds: ['timed_functional_interval_fixture'],
+        cardioIds: ['air_bike'],
+        options: ivOptions,
+        seed: 'r1-test-e-iv'
+      });
+      const ctxBase = makeValidationContext(
+        built.sourceVariants,
+        built.composed,
+        ivOptions,
+        { cardioPolicy: 'required' }
+      );
+      const ivKeyBase = buildCanonicalMetconValidationKey(built.candidate, ctxBase);
+      expect(ivKeyBase).not.toBeNull();
+      expect(ivKeyBase!.startsWith('v2|interval|')).toBe(true);
+
+      // Context isolation: cardioPolicy change alters canonical key and prevents false cache hit
+      const ctxProhibited = makeValidationContext(
+        built.sourceVariants,
+        built.composed,
+        ivOptions,
+        { cardioPolicy: 'prohibited' }
+      );
+      const ivKeyProhibited = buildCanonicalMetconValidationKey(built.candidate, ctxProhibited);
+      expect(ivKeyProhibited).not.toBe(ivKeyBase);
+
+      // Tampered precomputedIntervalPlan alters key and invalidates cached validity
+      const tamperedPlan: intervalEngine.IntervalExecutionPlan = {
+        ...built.composed.executionPlan,
+        steps: built.composed.executionPlan.steps.map((s, idx) =>
+          idx === 0 && s.kind === 'work' ? { ...s, durationSec: s.durationSec + 10 } : s
+        )
+      };
+      const ctxTampered = makeValidationContext(
+        built.sourceVariants,
+        built.composed,
+        ivOptions,
+        { cardioPolicy: 'required', precomputedIntervalPlan: tamperedPlan }
+      );
+      expect(buildCanonicalMetconValidationKey(built.candidate, ctxTampered)).not.toBe(ivKeyBase);
+
+      const planSpy = vi.spyOn(intervalEngine, 'buildIntervalExecutionPlan');
+
+      const rBase = validateCandidateWithGlobalBudget({
+        candidate: built.candidate,
+        validationContext: ctxBase,
+        format: 'interval',
+        validationBudget: budget,
+        validationCache: cache
+      });
+      expect(rBase.ok).toBe(true);
+      expect(rBase.cacheHit).toBe(false);
+      // Precomputed plan reused without recomputing buildIntervalExecutionPlan
+      expect(planSpy).not.toHaveBeenCalled();
+
+      const rProhibited = validateCandidateWithGlobalBudget({
+        candidate: built.candidate,
+        validationContext: ctxProhibited,
+        format: 'interval',
+        validationBudget: budget,
+        validationCache: cache
+      });
+      expect(rProhibited.ok).toBe(false);
+      expect(rProhibited.cacheHit).toBe(false);
+
+      const rTampered = validateCandidateWithGlobalBudget({
+        candidate: built.candidate,
+        validationContext: ctxTampered,
+        format: 'interval',
+        validationBudget: budget,
+        validationCache: cache
+      });
+      expect(rTampered.ok).toBe(false);
+      expect(rTampered.cacheHit).toBe(false);
+
+      // Original valid context hits cache directly
+      const rBaseRepeat = validateCandidateWithGlobalBudget({
+        candidate: built.candidate,
+        validationContext: ctxBase,
+        format: 'interval',
+        validationBudget: budget,
+        validationCache: cache
+      });
+      expect(rBaseRepeat.ok).toBe(true);
+      expect(rBaseRepeat.cacheHit).toBe(true);
+      expect(budget.used).toBe(3);
     });
   });
 });

@@ -906,7 +906,26 @@ export interface MetconValidationCacheStats {
   readonly duplicateInputsSkipped: number;
 }
 
+export type MetconValidationCacheLookup =
+  | {
+      readonly cacheHit: true;
+      readonly key: string;
+      readonly result: MetconValidationResult;
+    }
+  | {
+      readonly cacheHit: false;
+      readonly key: string | null;
+    };
+
 export interface MetconValidationCache {
+  lookupCached(
+    candidate: AnyGeneratedMetcon,
+    context: MetconValidationContext
+  ): MetconValidationCacheLookup;
+  storeValidationResult(
+    key: string | null,
+    result: MetconValidationResult
+  ): void;
   validate(
     candidate: AnyGeneratedMetcon,
     context: MetconValidationContext
@@ -951,48 +970,81 @@ export function createMetconValidationCache(params?: {
     }
   }
 
-  return {
-    validate(candidate, context) {
-      const canReusePrecomputed =
-        precomputedContextKey !== undefined &&
-        context.sourceVariants === params?.sourceVariants &&
-        context.hardFilterContext.inventory === params?.inventory &&
-        context.hardFilterContext.contextAnalysis === params?.contextAnalysis &&
-        context.hardFilterContext.bodyweightOnly === params?.bodyweightOnly &&
-        context.hardFilterContext.userLevel === params?.userLevel &&
-        context.hardFilterContext.excludeHighImpactPostFatigue ===
-          params?.excludeHighImpactPostFatigue &&
-        context.hardFilterContext.excludedRedundancyGroups ===
-          params?.excludedRedundancyGroups;
+  const resolveKey = (
+    candidate: AnyGeneratedMetcon,
+    context: MetconValidationContext
+  ): string | null => {
+    const canReusePrecomputed =
+      precomputedContextKey !== undefined &&
+      context.sourceVariants === params?.sourceVariants &&
+      context.hardFilterContext.inventory === params?.inventory &&
+      context.hardFilterContext.contextAnalysis === params?.contextAnalysis &&
+      context.hardFilterContext.bodyweightOnly === params?.bodyweightOnly &&
+      context.hardFilterContext.userLevel === params?.userLevel &&
+      context.hardFilterContext.excludeHighImpactPostFatigue ===
+        params?.excludeHighImpactPostFatigue &&
+      context.hardFilterContext.excludedRedundancyGroups ===
+        params?.excludedRedundancyGroups;
 
-      const key = buildCanonicalMetconValidationKey(candidate, context, {
-        ...(variantById && context.sourceVariants === params?.sourceVariants
-          ? { variantById }
-          : {}),
-        ...(canReusePrecomputed ? { precomputedContextKey } : {})
+    return buildCanonicalMetconValidationKey(candidate, context, {
+      ...(variantById && context.sourceVariants === params?.sourceVariants
+        ? { variantById }
+        : {}),
+      ...(canReusePrecomputed ? { precomputedContextKey } : {})
+    });
+  };
+
+  const lookupCached = (
+    candidate: AnyGeneratedMetcon,
+    context: MetconValidationContext
+  ): MetconValidationCacheLookup => {
+    const key = resolveKey(candidate, context);
+    if (key !== null) {
+      const cached = entries.get(key);
+      if (cached !== undefined) {
+        hits++;
+        return {
+          cacheHit: true,
+          key,
+          result: { ok: cached.ok, errors: [...cached.errors] }
+        };
+      }
+    }
+    return {
+      cacheHit: false,
+      key
+    };
+  };
+
+  const storeValidationResult = (
+    key: string | null,
+    result: MetconValidationResult
+  ): void => {
+    misses++;
+    if (key !== null) {
+      entries.set(key, {
+        ok: result.ok,
+        errors: Object.freeze([...result.errors])
       });
+    } else {
+      uncacheableUniqueCalls++;
+    }
+  };
 
-      if (key !== null) {
-        const cached = entries.get(key);
-        if (cached !== undefined) {
-          hits++;
-          return {
-            result: { ok: cached.ok, errors: [...cached.errors] },
-            cacheHit: true
-          };
-        }
+  return {
+    lookupCached,
+    storeValidationResult,
+    validate(candidate, context) {
+      const lookup = lookupCached(candidate, context);
+      if (lookup.cacheHit) {
+        return {
+          result: lookup.result,
+          cacheHit: true
+        };
       }
 
-      misses++;
       const fresh = metconValidation.validateGeneratedMetcon(candidate, context);
-      if (key !== null) {
-        entries.set(key, {
-          ok: fresh.ok,
-          errors: Object.freeze([...fresh.errors])
-        });
-      } else {
-        uncacheableUniqueCalls++;
-      }
+      storeValidationResult(lookup.key, fresh);
 
       return {
         result: fresh,
@@ -1059,9 +1111,10 @@ export function getGlobalBudgetDiagnosticsFields(
 
 /**
  * Runs a single validation through the shared global `64`-attempt budget and
- * `MetconValidationCache`. Never introduces a separate format budget, checks the
- * budget cap before validating, increments `used` exclusively on cache miss,
- * and never increments beyond `budget.maxAttempts`.
+ * `MetconValidationCache`. Executes a pure cache-only lookup first so cache hits
+ * are always served without consuming budget (even when `used === maxAttempts`),
+ * checks the budget limit exclusively on cache miss, executes validation once,
+ * increments the global counter once, and stores the validated result in cache.
  */
 export function validateCandidateWithGlobalBudget(params: {
   candidate: AnyGeneratedMetcon;
@@ -1084,6 +1137,29 @@ export function validateCandidateWithGlobalBudget(params: {
     validationCache
   } = params;
 
+  // 1. Ricerca cache-only del candidato (mai bloccata dal budget)
+  const cachedLookup = validationCache.lookupCached(candidate, validationContext);
+  if (cachedLookup.cacheHit) {
+    const cachedResult = cachedLookup.result;
+    if (!cachedResult.ok) {
+      return {
+        ok: false,
+        errors: cachedResult.errors,
+        consumedValidationAttempt: false,
+        cacheHit: true,
+        budgetExhaustedBeforeValidation: false
+      };
+    }
+    return {
+      ok: true,
+      errors: [],
+      consumedValidationAttempt: false,
+      cacheHit: true,
+      budgetExhaustedBeforeValidation: false
+    };
+  }
+
+  // 2. Verifica del budget esclusivamente in caso di cache miss
   if (validationBudget.used >= validationBudget.maxAttempts) {
     validationBudget.exhausted = true;
     return {
@@ -1097,23 +1173,26 @@ export function validateCandidateWithGlobalBudget(params: {
     };
   }
 
-  const { result: validation, cacheHit } = validationCache.validate(
+  // 3. Esecuzione della validazione effettiva
+  const validation = metconValidation.validateGeneratedMetcon(
     candidate,
     validationContext
   );
 
-  if (!cacheHit) {
-    validationBudget.used++;
-    validationBudget.attemptsByFormat[format] =
-      (validationBudget.attemptsByFormat[format] ?? 0) + 1;
-  }
+  // 4. Incremento del contatore globale per la validazione effettivamente eseguita
+  validationBudget.used++;
+  validationBudget.attemptsByFormat[format] =
+    (validationBudget.attemptsByFormat[format] ?? 0) + 1;
+
+  // 5. Memorizzazione del risultato nella cache
+  validationCache.storeValidationResult(cachedLookup.key, validation);
 
   if (!validation.ok) {
     return {
       ok: false,
       errors: validation.errors,
-      consumedValidationAttempt: !cacheHit,
-      cacheHit,
+      consumedValidationAttempt: true,
+      cacheHit: false,
       budgetExhaustedBeforeValidation: false
     };
   }
@@ -1121,8 +1200,8 @@ export function validateCandidateWithGlobalBudget(params: {
   return {
     ok: true,
     errors: [],
-    consumedValidationAttempt: !cacheHit,
-    cacheHit,
+    consumedValidationAttempt: true,
+    cacheHit: false,
     budgetExhaustedBeforeValidation: false
   };
 }
