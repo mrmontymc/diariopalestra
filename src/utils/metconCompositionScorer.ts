@@ -57,8 +57,16 @@ export interface ScoredCompositionResult {
   readonly summaryRationale: readonly string[];
 }
 
+export type ScorableCandidateTuple =
+  | CandidateTuple
+  | {
+      readonly functionals: readonly MetconCandidate[];
+      readonly cardios?: readonly MetconCandidate[];
+      readonly cardio?: MetconCandidate;
+    };
+
 export interface ScoreCompositionParams {
-  readonly tuple: CandidateTuple;
+  readonly tuple: ScorableCandidateTuple;
   readonly profile?: ConditioningProfileRuleSet | null;
   readonly context?: MetconEngineContext | null;
   readonly intensity?: MetconIntensityLevel | null;
@@ -113,20 +121,29 @@ function compareCandidatesByVariantId(a: MetconCandidate, b: MetconCandidate): n
   return a.variantId < b.variantId ? -1 : 1;
 }
 
-/**
- * Canonically sorts all movements in the tuple to guarantee
- * strict order-independence across all evaluation dimensions.
- */
-function getCanonicalMovements(tuple: CandidateTuple): readonly MetconCandidate[] {
-  const list = [...tuple.functionals];
-  if (tuple.cardio) {
-    list.push(tuple.cardio);
-  }
+function getCanonicalCardios(tuple: ScorableCandidateTuple): readonly MetconCandidate[] {
+  const raw = Array.isArray(tuple.cardios)
+    ? tuple.cardios
+    : tuple.cardio
+      ? [tuple.cardio]
+      : [];
+  if (raw.length === 0) return Object.freeze([]);
+  const list = raw.filter((c): c is MetconCandidate => Boolean(c));
   list.sort(compareCandidatesByVariantId);
   return Object.freeze(list);
 }
 
-function getCanonicalFunctionals(tuple: CandidateTuple): readonly MetconCandidate[] {
+/**
+ * Canonically sorts all movements in the tuple to guarantee
+ * strict order-independence across all evaluation dimensions.
+ */
+function getCanonicalMovements(tuple: ScorableCandidateTuple): readonly MetconCandidate[] {
+  const list = [...tuple.functionals, ...getCanonicalCardios(tuple)];
+  list.sort(compareCandidatesByVariantId);
+  return Object.freeze(list);
+}
+
+function getCanonicalFunctionals(tuple: ScorableCandidateTuple): readonly MetconCandidate[] {
   const list = [...tuple.functionals];
   list.sort(compareCandidatesByVariantId);
   return Object.freeze(list);
@@ -727,7 +744,7 @@ function scoreJointSpinalStress(
  * - Missing technical complexity or pattern results in score: null and partially_evaluable/not_evaluable.
  */
 function scoreProfileAffinity(
-  tuple: CandidateTuple,
+  hasCardio: boolean,
   functionals: readonly MetconCandidate[],
   profile?: ConditioningProfileRuleSet | null
 ): DimensionScoreDetail {
@@ -835,8 +852,7 @@ function scoreProfileAffinity(
     `Affinità pattern funzionali per "${profile.id}": ${(patternAffinity * 100).toFixed(0)}%.`
   );
 
-  // 2. Cyclic cardio role affinity
-  const hasCardio = tuple.cardio !== undefined;
+  // 2. Cyclic cardio role affinity (strictly binary presence/absence per DA-2)
   let cardioAffinity = 1.0;
 
   if (profile.cyclicCardioRole === 'optional') {
@@ -1478,13 +1494,15 @@ function scoreContextSynergy(
  */
 export function scoreComposition(params: ScoreCompositionParams): ScoredCompositionResult {
   const { tuple, profile, context, freezeResult = true } = params;
+  const canonicalCardios = getCanonicalCardios(tuple);
+  const hasCardio = canonicalCardios.length > 0;
   const canonicalAllMovements = getCanonicalMovements(tuple);
   const canonicalFunctionals = getCanonicalFunctionals(tuple);
 
   const patternDetail = scoreMotorPattern(canonicalFunctionals);
   const muscleDetail = scoreMuscleDistribution(canonicalFunctionals, profile);
   const stressDetail = scoreJointSpinalStress(canonicalAllMovements, profile);
-  const profileDetail = scoreProfileAffinity(tuple, canonicalFunctionals, profile);
+  const profileDetail = scoreProfileAffinity(hasCardio, canonicalFunctionals, profile);
   const contextDetail = scoreContextSynergy(canonicalAllMovements, context);
 
   const breakdown: CompositionScoreBreakdown = freezeResult
@@ -1527,7 +1545,7 @@ export function scoreComposition(params: ScoreCompositionParams): ScoredComposit
     candidateVariantIds: freezeResult
       ? Object.freeze(canonicalAllMovements.map(m => m.variantId))
       : canonicalAllMovements.map(m => m.variantId),
-    hasCardio: tuple.cardio !== undefined,
+    hasCardio,
     summaryRationale: freezeResult ? Object.freeze(summaryRationale) : summaryRationale,
   };
 

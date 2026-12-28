@@ -12,6 +12,7 @@ import {
   resolveHardFilterPolicyFromConstraints,
   type ResolvedMetconHardPolicy,
 } from './metconHardFilter';
+import { METCON_MAX_TOTAL_MOVEMENTS } from './metconProfiles';
 import { createMulberry32Prng, hashSeedToUint32 } from './metconSeed';
 
 export type MetconCardioStructuralPolicy =
@@ -22,6 +23,11 @@ export type MetconCardioStructuralPolicy =
 
 export interface CandidateTuple {
   readonly functionals: readonly MetconCandidate[];
+  readonly cardios: readonly MetconCandidate[];
+  /**
+   * Read-only compatibility projection derived strictly from `cardios`:
+   * returns `cardios[0]` only when `cardios.length === 1`, otherwise `undefined`.
+   */
   readonly cardio?: MetconCandidate;
 }
 
@@ -42,9 +48,20 @@ export interface GenerateMetconSpaceParams {
   readonly functionalCandidates: readonly MetconCandidate[];
   readonly cardioCandidates: readonly MetconCandidate[];
   readonly targetFunctionalCount: number;
+  readonly targetCardioCount?: number;
   readonly constraints?: MetconConstraintSet | null;
   readonly options?: MetconSpaceGeneratorOptions;
 }
+
+export type MetconSpaceInfeasibleReason =
+  | 'invalid_functional_count'
+  | 'invalid_cardio_count'
+  | 'zero_functionals_not_allowed'
+  | 'zero_total_movements'
+  | 'total_movements_exceeds_max'
+  | 'cardio_policy_conflict'
+  | 'insufficient_functional_candidates'
+  | 'insufficient_cardio_candidates';
 
 export interface MetconSpaceGenerationDiagnostics {
   readonly initialFunctionalCount: number;
@@ -64,6 +81,8 @@ export interface MetconSpaceGenerationDiagnostics {
   readonly explorationBudgetExhausted: boolean;
   readonly tupleBudgetExhausted: boolean;
   readonly stoppedEarly: boolean;
+  readonly requestInfeasible: boolean;
+  readonly infeasibleReason: MetconSpaceInfeasibleReason | null;
 }
 
 export interface GenerateMetconSpaceResult {
@@ -737,37 +756,65 @@ function buildStratifiedSearchOrder(
 
 function makeTuple(
   functionals: readonly MetconCandidate[],
-  cardio: MetconCandidate | undefined,
+  cardios: readonly MetconCandidate[],
   freezeTuples: boolean
 ): CandidateTuple {
-  if (!freezeTuples) {
-    return { functionals: [...functionals], cardio };
-  }
-  return Object.freeze({
-    functionals: Object.freeze([...functionals]),
-    cardio,
+  const canonicalFunctionals = [...functionals].sort(compareCandidatesByVariantId);
+  const canonicalCardios = [...cardios].sort(compareCandidatesByVariantId);
+
+  const tupleObj = {
+    functionals: freezeTuples ? Object.freeze(canonicalFunctionals) : canonicalFunctionals,
+    cardios: freezeTuples ? Object.freeze(canonicalCardios) : canonicalCardios,
+  } as {
+    readonly functionals: readonly MetconCandidate[];
+    readonly cardios: readonly MetconCandidate[];
+    readonly cardio?: MetconCandidate;
+  };
+
+  // Single source of truth: `cardio` is a read-only projection strictly derived from `cardios`.
+  Object.defineProperty(tupleObj, 'cardio', {
+    enumerable: true,
+    configurable: false,
+    get() {
+      return tupleObj.cardios.length === 1 ? tupleObj.cardios[0] : undefined;
+    },
   });
+
+  return freezeTuples ? Object.freeze(tupleObj) : tupleObj;
+}
+
+function computeBinomialCoefficient(n: number, r: number): number {
+  if (r < 0 || r > n) return 0;
+  if (r === 0 || r === n) return 1;
+  const k = Math.min(r, n - r);
+  let result = 1;
+  for (let i = 1; i <= k; i++) {
+    result = Math.floor((result * (n - i + 1)) / i);
+  }
+  return result;
 }
 
 /**
  * Computes a deterministic, machine-independent exploration step budget derived
- * strictly from explicit pool sizes, arity `k`, cardio policy, and tuple cap `T`.
+ * strictly from explicit pool sizes, arity `k`, optional `targetCardioCount`,
+ * cardio policy, and tuple cap `T`.
  *
- * Formula (no arbitrary magic coefficients):
+ * When `targetCardioCount === undefined`, preserves the exact legacy mono-cardio formula:
  * - Let `F = boundedFunctionalPoolSize`, `k = targetFunctionalCount`, `C = boundedCardioPoolSize`.
  * - Nominal cardio checks per leaf: `0` if `prohibited`, else `C`.
  * - Nominal tuple emission attempts per leaf: `1` if `prohibited`, `max(1, C)` if `required`, else `C + 1`.
  * - Minimum leaves required to fill tuple budget `T`: `L = ceil(T / emitAttemptsPerLeaf)`.
  * - Exact upper bound on internal DFS prefix nodes: `sum_{d=0}^{k-1} C(F, d)`.
  * - Total step budget: `(min(maxInternalNodes, L * k) + L) + L * (1 + cardioChecksPerLeaf + emitAttemptsPerLeaf)`.
- *   This guarantees enough steps to reach `T` productive tuples while terminating
- *   unproductive DFS exploration (e.g. `cardioPolicy: 'required'` with incompatible cardio)
- *   strictly within the derived budget even when 0 tuples are emitted.
+ *
+ * When `targetCardioCount` is explicitly provided (`c >= 0`), extends the exact combinatorial
+ * derivation to `c`-ary cardio selection (`C(C, c)` combinations and `sum_{d=0}^{c} C(C, d)` cardio DFS nodes).
  */
 export function computeMaxExplorationBudget(params: {
   readonly boundedFunctionalPoolSize: number;
   readonly targetFunctionalCount: number;
   readonly boundedCardioPoolSize: number;
+  readonly targetCardioCount?: number;
   readonly cardioPolicy: MetconCardioStructuralPolicy;
   readonly maxTuplesBudget: number | null;
   readonly explicitMaxExplorationSteps?: number;
@@ -776,6 +823,7 @@ export function computeMaxExplorationBudget(params: {
     boundedFunctionalPoolSize: F,
     targetFunctionalCount: k,
     boundedCardioPoolSize: C,
+    targetCardioCount,
     cardioPolicy,
     maxTuplesBudget: T,
     explicitMaxExplorationSteps,
@@ -791,6 +839,38 @@ export function computeMaxExplorationBudget(params: {
 
   if (T === null) {
     return null;
+  }
+
+  if (targetCardioCount !== undefined) {
+    const c = targetCardioCount;
+    const cardioChecksPerLeaf = c === 0 ? 0 : C;
+    const cardioCombos = c === 0 ? 1 : computeBinomialCoefficient(C, c);
+    const emitAttemptsPerLeaf = Math.max(1, cardioCombos);
+
+    let cardioNodesPerLeaf = 0;
+    if (c > 0) {
+      for (let d = 0; d <= c && d <= C; d++) {
+        cardioNodesPerLeaf += computeBinomialCoefficient(C, d);
+      }
+    }
+
+    const minLeavesForT = k === 0 ? 1 : Math.ceil(T / emitAttemptsPerLeaf);
+
+    let maxFnDfsNodes = 1;
+    if (k > 0) {
+      let maxInternalFnNodes = 1; // root backtrack(0)
+      let binom = 1;
+      for (let d = 1; d < k && d <= F; d++) {
+        binom = Math.floor((binom * (F - d + 1)) / d);
+        maxInternalFnNodes += binom;
+      }
+      maxFnDfsNodes = Math.min(maxInternalFnNodes, minLeavesForT * k) + minLeavesForT;
+    }
+
+    const opsPerLeaf =
+      1 + cardioChecksPerLeaf + cardioNodesPerLeaf + emitAttemptsPerLeaf;
+
+    return maxFnDfsNodes + minLeavesForT * opsPerLeaf;
   }
 
   const cardioChecksPerLeaf = cardioPolicy === 'prohibited' ? 0 : C;
@@ -825,11 +905,14 @@ export function computeMaxExplorationBudget(params: {
  *   enforced across DFS nodes visited, leaf combinations evaluated, cardio compatibility checks,
  *   and tuple emission attempts. Stops immediately even when 0 tuples have been emitted.
  * - Structural tuple invariants:
- *   1. Zero duplicate variantIds within any tuple.
- *   2. At most 1 candidate per redundancyGroup within any tuple.
+ *   1. Zero duplicate variantIds within any tuple (across functionals and cardios).
+ *   2. At most 1 candidate per redundancyGroup within any tuple (across functionals and cardios).
  *   3. Exact functional count matches targetFunctionalCount (never relaxed).
- *   4. Each emitted `tuple.functionals` is canonically sorted by `variantId`.
- *   5. Cardio structural policy respected (`required`, `prohibited`, `optional`, `prefer_if_available`).
+ *   4. When targetCardioCount is specified, exact cardio count matches targetCardioCount (never relaxed)
+ *      and total movements <= METCON_MAX_TOTAL_MOVEMENTS (6).
+ *   5. Each emitted `tuple.functionals` and `tuple.cardios` is canonically sorted by `variantId`.
+ *   6. `tuple.cardio` is a strict read-only compatibility projection when `cardios.length === 1`.
+ *   7. Cardio structural policy respected (`required`, `prohibited`, `optional`, `prefer_if_available`).
  * - Deterministic, input-order-independent deduplication & redundancy-aware stratified pool bounding.
  * - Zero input mutations, zero Math.random(), zero timestamps, zero global state.
  */
@@ -840,6 +923,7 @@ export function generateCandidateSpaceWithDiagnostics(
     functionalCandidates,
     cardioCandidates,
     targetFunctionalCount,
+    targetCardioCount,
     constraints,
     options,
   } = params;
@@ -865,7 +949,8 @@ export function generateCandidateSpaceWithDiagnostics(
     rejectedCount: number,
     boundedFnCount = 0,
     boundedCrCount = 0,
-    maxExpBudget: number | null = explicitMaxExplorationSteps ?? null
+    maxExpBudget: number | null = explicitMaxExplorationSteps ?? null,
+    infeasibleReason: MetconSpaceInfeasibleReason | null = null
   ): GenerateMetconSpaceResult => ({
     tuples: freezeTuples ? Object.freeze([]) : [],
     diagnostics: {
@@ -886,16 +971,61 @@ export function generateCandidateSpaceWithDiagnostics(
       explorationBudgetExhausted: false,
       tupleBudgetExhausted: false,
       stoppedEarly: false,
+      requestInfeasible: infeasibleReason !== null,
+      infeasibleReason,
     },
   });
 
   const allowZeroFunctionals = options?.allowZeroFunctionals === true;
 
   if (!Number.isInteger(targetFunctionalCount) || targetFunctionalCount < 0) {
-    return buildEmptyResult(0);
+    return buildEmptyResult(0, 0, 0, explicitMaxExplorationSteps ?? null, 'invalid_functional_count');
+  }
+  if (
+    targetCardioCount !== undefined &&
+    (!Number.isInteger(targetCardioCount) || targetCardioCount < 0)
+  ) {
+    return buildEmptyResult(0, 0, 0, explicitMaxExplorationSteps ?? null, 'invalid_cardio_count');
   }
   if (targetFunctionalCount === 0 && !allowZeroFunctionals) {
-    return buildEmptyResult(0);
+    return buildEmptyResult(
+      0,
+      0,
+      0,
+      explicitMaxExplorationSteps ?? null,
+      'zero_functionals_not_allowed'
+    );
+  }
+  if (targetCardioCount !== undefined) {
+    const totalRequested = targetFunctionalCount + targetCardioCount;
+    if (totalRequested === 0) {
+      return buildEmptyResult(
+        0,
+        0,
+        0,
+        explicitMaxExplorationSteps ?? null,
+        'zero_total_movements'
+      );
+    }
+    if (totalRequested > METCON_MAX_TOTAL_MOVEMENTS) {
+      return buildEmptyResult(
+        0,
+        0,
+        0,
+        explicitMaxExplorationSteps ?? null,
+        'total_movements_exceeds_max'
+      );
+    }
+  }
+
+  const effectiveCardioPolicy = resolveCardioPolicy(constraints, options);
+  if (targetCardioCount !== undefined) {
+    if (effectiveCardioPolicy === 'prohibited' && targetCardioCount > 0) {
+      return buildEmptyResult(0, 0, 0, explicitMaxExplorationSteps ?? null, 'cardio_policy_conflict');
+    }
+    if (effectiveCardioPolicy === 'required' && targetCardioCount === 0) {
+      return buildEmptyResult(0, 0, 0, explicitMaxExplorationSteps ?? null, 'cardio_policy_conflict');
+    }
   }
 
   const excludedVariantIdsSet = new Set<string>(
@@ -952,7 +1082,27 @@ export function generateCandidateSpaceWithDiagnostics(
       Math.max(0, initialCardioCount - validCardioAll.length);
 
   if (!isZeroFunctionalMode && validFunctionalsAll.length < targetFunctionalCount) {
-    return buildEmptyResult(candidatesRejectedByConstraints);
+    return buildEmptyResult(
+      candidatesRejectedByConstraints,
+      0,
+      0,
+      explicitMaxExplorationSteps ?? null,
+      'insufficient_functional_candidates'
+    );
+  }
+
+  if (
+    targetCardioCount !== undefined &&
+    targetCardioCount > 0 &&
+    validCardioAll.length < targetCardioCount
+  ) {
+    return buildEmptyResult(
+      candidatesRejectedByConstraints,
+      0,
+      0,
+      explicitMaxExplorationSteps ?? null,
+      'insufficient_cardio_candidates'
+    );
   }
 
   const maxFnPool =
@@ -983,36 +1133,51 @@ export function generateCandidateSpaceWithDiagnostics(
       ? buildStratifiedSearchOrder(validCardioAll, maxCrPool, boundingSeed, 'cardio')
       : [...validCardioAll];
 
-  const effectiveCardioPolicy = resolveCardioPolicy(constraints, options);
-
   const maxExplorationBudget = computeMaxExplorationBudget({
     boundedFunctionalPoolSize: searchOrderFunctionals.length,
     targetFunctionalCount,
     boundedCardioPoolSize: searchOrderCardio.length,
+    targetCardioCount,
     cardioPolicy: effectiveCardioPolicy,
     maxTuplesBudget,
     explicitMaxExplorationSteps,
   });
 
-  if (
-    isZeroFunctionalMode &&
-    (effectiveCardioPolicy === 'prohibited' || searchOrderCardio.length === 0)
-  ) {
-    return buildEmptyResult(
-      candidatesRejectedByConstraints,
-      0,
-      searchOrderCardio.length,
-      maxExplorationBudget
-    );
-  }
+  if (targetCardioCount !== undefined) {
+    if (targetCardioCount > 0 && searchOrderCardio.length < targetCardioCount) {
+      return buildEmptyResult(
+        candidatesRejectedByConstraints,
+        searchOrderFunctionals.length,
+        searchOrderCardio.length,
+        maxExplorationBudget,
+        'insufficient_cardio_candidates'
+      );
+    }
+  } else {
+    if (
+      isZeroFunctionalMode &&
+      (effectiveCardioPolicy === 'prohibited' || searchOrderCardio.length === 0)
+    ) {
+      return buildEmptyResult(
+        candidatesRejectedByConstraints,
+        0,
+        searchOrderCardio.length,
+        maxExplorationBudget,
+        effectiveCardioPolicy === 'prohibited'
+          ? 'cardio_policy_conflict'
+          : 'insufficient_cardio_candidates'
+      );
+    }
 
-  if (effectiveCardioPolicy === 'required' && searchOrderCardio.length === 0) {
-    return buildEmptyResult(
-      candidatesRejectedByConstraints,
-      searchOrderFunctionals.length,
-      0,
-      maxExplorationBudget
-    );
+    if (effectiveCardioPolicy === 'required' && searchOrderCardio.length === 0) {
+      return buildEmptyResult(
+        candidatesRejectedByConstraints,
+        searchOrderFunctionals.length,
+        0,
+        maxExplorationBudget,
+        'insufficient_cardio_candidates'
+      );
+    }
   }
 
   // 3. Incremental DFS backtracking with immediate redundancy pruning & dual budget cutoff
@@ -1045,7 +1210,7 @@ export function generateCandidateSpaceWithDiagnostics(
 
   const tryEmitTuple = (
     canonicalFunctionals: readonly MetconCandidate[],
-    cardioCand: MetconCandidate | undefined
+    cardioSelection: readonly MetconCandidate[]
   ): boolean => {
     if (stoppedEarly) return false;
     if (maxTuplesBudget !== null && resultTuples.length >= maxTuplesBudget) {
@@ -1057,7 +1222,7 @@ export function generateCandidateSpaceWithDiagnostics(
       return false;
     }
     tupleEmissionAttempts++;
-    resultTuples.push(makeTuple(canonicalFunctionals, cardioCand, freezeTuples));
+    resultTuples.push(makeTuple(canonicalFunctionals, cardioSelection, freezeTuples));
     if (maxTuplesBudget !== null && resultTuples.length >= maxTuplesBudget) {
       tupleBudgetExhausted = true;
       stoppedEarly = true;
@@ -1066,18 +1231,10 @@ export function generateCandidateSpaceWithDiagnostics(
     return true;
   };
 
-  function emitTuplesAtLeaf(): void {
-    if (!consumeExplorationStep()) return;
-    functionalCombinationsEvaluated++;
-
-    const canonicalFunctionals = [...currentSelection].sort(compareCandidatesByVariantId);
-    const ordinal = combinationOrdinal++;
-
-    if (effectiveCardioPolicy === 'prohibited') {
-      tryEmitTuple(canonicalFunctionals, undefined);
-      return;
-    }
-
+  function collectCompatibleCardios(
+    canonicalFunctionals: readonly MetconCandidate[],
+    ordinal: number
+  ): MetconCandidate[] | null {
     const functionalVariantIds = new Set<string>();
     const functionalGroups = new Set<string>();
     for (const f of canonicalFunctionals) {
@@ -1096,7 +1253,7 @@ export function generateCandidateSpaceWithDiagnostics(
       const isBounded = maxTuplesBudget !== null || maxExplorationBudget !== null;
       const offset = isBounded ? ordinal % cardioCount : 0;
       for (let idx = 0; idx < cardioCount; idx++) {
-        if (!consumeExplorationStep()) return;
+        if (!consumeExplorationStep()) return null;
         cardioCompatibilityChecks++;
 
         const cardio = searchOrderCardio[(idx + offset) % cardioCount];
@@ -1113,16 +1270,97 @@ export function generateCandidateSpaceWithDiagnostics(
       }
     }
 
+    return compatibleCardio;
+  }
+
+  function emitTuplesAtLeaf(): void {
+    if (!consumeExplorationStep()) return;
+    functionalCombinationsEvaluated++;
+
+    const canonicalFunctionals = [...currentSelection].sort(compareCandidatesByVariantId);
+    const ordinal = combinationOrdinal++;
+
+    if (targetCardioCount !== undefined) {
+      if (targetCardioCount === 0) {
+        tryEmitTuple(canonicalFunctionals, []);
+        return;
+      }
+
+      const compatibleCardio = collectCompatibleCardios(canonicalFunctionals, ordinal);
+      if (!compatibleCardio || compatibleCardio.length < targetCardioCount) {
+        return;
+      }
+
+      const cardioSelection: MetconCandidate[] = [];
+      const activeCardioIds = new Set<string>();
+      const activeCardioGroups = new Set<string>();
+
+      const backtrackCardio = (startIdx: number): void => {
+        if (!consumeExplorationStep()) return;
+        dfsNodesVisited++;
+
+        if (cardioSelection.length === targetCardioCount) {
+          tryEmitTuple(canonicalFunctionals, cardioSelection);
+          return;
+        }
+
+        const needed = targetCardioCount! - cardioSelection.length;
+        for (let i = startIdx; i <= compatibleCardio.length - needed; i++) {
+          if (stoppedEarly) return;
+
+          const cardioCand = compatibleCardio[i];
+          if (activeCardioIds.has(cardioCand.variantId)) {
+            tuplesDiscardedByConstraintsOrRedundancy++;
+            continue;
+          }
+          const cGroup = getCandidateRedundancyGroup(cardioCand);
+          if (cGroup !== null && activeCardioGroups.has(cGroup)) {
+            tuplesDiscardedByConstraintsOrRedundancy++;
+            continue;
+          }
+
+          activeCardioIds.add(cardioCand.variantId);
+          if (cGroup !== null) {
+            activeCardioGroups.add(cGroup);
+          }
+          cardioSelection.push(cardioCand);
+
+          backtrackCardio(i + 1);
+
+          cardioSelection.pop();
+          if (cGroup !== null) {
+            activeCardioGroups.delete(cGroup);
+          }
+          activeCardioIds.delete(cardioCand.variantId);
+
+          if (stoppedEarly) return;
+        }
+      };
+
+      backtrackCardio(0);
+      return;
+    }
+
+    if (effectiveCardioPolicy === 'prohibited') {
+      tryEmitTuple(canonicalFunctionals, []);
+      return;
+    }
+
+    const compatibleCardio = collectCompatibleCardios(canonicalFunctionals, ordinal);
+    if (!compatibleCardio) {
+      return;
+    }
+
     if (isZeroFunctionalMode) {
       for (const cardio of compatibleCardio) {
-        if (!tryEmitTuple(canonicalFunctionals, cardio)) return;
+        if (!tryEmitTuple(canonicalFunctionals, [cardio])) return;
       }
       return;
     }
 
     if (effectiveCardioPolicy === 'required') {
       for (const cardio of compatibleCardio) {
-        if (!tryEmitTuple(canonicalFunctionals, cardio)) return;
+        if (!tryEmitTuple(canonicalFunctionals, [cardio])) return;
       }
       return;
     }
@@ -1130,13 +1368,13 @@ export function generateCandidateSpaceWithDiagnostics(
     // 'optional' and 'prefer_if_available': emit primary cardio alternative + non-cardio alternative first
     // so both with-cardio and without-cardio remain represented even under small caps.
     if (compatibleCardio.length > 0) {
-      if (!tryEmitTuple(canonicalFunctionals, compatibleCardio[0])) return;
-      if (!tryEmitTuple(canonicalFunctionals, undefined)) return;
+      if (!tryEmitTuple(canonicalFunctionals, [compatibleCardio[0]])) return;
+      if (!tryEmitTuple(canonicalFunctionals, [])) return;
       for (let idx = 1; idx < compatibleCardio.length; idx++) {
-        if (!tryEmitTuple(canonicalFunctionals, compatibleCardio[idx])) return;
+        if (!tryEmitTuple(canonicalFunctionals, [compatibleCardio[idx]])) return;
       }
     } else {
-      tryEmitTuple(canonicalFunctionals, undefined);
+      tryEmitTuple(canonicalFunctionals, []);
     }
   }
 
@@ -1199,6 +1437,8 @@ export function generateCandidateSpaceWithDiagnostics(
       explorationBudgetExhausted,
       tupleBudgetExhausted,
       stoppedEarly,
+      requestInfeasible: false,
+      infeasibleReason: null,
     },
   };
 }

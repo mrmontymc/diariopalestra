@@ -76,8 +76,8 @@ function makeEntry(params: {
   const fn2 = makeCandidate(`${params.id}_f2`, false);
   const cr = params.hasCardio ? makeCandidate(`${params.id}_cr`, true) : undefined;
   const tuple: CandidateTuple = cr
-    ? { functionals: [fn1, fn2], cardio: cr }
-    : { functionals: [fn1, fn2] };
+    ? { functionals: [fn1, fn2], cardios: [cr] }
+    : { functionals: [fn1, fn2], cardios: [] };
 
   const variantIds = cr
     ? [cr.variantId, fn1.variantId, fn2.variantId].sort()
@@ -530,7 +530,7 @@ describe('M.3.2.9.3.3 — Pareto Composition Selector Unit Tests', () => {
     const fakeCardioCand = makeCandidate('not_really_cardio', false);
 
     const cardioOnlyEntry: ScoredCandidateEntry = {
-      tuple: { functionals: [], cardio: cardioCand },
+      tuple: { functionals: [], cardios: [cardioCand], cardio: cardioCand },
       scored: {
         totalScore: null,
         hasCardio: true,
@@ -550,7 +550,7 @@ describe('M.3.2.9.3.3 — Pareto Composition Selector Unit Tests', () => {
     };
 
     const completelyEmptyEntry: ScoredCandidateEntry = {
-      tuple: { functionals: [] },
+      tuple: { functionals: [], cardios: [] },
       scored: {
         ...cardioOnlyEntry.scored,
         hasCardio: false,
@@ -559,7 +559,7 @@ describe('M.3.2.9.3.3 — Pareto Composition Selector Unit Tests', () => {
     };
 
     const invalidCardioEntry: ScoredCandidateEntry = {
-      tuple: { functionals: [], cardio: fakeCardioCand },
+      tuple: { functionals: [], cardios: [fakeCardioCand], cardio: fakeCardioCand },
       scored: {
         ...cardioOnlyEntry.scored,
         hasCardio: false,
@@ -607,7 +607,7 @@ describe('M.3.2.9.3.3 — Pareto Composition Selector Unit Tests', () => {
 
     // Con tutte le dimensioni non valutabili non converte mai null in 0
     const nonEvaluableCardioOnly: ScoredCandidateEntry = {
-      tuple: { functionals: [], cardio: cardioCand },
+      tuple: { functionals: [], cardios: [cardioCand], cardio: cardioCand },
       scored: {
         totalScore: null,
         hasCardio: true,
@@ -633,5 +633,92 @@ describe('M.3.2.9.3.3 — Pareto Composition Selector Unit Tests', () => {
     expect(nonEvalRes.selected?.scored.breakdown.motorPattern.score).toBeNull();
     expect(nonEvalRes.selected?.scored.breakdown.jointSpinalStress.score).toBeNull();
   });
+
+  it('MCP-2-A: structural validation supports multi-cardio cardios[] (with or without functionals) and rejects invalid/duplicate/over-6 tuples', () => {
+    const fn1 = makeCandidate('sel_fn_1', false);
+    const fn2 = makeCandidate('sel_fn_2', false);
+    const fn3 = makeCandidate('sel_fn_3', false);
+    const fn4 = makeCandidate('sel_fn_4', false);
+    const fn5 = makeCandidate('sel_fn_5', false);
+    const cr1 = makeCandidate('sel_cr_1', true);
+    const cr2 = makeCandidate('sel_cr_2', true);
+    const fakeCr = makeCandidate('sel_not_cr', false);
+
+    const makeValidScored = (ids: string[], hasCardio: boolean): ScoredCompositionResult => ({
+      totalScore: null,
+      hasCardio,
+      candidateVariantIds: [...ids].sort(),
+      summaryRationale: [],
+      breakdown: {
+        motorPattern: makeDim(0.8, 'fully_evaluable'),
+        muscleDistribution: makeDim(0.7, 'fully_evaluable'),
+        jointSpinalStress: makeDim(0.9, 'fully_evaluable'),
+        profileAffinity: makeDim(0.8, 'fully_evaluable'),
+        contextSynergy: { ...makeDim(null, 'not_applicable'), contextMode: 'none' },
+      },
+    });
+
+    const multiCardioWithFn: ScoredCandidateEntry = {
+      tuple: { functionals: [fn1, fn2], cardios: [cr1, cr2] },
+      scored: makeValidScored(['sel_fn_1', 'sel_fn_2', 'sel_cr_1', 'sel_cr_2'], true),
+    };
+    const multiCardioOnly: ScoredCandidateEntry = {
+      tuple: { functionals: [], cardios: [cr1, cr2] },
+      scored: makeValidScored(['sel_cr_1', 'sel_cr_2'], true),
+    };
+    const mixedInvalidCardio: ScoredCandidateEntry = {
+      tuple: { functionals: [fn1], cardios: [cr1, fakeCr] },
+      scored: makeValidScored(['sel_fn_1', 'sel_cr_1', 'sel_not_cr'], true),
+    };
+    const duplicateCardio: ScoredCandidateEntry = {
+      tuple: { functionals: [fn1], cardios: [cr1, cr1] },
+      scored: makeValidScored(['sel_fn_1', 'sel_cr_1'], true),
+    };
+    const overSixEntry: ScoredCandidateEntry = {
+      tuple: { functionals: [fn1, fn2, fn3, fn4, fn5], cardios: [cr1, cr2] },
+      scored: makeValidScored(
+        ['sel_fn_1', 'sel_fn_2', 'sel_fn_3', 'sel_fn_4', 'sel_fn_5', 'sel_cr_1', 'sel_cr_2'],
+        true
+      ),
+    };
+
+    // Without allowCardioOnly: only multiCardioWithFn is structurally valid
+    const resDefault = selectScoredComposition({
+      candidates: [
+        multiCardioWithFn,
+        multiCardioOnly,
+        mixedInvalidCardio,
+        duplicateCardio,
+        overSixEntry,
+      ],
+      seed: 'mcp2a_sel_default',
+    });
+    expect(resDefault.diagnostics.validCount).toBe(1);
+    expect(resDefault.selected?.scored.candidateVariantIds).toEqual([
+      'sel_cr_1',
+      'sel_cr_2',
+      'sel_fn_1',
+      'sel_fn_2',
+    ]);
+    expect(resDefault.selected?.scored.totalScore).toBeNull();
+    expect(Object.keys(resDefault.selected!.scored.breakdown).sort()).toEqual([
+      'contextSynergy',
+      'jointSpinalStress',
+      'motorPattern',
+      'muscleDistribution',
+      'profileAffinity',
+    ]);
+
+    // With allowCardioOnly: true -> multiCardioOnly is also accepted
+    const resCardioOnly = selectScoredComposition({
+      candidates: [multiCardioOnly, mixedInvalidCardio, duplicateCardio, overSixEntry],
+      allowCardioOnly: true,
+      seed: 'mcp2a_sel_cardio_only',
+    });
+    expect(resCardioOnly.diagnostics.validCount).toBe(1);
+    expect(resCardioOnly.selected?.scored.candidateVariantIds).toEqual(['sel_cr_1', 'sel_cr_2']);
+    expect(resCardioOnly.selected?.scored.totalScore).toBeNull();
+  });
 });
+
 

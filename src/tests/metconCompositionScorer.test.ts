@@ -246,10 +246,11 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
   it('5. does not inflate functional pattern variety with cardio movement', () => {
     const functionalsOnly: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate],
+      cardios: [],
     };
     const withCardio: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate],
-      cardio: rowerCardio,
+      cardios: [rowerCardio],
     };
 
     const resFn = scoreComposition({ tuple: functionalsOnly });
@@ -263,10 +264,11 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
   it('6. does not alter functional muscle distribution score when cardio is added', () => {
     const functionalsOnly: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate],
+      cardios: [],
     };
     const withCardio: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate],
-      cardio: rowerCardio,
+      cardios: [rowerCardio],
     };
 
     const resFn = scoreComposition({ tuple: functionalsOnly });
@@ -285,10 +287,11 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
 
     const tupleWithout: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate, pullupCandidate],
+      cardios: [],
     };
     const tupleWith: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate, pullupCandidate],
-      cardio: rowerCardio,
+      cardios: [rowerCardio],
     };
 
     const resWithout = scoreComposition({ tuple: tupleWithout, profile: profileStrength });
@@ -315,7 +318,7 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
 
     const tuple: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate, pullupCandidate],
-      cardio: rowerCardio,
+      cardios: [rowerCardio],
     };
 
     for (const pId of profiles) {
@@ -339,6 +342,7 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
 
     const tuple: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate, pullupCandidate],
+      cardios: [],
     };
 
     for (const hint of hints) {
@@ -392,6 +396,7 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
 
     const tupleWithSquat: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate],
+      cardios: [],
     };
 
     const resExec = scoreComposition({ tuple: tupleWithSquat, context: ctxExecuted });
@@ -471,6 +476,7 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
 
     const tuple: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate],
+      cardios: [],
     };
 
     const res = scoreComposition({ tuple, context: ctx });
@@ -483,7 +489,7 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
 
   // 12. Contesto mancante o non valutabile
   it('12. missing or standalone context is explicitly marked not_applicable with score null', () => {
-    const tuple: CandidateTuple = { functionals: [squatCandidate, pushupCandidate] };
+    const tuple: CandidateTuple = { functionals: [squatCandidate, pushupCandidate], cardios: [] };
 
     const resStandalone = scoreComposition({ tuple, context: null });
     expect(resStandalone.breakdown.contextSynergy.evaluability).toBe('not_applicable');
@@ -502,11 +508,11 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
   it('13. produces identical dimension scores regardless of candidate ordering in tuple', () => {
     const tupleA: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate, pullupCandidate],
-      cardio: rowerCardio,
+      cardios: [rowerCardio],
     };
     const tupleB: CandidateTuple = {
       functionals: [pullupCandidate, squatCandidate, pushupCandidate],
-      cardio: rowerCardio,
+      cardios: [rowerCardio],
     };
 
     const resA = scoreComposition({ tuple: tupleA });
@@ -522,7 +528,7 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
   it('14. does not mutate input tuple or candidates', () => {
     const tuple: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate],
-      cardio: rowerCardio,
+      cardios: [rowerCardio],
     };
     const snapshotJson = JSON.stringify(tuple);
 
@@ -535,7 +541,7 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
   it('15. totalScore is explicitly null: no premature weighted ranking or arbitrary multipliers', () => {
     const tuple: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate, pullupCandidate],
-      cardio: rowerCardio,
+      cardios: [rowerCardio],
     };
     const profile = getConditioningProfile('aerobic_endurance');
 
@@ -833,10 +839,11 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
 
     const tupleWithCardio: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate],
-      cardio: rowerCardio,
+      cardios: [rowerCardio],
     };
     const tupleNoCardio: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate],
+      cardios: [],
     };
 
     const shortCtx = makeCardioCtx(10, 100, 'completed');
@@ -880,7 +887,7 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
   it('26. keeps jointSpinalStress and profileAffinity scores strictly invariant across intensity levels', () => {
     const tuple: CandidateTuple = {
       functionals: [squatCandidate, pushupCandidate, pullupCandidate],
-      cardio: rowerCardio,
+      cardios: [rowerCardio],
     };
     const profile = getConditioningProfile('aerobic_endurance');
 
@@ -904,7 +911,10 @@ describe('M.3.2.9.3.1-R — Metcon Composition Scorer Unit Tests', () => {
 
   // 27. M.3.2.9.3.4: Contesto privo di esposizioni risolvibili con gap qualitativi -> not_evaluable; vuoto pulito -> not_applicable
   it('27. classifies empty context with data-quality gaps as not_evaluable (score null) and clean empty context as not_applicable', () => {
-    const tuple: CandidateTuple = { functionals: [squatCandidate, pushupCandidate] };
+    const tuple: CandidateTuple = {
+      functionals: [squatCandidate, pushupCandidate],
+      cardios: [],
+    };
 
     const cleanEmptyCtx = makeMockContext({
       requestedMode: 'executed',
@@ -1413,4 +1423,253 @@ describe('M.4.1 — Semantic Integrity, Context Synergy & Scoring Consistency Un
     );
   });
 });
+
+describe('MCP-2-A — Multi-Cardio Composition Scoring Compatibility', () => {
+  const fnSquat = makeMockCandidate({
+    variantId: 'mc_score_squat',
+    primaryPattern: 'squat',
+    primaryMuscleGroup: 'gambe',
+    metadata: {
+      jointImpact: 'low',
+      lumbarLoad: 'none',
+      axialLoad: 'none',
+      technicalComplexity: 'beginner',
+      eligibility: 'eligible',
+    },
+  });
+  const fnPush = makeMockCandidate({
+    variantId: 'mc_score_push',
+    primaryPattern: 'push_horizontal',
+    primaryMuscleGroup: 'petto',
+    metadata: {
+      jointImpact: 'low',
+      lumbarLoad: 'none',
+      axialLoad: 'none',
+      technicalComplexity: 'beginner',
+      eligibility: 'eligible',
+    },
+  });
+  const crBikeLow = makeMockCandidate({
+    variantId: 'mc_score_bike',
+    isCardio: true,
+    primaryPattern: 'cyclic_cardio',
+    primaryMuscleGroup: 'gambe',
+    metadata: {
+      jointImpact: 'low',
+      lumbarLoad: 'none',
+      axialLoad: 'none',
+      technicalComplexity: 'beginner',
+      eligibility: 'eligible',
+    },
+  });
+  const crRunHigh = makeMockCandidate({
+    variantId: 'mc_score_run',
+    isCardio: true,
+    primaryPattern: 'cyclic_cardio',
+    primaryMuscleGroup: 'gambe',
+    metadata: {
+      jointImpact: 'high',
+      lumbarLoad: 'low',
+      axialLoad: 'none',
+      technicalComplexity: 'beginner',
+      eligibility: 'eligible',
+    },
+  });
+  const crJumpHigh = makeMockCandidate({
+    variantId: 'mc_score_jump',
+    isCardio: true,
+    primaryPattern: 'cyclic_cardio',
+    primaryMuscleGroup: 'gambe',
+    metadata: {
+      jointImpact: 'high',
+      lumbarLoad: 'none',
+      axialLoad: 'none',
+      technicalComplexity: 'intermediate',
+      eligibility: 'eligible',
+    },
+  });
+
+  it('1. evaluates all cardios[] in candidateVariantIds, jointSpinalStress and contextSynergy without inflating functional motorPattern or muscleDistribution', () => {
+    const tZero: CandidateTuple = { functionals: [fnSquat, fnPush], cardios: [] };
+    const tOne: CandidateTuple = { functionals: [fnSquat, fnPush], cardios: [crBikeLow] };
+    const tTwoFwd: CandidateTuple = {
+      functionals: [fnSquat, fnPush],
+      cardios: [crBikeLow, crRunHigh],
+    };
+    const tTwoRev: CandidateTuple = {
+      functionals: [fnSquat, fnPush],
+      cardios: [crRunHigh, crBikeLow],
+    };
+    const tThreeHigh: CandidateTuple = {
+      functionals: [fnSquat, fnPush],
+      cardios: [crBikeLow, crRunHigh, crJumpHigh],
+    };
+
+    const resZero = scoreComposition({ tuple: tZero });
+    const resOne = scoreComposition({ tuple: tOne });
+    const resTwoFwd = scoreComposition({ tuple: tTwoFwd });
+    const resTwoRev = scoreComposition({ tuple: tTwoRev });
+    const resThreeHigh = scoreComposition({ tuple: tThreeHigh });
+
+    expect(resZero.hasCardio).toBe(false);
+    expect(resOne.hasCardio).toBe(true);
+    expect(resTwoFwd.hasCardio).toBe(true);
+    expect(resThreeHigh.hasCardio).toBe(true);
+
+    // Order independence across cardios[]
+    expect(resTwoFwd.candidateVariantIds).toEqual([
+      'mc_score_bike',
+      'mc_score_push',
+      'mc_score_run',
+      'mc_score_squat',
+    ]);
+    expect(resTwoFwd.candidateVariantIds).toEqual(resTwoRev.candidateVariantIds);
+    expect(resTwoFwd.breakdown).toEqual(resTwoRev.breakdown);
+
+    // motorPattern & muscleDistribution stay isolated strictly on functionals
+    expect(resTwoFwd.breakdown.motorPattern.score).toBe(resZero.breakdown.motorPattern.score);
+    expect(resThreeHigh.breakdown.motorPattern.score).toBe(resZero.breakdown.motorPattern.score);
+    expect(resTwoFwd.breakdown.muscleDistribution.score).toBe(
+      resZero.breakdown.muscleDistribution.score
+    );
+
+    // jointSpinalStress reflects ALL cardios (2 high-impact cardios trigger joint impact penalty)
+    expect(resThreeHigh.breakdown.jointSpinalStress.score!).toBeLessThan(
+      resOne.breakdown.jointSpinalStress.score!
+    );
+
+    // All 5 dimensions present & totalScore strictly null
+    expect(resThreeHigh.totalScore).toBeNull();
+    expect(Object.keys(resThreeHigh.breakdown).sort()).toEqual([
+      'contextSynergy',
+      'jointSpinalStress',
+      'motorPattern',
+      'muscleDistribution',
+      'profileAffinity',
+    ]);
+  });
+
+  it('2. DA-2 binary cardio affinity: multi-cardio receives identical profileAffinity score to single cardio', () => {
+    const profileCore = getConditioningProfile('aerobic_endurance')!;
+    const profileStrength = getConditioningProfile('strength_endurance')!;
+
+    const oneCardio: CandidateTuple = { functionals: [fnSquat, fnPush], cardios: [crBikeLow] };
+    const twoCardios: CandidateTuple = {
+      functionals: [fnSquat, fnPush],
+      cardios: [crBikeLow, crRunHigh],
+    };
+    const threeCardios: CandidateTuple = {
+      functionals: [fnSquat, fnPush],
+      cardios: [crBikeLow, crRunHigh, crJumpHigh],
+    };
+
+    for (const profile of [profileCore, profileStrength]) {
+      const s1 = scoreComposition({ tuple: oneCardio, profile });
+      const s2 = scoreComposition({ tuple: twoCardios, profile });
+      const s3 = scoreComposition({ tuple: threeCardios, profile });
+
+      expect(s2.breakdown.profileAffinity.score).toBe(s1.breakdown.profileAffinity.score);
+      expect(s3.breakdown.profileAffinity.score).toBe(s1.breakdown.profileAffinity.score);
+    }
+  });
+
+  it('3. contextSynergy checks S1-R variant repetition across all cardios[] and flags missing stress metadata on extra cardio without null->0 coercion', () => {
+    const ctxPriorRun = makeMockContext({
+      requestedMode: 'executed',
+      metcon: {
+        present: true,
+        executionState: 'executed',
+        executionStatus: 'completed',
+        semanticClassificationStatus: 'classified',
+        snapshotDistribution: {
+          total: 1,
+          resolvedCount: 1,
+          unresolvedCount: 0,
+          legacyMissingCount: 0,
+          invalidCount: 0,
+        },
+        movements: [
+          {
+            name: 'Run',
+            repsOrDist: '400m',
+            variantId: 'mc_score_run',
+            snapshotStatus: 'resolved',
+            snapshotCategory: 'S1-R',
+            primaryPattern: 'cyclic_cardio',
+            secondaryPatterns: [],
+            primaryMuscleGroup: 'gambe',
+            secondaryMuscles: [],
+            jointImpact: 'high',
+            lumbarLoad: 'low',
+            axialLoad: 'none',
+            technicalComplexity: 'beginner',
+            eligibilityRestrictions: [],
+            isBodyweight: true,
+            isCardio: true,
+            snapshotError: null,
+          },
+        ],
+        title: 'Prior Run WOD',
+        type: 'for_time',
+        movementsCount: 1,
+        roundsCompleted: 1,
+        partialReps: 0,
+        elapsedTimeSec: 600,
+        targetRounds: 1,
+        timeCapSec: 900,
+      },
+    });
+
+    const withoutRun: CandidateTuple = {
+      functionals: [fnSquat, fnPush],
+      cardios: [crBikeLow],
+    };
+    const withRunAsSecondCardio: CandidateTuple = {
+      functionals: [fnSquat, fnPush],
+      cardios: [crBikeLow, crRunHigh],
+    };
+
+    const resWithout = scoreComposition({ tuple: withoutRun, context: ctxPriorRun });
+    const resWith = scoreComposition({ tuple: withRunAsSecondCardio, context: ctxPriorRun });
+
+    expect(resWith.breakdown.contextSynergy.score!).toBeLessThan(
+      resWithout.breakdown.contextSynergy.score!
+    );
+
+    // Missing metadata on second cardio triggers partially_evaluable and score: null
+    const crMissingStress = makeMockCandidate({
+      variantId: 'mc_score_missing_cr',
+      isCardio: true,
+      primaryPattern: 'cyclic_cardio',
+      metadata: {
+        jointImpact: undefined as unknown as any,
+        lumbarLoad: 'none',
+        axialLoad: 'none',
+        technicalComplexity: 'beginner',
+        eligibility: 'eligible',
+      },
+    });
+    const resMissing = scoreComposition({
+      tuple: { functionals: [fnSquat, fnPush], cardios: [crBikeLow, crMissingStress] },
+    });
+    expect(resMissing.breakdown.jointSpinalStress.evaluability).toBe('partially_evaluable');
+    expect(resMissing.breakdown.jointSpinalStress.score).toBeNull();
+    expect(resMissing.totalScore).toBeNull();
+
+    // Multi-cardio cardio-only keeps functional dimensions not_evaluable (null) while scoring stress
+    const resCardioOnly = scoreComposition({
+      tuple: { functionals: [], cardios: [crBikeLow, crRunHigh] },
+      profile: getConditioningProfile('aerobic_endurance'),
+    });
+    expect(resCardioOnly.hasCardio).toBe(true);
+    expect(resCardioOnly.breakdown.motorPattern.evaluability).toBe('not_evaluable');
+    expect(resCardioOnly.breakdown.motorPattern.score).toBeNull();
+    expect(resCardioOnly.breakdown.muscleDistribution.score).toBeNull();
+    expect(resCardioOnly.breakdown.profileAffinity.score).toBeNull();
+    expect(resCardioOnly.breakdown.jointSpinalStress.evaluability).toBe('fully_evaluable');
+    expect(typeof resCardioOnly.breakdown.jointSpinalStress.score).toBe('number');
+    expect(resCardioOnly.totalScore).toBeNull();
+  });
+});
+
 

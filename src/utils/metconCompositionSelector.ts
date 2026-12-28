@@ -8,6 +8,7 @@ import type {
   DimensionScoreDetail,
   ScoredCompositionResult,
 } from './metconCompositionScorer';
+import { METCON_MAX_TOTAL_MOVEMENTS } from './metconProfiles';
 import { createMulberry32Prng, hashSeedToUint32 } from './metconSeed';
 import {
   resolveCardioPolicy,
@@ -234,18 +235,51 @@ export function selectScoredComposition(
       !entry.tuple ||
       !entry.scored ||
       entry.scored.totalScore !== null ||
-      !Array.isArray(entry.tuple.functionals)
+      !Array.isArray(entry.tuple.functionals) ||
+      !Array.isArray(entry.tuple.cardios)
     ) {
       return false;
     }
-    if (entry.tuple.functionals.length > 0) {
-      return true;
-    }
-    if (!isAllowCardioOnly) {
+
+    const { functionals, cardios } = entry.tuple;
+    const totalMovements = functionals.length + cardios.length;
+    if (totalMovements === 0 || totalMovements > METCON_MAX_TOTAL_MOVEMENTS) {
       return false;
     }
-    const cardio = entry.tuple.cardio;
-    return Boolean(cardio && typeof cardio === 'object' && cardio.isCardio === true);
+    if (functionals.length === 0 && !isAllowCardioOnly) {
+      return false;
+    }
+
+    const seenIds = new Set<string>();
+    for (const f of functionals) {
+      if (
+        !f ||
+        typeof f !== 'object' ||
+        f.isCardio !== false ||
+        typeof f.variantId !== 'string' ||
+        f.variantId.length === 0 ||
+        seenIds.has(f.variantId)
+      ) {
+        return false;
+      }
+      seenIds.add(f.variantId);
+    }
+
+    for (const c of cardios) {
+      if (
+        !c ||
+        typeof c !== 'object' ||
+        c.isCardio !== true ||
+        typeof c.variantId !== 'string' ||
+        c.variantId.length === 0 ||
+        seenIds.has(c.variantId)
+      ) {
+        return false;
+      }
+      seenIds.add(c.variantId);
+    }
+
+    return true;
   });
 
   if (structurallyValid.length === 0) {

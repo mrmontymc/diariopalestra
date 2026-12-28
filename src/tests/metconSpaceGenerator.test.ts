@@ -2731,3 +2731,429 @@ describe('M.4.3.4-B1B — Hard Filter Policy Unification & Direct-Caller Integri
   });
 });
 
+describe('MCP-2-A — Canonical Multi-Cardio Candidate Model & Single-Partition Search Space', () => {
+  const buildCardioPool = (count: number, sharedGroup?: string): MetconCandidate[] =>
+    Array.from({ length: count }, (_, i) =>
+      makeMockCandidate({
+        variantId: `mc_cr_${String(i).padStart(2, '0')}`,
+        isCardio: true,
+        primaryPattern: 'cyclic_cardio',
+        primaryMuscleGroup: 'full',
+        metadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          loadMode: 'none',
+          equipmentRequirements: [],
+          environmentRequirements: [],
+          redundancyGroup: sharedGroup ?? `mc_cr_rg_${i}`,
+          prescriptions: [{ unit: 'calorie', min: 10, max: 20 }],
+        },
+      })
+    );
+
+  const buildFunctionalPool = (count: number): MetconCandidate[] => {
+    const patterns = [
+      'squat',
+      'hinge',
+      'push_horizontal',
+      'pull_vertical',
+      'lunge',
+      'core_stability',
+    ] as const;
+    const muscles = ['gambe', 'catena_posteriore', 'petto', 'dorso', 'glutei', 'core'] as const;
+    return Array.from({ length: count }, (_, i) =>
+      makeMockCandidate({
+        variantId: `mc_fn_${String(i).padStart(2, '0')}`,
+        primaryPattern: patterns[i % patterns.length],
+        primaryMuscleGroup: muscles[i % muscles.length],
+        metadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          loadMode: 'none',
+          equipmentRequirements: [],
+          environmentRequirements: [],
+          redundancyGroup: `mc_fn_rg_${i}`,
+          prescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }],
+        },
+      })
+    );
+  };
+
+  it('1. canonical tuple model: cardios[] always defined, cardio projection strictly read-only for length===1 only', () => {
+    const fns = buildFunctionalPool(2);
+    const crs = buildCardioPool(3);
+
+    // 0 cardio -> cardios: [], cardio: undefined
+    const zeroCardio = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: crs,
+      targetFunctionalCount: 2,
+      targetCardioCount: 0,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+    });
+    expect(zeroCardio.tuples).toHaveLength(1);
+    expect(zeroCardio.tuples[0].cardios).toEqual([]);
+    expect(zeroCardio.tuples[0].cardio).toBeUndefined();
+    expect(Object.isFrozen(zeroCardio.tuples[0])).toBe(true);
+    expect(Object.isFrozen(zeroCardio.tuples[0].cardios)).toBe(true);
+
+    // 1 cardio -> cardios: [c], cardio === cardios[0], cannot assign cardio independently
+    const oneCardio = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: crs.slice(0, 1),
+      targetFunctionalCount: 2,
+      targetCardioCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+    });
+    expect(oneCardio.tuples).toHaveLength(1);
+    expect(oneCardio.tuples[0].cardios).toHaveLength(1);
+    expect(oneCardio.tuples[0].cardio).toBe(oneCardio.tuples[0].cardios[0]);
+    expect(() => {
+      (oneCardio.tuples[0] as unknown as Record<string, unknown>).cardio = crs[1];
+    }).toThrow(TypeError);
+    expect(oneCardio.tuples[0].cardio).toBe(oneCardio.tuples[0].cardios[0]);
+
+    // >= 2 cardio -> cardios sorted canonically, cardio strictly undefined
+    const twoCardio = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: [...crs].reverse(),
+      targetFunctionalCount: 2,
+      targetCardioCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+    });
+    expect(twoCardio.tuples).toHaveLength(3); // C(3,2)
+    for (const tuple of twoCardio.tuples) {
+      expect(tuple.functionals).toHaveLength(2);
+      expect(tuple.cardios).toHaveLength(2);
+      expect(tuple.cardio).toBeUndefined();
+      const cardioIds = tuple.cardios.map(c => c.variantId);
+      expect(cardioIds).toEqual([...cardioIds].sort());
+    }
+  });
+
+  it('2. supports valid partitions up to 6 total movements (6+0, 5+1, 4+2, 3+3, 0+2, 0+3) and rejects >6 without silent reduction', () => {
+    const fns = buildFunctionalPool(7);
+    const crs = buildCardioPool(7);
+
+    const partitions: Array<{ f: number; c: number; allowZero?: boolean; expectedCount: number }> = [
+      { f: 6, c: 0, expectedCount: 7 }, // C(7,6) * C(7,0) = 7
+      { f: 5, c: 1, expectedCount: 21 * 7 }, // C(7,5) * C(7,1) = 147
+      { f: 4, c: 2, expectedCount: 35 * 21 }, // C(7,4) * C(7,2) = 735
+      { f: 3, c: 3, expectedCount: 35 * 35 }, // C(7,3) * C(7,3) = 1225
+      { f: 0, c: 2, allowZero: true, expectedCount: 21 }, // C(7,2)
+      { f: 0, c: 3, allowZero: true, expectedCount: 35 }, // C(7,3)
+    ];
+
+    for (const p of partitions) {
+      const res = generateCandidateSpaceWithDiagnostics({
+        functionalCandidates: fns,
+        cardioCandidates: crs,
+        targetFunctionalCount: p.f,
+        targetCardioCount: p.c,
+        constraints: DEFAULT_TEST_CONSTRAINTS,
+        options: {
+          allowZeroFunctionals: p.allowZero,
+          maxTuples: 2400,
+          seed: `partition_${p.f}_${p.c}`,
+        },
+      });
+      expect(res.diagnostics.requestInfeasible).toBe(false);
+      expect(res.diagnostics.infeasibleReason).toBeNull();
+      expect(res.tuples).toHaveLength(p.expectedCount);
+      for (const tuple of res.tuples) {
+        expect(tuple.functionals).toHaveLength(p.f);
+        expect(tuple.cardios).toHaveLength(p.c);
+        expect(tuple.functionals.length + tuple.cardios.length).toBeLessThanOrEqual(6);
+        expect(tuple.cardio).toBe(p.c === 1 ? tuple.cardios[0] : undefined);
+      }
+    }
+
+    // Total > 6 strictly rejected as infeasible
+    for (const [f, c, allowZero] of [
+      [4, 3, false],
+      [6, 1, false],
+      [0, 7, true],
+    ] as const) {
+      const over = generateCandidateSpaceWithDiagnostics({
+        functionalCandidates: fns,
+        cardioCandidates: crs,
+        targetFunctionalCount: f,
+        targetCardioCount: c,
+        constraints: DEFAULT_TEST_CONSTRAINTS,
+        options: { allowZeroFunctionals: allowZero },
+      });
+      expect(over.tuples).toEqual([]);
+      expect(over.diagnostics.requestInfeasible).toBe(true);
+      expect(over.diagnostics.infeasibleReason).toBe('total_movements_exceeds_max');
+      expect(over.diagnostics.explorationBudgetExhausted).toBe(false);
+    }
+
+    // 0+0 is always infeasible even with allowZeroFunctionals: true
+    const zeroBoth = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: crs,
+      targetFunctionalCount: 0,
+      targetCardioCount: 0,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: { allowZeroFunctionals: true },
+    });
+    expect(zeroBoth.tuples).toEqual([]);
+    expect(zeroBoth.diagnostics.requestInfeasible).toBe(true);
+    expect(zeroBoth.diagnostics.infeasibleReason).toBe('zero_total_movements');
+  });
+
+  it('3. enforces variantId uniqueness and redundancyGroup exclusion across functional-cardio and cardio-cardio', () => {
+    const fns = [
+      makeMockCandidate({
+        variantId: 'fn_erg_conflict',
+        primaryPattern: 'hinge',
+        primaryMuscleGroup: 'catena_posteriore',
+        metadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'low',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          redundancyGroup: 'shared_erg_group',
+        },
+      }),
+      makeMockCandidate({
+        variantId: 'fn_clean',
+        primaryPattern: 'squat',
+        primaryMuscleGroup: 'gambe',
+        metadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          redundancyGroup: 'fn_clean_group',
+        },
+      }),
+    ];
+    const crs = [
+      makeMockCandidate({
+        variantId: 'cr_erg_a',
+        isCardio: true,
+        primaryPattern: 'cyclic_cardio',
+        metadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          redundancyGroup: 'shared_erg_group',
+        },
+      }),
+      makeMockCandidate({
+        variantId: 'cr_erg_b',
+        isCardio: true,
+        primaryPattern: 'cyclic_cardio',
+        metadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          redundancyGroup: 'shared_erg_group',
+        },
+      }),
+      makeMockCandidate({
+        variantId: 'cr_run_clean',
+        isCardio: true,
+        primaryPattern: 'cyclic_cardio',
+        metadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          redundancyGroup: 'run_group',
+        },
+      }),
+    ];
+
+    // 1F + 2C:
+    // - If fn_erg_conflict is picked, both cr_erg_a and cr_erg_b collide with functional redundancyGroup -> only cr_run_clean survives (< 2) -> 0 tuples
+    // - If fn_clean is picked, cr_erg_a and cr_erg_b share shared_erg_group with each other -> cannot pick both; valid pairs are {cr_erg_a, cr_run_clean} and {cr_erg_b, cr_run_clean}
+    const res = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: crs,
+      targetFunctionalCount: 1,
+      targetCardioCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+    });
+
+    expect(res.tuples).toHaveLength(2);
+    for (const tuple of res.tuples) {
+      expect(tuple.functionals.map(f => f.variantId)).toEqual(['fn_clean']);
+      const all = [...tuple.functionals, ...tuple.cardios];
+      expect(new Set(all.map(m => m.variantId)).size).toBe(3);
+      const groups = all.map(m => m.metadata.redundancyGroup).filter(Boolean);
+      expect(new Set(groups).size).toBe(groups.length);
+    }
+    expect(res.tuples.map(t => t.cardios.map(c => c.variantId)).sort()).toEqual([
+      ['cr_erg_a', 'cr_run_clean'],
+      ['cr_erg_b', 'cr_run_clean'],
+    ]);
+  });
+
+  it('4. distinguishes infeasible request from exploration budget exhaustion and never silently reduces explicit counts', () => {
+    const fns = buildFunctionalPool(4);
+    const twoCardios = buildCardioPool(2);
+
+    // Requesting 3 cardio with only 2 available -> strictly infeasible (not silently reduced to 2!)
+    const insufficient = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: twoCardios,
+      targetFunctionalCount: 2,
+      targetCardioCount: 3,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+    });
+    expect(insufficient.tuples).toEqual([]);
+    expect(insufficient.diagnostics.requestInfeasible).toBe(true);
+    expect(insufficient.diagnostics.infeasibleReason).toBe('insufficient_cardio_candidates');
+    expect(insufficient.diagnostics.explorationBudgetExhausted).toBe(false);
+
+    // Policy conflicts
+    const policyProhibited = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: twoCardios,
+      targetFunctionalCount: 2,
+      targetCardioCount: 1,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: { cardioPolicy: 'prohibited' },
+    });
+    expect(policyProhibited.tuples).toEqual([]);
+    expect(policyProhibited.diagnostics.requestInfeasible).toBe(true);
+    expect(policyProhibited.diagnostics.infeasibleReason).toBe('cardio_policy_conflict');
+
+    const policyRequired = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: twoCardios,
+      targetFunctionalCount: 2,
+      targetCardioCount: 0,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: { cardioPolicy: 'required' },
+    });
+    expect(policyRequired.tuples).toEqual([]);
+    expect(policyRequired.diagnostics.requestInfeasible).toBe(true);
+    expect(policyRequired.diagnostics.infeasibleReason).toBe('cardio_policy_conflict');
+
+    // Contrast with exploration budget exhaustion (sufficient pools, all combinations collide on redundancyGroup)
+    const collidingFns = Array.from({ length: 12 }, (_, i) =>
+      makeMockCandidate({
+        variantId: `ex_fn_${String(i).padStart(2, '0')}`,
+        primaryPattern: (['squat', 'hinge'] as const)[i % 2],
+        primaryMuscleGroup: (['gambe', 'catena_posteriore'] as const)[i % 2],
+        metadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          redundancyGroup: `shared_block_${i % 2}`,
+        },
+      })
+    );
+    const collidingCardios = Array.from({ length: 6 }, (_, i) =>
+      makeMockCandidate({
+        variantId: `ex_cr_${i}`,
+        isCardio: true,
+        primaryPattern: 'cyclic_cardio',
+        metadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          redundancyGroup: 'shared_cardio_only_one_group',
+        },
+      })
+    );
+
+    const exhausted = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: collidingFns,
+      cardioCandidates: collidingCardios,
+      targetFunctionalCount: 2,
+      targetCardioCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: {
+        maxTuples: 4,
+        maxExplorationSteps: 40,
+        seed: 'infeasible_vs_budget_seed',
+      },
+    });
+    expect(exhausted.tuples).toEqual([]);
+    expect(exhausted.diagnostics.requestInfeasible).toBe(false);
+    expect(exhausted.diagnostics.infeasibleReason).toBeNull();
+    expect(exhausted.diagnostics.explorationBudgetExhausted).toBe(true);
+    expect(exhausted.diagnostics.stoppedEarly).toBe(true);
+  });
+
+  it('5. multi-cardio search is deterministic, input-order independent, respects maxTuples<=2400 and preserves mono-cardio when targetCardioCount is omitted', () => {
+    const fns = buildFunctionalPool(12);
+    const crs = buildCardioPool(6);
+
+    const resA = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: crs,
+      targetFunctionalCount: 3,
+      targetCardioCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: {
+        maxTuples: 150,
+        seed: 'mc_determinism_seed',
+      },
+    });
+    const resB = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: [...fns].reverse(),
+      cardioCandidates: [...crs].reverse(),
+      targetFunctionalCount: 3,
+      targetCardioCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: {
+        maxTuples: 150,
+        seed: 'mc_determinism_seed',
+      },
+    });
+
+    expect(resA.tuples).toHaveLength(150);
+    expect(resA.diagnostics.tupleBudgetExhausted).toBe(true);
+    expect(resA.diagnostics.explorationBudgetExhausted).toBe(false);
+    expect(resA.diagnostics).toEqual(resB.diagnostics);
+    expect(
+      resA.tuples.map(t => [
+        ...t.functionals.map(f => f.variantId),
+        ...t.cardios.map(c => c.variantId),
+      ])
+    ).toEqual(
+      resB.tuples.map(t => [
+        ...t.functionals.map(f => f.variantId),
+        ...t.cardios.map(c => c.variantId),
+      ])
+    );
+
+    // Omitting targetCardioCount strictly preserves legacy mono-cardio (0 or 1) space
+    const legacyRes = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns.slice(0, 4),
+      cardioCandidates: crs.slice(0, 3),
+      targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: { cardioPolicy: 'optional', seed: 'legacy_mono_check' },
+    });
+    for (const tuple of legacyRes.tuples) {
+      expect(tuple.cardios.length).toBeLessThanOrEqual(1);
+      expect(tuple.cardio).toBe(tuple.cardios.length === 1 ? tuple.cardios[0] : undefined);
+    }
+    expect(legacyRes.tuples.some(t => t.cardios.length >= 2)).toBe(false);
+  });
+});
+
+
