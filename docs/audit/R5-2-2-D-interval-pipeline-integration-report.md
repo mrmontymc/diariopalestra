@@ -192,3 +192,75 @@ Comando: `grep -rnIE '\bas any\b|:\s*any\b|\bas unknown as\b' ...`
 - Tutti i 3 blocchi della precedente fase `D` risultano sbloccati e verificati entro il perimetro autorizzato di 10 file.
 - `npx tsc --noEmit`, suite mirata (`5/5`, `115/115`), suite completa (`84/84`, `1226/1226`) e `npm run build` + verifica artefatti PWA hanno terminato tutti con exit code **`0`**.
 - **STOP obbligatorio:** la fase `M.4.3.4-R5.2.2-E` (e qualsiasi lavoro successivo su persistenza o UI `INTERVAL`) **non** è stata avviata ed è in attesa di revisione e autorizzazione esplicita dell'utente.
+
+---
+
+## 11. `R5.2.2-D-R1-R2 — D1-A Conditional Exclusion Enforcement`
+
+- **Data correzione:** 2026-12-28
+- **Stato Git:** `NO_GIT`
+- **ESLint reale:** `NO_ESLINT_CONFIG` (`npm run lint` esegue `tsc --noEmit`)
+- **Esito sottofase:** **`R5.2.2-D-R1-R2 — COMPLETED`**
+
+### 11.1 Finding originario e causa tecnica
+
+Nella revisione indipendente di `M.4.3.4-R5.2.2-D-R1` è emerso che il percorso `INTERVAL` non imponeva l'esclusione incondizionata delle varianti `eligibility: 'conditional'` richiesta da **D1-A**:
+
+1. `runControlledFallbackForInterval()` manteneva un ramo di escalation Level 2 (`level_2_conditional_admission`) quando `options.allowConditional === undefined`, invocando `tryExecuteSingleIntervalPipelineSpec()` con `allowConditional: true`.
+2. `tryExecuteSingleIntervalPipelineSpec()` accettava `allowConditional: boolean` come parametro e, nel contesto del validatore (`validationContext.hardFilterContext.allowConditional`), propagava `options.allowConditional === true || allowConditional`.
+3. In `generateRandomMetcon()`, la normalizzazione (`normalizeMetconGenerationRequest`) e i report hard filter sui rami `inventory_unspecified` / `invalid` / `conflicting` e di errore propagavano `options.allowConditional` invece di forzare `false` per `'interval'`.
+
+### 11.2 Modifica applicata (perimetro stretto di 3 file)
+
+| File | Modifica applicata |
+|---|---|
+| `src/utils/metconGenerator.ts` | - Rimosso il parametro `allowConditional` da `tryExecuteSingleIntervalPipelineSpec()` e introdotta la costante locale `const allowConditional = false;` (impossibilità strutturale di attivare `allowConditional: true` nel ramo INTERVAL).<br>- Forzato `allowConditional: false` in `validationContext.hardFilterContext`, `spaceSeed` (`::elig`) e `conditionalAdmittedByFallback: false`.<br>- Rimossa l'escalation Level 2 in `runControlledFallbackForInterval()`: `level_2_conditional_admission` viene ora registrato in modo esplicito come `skipped` con `reason: 'd1a_interval_excludes_conditional'`. Preservato integralmente il fallback L1 (`3 -> 2` solo con `functionalCount` omesso; nessun fallback verso `0` o `1`).<br>- Forzato `allowConditional: isIntervalRequested ? false : options.allowConditional` in `normalizeMetconGenerationRequest()` e nel ramo `inventoryResolution.status !== 'specified'`, e `allowConditional: failureType === 'interval' ? false : options.allowConditional` nella costruzione di `fallbackReport`.<br>- Nessuna modifica a `runControlledFallbackForFormat()` né ai formati legacy. |
+| `src/tests/metconIntervalPipeline.test.ts` | Aggiunta la sezione `9. R5.2.2-D-R1-R2 — Enforcement D1-A esclusione conditional nel percorso INTERVAL` con **6 test obbligatori** tramite la pipeline pubblica `generateRandomMetcon()` e fixture non ristrette (`eligibilityRestrictions: []`, `allowedFormats: undefined`, prescrizioni `secondi`/`ripetizioni`, `full_gym`). |
+| `docs/audit/R5-2-2-D-interval-pipeline-integration-report.md` | Aggiunta questa sezione senza cancellare né riscrivere le evidenze precedenti di `D-R1`. |
+
+### 11.3 Comportamento prima / dopo
+
+| Scenario | Prima (`D-R1`) | Dopo (`D-R1-R2`) |
+|---|---|---|
+| `INTERVAL` + `allowConditional` omesso + sole varianti `conditional` | Fallback L2 poteva tentare `allowConditional: true` | Esclusa sempre (`insufficient_candidates`, `admittedCount: 0`, L2 `skipped` con `d1a_interval_excludes_conditional`) |
+| `INTERVAL` + `allowConditional: false` | Esclusa | Esclusa (`insufficient_candidates`, `admittedCount: 0`, `conditionalAdmittedByFallback: false`) |
+| `INTERVAL` + `allowConditional: true` | `options.allowConditional === true` veniva propagato al filtro e al validatore | **Esclusa comunque** (`allowConditional: false` forzato in normalizzazione, filtro, validatore e report diagnostici) |
+| `INTERVAL` + variante `eligible` equivalente | Ammessa | Ammessa (`complete`) |
+| Legacy (`amrap`) + `allowConditional` (`false` / `true` / omesso) | Negata / ammessa / escalation L2 | **Invariato** (negata / ammessa / escalation L2 `level_2_conditional_admission` applicata) |
+
+### 11.4 Test di regressione aggiunti (`src/tests/metconIntervalPipeline.test.ts`)
+
+- **Test 1:** Conditional (`eligibilityRestrictions: []`, `allowedFormats: undefined`) con `allowConditional` omesso resta esclusa in `INTERVAL` (`admittedCount === 0`, `durationMin === null`, `timeCapSec === null`, L2 non tentato e presente in `skippedLevels`).
+- **Test 2:** Conditional con `allowConditional: false` resta esclusa in `INTERVAL`.
+- **Test 3:** Conditional con `allowConditional: true` resta esclusa in `INTERVAL` (sia da sola, sia affiancata a una variante `eligible` con `functionalCount: 2`, sia nel ramo `inventory_unspecified`).
+- **Test 4:** Con `functionalCount` omesso e sole varianti conditional, `fallbackDiagnostics.appliedLevel === 'none'`, `level_2_conditional_admission` mai in `attemptedLevels`, registrato come `skipped` con `reason: 'd1a_interval_excludes_conditional'`, `conditionalAdmittedByFallback === false`.
+- **Test 5:** Variante `eligible` di controllo con identiche caratteristiche viene ammessa (`status: 'complete'`).
+- **Test 6:** Regressione legacy su `amrap` conferma che `allowConditional: false` rifiuta, `allowConditional: true` ammette e `allowConditional` omesso applica ancora `level_2_conditional_admission` con `conditionalAdmittedByFallback: true`.
+
+### 11.5 Verifiche realmente eseguite
+
+| Verifica | Comando esatto | Exit code | Risultato verificato |
+|---|---|---|---|
+| TypeScript | `npx tsc --noEmit` | `0` | Zero errori |
+| ESLint reale | — | — | **NON ESEGUITO** (`NO_ESLINT_CONFIG`) |
+| Test mirati INTERVAL + regressione legacy | `npx vitest run src/tests/metconIntervalPipeline.test.ts src/tests/metconGeneratorM3291.test.ts src/tests/metconGeneratorDeterminism.test.ts` | `0` | **`3/3` file, `67/67` test superati** (`19.59s`; `metconIntervalPipeline.test.ts`: `28/28`, `metconGeneratorM3291.test.ts`: `23/23`, `metconGeneratorDeterminism.test.ts`: `16/16`) |
+| Suite completa Vitest | `npx vitest run` | `0` | **`84/84` file, `1232/1232` test superati** (`274.56s`) |
+| Build di produzione + PWA | `npm run build && ls -la dist/sw.js dist/manifest.webmanifest dist/workbox-*.js` | `0` | `vite v8.3.6`, `1952 modules transformed`, built in `4.13s`; `PWA v2.0.0` (`generateSW`, `20 entries`, `3080.22 KiB`); `dist/manifest.webmanifest` (`613` B), `dist/sw.js` (`5036` B), `dist/workbox-afac4cd2.js` (`174524` B) |
+| Audit statico `allowConditional` percorso INTERVAL | `grep -nE 'allowConditional\|level_2_conditional_admission' src/utils/metconGenerator.ts \| awk -F: '$1 >= 2750 { print }'` | `0` | Confermato `allowConditional = false` in `tryExecuteSingleIntervalPipelineSpec`, `allowConditional: false` al validatore, L2 sempre `skipped` con `d1a_interval_excludes_conditional`, e guardia `isIntervalRequested ? false` / `failureType === 'interval' ? false` su tutti i rami INTERVAL; legacy (`< 2750`) invariato |
+| Diff Git | — | — | **NON ESEGUITO** (`NO_GIT`) |
+
+### 11.6 File modificati e invarianti preservate
+
+- **Unici file modificati in `D-R1-R2`:**
+  1. `src/utils/metconGenerator.ts`
+  2. `src/tests/metconIntervalPipeline.test.ts`
+  3. `docs/audit/R5-2-2-D-interval-pipeline-integration-report.md`
+- **Nessun file READ-ONLY modificato** (nessuna modifica a `metconHardFilter.ts`, `metconCandidateAdapter.ts`, `metconSpaceGenerator.ts`, `metconCompositionSelector.ts`, `metconCompositionScorer.ts`, `metconValidation.ts`, `metconIntervalComposer.ts`, `types/metconEngine.ts`, `metconProfiles.ts`, consumer UI, `defaultVariants.ts`, snapshot o persistenza).
+- **Invarianti preservate:** D1-A (rafforzata), D2, D3, D4, D5, D6, budget globale unico `64`, cache-before-budget, Pareto 5D, `totalScore: null`, zero sentinel temporali, runtime R4 e backup invariati.
+- **Limitazioni:** `NO_GIT`, `NO_ESLINT_CONFIG`, nessuna verifica manuale browser/dispositivo.
+
+### 11.7 Verdetto `R5.2.2-D-R1-R2`
+
+**`R5.2.2-D-R1-R2 — COMPLETED`**
+
+STOP obbligatorio: `R5.2.2-E` non avviata; in attesa di revisione indipendente e approvazione esplicita dell'utente.

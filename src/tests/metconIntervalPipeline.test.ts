@@ -1931,4 +1931,290 @@ describe('M.4.3.4-R5.2.2-C — Interval Validation, Cache Key, Global Budget 64 
       expect(res.selectionDiagnostics?.attemptedFormats).toEqual(['interval']);
     });
   });
+
+  describe('9. R5.2.2-D-R1-R2 — Enforcement D1-A esclusione conditional nel percorso INTERVAL', () => {
+    const fullGym = createMetconInventoryFromPreset('full_gym');
+
+    function buildUnrestrictedFixture(params: {
+      baseId: string;
+      id: string;
+      name: string;
+      eligibility: 'eligible' | 'conditional';
+    }): ExerciseVariant {
+      const base = getVariant(params.baseId);
+      return {
+        ...base,
+        id: params.id,
+        name: params.name,
+        metconMetadata: {
+          ...base.metconMetadata!,
+          eligibility: params.eligibility,
+          eligibilityRestrictions: [],
+          allowedFormats: undefined,
+          prescriptions: [
+            { unit: 'secondi', min: 30, max: 30 },
+            { unit: 'ripetizioni', min: 10, max: 10 }
+          ]
+        }
+      };
+    }
+
+    it('Test 1 — Conditional con allowConditional omesso resta esclusa in INTERVAL', () => {
+      const conditionalOnly = buildUnrestrictedFixture({
+        baseId: 'air_squat',
+        id: 'd1a_r2_conditional_squat',
+        name: 'D1A R2 Conditional Squat',
+        eligibility: 'conditional'
+      });
+
+      const res = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 1,
+        cardioPolicy: 'prohibited',
+        seed: 'd1a-r2-omitted',
+        inventory: fullGym,
+        variants: [conditionalOnly],
+        intervalOptions: { rounds: 2 }
+      });
+
+      expect(res.status).toBe('insufficient_candidates');
+      expect(res.type).toBe('interval');
+      expect(res.durationMin).toBeNull();
+      expect(res.timeCapSec).toBeNull();
+      expect(res.hardFilterReport?.admittedCount).toBe(0);
+      expect(res.fallbackDiagnostics?.appliedLevel).toBe('none');
+      expect(res.fallbackDiagnostics?.conditionalAdmittedByFallback).toBe(false);
+      expect(res.fallbackDiagnostics?.attemptedLevels).not.toContain(
+        'level_2_conditional_admission'
+      );
+      expect(res.fallbackDiagnostics?.skippedLevels).toContain(
+        'level_2_conditional_admission'
+      );
+    });
+
+    it('Test 2 — Conditional con allowConditional=false resta esclusa in INTERVAL', () => {
+      const conditionalOnly = buildUnrestrictedFixture({
+        baseId: 'air_squat',
+        id: 'd1a_r2_conditional_squat',
+        name: 'D1A R2 Conditional Squat',
+        eligibility: 'conditional'
+      });
+
+      const res = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 1,
+        cardioPolicy: 'prohibited',
+        allowConditional: false,
+        seed: 'd1a-r2-false',
+        inventory: fullGym,
+        variants: [conditionalOnly],
+        intervalOptions: { rounds: 2 }
+      });
+
+      expect(res.status).toBe('insufficient_candidates');
+      expect(res.type).toBe('interval');
+      expect(res.durationMin).toBeNull();
+      expect(res.timeCapSec).toBeNull();
+      expect(res.hardFilterReport?.admittedCount).toBe(0);
+      expect(res.fallbackDiagnostics?.appliedLevel).toBe('none');
+      expect(res.fallbackDiagnostics?.conditionalAdmittedByFallback).toBe(false);
+    });
+
+    it('Test 3 — Conditional con allowConditional=true resta esclusa in INTERVAL (nessun bypass D1-A)', () => {
+      const conditionalOnly = buildUnrestrictedFixture({
+        baseId: 'air_squat',
+        id: 'd1a_r2_conditional_squat',
+        name: 'D1A R2 Conditional Squat',
+        eligibility: 'conditional'
+      });
+      const eligibleControl = buildUnrestrictedFixture({
+        baseId: 'push_up',
+        id: 'd1a_r2_eligible_pushup',
+        name: 'D1A R2 Eligible Push Up',
+        eligibility: 'eligible'
+      });
+
+      const onlyConditional = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 1,
+        cardioPolicy: 'prohibited',
+        allowConditional: true,
+        seed: 'd1a-r2-true-only-cond',
+        inventory: fullGym,
+        variants: [conditionalOnly],
+        intervalOptions: { rounds: 2 }
+      });
+
+      expect(onlyConditional.status).toBe('insufficient_candidates');
+      expect(onlyConditional.type).toBe('interval');
+      expect(onlyConditional.durationMin).toBeNull();
+      expect(onlyConditional.timeCapSec).toBeNull();
+      expect(onlyConditional.hardFilterReport?.admittedCount).toBe(0);
+      expect(onlyConditional.fallbackDiagnostics?.appliedLevel).toBe('none');
+      expect(onlyConditional.fallbackDiagnostics?.conditionalAdmittedByFallback).toBe(false);
+
+      // Anche affiancando una variante eligible con functionalCount=2, la conditional resta esclusa
+      const mixedInsufficient = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 2,
+        cardioPolicy: 'prohibited',
+        allowConditional: true,
+        seed: 'd1a-r2-true-mixed',
+        inventory: fullGym,
+        variants: [eligibleControl, conditionalOnly],
+        intervalOptions: { rounds: 2 }
+      });
+
+      expect(mixedInsufficient.status).toBe('insufficient_candidates');
+      expect(mixedInsufficient.hardFilterReport?.admittedCount).toBe(1);
+      expect(mixedInsufficient.fallbackDiagnostics?.conditionalAdmittedByFallback).toBe(false);
+
+      // Anche nel ramo inventory_unspecified con allowConditional=true, la report hard filter rispetta D1-A
+      const unconfigured = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        allowConditional: true,
+        seed: 'd1a-r2-true-no-inv',
+        variants: [conditionalOnly],
+        intervalOptions: { rounds: 2 }
+      });
+
+      expect(unconfigured.status).toBe('inventory_unspecified');
+      expect(unconfigured.type).toBe('interval');
+      expect(unconfigured.hardFilterReport?.admittedCount).toBe(0);
+    });
+
+    it('Test 4 — Nessun fallback level_2_conditional_admission applicato su INTERVAL', () => {
+      const condA = buildUnrestrictedFixture({
+        baseId: 'air_squat',
+        id: 'd1a_r2_cond_a',
+        name: 'D1A R2 Cond A',
+        eligibility: 'conditional'
+      });
+      const condB = buildUnrestrictedFixture({
+        baseId: 'push_up',
+        id: 'd1a_r2_cond_b',
+        name: 'D1A R2 Cond B',
+        eligibility: 'conditional'
+      });
+
+      // functionalCount omesso: permette tentativo L1 (3 -> 2) ma MAI escalation L2 conditional
+      const res = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        cardioPolicy: 'prohibited',
+        seed: 'd1a-r2-no-l2-fallback',
+        inventory: fullGym,
+        variants: [condA, condB],
+        intervalOptions: { rounds: 2 }
+      });
+
+      expect(res.status).toBe('insufficient_candidates');
+      expect(res.fallbackDiagnostics?.appliedLevel).toBe('none');
+      expect(res.fallbackDiagnostics?.conditionalAdmittedByFallback).toBe(false);
+      expect(res.fallbackDiagnostics?.attemptedLevels).not.toContain(
+        'level_2_conditional_admission'
+      );
+      expect(res.fallbackDiagnostics?.skippedLevels).toContain(
+        'level_2_conditional_admission'
+      );
+      expect(res.fallbackDiagnostics?.records).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            level: 'level_2_conditional_admission',
+            status: 'skipped',
+            reason: 'd1a_interval_excludes_conditional'
+          })
+        ])
+      );
+    });
+
+    it('Test 5 — Variante eligible di controllo equivalente viene ammessa in INTERVAL', () => {
+      const eligibleControl = buildUnrestrictedFixture({
+        baseId: 'air_squat',
+        id: 'd1a_r2_eligible_control',
+        name: 'D1A R2 Eligible Control',
+        eligibility: 'eligible'
+      });
+
+      const res = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 1,
+        cardioPolicy: 'prohibited',
+        allowConditional: false,
+        seed: 'd1a-r2-eligible-control',
+        inventory: fullGym,
+        variants: [eligibleControl],
+        intervalOptions: { rounds: 2 }
+      });
+
+      expect(res.status).toBe('complete');
+      expect(res.type).toBe('interval');
+      expect(res.allMovements.map(m => m.variantId)).toEqual(['d1a_r2_eligible_control']);
+      expect(res.fallbackDiagnostics?.conditionalAdmittedByFallback).toBe(false);
+    });
+
+    it('Test 6 — Regressione legacy: allowConditional conserva il comportamento precedente su AMRAP', () => {
+      const condA = buildUnrestrictedFixture({
+        baseId: 'air_squat',
+        id: 'd1a_r2_legacy_cond_a',
+        name: 'D1A R2 Legacy Cond A',
+        eligibility: 'conditional'
+      });
+      const condB = buildUnrestrictedFixture({
+        baseId: 'push_up',
+        id: 'd1a_r2_legacy_cond_b',
+        name: 'D1A R2 Legacy Cond B',
+        eligibility: 'conditional'
+      });
+
+      const denied = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'amrap',
+        functionalCount: 2,
+        cardioPolicy: 'prohibited',
+        allowConditional: false,
+        seed: 'd1a-r2-legacy-false',
+        inventory: fullGym,
+        variants: [condA, condB]
+      });
+      expect(denied.status).toBe('insufficient_candidates');
+      expect(denied.hardFilterReport?.admittedCount).toBe(0);
+
+      const allowed = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'amrap',
+        functionalCount: 2,
+        cardioPolicy: 'prohibited',
+        allowConditional: true,
+        seed: 'd1a-r2-legacy-true',
+        inventory: fullGym,
+        variants: [condA, condB]
+      });
+      expect(allowed.status).toBe('complete');
+      expect(allowed.type).toBe('amrap');
+      expect(allowed.fallbackDiagnostics?.conditionalAdmittedByFallback).toBe(false);
+
+      const escalated = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'amrap',
+        functionalCount: 2,
+        cardioPolicy: 'prohibited',
+        seed: 'd1a-r2-legacy-l2',
+        inventory: fullGym,
+        variants: [condA, condB]
+      });
+      expect(escalated.status).toBe('complete');
+      expect(escalated.type).toBe('amrap');
+      expect(escalated.fallbackDiagnostics?.appliedLevel).toBe(
+        'level_2_conditional_admission'
+      );
+      expect(escalated.fallbackDiagnostics?.conditionalAdmittedByFallback).toBe(true);
+    });
+  });
 });
