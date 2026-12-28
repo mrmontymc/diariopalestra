@@ -6,9 +6,11 @@ import {
   METCON_ENVIRONMENT_REQUIREMENTS,
 } from '../utils/metconCatalog';
 import {
+  computeMaxExplorationBudget,
   generateCandidateSpace,
   generateCandidateSpaceWithDiagnostics,
   generatePrunedCandidateTuples,
+  METCON_SPACE_MAX_TUPLES,
   type CandidateTuple,
 } from '../utils/metconSpaceGenerator';
 import type { MetconConstraintSet } from '../types/metconEngine';
@@ -3155,5 +3157,318 @@ describe('MCP-2-A — Canonical Multi-Cardio Candidate Model & Single-Partition 
     expect(legacyRes.tuples.some(t => t.cardios.length >= 2)).toBe(false);
   });
 });
+
+describe('MCP-2-A-R1 — Bounded Multi-Cardio Search, True Infeasibility Diagnostics & Cardio Pool Cap Fix', () => {
+  const buildCardios = (count: number, groupFn: (i: number) => string): MetconCandidate[] =>
+    Array.from({ length: count }, (_, i) =>
+      makeMockCandidate({
+        variantId: `r1_cr_${String(i).padStart(2, '0')}`,
+        isCardio: true,
+        primaryPattern: 'cyclic_cardio',
+        primaryMuscleGroup: 'full',
+        metadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          loadMode: 'none',
+          equipmentRequirements: [],
+          environmentRequirements: [],
+          redundancyGroup: groupFn(i),
+          prescriptions: [{ unit: 'calorie', min: 10, max: 20 }],
+        },
+      })
+    );
+
+  const buildFunctionals = (count: number, groupFn?: (i: number) => string): MetconCandidate[] => {
+    const patterns = ['squat', 'hinge', 'push_horizontal', 'pull_vertical'] as const;
+    const muscles = ['gambe', 'catena_posteriore', 'petto', 'dorso'] as const;
+    return Array.from({ length: count }, (_, i) =>
+      makeMockCandidate({
+        variantId: `r1_fn_${String(i).padStart(2, '0')}`,
+        primaryPattern: patterns[i % patterns.length],
+        primaryMuscleGroup: muscles[i % muscles.length],
+        metadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'none',
+          axialLoad: 'none',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible',
+          loadMode: 'none',
+          equipmentRequirements: [],
+          environmentRequirements: [],
+          redundancyGroup: groupFn ? groupFn(i) : `r1_fn_rg_${i}`,
+          prescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }],
+        },
+      })
+    );
+  };
+
+  it('A1. bounds multi-cardio search automatically to METCON_SPACE_MAX_TUPLES (2400) when maxTuples & maxExplorationSteps are omitted', () => {
+    // C(16, 3) * C(8, 2) = 560 * 28 = 15,680 potential tuples -> must stop cleanly at 2400
+    const fns = buildFunctionals(16);
+    const crs = buildCardios(8, i => `cr_rg_${i}`);
+
+    const res = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: crs,
+      targetFunctionalCount: 3,
+      targetCardioCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: { seed: 'r1_default_bound' },
+    });
+
+    expect(METCON_SPACE_MAX_TUPLES).toBe(2400);
+    expect(res.tuples).toHaveLength(2400);
+    expect(res.diagnostics.maxTuplesBudget).toBe(2400);
+    expect(res.diagnostics.maxExplorationBudget).not.toBeNull();
+    expect(res.diagnostics.tupleBudgetExhausted).toBe(true);
+    expect(res.diagnostics.stoppedEarly).toBe(true);
+    expect(res.diagnostics.requestInfeasible).toBe(false);
+    expect(res.diagnostics.infeasibleReason).toBeNull();
+
+    // Direct computeMaxExplorationBudget with targetCardioCount also stays finite even with maxTuplesBudget: null
+    const directBudgetNull = computeMaxExplorationBudget({
+      boundedFunctionalPoolSize: 16,
+      targetFunctionalCount: 3,
+      boundedCardioPoolSize: 8,
+      targetCardioCount: 2,
+      cardioPolicy: 'optional',
+      maxTuplesBudget: null,
+    });
+    const directBudget2400 = computeMaxExplorationBudget({
+      boundedFunctionalPoolSize: 16,
+      targetFunctionalCount: 3,
+      boundedCardioPoolSize: 8,
+      targetCardioCount: 2,
+      cardioPolicy: 'optional',
+      maxTuplesBudget: 2400,
+    });
+    expect(directBudgetNull).not.toBeNull();
+    expect(directBudgetNull).toBe(directBudget2400);
+  });
+
+  it('A2. clamps caller maxTuples > 2400 to 2400, honors explicit maxExplorationSteps, and preserves legacy unbounded mono-cardio when targetCardioCount is omitted', () => {
+    const fns = buildFunctionals(14);
+    const crs = buildCardios(8, i => `cr_rg_${i}`);
+
+    const capped = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: crs,
+      targetFunctionalCount: 3,
+      targetCardioCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: { maxTuples: 5000, seed: 'r1_clamp_5000' },
+    });
+    expect(capped.tuples).toHaveLength(2400);
+    expect(capped.diagnostics.maxTuplesBudget).toBe(2400);
+    expect(capped.diagnostics.tupleBudgetExhausted).toBe(true);
+
+    const directCapped = computeMaxExplorationBudget({
+      boundedFunctionalPoolSize: 14,
+      targetFunctionalCount: 3,
+      boundedCardioPoolSize: 8,
+      targetCardioCount: 2,
+      cardioPolicy: 'optional',
+      maxTuplesBudget: 5000,
+    });
+    const directAt2400 = computeMaxExplorationBudget({
+      boundedFunctionalPoolSize: 14,
+      targetFunctionalCount: 3,
+      boundedCardioPoolSize: 8,
+      targetCardioCount: 2,
+      cardioPolicy: 'optional',
+      maxTuplesBudget: 2400,
+    });
+    expect(directCapped).toBe(directAt2400);
+
+    // Explicit maxExplorationSteps respected directly without parallel budget inflation
+    const explicitExp = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: crs,
+      targetFunctionalCount: 3,
+      targetCardioCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: { maxExplorationSteps: 35, seed: 'r1_explicit_steps' },
+    });
+    expect(explicitExp.diagnostics.maxExplorationBudget).toBe(35);
+    expect(explicitExp.diagnostics.explorationSteps).toBe(35);
+    expect(explicitExp.diagnostics.explorationBudgetExhausted).toBe(true);
+    expect(explicitExp.diagnostics.maxTuplesBudget).toBe(2400);
+    expect(explicitExp.diagnostics.requestInfeasible).toBe(false);
+
+    // Omitting targetCardioCount preserves legacy behavior (null budgets when omitted)
+    const legacyMono = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns.slice(0, 4),
+      cardioCandidates: crs.slice(0, 2),
+      targetFunctionalCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+    });
+    expect(legacyMono.diagnostics.maxTuplesBudget).toBeNull();
+    expect(legacyMono.diagnostics.maxExplorationBudget).toBeNull();
+    expect(legacyMono.tuples.every(t => t.cardios.length <= 1)).toBe(true);
+  });
+
+  it('B1. Caso 1: declares true infeasibility (no_compatible_combination) when full search completes with 0 tuples due to functional-cardio or cardio-cardio redundancy conflicts', () => {
+    // Subcase 1: Functional-cardio redundancy conflict across ALL candidates
+    const sharedFns = buildFunctionals(3, () => 'shared_erg');
+    const sharedCrs = buildCardios(3, () => 'shared_erg');
+
+    const fnCrCollision = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: sharedFns,
+      cardioCandidates: sharedCrs,
+      targetFunctionalCount: 1,
+      targetCardioCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: { seed: 'r1_fn_cr_collision' },
+    });
+    expect(fnCrCollision.tuples).toEqual([]);
+    expect(fnCrCollision.diagnostics.explorationBudgetExhausted).toBe(false);
+    expect(fnCrCollision.diagnostics.stoppedEarly).toBe(false);
+    expect(fnCrCollision.diagnostics.requestInfeasible).toBe(true);
+    expect(fnCrCollision.diagnostics.infeasibleReason).toBe('no_compatible_combination');
+
+    // Subcase 2: Distinct functional group, but ALL 4 cardios share the same redundancyGroup while requesting 2 cardios
+    const cleanFns = buildFunctionals(3);
+    const sameGroupCardios = buildCardios(4, () => 'single_cardio_rg');
+
+    const crCrCollision = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: cleanFns,
+      cardioCandidates: sameGroupCardios,
+      targetFunctionalCount: 2,
+      targetCardioCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: { seed: 'r1_cr_cr_collision' },
+    });
+    expect(crCrCollision.tuples).toEqual([]);
+    expect(crCrCollision.diagnostics.explorationBudgetExhausted).toBe(false);
+    expect(crCrCollision.diagnostics.stoppedEarly).toBe(false);
+    expect(crCrCollision.diagnostics.requestInfeasible).toBe(true);
+    expect(crCrCollision.diagnostics.infeasibleReason).toBe('no_compatible_combination');
+  });
+
+  it('B2. Caso 2 & Caso 3: never misclassifies budget-interrupted search or valid-result search as infeasible', () => {
+    const fns = buildFunctionals(12);
+    const sameGroupCardios = buildCardios(5, () => 'single_cardio_rg');
+
+    // Caso 2: Interrupted by explicit maxExplorationSteps before exhaustive proof -> requestInfeasible: false
+    const interrupted = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: sameGroupCardios,
+      targetFunctionalCount: 3,
+      targetCardioCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: { maxExplorationSteps: 25, seed: 'r1_interrupted_steps' },
+    });
+    expect(interrupted.tuples).toEqual([]);
+    expect(interrupted.diagnostics.explorationBudgetExhausted).toBe(true);
+    expect(interrupted.diagnostics.stoppedEarly).toBe(true);
+    expect(interrupted.diagnostics.requestInfeasible).toBe(false);
+    expect(interrupted.diagnostics.infeasibleReason).toBeNull();
+
+    // Caso 3: Valid tuples emitted (even if stopped early by maxTuples) -> requestInfeasible: false
+    const validCardios = buildCardios(5, i => `distinct_cr_${i}`);
+    const withResults = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: validCardios,
+      targetFunctionalCount: 2,
+      targetCardioCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: { maxTuples: 10, seed: 'r1_valid_results' },
+    });
+    expect(withResults.tuples).toHaveLength(10);
+    expect(withResults.diagnostics.tupleBudgetExhausted).toBe(true);
+    expect(withResults.diagnostics.requestInfeasible).toBe(false);
+    expect(withResults.diagnostics.infeasibleReason).toBeNull();
+  });
+
+  it('C. aligns maxCardioPoolSize with targetCardioCount without false insufficiency, hard-filter relaxation, or silent cardinality reduction', () => {
+    const fns = buildFunctionals(4);
+    const fiveValidCardios = buildCardios(5, i => `pool_cr_rg_${i}`);
+
+    // 1. maxCardioPoolSize (2) < targetCardioCount (3), original valid pool sufficient (5 >= 3)
+    const expandedPool = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: fiveValidCardios,
+      targetFunctionalCount: 2,
+      targetCardioCount: 3,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: {
+        maxCardioPoolSize: 2,
+        seed: 'r1_cardio_pool_expand',
+      },
+    });
+    expect(expandedPool.diagnostics.requestInfeasible).toBe(false);
+    expect(expandedPool.diagnostics.infeasibleReason).toBeNull();
+    expect(expandedPool.diagnostics.boundedCardioPoolCount).toBe(3);
+    expect(expandedPool.tuples.length).toBeGreaterThan(0);
+    for (const tuple of expandedPool.tuples) {
+      expect(tuple.functionals).toHaveLength(2);
+      expect(tuple.cardios).toHaveLength(3);
+      const ids = [...tuple.functionals, ...tuple.cardios].map(m => m.variantId);
+      expect(new Set(ids).size).toBe(5);
+    }
+
+    // 2. Real insufficiency after hard filters (3 out of 5 excluded by equipment -> only 2 survive < 3 requested)
+    const equipmentRestrictedCardios: MetconCandidate[] = fiveValidCardios.map((c, idx) =>
+      idx < 3
+        ? {
+            ...c,
+            metadata: {
+              ...c.metadata,
+              equipmentRequirements: [['skierg']],
+            },
+          }
+        : c
+    );
+    const noSkiergConstraints = makeTestConstraints({
+      hardConstraints: DEFAULT_TEST_CONSTRAINTS.hardConstraints.map(hc =>
+        hc.kind === 'inventory_required'
+          ? {
+              ...hc,
+              value: DEFAULT_TEST_INVENTORY_TOKENS.filter(t => t !== 'skierg'),
+            }
+          : hc
+      ),
+    });
+    const realInsufficient = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns,
+      cardioCandidates: equipmentRestrictedCardios,
+      targetFunctionalCount: 2,
+      targetCardioCount: 3,
+      constraints: noSkiergConstraints,
+      options: {
+        maxCardioPoolSize: 2,
+        seed: 'r1_real_insufficient',
+      },
+    });
+    expect(realInsufficient.tuples).toEqual([]);
+    expect(realInsufficient.diagnostics.requestInfeasible).toBe(true);
+    expect(realInsufficient.diagnostics.infeasibleReason).toBe('insufficient_cardio_candidates');
+    expect(realInsufficient.diagnostics.candidatesRejectedByConstraints).toBe(3);
+
+    // 3. Pool cap restricting a potentially feasible original pool must NOT falsely claim requestInfeasible
+    // Here 4 cardios share group 'rg_A' and 1 is 'rg_B' (maxCardioPoolSize=2 -> expanded to 2 for targetCardioCount=2).
+    // Even if a cap omits candidates from validCardioAll (hasCrPoolCap=true) and finds 0 tuples,
+    // it must not declare the entire original pool impossible.
+    const cappedZeroTuple = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: fns.slice(0, 2),
+      cardioCandidates: buildCardios(5, () => 'rg_only_one_in_subset'),
+      targetFunctionalCount: 1,
+      targetCardioCount: 2,
+      constraints: DEFAULT_TEST_CONSTRAINTS,
+      options: {
+        maxCardioPoolSize: 3,
+        seed: 'r1_capped_not_proven_infeasible',
+      },
+    });
+    expect(cappedZeroTuple.tuples).toEqual([]);
+    expect(cappedZeroTuple.diagnostics.boundedCardioPoolCount).toBe(3);
+    expect(cappedZeroTuple.diagnostics.requestInfeasible).toBe(false);
+    expect(cappedZeroTuple.diagnostics.infeasibleReason).toBeNull();
+  });
+});
+
 
 

@@ -53,6 +53,8 @@ export interface GenerateMetconSpaceParams {
   readonly options?: MetconSpaceGeneratorOptions;
 }
 
+export const METCON_SPACE_MAX_TUPLES = 2400 as const;
+
 export type MetconSpaceInfeasibleReason =
   | 'invalid_functional_count'
   | 'invalid_cardio_count'
@@ -61,7 +63,8 @@ export type MetconSpaceInfeasibleReason =
   | 'total_movements_exceeds_max'
   | 'cardio_policy_conflict'
   | 'insufficient_functional_candidates'
-  | 'insufficient_cardio_candidates';
+  | 'insufficient_cardio_candidates'
+  | 'no_compatible_combination';
 
 export interface MetconSpaceGenerationDiagnostics {
   readonly initialFunctionalCount: number;
@@ -837,11 +840,11 @@ export function computeMaxExplorationBudget(params: {
     return explicitMaxExplorationSteps;
   }
 
-  if (T === null) {
-    return null;
-  }
-
   if (targetCardioCount !== undefined) {
+    const effectiveT =
+      T !== null && Number.isInteger(T) && T > 0
+        ? Math.min(T, METCON_SPACE_MAX_TUPLES)
+        : METCON_SPACE_MAX_TUPLES;
     const c = targetCardioCount;
     const cardioChecksPerLeaf = c === 0 ? 0 : C;
     const cardioCombos = c === 0 ? 1 : computeBinomialCoefficient(C, c);
@@ -854,7 +857,7 @@ export function computeMaxExplorationBudget(params: {
       }
     }
 
-    const minLeavesForT = k === 0 ? 1 : Math.ceil(T / emitAttemptsPerLeaf);
+    const minLeavesForT = k === 0 ? 1 : Math.ceil(effectiveT / emitAttemptsPerLeaf);
 
     let maxFnDfsNodes = 1;
     if (k > 0) {
@@ -871,6 +874,10 @@ export function computeMaxExplorationBudget(params: {
       1 + cardioChecksPerLeaf + cardioNodesPerLeaf + emitAttemptsPerLeaf;
 
     return maxFnDfsNodes + minLeavesForT * opsPerLeaf;
+  }
+
+  if (T === null) {
+    return null;
   }
 
   const cardioChecksPerLeaf = cardioPolicy === 'prohibited' ? 0 : C;
@@ -931,11 +938,15 @@ export function generateCandidateSpaceWithDiagnostics(
   const freezeTuples = options?.freezeTuples ?? true;
   const initialFunctionalCount = functionalCandidates.length;
   const initialCardioCount = cardioCandidates.length;
+  const isMultiCardioMode = targetCardioCount !== undefined;
   const rawMaxTuples = options?.maxTuples;
-  const maxTuplesBudget: number | null =
+  const parsedPositiveMaxTuples: number | null =
     rawMaxTuples !== undefined && Number.isInteger(rawMaxTuples) && rawMaxTuples > 0
       ? rawMaxTuples
       : null;
+  const maxTuplesBudget: number | null = isMultiCardioMode
+    ? Math.min(parsedPositiveMaxTuples ?? METCON_SPACE_MAX_TUPLES, METCON_SPACE_MAX_TUPLES)
+    : parsedPositiveMaxTuples;
 
   const rawMaxExploration = options?.maxExplorationSteps;
   const explicitMaxExplorationSteps: number | undefined =
@@ -1124,7 +1135,9 @@ export function generateCandidateSpaceWithDiagnostics(
     options?.maxCardioPoolSize !== undefined &&
     Number.isInteger(options.maxCardioPoolSize) &&
     options.maxCardioPoolSize > 0
-      ? options.maxCardioPoolSize
+      ? targetCardioCount !== undefined
+        ? Math.max(targetCardioCount, options.maxCardioPoolSize)
+        : options.maxCardioPoolSize
       : undefined;
   const hasCrPoolCap =
     maxCrPool !== undefined && validCardioAll.length > maxCrPool;
@@ -1417,6 +1430,12 @@ export function generateCandidateSpaceWithDiagnostics(
 
   backtrack(0);
 
+  const isTrueInfeasibleCombination =
+    resultTuples.length === 0 &&
+    !stoppedEarly &&
+    !hasFnPoolCap &&
+    !hasCrPoolCap;
+
   return {
     tuples: freezeTuples ? Object.freeze(resultTuples) : resultTuples,
     diagnostics: {
@@ -1437,8 +1456,8 @@ export function generateCandidateSpaceWithDiagnostics(
       explorationBudgetExhausted,
       tupleBudgetExhausted,
       stoppedEarly,
-      requestInfeasible: false,
-      infeasibleReason: null,
+      requestInfeasible: isTrueInfeasibleCombination,
+      infeasibleReason: isTrueInfeasibleCombination ? 'no_compatible_combination' : null,
     },
   };
 }
