@@ -6,10 +6,12 @@ import {
   getContextualDurationQuickOptions,
   getProtocolDurationPolicyMeta,
   METCON_DEFAULT_RANDOM_DURATION_POOL_MIN,
+  METCON_INITIAL_MAX_DURATION_MIN,
   METCON_QUICK_DURATION_CHIPS_MIN,
   parseCustomDurationMinutesInput,
   requiresDurationEqualsTimeCap,
   resolveDefaultRandomDurationMin,
+  resolveInitialMaxMetconDurationMin,
   validateRequestedDurationMin,
 } from '../utils/metconDurationPolicy';
 import {
@@ -414,6 +416,24 @@ describe('M.4.3.4-R5.1 — Modular Duration Policy & Removal of Global 9-15 min 
         expect(coh.engineCapabilityLimit).not.toMatch(/9[–-]15/);
         expect(coh.explanation).not.toMatch(/9[–-]15/);
       }
+    });
+  });
+
+  describe('5. MCP-1 — Policy durata iniziale METCON (35 minuti, pura, senza clamp)', () => {
+    it('resolveInitialMaxMetconDurationMin restituisce costantemente 35 senza contesto, storage o sentinelle', () => {
+      expect(METCON_INITIAL_MAX_DURATION_MIN).toBe(35);
+      expect(resolveInitialMaxMetconDurationMin()).toBe(35);
+      expect(resolveInitialMaxMetconDurationMin()).toBe(resolveInitialMaxMetconDurationMin());
+      expect(resolveInitialMaxMetconDurationMin.length).toBe(0);
+    });
+
+    it('non altera validateRequestedDurationMin né il pool random di baseline [9..15]', () => {
+      expect(METCON_DEFAULT_RANDOM_DURATION_POOL_MIN).toEqual([9, 10, 11, 12, 13, 14, 15]);
+      // Nessun clamp silenzioso o nuovo minimo/massimo in MCP-1
+      expect(validateRequestedDurationMin(6)).toEqual({ ok: true, value: 6 });
+      expect(validateRequestedDurationMin(35)).toEqual({ ok: true, value: 35 });
+      expect(validateRequestedDurationMin(45)).toEqual({ ok: true, value: 45 });
+      expect(validateRequestedDurationMin(90)).toEqual({ ok: true, value: 90 });
     });
   });
 });

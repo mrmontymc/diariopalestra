@@ -5,6 +5,9 @@ import {
   DEFAULT_STANDALONE_CONDITIONING_PROFILE_ID,
   LEGACY_METCON_INTENSITY_MAP,
   METCON_INTENSITY_LEVELS,
+  METCON_MAX_TOTAL_MOVEMENTS,
+  deriveExplicitTotalMovementCount,
+  deriveRequestedCardinalityBounds,
   getConditioningProfile,
   listConditioningProfiles,
   normalizeMetconGenerationRequest,
@@ -267,7 +270,7 @@ describe('M.3.2.9.2 — Conditioning Profiles & Request Normalization', () => {
       userLevel: 'pro' as never,
       preferredFormat: 'chipper' as never,
       durationMin: 0,
-      functionalCount: 4 as never,
+      functionalCount: 7 as never,
       emomMode: 'invalid' as never,
       emomIntervalSec: -10,
       seed: '   ',
@@ -384,6 +387,263 @@ describe('M.3.2.9.2 — Conditioning Profiles & Request Normalization', () => {
       expect(profile.preferredFormats as readonly string[]).not.toContain(
         'interval'
       );
+    }
+  });
+});
+
+describe('MCP-1 — Contratti puri di cardinalità (functionalCount + cardioCount <= 6)', () => {
+  it('espone il limite massimo canonico 6 senza proprietà totalMovementCount indipendente', () => {
+    expect(METCON_MAX_TOTAL_MOVEMENTS).toBe(6);
+
+    const res = normalizeMetconGenerationRequest({ mode: 'standalone' });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.value.functionalCount).toBeNull();
+      expect(res.value.cardioCount).toBeNull();
+      expect('totalMovementCount' in res.value).toBe(false);
+    }
+  });
+
+  it('gestisce richieste assenti, parzialmente esplicite, completamente esplicite e combinazioni limite', () => {
+    // undefined / undefined -> entrambe adattive (0..6)
+    const bothAdaptive = normalizeMetconGenerationRequest({ mode: 'standalone' });
+    expect(bothAdaptive.ok).toBe(true);
+    if (bothAdaptive.ok) {
+      expect(bothAdaptive.value.functionalCount).toBeNull();
+      expect(bothAdaptive.value.cardioCount).toBeNull();
+      expect(deriveExplicitTotalMovementCount(bothAdaptive.value)).toBeNull();
+      expect(deriveRequestedCardinalityBounds(bothAdaptive.value)).toEqual({
+        functional: { mode: 'adaptive', exact: null, maxAllowed: 6 },
+        cardio: { mode: 'adaptive', exact: null, maxAllowed: 6 },
+      });
+    }
+
+    // 4 / undefined -> 4 funzionali vincolanti, cardio adattivo fino a 2
+    const onlyFunc = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      functionalCount: 4,
+    });
+    expect(onlyFunc.ok).toBe(true);
+    if (onlyFunc.ok) {
+      expect(onlyFunc.value.functionalCount).toBe(4);
+      expect(onlyFunc.value.cardioCount).toBeNull();
+      expect(deriveExplicitTotalMovementCount(onlyFunc.value)).toBeNull();
+      const bounds = deriveRequestedCardinalityBounds(onlyFunc.value);
+      expect(bounds).toEqual({
+        functional: { mode: 'explicit', exact: 4, maxAllowed: 4 },
+        cardio: { mode: 'adaptive', exact: null, maxAllowed: 2 },
+      });
+      expect(Object.isFrozen(bounds)).toBe(true);
+      expect(Object.isFrozen(bounds.cardio)).toBe(true);
+    }
+
+    // undefined / 2 -> 2 cardio vincolanti, funzionali adattivi fino a 4
+    const onlyCardio = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      cardioCount: 2,
+    });
+    expect(onlyCardio.ok).toBe(true);
+    if (onlyCardio.ok) {
+      expect(onlyCardio.value.functionalCount).toBeNull();
+      expect(onlyCardio.value.cardioCount).toBe(2);
+      expect(deriveExplicitTotalMovementCount(onlyCardio.value)).toBeNull();
+      expect(deriveRequestedCardinalityBounds(onlyCardio.value)).toEqual({
+        functional: { mode: 'adaptive', exact: null, maxAllowed: 4 },
+        cardio: { mode: 'explicit', exact: 2, maxAllowed: 2 },
+      });
+    }
+
+    // 4 / 2 -> entrambi vincolanti, somma esatta 6
+    const bothExplicit = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      functionalCount: 4,
+      cardioCount: 2,
+    });
+    expect(bothExplicit.ok).toBe(true);
+    if (bothExplicit.ok) {
+      expect(bothExplicit.value.functionalCount).toBe(4);
+      expect(bothExplicit.value.cardioCount).toBe(2);
+      expect(deriveExplicitTotalMovementCount(bothExplicit.value)).toBe(6);
+      expect(deriveRequestedCardinalityBounds(bothExplicit.value)).toEqual({
+        functional: { mode: 'explicit', exact: 4, maxAllowed: 4 },
+        cardio: { mode: 'explicit', exact: 2, maxAllowed: 2 },
+      });
+    }
+
+    // 0 / 6 -> contratto numerico valido su INTERVAL, rifiutato sui formati legacy
+    const zeroSixInterval = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      preferredFormat: 'interval',
+      functionalCount: 0,
+      cardioCount: 6,
+    });
+    expect(zeroSixInterval.ok).toBe(true);
+    if (zeroSixInterval.ok) {
+      expect(zeroSixInterval.value.functionalCount).toBe(0);
+      expect(zeroSixInterval.value.cardioCount).toBe(6);
+      expect(deriveExplicitTotalMovementCount(zeroSixInterval.value)).toBe(6);
+    }
+
+    const zeroSixLegacy = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      preferredFormat: 'amrap',
+      functionalCount: 0,
+      cardioCount: 6,
+    });
+    expect(zeroSixLegacy.ok).toBe(false);
+    expect(
+      zeroSixLegacy.diagnostics.some(
+        d => d.code === 'invalid_movement_count' && d.field === 'functionalCount'
+      )
+    ).toBe(true);
+
+    // 6 / 0 -> contratto numerico valido sia su legacy sia su INTERVAL
+    for (const fmt of ['amrap', 'for_time', 'emom', 'interval', 'random'] as const) {
+      const sixZero = normalizeMetconGenerationRequest({
+        mode: 'standalone',
+        preferredFormat: fmt,
+        functionalCount: 6,
+        cardioCount: 0,
+      });
+      expect(sixZero.ok).toBe(true);
+      if (sixZero.ok) {
+        expect(sixZero.value.functionalCount).toBe(6);
+        expect(sixZero.value.cardioCount).toBe(0);
+        expect(deriveExplicitTotalMovementCount(sixZero.value)).toBe(6);
+      }
+    }
+  });
+
+  it('distingue rigorosamente undefined (adattivo) da 0 (esplicito) e normalizza -0 a +0', () => {
+    const cardioZero = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      cardioCount: 0,
+    });
+    expect(cardioZero.ok).toBe(true);
+    if (cardioZero.ok) {
+      expect(cardioZero.value.functionalCount).toBeNull();
+      expect(Object.is(cardioZero.value.cardioCount, 0)).toBe(true);
+      expect(deriveRequestedCardinalityBounds(cardioZero.value)).toEqual({
+        functional: { mode: 'adaptive', exact: null, maxAllowed: 6 },
+        cardio: { mode: 'explicit', exact: 0, maxAllowed: 0 },
+      });
+    }
+
+    const negZero = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      preferredFormat: 'interval',
+      functionalCount: -0 as never,
+      cardioCount: -0 as never,
+    });
+    expect(negZero.ok).toBe(true);
+    if (negZero.ok) {
+      expect(Object.is(negZero.value.functionalCount, 0)).toBe(true);
+      expect(Object.is(negZero.value.cardioCount, 0)).toBe(true);
+    }
+  });
+
+  it('rifiuta valori frazionari, negativi, non numerici, > 6 e somme > 6', () => {
+    const invalidValues: unknown[] = [
+      -1,
+      -3,
+      0.5,
+      2.5,
+      7,
+      10,
+      NaN,
+      Infinity,
+      -Infinity,
+      '2',
+      null,
+      true,
+      {},
+    ];
+
+    for (const bad of invalidValues) {
+      const badFunc = normalizeMetconGenerationRequest({
+        mode: 'standalone',
+        preferredFormat: 'interval',
+        functionalCount: bad as never,
+      });
+      expect(badFunc.ok).toBe(false);
+      expect(
+        badFunc.diagnostics.some(
+          d => d.code === 'invalid_movement_count' && d.field === 'functionalCount'
+        )
+      ).toBe(true);
+
+      const badCardio = normalizeMetconGenerationRequest({
+        mode: 'standalone',
+        cardioCount: bad as never,
+      });
+      expect(badCardio.ok).toBe(false);
+      expect(
+        badCardio.diagnostics.some(
+          d => d.code === 'invalid_movement_count' && d.field === 'cardioCount'
+        )
+      ).toBe(true);
+    }
+
+    const overSums: Array<[number, number]> = [
+      [5, 2],
+      [4, 3],
+      [3, 4],
+      [2, 5],
+      [6, 1],
+      [1, 6],
+      [6, 6],
+    ];
+    for (const [f, c] of overSums) {
+      const res = normalizeMetconGenerationRequest({
+        mode: 'standalone',
+        preferredFormat: 'interval',
+        functionalCount: f as never,
+        cardioCount: c as never,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.diagnostics.some(d => d.code === 'invalid_movement_count')).toBe(true);
+    }
+  });
+
+  it('preserva compatibilità legacy (2/3, nessun default cardio, vincoli minimi per formato)', () => {
+    for (const count of [2, 3, 4, 5, 6] as const) {
+      const legacy = normalizeMetconGenerationRequest({
+        mode: 'standalone',
+        preferredFormat: 'for_time',
+        functionalCount: count,
+      });
+      expect(legacy.ok).toBe(true);
+      if (legacy.ok) {
+        expect(legacy.value.functionalCount).toBe(count);
+        expect(legacy.value.cardioCount).toBeNull();
+      }
+    }
+
+    for (const fmt of ['amrap', 'for_time', 'emom', 'rounds_cap', 'tabata', 'free', 'random'] as const) {
+      for (const badMin of [0, 1] as const) {
+        const res = normalizeMetconGenerationRequest({
+          mode: 'standalone',
+          preferredFormat: fmt,
+          functionalCount: badMin,
+        });
+        expect(res.ok).toBe(false);
+        expect(
+          res.diagnostics.some(
+            d => d.code === 'invalid_movement_count' && d.field === 'functionalCount'
+          )
+        ).toBe(true);
+      }
+    }
+
+    const intervalOne = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      preferredFormat: 'interval',
+      functionalCount: 1,
+    });
+    expect(intervalOne.ok).toBe(true);
+    if (intervalOne.ok) {
+      expect(intervalOne.value.functionalCount).toBe(1);
+      expect(intervalOne.value.cardioCount).toBeNull();
     }
   });
 });

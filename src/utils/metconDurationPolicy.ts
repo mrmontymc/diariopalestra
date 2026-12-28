@@ -206,6 +206,23 @@ export function resolveDefaultRandomDurationMin(prng: () => number): number {
   return pool[idx];
 }
 
+/**
+ * Initial maximum duration (minutes) for the METCON block only
+ * (excluding warm-up and cool-down) when no reliable METCON history exists (MCP-1 / D2).
+ *
+ * Ceiling only: NOT a target duration, NOT a minimum, and NOT a global clamp.
+ * Historical progression rules (D3) are intentionally NOT implemented in MCP-1.
+ */
+export const METCON_INITIAL_MAX_DURATION_MIN = 35 as const;
+
+/**
+ * Pure helper returning the initial maximum METCON duration cap in minutes (35).
+ * Independent of React, storage, user profile, history, and `WorkoutSessionLog.durationSec`.
+ */
+export function resolveInitialMaxMetconDurationMin(): number {
+  return METCON_INITIAL_MAX_DURATION_MIN;
+}
+
 export type CustomDurationParseResult =
   | { readonly ok: true; readonly value: number | 'random' }
   | { readonly ok: false; readonly error: string };

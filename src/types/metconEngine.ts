@@ -201,6 +201,12 @@ export interface MetconIntensityResolution {
   readonly diagnostics: readonly MetconEngineDiagnostic[];
 }
 
+/**
+ * Valid integer movement count for functional or cardio components in a METCON request (MCP-1).
+ * Represents a ceiling domain (0..6), never a target, preset, or default.
+ */
+export type MetconMovementCountValue = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+
 export interface MetconGenerationRequest {
   readonly mode?: MetconContextMode;
   readonly profileId?: ConditioningProfileId | null;
@@ -208,7 +214,8 @@ export interface MetconGenerationRequest {
   readonly userLevel?: TechnicalComplexityLevel;
   readonly preferredFormat?: MetconProtocolType | 'random';
   readonly durationMin?: number;
-  readonly functionalCount?: 0 | 1 | 2 | 3;
+  readonly functionalCount?: MetconMovementCountValue;
+  readonly cardioCount?: MetconMovementCountValue;
   readonly emomMode?: MetconEmomMode;
   readonly emomIntervalSec?: number;
   readonly seed?: string | number;
@@ -233,7 +240,15 @@ export interface NormalizedMetconGenerationRequest {
   readonly userLevelSource: MetconUserLevelSource;
   readonly preferredFormat: MetconProtocolType | 'random' | null;
   readonly durationMin: number | null;
-  readonly functionalCount: 0 | 1 | 2 | 3 | null;
+  /**
+   * Explicitly requested functional movement count (`null` = unspecified/adaptive, `0` = explicit zero).
+   */
+  readonly functionalCount: MetconMovementCountValue | null;
+  /**
+   * Explicitly requested cardio movement count (`null` = unspecified/adaptive, `0` = explicit zero).
+   * Combined total is always derived (`functionalCount + cardioCount <= 6`), never stored independently.
+   */
+  readonly cardioCount: MetconMovementCountValue | null;
   readonly emomMode: MetconEmomMode | null;
   readonly emomIntervalSec: number | null;
   readonly seed: string | null;

@@ -8,6 +8,7 @@ import type {
   MetconIntensityInput,
   MetconIntensityLevel,
   MetconIntensityResolution,
+  MetconMovementCountValue,
   MetconProfileResolution,
   NormalizedMetconGenerationRequest,
 } from '../types/metconEngine';
@@ -134,6 +135,81 @@ export const LEGACY_METCON_INTENSITY_MAP: Readonly<
   high: 'challenging',
   beast: 'peak',
 });
+
+/**
+ * Maximum distinct movements (functional + cardio) allowed in a newly generated METCON request (MCP-1 / D1).
+ * This is a ceiling, never a target, preset, or minimum requirement.
+ */
+export const METCON_MAX_TOTAL_MOVEMENTS = 6 as const;
+
+export interface MetconComponentCardinalityBound {
+  readonly mode: 'explicit' | 'adaptive';
+  readonly exact: MetconMovementCountValue | null;
+  readonly maxAllowed: MetconMovementCountValue;
+}
+
+export interface MetconRequestedCardinalityBounds {
+  readonly functional: MetconComponentCardinalityBound;
+  readonly cardio: MetconComponentCardinalityBound;
+}
+
+function isValidMovementCountValue(value: unknown): value is MetconMovementCountValue {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= METCON_MAX_TOTAL_MOVEMENTS
+  );
+}
+
+/**
+ * Derives explicit vs adaptive cardinality bounds from a normalized request (MCP-1).
+ * Never stores or introduces a third independent `totalMovementCount` property.
+ * Keeps `null` (unspecified/adaptive) strictly distinct from `0` (explicit zero).
+ */
+export function deriveRequestedCardinalityBounds(
+  cardinality: Pick<NormalizedMetconGenerationRequest, 'functionalCount' | 'cardioCount'>
+): MetconRequestedCardinalityBounds {
+  const { functionalCount, cardioCount } = cardinality;
+  const maxFunctional =
+    functionalCount !== null
+      ? functionalCount
+      : ((cardioCount !== null
+          ? Math.max(0, METCON_MAX_TOTAL_MOVEMENTS - cardioCount)
+          : METCON_MAX_TOTAL_MOVEMENTS) as MetconMovementCountValue);
+  const maxCardio =
+    cardioCount !== null
+      ? cardioCount
+      : ((functionalCount !== null
+          ? Math.max(0, METCON_MAX_TOTAL_MOVEMENTS - functionalCount)
+          : METCON_MAX_TOTAL_MOVEMENTS) as MetconMovementCountValue);
+
+  return deepFreeze({
+    functional: {
+      mode: functionalCount !== null ? 'explicit' : 'adaptive',
+      exact: functionalCount,
+      maxAllowed: maxFunctional,
+    },
+    cardio: {
+      mode: cardioCount !== null ? 'explicit' : 'adaptive',
+      exact: cardioCount,
+      maxAllowed: maxCardio,
+    },
+  });
+}
+
+/**
+ * Derives the total distinct movement count strictly when BOTH component counts are explicit.
+ * Returns `null` when either component is unspecified (`null`), never coercing missing values to `0`.
+ */
+export function deriveExplicitTotalMovementCount(
+  cardinality: Pick<NormalizedMetconGenerationRequest, 'functionalCount' | 'cardioCount'>
+): number | null {
+  if (cardinality.functionalCount === null || cardinality.cardioCount === null) {
+    return null;
+  }
+  return cardinality.functionalCount + cardinality.cardioCount;
+}
 
 const VALID_MODES = new Set<MetconContextMode>(['standalone', 'executed', 'planned']);
 const VALID_PROFILE_ID_SET = new Set<string>(CONDITIONING_PROFILE_IDS);
@@ -573,25 +649,66 @@ export function normalizeMetconGenerationRequest(
     }
   }
 
-  // Functional count (0 and 1 allowed strictly for explicit 'interval'; legacy formats stay 2 | 3)
-  let functionalCount: 0 | 1 | 2 | 3 | null = null;
+  // Functional count (0..6 for explicit 'interval'; legacy formats preserve minimum 2 -> 2..6).
+  // `undefined` maps to `null` (adaptive/unspecified) and is kept strictly distinct from explicit `0`.
+  let functionalCount: MetconMovementCountValue | null = null;
   if (req.functionalCount !== undefined) {
     const isIntervalRequest = preferredFormat === 'interval';
     const rawCount = req.functionalCount;
-    if (rawCount === 2 || rawCount === 3) {
-      functionalCount = rawCount;
-    } else if (isIntervalRequest && (rawCount === 0 || rawCount === 1)) {
-      functionalCount = rawCount;
-    } else {
+    if (!isValidMovementCountValue(rawCount)) {
       diagnostics.push({
         code: 'invalid_movement_count',
         severity: 'error',
         field: 'functionalCount',
         message: isIntervalRequest
-          ? `Numero movimenti funzionali non valido per INTERVAL: atteso 0, 1, 2 o 3, ricevuto "${String(rawCount)}".`
-          : `Numero movimenti funzionali non valido: atteso 2 o 3, ricevuto "${String(rawCount)}".`,
+          ? `Numero movimenti funzionali non valido per INTERVAL: atteso intero da 0 a ${METCON_MAX_TOTAL_MOVEMENTS}, ricevuto "${String(rawCount)}".`
+          : `Numero movimenti funzionali non valido: atteso intero da 2 a ${METCON_MAX_TOTAL_MOVEMENTS}, ricevuto "${String(rawCount)}".`,
       });
+    } else {
+      const normalizedCount: MetconMovementCountValue =
+        rawCount === 0 ? 0 : rawCount;
+      if (isIntervalRequest || normalizedCount >= 2) {
+        functionalCount = normalizedCount;
+      } else {
+        diagnostics.push({
+          code: 'invalid_movement_count',
+          severity: 'error',
+          field: 'functionalCount',
+          message: `Numero movimenti funzionali non valido: atteso intero da 2 a ${METCON_MAX_TOTAL_MOVEMENTS}, ricevuto "${String(rawCount)}".`,
+        });
+      }
     }
+  }
+
+  // Cardio count (0..6 integer; never defaults implicitly to 1; `undefined` -> `null` adaptive).
+  let cardioCount: MetconMovementCountValue | null = null;
+  if (req.cardioCount !== undefined) {
+    const rawCardioCount = req.cardioCount;
+    if (!isValidMovementCountValue(rawCardioCount)) {
+      diagnostics.push({
+        code: 'invalid_movement_count',
+        severity: 'error',
+        field: 'cardioCount',
+        message: `Numero movimenti cardio non valido: atteso intero da 0 a ${METCON_MAX_TOTAL_MOVEMENTS}, ricevuto "${String(rawCardioCount)}".`,
+      });
+    } else {
+      cardioCount = rawCardioCount === 0 ? 0 : rawCardioCount;
+    }
+  }
+
+  // Combined ceiling check when both components are explicit (total is always derived, never stored).
+  if (
+    functionalCount !== null &&
+    cardioCount !== null &&
+    functionalCount + cardioCount > METCON_MAX_TOTAL_MOVEMENTS
+  ) {
+    const total = functionalCount + cardioCount;
+    diagnostics.push({
+      code: 'invalid_movement_count',
+      severity: 'error',
+      field: 'cardioCount',
+      message: `Cardinalità totale non valida: functionalCount (${functionalCount}) + cardioCount (${cardioCount}) = ${total} supera il limite massimo di ${METCON_MAX_TOTAL_MOVEMENTS} movimenti distinti.`,
+    });
   }
 
   // EMOM mode
@@ -737,6 +854,7 @@ export function normalizeMetconGenerationRequest(
     preferredFormat,
     durationMin,
     functionalCount,
+    cardioCount,
     emomMode,
     emomIntervalSec,
     seed,
