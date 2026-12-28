@@ -1431,10 +1431,11 @@ export function generateCandidateSpaceWithDiagnostics(
   backtrack(0);
 
   const isTrueInfeasibleCombination =
+    targetCardioCount !== undefined &&
     resultTuples.length === 0 &&
     !stoppedEarly &&
     !hasFnPoolCap &&
-    !hasCrPoolCap;
+    !(targetCardioCount > 0 && hasCrPoolCap);
 
   return {
     tuples: freezeTuples ? Object.freeze(resultTuples) : resultTuples,
