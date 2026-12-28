@@ -651,9 +651,10 @@ export function normalizeMetconGenerationRequest(
 
   // Functional count (0..6 for explicit 'interval'; legacy formats preserve minimum 2 -> 2..6).
   // `undefined` maps to `null` (adaptive/unspecified) and is kept strictly distinct from explicit `0`.
+  const isIntervalRequest = preferredFormat === 'interval';
+  const minFunctionalCount = isIntervalRequest ? 0 : 2;
   let functionalCount: MetconMovementCountValue | null = null;
   if (req.functionalCount !== undefined) {
-    const isIntervalRequest = preferredFormat === 'interval';
     const rawCount = req.functionalCount;
     if (!isValidMovementCountValue(rawCount)) {
       diagnostics.push({
@@ -667,7 +668,7 @@ export function normalizeMetconGenerationRequest(
     } else {
       const normalizedCount: MetconMovementCountValue =
         rawCount === 0 ? 0 : rawCount;
-      if (isIntervalRequest || normalizedCount >= 2) {
+      if (normalizedCount >= minFunctionalCount) {
         functionalCount = normalizedCount;
       } else {
         diagnostics.push({
@@ -696,7 +697,8 @@ export function normalizeMetconGenerationRequest(
     }
   }
 
-  // Combined ceiling check when both components are explicit (total is always derived, never stored).
+  // Combined ceiling check when both components are explicit, or reserve minimum functional slots
+  // when `functionalCount` is adaptive (`undefined` -> `null`) on non-INTERVAL formats (MCP-1-R1).
   if (
     functionalCount !== null &&
     cardioCount !== null &&
@@ -708,6 +710,19 @@ export function normalizeMetconGenerationRequest(
       severity: 'error',
       field: 'cardioCount',
       message: `Cardinalità totale non valida: functionalCount (${functionalCount}) + cardioCount (${cardioCount}) = ${total} supera il limite massimo di ${METCON_MAX_TOTAL_MOVEMENTS} movimenti distinti.`,
+    });
+  } else if (
+    !isIntervalRequest &&
+    req.functionalCount === undefined &&
+    cardioCount !== null &&
+    minFunctionalCount + cardioCount > METCON_MAX_TOTAL_MOVEMENTS
+  ) {
+    const maxCardioAllowed = METCON_MAX_TOTAL_MOVEMENTS - minFunctionalCount;
+    diagnostics.push({
+      code: 'invalid_movement_count',
+      severity: 'error',
+      field: 'cardioCount',
+      message: `Cardinalità non valida: con functionalCount adattivo e formato non-INTERVAL (minimo ${minFunctionalCount} movimenti funzionali, tetto totale ${METCON_MAX_TOTAL_MOVEMENTS}), cardioCount non può superare ${maxCardioAllowed} (ricevuto: ${cardioCount}).`,
     });
   }
 

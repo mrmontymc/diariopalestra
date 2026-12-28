@@ -648,3 +648,203 @@ describe('MCP-1 — Contratti puri di cardinalità (functionalCount + cardioCoun
   });
 });
 
+describe('MCP-1-R1 — Validazione cardinalità adattiva nei formati legacy', () => {
+  it('A. formati legacy: accetta cardioCount <= 4 con functionalCount adattivo e rifiuta 5 o 6', () => {
+    for (const fmt of ['amrap', 'for_time', 'emom', 'rounds_cap', 'tabata', 'free'] as const) {
+      const okFour = normalizeMetconGenerationRequest({
+        mode: 'standalone',
+        preferredFormat: fmt,
+        cardioCount: 4,
+      });
+      expect(okFour.ok).toBe(true);
+      if (okFour.ok) {
+        expect(okFour.value.functionalCount).toBeNull();
+        expect(okFour.value.cardioCount).toBe(4);
+      }
+
+      for (const badCardio of [5, 6] as const) {
+        const rejected = normalizeMetconGenerationRequest({
+          mode: 'standalone',
+          preferredFormat: fmt,
+          cardioCount: badCardio,
+        });
+        expect(rejected.ok).toBe(false);
+        expect(
+          rejected.diagnostics.some(
+            d => d.code === 'invalid_movement_count' && d.field === 'cardioCount'
+          )
+        ).toBe(true);
+      }
+    }
+
+    const amrapTwoFour = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      preferredFormat: 'amrap',
+      functionalCount: 2,
+      cardioCount: 4,
+    });
+    expect(amrapTwoFour.ok).toBe(true);
+    if (amrapTwoFour.ok) {
+      expect(amrapTwoFour.value.functionalCount).toBe(2);
+      expect(amrapTwoFour.value.cardioCount).toBe(4);
+      expect(deriveExplicitTotalMovementCount(amrapTwoFour.value)).toBe(6);
+    }
+
+    const amrapThreeThree = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      preferredFormat: 'amrap',
+      functionalCount: 3,
+      cardioCount: 3,
+    });
+    expect(amrapThreeThree.ok).toBe(true);
+    if (amrapThreeThree.ok) {
+      expect(amrapThreeThree.value.functionalCount).toBe(3);
+      expect(amrapThreeThree.value.cardioCount).toBe(3);
+      expect(deriveExplicitTotalMovementCount(amrapThreeThree.value)).toBe(6);
+    }
+
+    const amrapTwoFive = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      preferredFormat: 'amrap',
+      functionalCount: 2,
+      cardioCount: 5,
+    });
+    expect(amrapTwoFive.ok).toBe(false);
+    expect(
+      amrapTwoFive.diagnostics.some(
+        d => d.code === 'invalid_movement_count' && d.field === 'cardioCount'
+      )
+    ).toBe(true);
+  });
+
+  it('B. formati non specificati (omesso, random, null): rifiuta cardioCount 5 o 6 con functionalCount adattivo', () => {
+    const omittedFour = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      cardioCount: 4,
+    });
+    expect(omittedFour.ok).toBe(true);
+    if (omittedFour.ok) {
+      expect(omittedFour.value.preferredFormat).toBeNull();
+      expect(omittedFour.value.functionalCount).toBeNull();
+      expect(omittedFour.value.cardioCount).toBe(4);
+    }
+
+    for (const badCardio of [5, 6] as const) {
+      const omitted = normalizeMetconGenerationRequest({
+        mode: 'standalone',
+        cardioCount: badCardio,
+      });
+      expect(omitted.ok).toBe(false);
+      expect(
+        omitted.diagnostics.some(
+          d => d.code === 'invalid_movement_count' && d.field === 'cardioCount'
+        )
+      ).toBe(true);
+
+      const random = normalizeMetconGenerationRequest({
+        mode: 'standalone',
+        preferredFormat: 'random',
+        cardioCount: badCardio,
+      });
+      expect(random.ok).toBe(false);
+      expect(
+        random.diagnostics.some(
+          d => d.code === 'invalid_movement_count' && d.field === 'cardioCount'
+        )
+      ).toBe(true);
+
+      const explicitNull = normalizeMetconGenerationRequest({
+        mode: 'standalone',
+        preferredFormat: null as never,
+        cardioCount: badCardio,
+      });
+      expect(explicitNull.ok).toBe(false);
+      expect(
+        explicitNull.diagnostics.some(
+          d => d.code === 'invalid_format' && d.field === 'preferredFormat'
+        )
+      ).toBe(true);
+      expect(
+        explicitNull.diagnostics.some(
+          d => d.code === 'invalid_movement_count' && d.field === 'cardioCount'
+        )
+      ).toBe(true);
+    }
+  });
+
+  it('C. INTERVAL: consente cardioCount 5 o 6 con functionalCount adattivo, 0/6 e 1/5, ma rifiuta somma > 6', () => {
+    for (const cardio of [5, 6] as const) {
+      const adaptiveInterval = normalizeMetconGenerationRequest({
+        mode: 'standalone',
+        preferredFormat: 'interval',
+        cardioCount: cardio,
+      });
+      expect(adaptiveInterval.ok).toBe(true);
+      if (adaptiveInterval.ok) {
+        expect(adaptiveInterval.value.functionalCount).toBeNull();
+        expect(adaptiveInterval.value.cardioCount).toBe(cardio);
+      }
+    }
+
+    const zeroSix = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      preferredFormat: 'interval',
+      functionalCount: 0,
+      cardioCount: 6,
+    });
+    expect(zeroSix.ok).toBe(true);
+    if (zeroSix.ok) {
+      expect(zeroSix.value.functionalCount).toBe(0);
+      expect(zeroSix.value.cardioCount).toBe(6);
+      expect(deriveExplicitTotalMovementCount(zeroSix.value)).toBe(6);
+    }
+
+    const oneFive = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      preferredFormat: 'interval',
+      functionalCount: 1,
+      cardioCount: 5,
+    });
+    expect(oneFive.ok).toBe(true);
+    if (oneFive.ok) {
+      expect(oneFive.value.functionalCount).toBe(1);
+      expect(oneFive.value.cardioCount).toBe(5);
+      expect(deriveExplicitTotalMovementCount(oneFive.value)).toBe(6);
+    }
+
+    const twoFive = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      preferredFormat: 'interval',
+      functionalCount: 2,
+      cardioCount: 5,
+    });
+    expect(twoFive.ok).toBe(false);
+    expect(
+      twoFive.diagnostics.some(
+        d => d.code === 'invalid_movement_count' && d.field === 'cardioCount'
+      )
+    ).toBe(true);
+  });
+
+  it('non emette diagnostica secondaria spuria su cardioCount se functionalCount esplicito è invalido', () => {
+    const res = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      preferredFormat: 'amrap',
+      functionalCount: 7 as never,
+      cardioCount: 5,
+    });
+    expect(res.ok).toBe(false);
+    expect(
+      res.diagnostics.some(
+        d => d.code === 'invalid_movement_count' && d.field === 'functionalCount'
+      )
+    ).toBe(true);
+    expect(
+      res.diagnostics.some(
+        d => d.code === 'invalid_movement_count' && d.field === 'cardioCount'
+      )
+    ).toBe(false);
+  });
+});
+
+
