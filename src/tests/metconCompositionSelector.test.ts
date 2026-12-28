@@ -721,4 +721,672 @@ describe('M.3.2.9.3.3 — Pareto Composition Selector Unit Tests', () => {
   });
 });
 
+describe('MCP-2-B — Multi-Cardinality Pareto & Discrete Cross-Partition Selector', () => {
+  function makePartitionEntry(params: {
+    id: string;
+    functionalCount: number;
+    cardioCount: number;
+    motorPattern: number | null;
+    muscleDistribution: number | null;
+    jointSpinalStress: number | null;
+    profileAffinity: number | null;
+    contextSynergy: number | null;
+    evaluabilities?: Partial<Record<keyof CompositionScoreBreakdown, EvaluabilityStatus>>;
+    selectionMetadata?: ScoredCandidateEntry['selectionMetadata'];
+  }): ScoredCandidateEntry {
+    const functionals = Array.from({ length: params.functionalCount }, (_, idx) =>
+      makeCandidate(`${params.id}_f${idx}`, false)
+    );
+    const cardios = Array.from({ length: params.cardioCount }, (_, idx) =>
+      makeCandidate(`${params.id}_c${idx}`, true)
+    );
+    const candidateVariantIds = [
+      ...functionals.map(f => f.variantId),
+      ...cardios.map(c => c.variantId),
+    ].sort();
+    const ev = params.evaluabilities ?? {};
+
+    return {
+      tuple: { functionals, cardios },
+      scored: {
+        totalScore: null,
+        hasCardio: cardios.length > 0,
+        candidateVariantIds,
+        summaryRationale: [],
+        breakdown: {
+          motorPattern: makeDim(params.motorPattern, ev.motorPattern),
+          muscleDistribution: makeDim(params.muscleDistribution, ev.muscleDistribution),
+          jointSpinalStress: makeDim(params.jointSpinalStress, ev.jointSpinalStress),
+          profileAffinity: makeDim(params.profileAffinity, ev.profileAffinity),
+          contextSynergy: {
+            ...makeDim(params.contextSynergy, ev.contextSynergy),
+            contextMode: params.contextSynergy !== null ? 'executed' : 'none',
+          },
+        },
+      },
+      selectionMetadata: params.selectionMetadata,
+    };
+  }
+
+  it('1,2,15. computes Pareto strictly intra-partition so different cardinalities never dominate or eliminate each other', () => {
+    // Partition (2,1) has strictly higher numerical scores than partition (5,1),
+    // plus partition (5,1) also has a dominated candidate inside (5,1).
+    const smallHigh = makePartitionEntry({
+      id: 'p21_high',
+      functionalCount: 2,
+      cardioCount: 1,
+      motorPattern: 0.99,
+      muscleDistribution: 0.99,
+      jointSpinalStress: 0.99,
+      profileAffinity: 0.99,
+      contextSynergy: 0.99,
+    });
+    const largeLowNonDominated = makePartitionEntry({
+      id: 'p51_low',
+      functionalCount: 5,
+      cardioCount: 1,
+      motorPattern: 0.55,
+      muscleDistribution: 0.55,
+      jointSpinalStress: 0.55,
+      profileAffinity: 0.55,
+      contextSynergy: 0.55,
+    });
+    const largeStrictlyDominatedInSamePartition = makePartitionEntry({
+      id: 'p51_dom',
+      functionalCount: 5,
+      cardioCount: 1,
+      motorPattern: 0.4,
+      muscleDistribution: 0.4,
+      jointSpinalStress: 0.4,
+      profileAffinity: 0.4,
+      contextSynergy: 0.4,
+    });
+
+    const res = selectScoredComposition({
+      candidates: [
+        smallHigh,
+        largeStrictlyDominatedInSamePartition,
+        largeLowNonDominated,
+      ],
+      seed: 'no_cross_pareto_seed',
+    });
+
+    // Both (2,1) and (5,1) retain their Pareto frontiers; only p51_dom is eliminated intra-(5,1).
+    expect(res.diagnostics.examinedPartitionCount).toBe(2);
+    expect(res.diagnostics.validPartitionCount).toBe(2);
+    expect(res.diagnostics.nonEmptyFrontierPartitionCount).toBe(2);
+    expect(res.diagnostics.paretoFrontierCount).toBe(2);
+    expect(res.frontier.map(e => e.scored.candidateVariantIds)).not.toContainEqual(
+      largeStrictlyDominatedInSamePartition.scored.candidateVariantIds
+    );
+    expect(res.frontier.map(e => e.scored.candidateVariantIds)).toContainEqual(
+      largeLowNonDominated.scored.candidateVariantIds
+    );
+    expect(res.diagnostics.crossPartitionDecisionLevel).toBe('level_4_seeded_tie_break');
+
+    // Different seeds can select either (2,1) or (5,1) because (2,1) never Pareto-eliminates (5,1)
+    const selectedPartitions = new Set<string>();
+    for (let i = 0; i < 25; i++) {
+      const r = selectScoredComposition({
+        candidates: [smallHigh, largeStrictlyDominatedInSamePartition, largeLowNonDominated],
+        seed: `cross_seed_${i}`,
+      });
+      expect(r.selected?.scored.totalScore).toBeNull();
+      selectedPartitions.add(
+        `${r.diagnostics.selectedPartition?.functionalCount}:${r.diagnostics.selectedPartition?.cardioCount}`
+      );
+    }
+    expect(selectedPartitions.has('2:1')).toBe(true);
+    expect(selectedPartitions.has('5:1')).toBe(true);
+  });
+
+  it('3,4,5. cross-partition discrete tiers: Level 1 (non-fallback > L1 > L2 > unspecified), Level 2 (temporal evaluability), Level 3 (5D completeness)', () => {
+    // Level 1: non-fallback ('none') beats L1 and L2, and L1 beats L2 even if L1/L2 have higher numeric scores
+    const nonFallbackLowerNumeric = makePartitionEntry({
+      id: 'l0_p31',
+      functionalCount: 3,
+      cardioCount: 1,
+      motorPattern: 0.5,
+      muscleDistribution: 0.5,
+      jointSpinalStress: 0.5,
+      profileAffinity: 0.5,
+      contextSynergy: null,
+      selectionMetadata: { fallbackLevel: 'none' },
+    });
+    const l1FallbackHigherNumeric = makePartitionEntry({
+      id: 'l1_p21',
+      functionalCount: 2,
+      cardioCount: 1,
+      motorPattern: 0.98,
+      muscleDistribution: 0.98,
+      jointSpinalStress: 0.98,
+      profileAffinity: 0.98,
+      contextSynergy: null,
+      selectionMetadata: { fallbackLevel: 'level_1_count_reduction' },
+    });
+    const l2FallbackHigherNumeric = makePartitionEntry({
+      id: 'l2_p42',
+      functionalCount: 4,
+      cardioCount: 2,
+      motorPattern: 0.99,
+      muscleDistribution: 0.99,
+      jointSpinalStress: 0.99,
+      profileAffinity: 0.99,
+      contextSynergy: null,
+      selectionMetadata: { fallbackLevel: 'level_2_conditional_admission' },
+    });
+    const unspecifiedFallback = makePartitionEntry({
+      id: 'unspec_p20',
+      functionalCount: 2,
+      cardioCount: 0,
+      motorPattern: 0.99,
+      muscleDistribution: 0.99,
+      jointSpinalStress: 0.99,
+      profileAffinity: 0.99,
+      contextSynergy: null,
+    });
+
+    const l1Res = selectScoredComposition({
+      candidates: [
+        l2FallbackHigherNumeric,
+        unspecifiedFallback,
+        l1FallbackHigherNumeric,
+        nonFallbackLowerNumeric,
+      ],
+      seed: 'tier_l1_seed',
+    });
+    expect(l1Res.selected?.scored.candidateVariantIds).toEqual(
+      nonFallbackLowerNumeric.scored.candidateVariantIds
+    );
+    expect(l1Res.diagnostics.selectedPartition).toEqual({
+      functionalCount: 3,
+      cardioCount: 1,
+    });
+    expect(l1Res.diagnostics.crossPartitionDecisionLevel).toBe(
+      'level_1_fallback_provenance'
+    );
+
+    // L1 beats L2 when no 'none' exists; unspecified never impersonates 'none'
+    const l1VsL2 = selectScoredComposition({
+      candidates: [l2FallbackHigherNumeric, unspecifiedFallback, l1FallbackHigherNumeric],
+      seed: 'tier_l1_vs_l2',
+    });
+    expect(l1VsL2.selected?.scored.candidateVariantIds).toEqual(
+      l1FallbackHigherNumeric.scored.candidateVariantIds
+    );
+    expect(l1VsL2.diagnostics.crossPartitionDecisionLevel).toBe(
+      'level_1_fallback_provenance'
+    );
+
+    // Level 2: temporal evaluability (evaluable > partially_evaluable > not_applicable > not_evaluable)
+    const tempEval = makePartitionEntry({
+      id: 't_eval',
+      functionalCount: 3,
+      cardioCount: 0,
+      motorPattern: 0.6,
+      muscleDistribution: 0.6,
+      jointSpinalStress: 0.6,
+      profileAffinity: 0.6,
+      contextSynergy: null,
+      selectionMetadata: { fallbackLevel: 'none', temporalEvaluability: 'evaluable' },
+    });
+    const tempPartial = makePartitionEntry({
+      id: 't_partial',
+      functionalCount: 2,
+      cardioCount: 1,
+      motorPattern: 0.95,
+      muscleDistribution: 0.95,
+      jointSpinalStress: 0.95,
+      profileAffinity: 0.95,
+      contextSynergy: null,
+      selectionMetadata: {
+        fallbackLevel: 'none',
+        temporalEvaluability: 'partially_evaluable',
+      },
+    });
+    const tempNA = makePartitionEntry({
+      id: 't_na',
+      functionalCount: 4,
+      cardioCount: 1,
+      motorPattern: 0.95,
+      muscleDistribution: 0.95,
+      jointSpinalStress: 0.95,
+      profileAffinity: 0.95,
+      contextSynergy: null,
+      selectionMetadata: {
+        fallbackLevel: 'none',
+        temporalEvaluability: 'not_applicable',
+      },
+    });
+    const tempNE = makePartitionEntry({
+      id: 't_ne',
+      functionalCount: 2,
+      cardioCount: 2,
+      motorPattern: 0.99,
+      muscleDistribution: 0.99,
+      jointSpinalStress: 0.99,
+      profileAffinity: 0.99,
+      contextSynergy: null,
+      selectionMetadata: {
+        fallbackLevel: 'none',
+        temporalEvaluability: 'not_evaluable',
+      },
+    });
+
+    const t1Res = selectScoredComposition({
+      candidates: [tempNE, tempNA, tempPartial, tempEval],
+      seed: 'tier_l2_eval',
+    });
+    expect(t1Res.diagnostics.selectedPartition).toEqual({
+      functionalCount: 3,
+      cardioCount: 0,
+    });
+    expect(t1Res.diagnostics.crossPartitionDecisionLevel).toBe(
+      'level_2_temporal_evaluability'
+    );
+
+    const t2Res = selectScoredComposition({
+      candidates: [tempNE, tempNA, tempPartial],
+      seed: 'tier_l2_partial',
+    });
+    expect(t2Res.diagnostics.selectedPartition).toEqual({
+      functionalCount: 2,
+      cardioCount: 1,
+    });
+
+    const t3Res = selectScoredComposition({
+      candidates: [tempNE, tempNA],
+      seed: 'tier_l2_na_vs_ne',
+    });
+    expect(t3Res.diagnostics.selectedPartition).toEqual({
+      functionalCount: 4,
+      cardioCount: 1,
+    });
+
+    // Level 3: 5D completeness (not_applicable is NOT treated as missing!)
+    const completeWithNAContext = makePartitionEntry({
+      id: 'c_complete_na',
+      functionalCount: 2,
+      cardioCount: 1,
+      motorPattern: 0.7,
+      muscleDistribution: 0.7,
+      jointSpinalStress: 0.7,
+      profileAffinity: 0.7,
+      contextSynergy: null,
+      evaluabilities: { contextSynergy: 'not_applicable' },
+    });
+    const missingOneDim = makePartitionEntry({
+      id: 'c_missing_one',
+      functionalCount: 4,
+      cardioCount: 2,
+      motorPattern: 0.95,
+      muscleDistribution: 0.95,
+      jointSpinalStress: null,
+      profileAffinity: 0.95,
+      contextSynergy: 0.95,
+      evaluabilities: { jointSpinalStress: 'partially_evaluable' },
+    });
+    const l3Res = selectScoredComposition({
+      candidates: [missingOneDim, completeWithNAContext],
+      seed: 'tier_l3_completeness',
+    });
+    expect(l3Res.diagnostics.selectedPartition).toEqual({
+      functionalCount: 2,
+      cardioCount: 1,
+    });
+    expect(l3Res.diagnostics.crossPartitionDecisionLevel).toBe(
+      'level_3_dimension_completeness'
+    );
+  });
+
+  it('6,7,10. deterministic by seed, strictly input-order independent, and selects across adaptive partitions without 6-movement or preset bias', () => {
+    const p20 = makePartitionEntry({
+      id: 'ad_20',
+      functionalCount: 2,
+      cardioCount: 0,
+      motorPattern: 0.8,
+      muscleDistribution: 0.8,
+      jointSpinalStress: 0.8,
+      profileAffinity: 0.8,
+      contextSynergy: null,
+    });
+    const p32 = makePartitionEntry({
+      id: 'ad_32',
+      functionalCount: 3,
+      cardioCount: 2,
+      motorPattern: 0.8,
+      muscleDistribution: 0.8,
+      jointSpinalStress: 0.8,
+      profileAffinity: 0.8,
+      contextSynergy: null,
+    });
+    const p42 = makePartitionEntry({
+      id: 'ad_42',
+      functionalCount: 4,
+      cardioCount: 2,
+      motorPattern: 0.8,
+      muscleDistribution: 0.8,
+      jointSpinalStress: 0.8,
+      profileAffinity: 0.8,
+      contextSynergy: null,
+    });
+
+    const fwd = [p20, p32, p42];
+    const rev = [p42, p32, p20];
+
+    const resFwd = selectScoredComposition({ candidates: fwd, seed: 'adapt_order_seed' });
+    const resRev = selectScoredComposition({ candidates: rev, seed: 'adapt_order_seed' });
+    expect(resFwd.selected?.scored.candidateVariantIds).toEqual(
+      resRev.selected?.scored.candidateVariantIds
+    );
+    expect(resFwd.diagnostics).toEqual(resRev.diagnostics);
+
+    // Across different seeds, smaller partitions can win — 6 movements (4+2) is NOT favored automatically
+    const seen = new Set<string>();
+    for (let i = 0; i < 30; i++) {
+      const r = selectScoredComposition({ candidates: fwd, seed: `adapt_seed_${i}` });
+      seen.add(
+        `${r.diagnostics.selectedPartition?.functionalCount}:${r.diagnostics.selectedPartition?.cardioCount}`
+      );
+    }
+    expect(seen.has('2:0')).toBe(true);
+    expect(seen.has('3:2')).toBe(true);
+    expect(seen.has('4:2')).toBe(true);
+  });
+
+  it('8,9. preserves explicit and partially explicit cardinalities without silent reduction and logs excluded partitions', () => {
+    const p20 = makePartitionEntry({
+      id: 'ex_20',
+      functionalCount: 2,
+      cardioCount: 0,
+      motorPattern: 0.8,
+      muscleDistribution: 0.8,
+      jointSpinalStress: 0.8,
+      profileAffinity: 0.8,
+      contextSynergy: null,
+    });
+    const p21 = makePartitionEntry({
+      id: 'ex_21',
+      functionalCount: 2,
+      cardioCount: 1,
+      motorPattern: 0.8,
+      muscleDistribution: 0.8,
+      jointSpinalStress: 0.8,
+      profileAffinity: 0.8,
+      contextSynergy: null,
+    });
+    const p31 = makePartitionEntry({
+      id: 'ex_31',
+      functionalCount: 3,
+      cardioCount: 1,
+      motorPattern: 0.8,
+      muscleDistribution: 0.8,
+      jointSpinalStress: 0.8,
+      profileAffinity: 0.8,
+      contextSynergy: null,
+    });
+    const p32 = makePartitionEntry({
+      id: 'ex_32',
+      functionalCount: 3,
+      cardioCount: 2,
+      motorPattern: 0.8,
+      muscleDistribution: 0.8,
+      jointSpinalStress: 0.8,
+      profileAffinity: 0.8,
+      contextSynergy: null,
+    });
+
+    // Both explicit (3, 2)
+    const bothExplicit = selectScoredComposition({
+      candidates: [p20, p21, p31, p32],
+      requestedFunctionalCount: 3,
+      requestedCardioCount: 2,
+      seed: 'explicit_both',
+    });
+    expect(bothExplicit.diagnostics.examinedPartitionCount).toBe(4);
+    expect(bothExplicit.diagnostics.validPartitionCount).toBe(1);
+    expect(bothExplicit.diagnostics.selectedPartition).toEqual({
+      functionalCount: 3,
+      cardioCount: 2,
+    });
+    expect(bothExplicit.diagnostics.crossPartitionDecisionLevel).toBe('single_partition');
+    expect(bothExplicit.diagnostics.excludedPartitions).toHaveLength(3);
+
+    // Explicit functionalCount (2), adaptive cardioCount (null)
+    const partialFnExplicit = selectScoredComposition({
+      candidates: [p20, p21, p31, p32],
+      requestedFunctionalCount: 2,
+      requestedCardioCount: null,
+      seed: 'explicit_fn_2',
+    });
+    expect(partialFnExplicit.diagnostics.validPartitionCount).toBe(2);
+    expect(partialFnExplicit.diagnostics.selectedPartition?.functionalCount).toBe(2);
+    expect(
+      partialFnExplicit.diagnostics.excludedPartitions?.every(
+        ex => ex.reason === 'explicit_functional_count_mismatch'
+      )
+    ).toBe(true);
+
+    // Adaptive functionalCount (null), explicit cardioCount (1)
+    const partialCrExplicit = selectScoredComposition({
+      candidates: [p20, p21, p31, p32],
+      requestedFunctionalCount: null,
+      requestedCardioCount: 1,
+      seed: 'explicit_cr_1',
+    });
+    expect(partialCrExplicit.diagnostics.validPartitionCount).toBe(2);
+    expect(partialCrExplicit.diagnostics.selectedPartition?.cardioCount).toBe(1);
+    expect(
+      partialCrExplicit.diagnostics.excludedPartitions?.some(
+        ex => ex.reason === 'explicit_cardio_count_mismatch'
+      )
+    ).toBe(true);
+
+    // Unmet explicit cardinality MUST NOT silently reduce to another partition -> selected: null
+    const unmetExplicit = selectScoredComposition({
+      candidates: [p20, p21],
+      requestedFunctionalCount: 4,
+      requestedCardioCount: 1,
+      seed: 'explicit_unmet',
+    });
+    expect(unmetExplicit.selected).toBeNull();
+    expect(unmetExplicit.diagnostics.validPartitionCount).toBe(0);
+    expect(unmetExplicit.diagnostics.selectedPartition).toBeNull();
+    expect(unmetExplicit.diagnostics.crossPartitionDecisionLevel).toBe('none');
+  });
+
+  it('11,12. preserves allowCardioOnly opt-in, required/prohibited cardioPolicy, and strictly binary prefer_if_available (no bonus for c >= 2 over c === 1)', () => {
+    const p02 = makePartitionEntry({
+      id: 'co_02',
+      functionalCount: 0,
+      cardioCount: 2,
+      motorPattern: null,
+      muscleDistribution: null,
+      jointSpinalStress: 0.9,
+      profileAffinity: null,
+      contextSynergy: null,
+      evaluabilities: {
+        motorPattern: 'not_evaluable',
+        muscleDistribution: 'not_evaluable',
+        profileAffinity: 'not_evaluable',
+        contextSynergy: 'not_applicable',
+      },
+    });
+    const p20 = makePartitionEntry({
+      id: 'fn_20',
+      functionalCount: 2,
+      cardioCount: 0,
+      motorPattern: 0.85,
+      muscleDistribution: 0.85,
+      jointSpinalStress: 0.85,
+      profileAffinity: 0.85,
+      contextSynergy: null,
+    });
+    const p21 = makePartitionEntry({
+      id: 'cr_21',
+      functionalCount: 2,
+      cardioCount: 1,
+      motorPattern: 0.85,
+      muscleDistribution: 0.85,
+      jointSpinalStress: 0.85,
+      profileAffinity: 0.85,
+      contextSynergy: null,
+    });
+    const p22 = makePartitionEntry({
+      id: 'cr_22',
+      functionalCount: 2,
+      cardioCount: 2,
+      motorPattern: 0.85,
+      muscleDistribution: 0.85,
+      jointSpinalStress: 0.85,
+      profileAffinity: 0.85,
+      contextSynergy: null,
+    });
+
+    // allowCardioOnly: false rejects (0,2)
+    const cardioOnlyBlocked = selectScoredComposition({
+      candidates: [p02],
+      allowCardioOnly: false,
+      seed: 'co_blocked',
+    });
+    expect(cardioOnlyBlocked.selected).toBeNull();
+
+    // allowCardioOnly: true accepts (0,2)
+    const cardioOnlyAllowed = selectScoredComposition({
+      candidates: [p02],
+      allowCardioOnly: true,
+      seed: 'co_allowed',
+    });
+    expect(cardioOnlyAllowed.diagnostics.selectedPartition).toEqual({
+      functionalCount: 0,
+      cardioCount: 2,
+    });
+
+    // prefer_if_available prefers cardio (c > 0) over no-cardio (2,0),
+    // WITHOUT preferring (2,2) over (2,1) — both (2,1) and (2,2) can win across seeds
+    const seenCardioCounts = new Set<number>();
+    for (let i = 0; i < 25; i++) {
+      const res = selectScoredComposition({
+        candidates: [p20, p21, p22],
+        cardioPolicy: 'prefer_if_available',
+        seed: `binary_pref_${i}`,
+      });
+      expect(res.diagnostics.selectedHasCardio).toBe(true);
+      expect(res.diagnostics.selectedPartition?.cardioCount).toBeGreaterThanOrEqual(1);
+      seenCardioCounts.add(res.diagnostics.selectedPartition!.cardioCount);
+    }
+    expect(seenCardioCounts.has(1)).toBe(true);
+    expect(seenCardioCounts.has(2)).toBe(true);
+
+    // required excludes (2,0); prohibited excludes (2,1) and (2,2)
+    const reqRes = selectScoredComposition({
+      candidates: [p20, p21],
+      cardioPolicy: 'required',
+      seed: 'policy_req',
+    });
+    expect(reqRes.diagnostics.selectedPartition).toEqual({
+      functionalCount: 2,
+      cardioCount: 1,
+    });
+    expect(
+      reqRes.diagnostics.excludedPartitions?.some(
+        e => e.reason === 'cardio_policy_required_mismatch'
+      )
+    ).toBe(true);
+
+    const prohRes = selectScoredComposition({
+      candidates: [p20, p21, p22],
+      cardioPolicy: 'prohibited',
+      seed: 'policy_proh',
+    });
+    expect(prohRes.diagnostics.selectedPartition).toEqual({
+      functionalCount: 2,
+      cardioCount: 0,
+    });
+    expect(prohRes.diagnostics.excludedPartitions).toHaveLength(2);
+  });
+
+  it('13,14 & legacy compatibility: handles all-non-evaluable multi-cardinality candidates without invented scores, keeps totalScore === null, and supports legacy ScorableCandidateTuple', () => {
+    const ne21 = makePartitionEntry({
+      id: 'ne_21',
+      functionalCount: 2,
+      cardioCount: 1,
+      motorPattern: null,
+      muscleDistribution: null,
+      jointSpinalStress: null,
+      profileAffinity: null,
+      contextSynergy: null,
+      evaluabilities: {
+        motorPattern: 'not_evaluable',
+        muscleDistribution: 'not_evaluable',
+        jointSpinalStress: 'not_evaluable',
+        profileAffinity: 'not_evaluable',
+        contextSynergy: 'not_applicable',
+      },
+    });
+    const ne32 = makePartitionEntry({
+      id: 'ne_32',
+      functionalCount: 3,
+      cardioCount: 2,
+      motorPattern: null,
+      muscleDistribution: null,
+      jointSpinalStress: null,
+      profileAffinity: null,
+      contextSynergy: null,
+      evaluabilities: {
+        motorPattern: 'not_evaluable',
+        muscleDistribution: 'not_evaluable',
+        jointSpinalStress: 'not_evaluable',
+        profileAffinity: 'not_evaluable',
+        contextSynergy: 'not_applicable',
+      },
+    });
+
+    const nonEvalRes = selectScoredComposition({
+      candidates: [ne21, ne32],
+      seed: 'all_ne_multi_cardio',
+    });
+    expect(nonEvalRes.selected).not.toBeNull();
+    expect(nonEvalRes.selected?.scored.totalScore).toBeNull();
+    expect(nonEvalRes.diagnostics.allDimensionsNonEvaluable).toBe(true);
+    expect(nonEvalRes.diagnostics.paretoFrontierCount).toBe(0);
+    expect(nonEvalRes.diagnostics.nonEmptyFrontierPartitionCount).toBe(0);
+    expect(nonEvalRes.diagnostics.tieBreakReason).not.toBeNull();
+
+    // Legacy ScorableCandidateTuple caller providing singular `cardio` without `cardios`
+    const f1 = makeCandidate('leg_f1', false);
+    const f2 = makeCandidate('leg_f2', false);
+    const cr = makeCandidate('leg_cr1', true);
+    const legacySingleCardioEntry: ScoredCandidateEntry<{
+      readonly functionals: readonly MetconCandidate[];
+      readonly cardio?: MetconCandidate;
+    }> = {
+      tuple: { functionals: [f1, f2], cardio: cr },
+      scored: {
+        totalScore: null,
+        hasCardio: true,
+        candidateVariantIds: ['leg_cr1', 'leg_f1', 'leg_f2'],
+        summaryRationale: [],
+        breakdown: {
+          motorPattern: makeDim(0.8),
+          muscleDistribution: makeDim(0.8),
+          jointSpinalStress: makeDim(0.8),
+          profileAffinity: makeDim(0.8),
+          contextSynergy: { ...makeDim(null, 'not_applicable'), contextMode: 'none' },
+        },
+      },
+    };
+    const legacyRes = selectScoredComposition({
+      candidates: [legacySingleCardioEntry],
+      seed: 'legacy_scorable_tuple',
+    });
+    expect(legacyRes.diagnostics.selectedPartition).toEqual({
+      functionalCount: 2,
+      cardioCount: 1,
+    });
+    expect(legacyRes.selected?.scored.totalScore).toBeNull();
+  });
+});
+
+
 

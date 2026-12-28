@@ -138,13 +138,18 @@ function getCanonicalCardios(tuple: ScorableCandidateTuple): readonly MetconCand
  * strict order-independence across all evaluation dimensions.
  */
 function getCanonicalMovements(tuple: ScorableCandidateTuple): readonly MetconCandidate[] {
-  const list = [...tuple.functionals, ...getCanonicalCardios(tuple)];
+  const functionals = Array.isArray(tuple.functionals)
+    ? tuple.functionals.filter((c): c is MetconCandidate => Boolean(c))
+    : [];
+  const list = [...functionals, ...getCanonicalCardios(tuple)];
   list.sort(compareCandidatesByVariantId);
   return Object.freeze(list);
 }
 
 function getCanonicalFunctionals(tuple: ScorableCandidateTuple): readonly MetconCandidate[] {
-  const list = [...tuple.functionals];
+  const list = Array.isArray(tuple.functionals)
+    ? tuple.functionals.filter((c): c is MetconCandidate => Boolean(c))
+    : [];
   list.sort(compareCandidatesByVariantId);
   return Object.freeze(list);
 }
@@ -1390,7 +1395,8 @@ function scoreContextSynergy(
         );
       }
 
-      const addsCyclicCardio = movements.some(m => m.isCardio);
+      const cardioStationCount = movements.filter(m => m.isCardio).length;
+      const addsCyclicCardio = cardioStationCount > 0;
       let stateDescriptor: string;
       if (isExecuted) {
         if (completedCount > 0 && startedCount > 0) {
@@ -1405,10 +1411,14 @@ function scoreContextSynergy(
       }
 
       if (addsCyclicCardio) {
+        const stationLabel =
+          cardioStationCount > 1
+            ? `${cardioStationCount} stazioni cardio aggiuntive`
+            : 'una stazione cardio aggiuntiva';
         rationale.push(
           isExecuted
-            ? `Attività cardio ${stateDescriptor} già rilevata nella seduta: la composizione include una stazione cardio aggiuntiva (nessuna penalizzazione numerica automatica né divieto implicito).`
-            : `Attività cardio ${stateDescriptor} nella scheda: la composizione include una stazione cardio aggiuntiva programmata (nessuna penalizzazione numerica automatica né divieto implicito).`
+            ? `Attività cardio ${stateDescriptor} già rilevata nella seduta: la composizione include ${stationLabel} (nessuna penalizzazione numerica automatica né divieto implicito).`
+            : `Attività cardio ${stateDescriptor} nella scheda: la composizione include ${stationLabel} programmata (nessuna penalizzazione numerica automatica né divieto implicito).`
         );
       } else {
         rationale.push(
@@ -1539,12 +1549,16 @@ export function scoreComposition(params: ScoreCompositionParams): ScoredComposit
     summaryRationale.push(`Sinergia contesto: N.A. (nessun contesto applicabile)`);
   }
 
+  const distinctVariantIds = Array.from(
+    new Set(canonicalAllMovements.map(m => m.variantId))
+  );
+
   const result: ScoredCompositionResult = {
     totalScore: null,
     breakdown,
     candidateVariantIds: freezeResult
-      ? Object.freeze(canonicalAllMovements.map(m => m.variantId))
-      : canonicalAllMovements.map(m => m.variantId),
+      ? Object.freeze(distinctVariantIds)
+      : distinctVariantIds,
     hasCardio,
     summaryRationale: freezeResult ? Object.freeze(summaryRationale) : summaryRationale,
   };

@@ -1672,4 +1672,267 @@ describe('MCP-2-A — Multi-Cardio Composition Scoring Compatibility', () => {
   });
 });
 
+describe('MCP-2-B — Multi-Cardio Scoring & DA-2 Invariants', () => {
+  const fnSquat = makeMockCandidate({
+    variantId: 'b_fn_squat',
+    primaryPattern: 'squat',
+    primaryMuscleGroup: 'gambe',
+    metadata: {
+      jointImpact: 'low',
+      lumbarLoad: 'low',
+      axialLoad: 'none',
+      technicalComplexity: 'beginner',
+      eligibility: 'eligible',
+    },
+  });
+  const fnPull = makeMockCandidate({
+    variantId: 'b_fn_pull',
+    primaryPattern: 'pull_vertical',
+    primaryMuscleGroup: 'dorso',
+    metadata: {
+      jointImpact: 'low',
+      lumbarLoad: 'none',
+      axialLoad: 'none',
+      technicalComplexity: 'intermediate',
+      eligibility: 'eligible',
+    },
+  });
+  const crBike = makeMockCandidate({
+    variantId: 'b_cr_bike',
+    isCardio: true,
+    primaryPattern: 'cyclic_cardio',
+    primaryMuscleGroup: 'gambe',
+    metadata: {
+      jointImpact: 'low',
+      lumbarLoad: 'none',
+      axialLoad: 'none',
+      technicalComplexity: 'beginner',
+      eligibility: 'eligible',
+    },
+  });
+  const crRow = makeMockCandidate({
+    variantId: 'b_cr_row',
+    isCardio: true,
+    primaryPattern: 'cyclic_cardio',
+    primaryMuscleGroup: 'full',
+    metadata: {
+      jointImpact: 'low',
+      lumbarLoad: 'low',
+      axialLoad: 'none',
+      technicalComplexity: 'beginner',
+      eligibility: 'eligible',
+    },
+  });
+  const crRun = makeMockCandidate({
+    variantId: 'b_cr_run',
+    isCardio: true,
+    primaryPattern: 'cyclic_cardio',
+    primaryMuscleGroup: 'gambe',
+    metadata: {
+      jointImpact: 'high',
+      lumbarLoad: 'low',
+      axialLoad: 'none',
+      technicalComplexity: 'beginner',
+      eligibility: 'eligible',
+    },
+  });
+  const crJump = makeMockCandidate({
+    variantId: 'b_cr_jump',
+    isCardio: true,
+    primaryPattern: 'cyclic_cardio',
+    primaryMuscleGroup: 'gambe',
+    metadata: {
+      jointImpact: 'high',
+      lumbarLoad: 'none',
+      axialLoad: 'none',
+      technicalComplexity: 'intermediate',
+      eligibility: 'eligible',
+    },
+  });
+
+  it('1-5,8-9. handles 0, 1, 2, and 3+ cardios accurately, includes all distinct IDs in candidateVariantIds, isolates motorPattern/muscleDistribution to functionals, and keeps totalScore === null', () => {
+    const profile = getConditioningProfile('aerobic_endurance')!;
+    const t0: CandidateTuple = { functionals: [fnSquat, fnPull], cardios: [] };
+    const t1: CandidateTuple = { functionals: [fnSquat, fnPull], cardios: [crBike] };
+    const t2: CandidateTuple = { functionals: [fnSquat, fnPull], cardios: [crBike, crRow] };
+    const t3: CandidateTuple = {
+      functionals: [fnSquat, fnPull],
+      cardios: [crBike, crRow, crRun],
+    };
+    const t4: CandidateTuple = {
+      functionals: [fnSquat, fnPull],
+      cardios: [crBike, crRow, crRun, crJump],
+    };
+
+    const r0 = scoreComposition({ tuple: t0, profile });
+    const r1 = scoreComposition({ tuple: t1, profile });
+    const r2 = scoreComposition({ tuple: t2, profile });
+    const r3 = scoreComposition({ tuple: t3, profile });
+    const r4 = scoreComposition({ tuple: t4, profile });
+
+    expect(r0.hasCardio).toBe(false);
+    expect(r1.hasCardio).toBe(true);
+    expect(r2.hasCardio).toBe(true);
+    expect(r3.hasCardio).toBe(true);
+    expect(r4.hasCardio).toBe(true);
+
+    expect(r0.candidateVariantIds).toEqual(['b_fn_pull', 'b_fn_squat']);
+    expect(r1.candidateVariantIds).toEqual(['b_cr_bike', 'b_fn_pull', 'b_fn_squat']);
+    expect(r2.candidateVariantIds).toEqual(['b_cr_bike', 'b_cr_row', 'b_fn_pull', 'b_fn_squat']);
+    expect(r3.candidateVariantIds).toEqual([
+      'b_cr_bike',
+      'b_cr_row',
+      'b_cr_run',
+      'b_fn_pull',
+      'b_fn_squat',
+    ]);
+    expect(r4.candidateVariantIds).toEqual([
+      'b_cr_bike',
+      'b_cr_jump',
+      'b_cr_row',
+      'b_cr_run',
+      'b_fn_pull',
+      'b_fn_squat',
+    ]);
+
+    for (const res of [r0, r1, r2, r3, r4]) {
+      expect(res.totalScore).toBeNull();
+      expect(res.breakdown.motorPattern.score).toBe(r0.breakdown.motorPattern.score);
+      expect(res.breakdown.muscleDistribution.score).toBe(
+        r0.breakdown.muscleDistribution.score
+      );
+      expect(Object.keys(res.breakdown).sort()).toEqual([
+        'contextSynergy',
+        'jointSpinalStress',
+        'motorPattern',
+        'muscleDistribution',
+        'profileAffinity',
+      ]);
+    }
+
+    // Joint/spinal stress reflects high-impact cardio stations when 2 high-impact cardios are present
+    expect(r4.breakdown.jointSpinalStress.score!).toBeLessThan(
+      r2.breakdown.jointSpinalStress.score!
+    );
+  });
+
+  it('6. produces identical scores, variant IDs, and breakdown regardless of functionals or cardios input ordering', () => {
+    const profile = getConditioningProfile('metabolic_threshold')!;
+    const ctx = makeMockContext({ requestedMode: 'planned' });
+
+    const fwd = scoreComposition({
+      tuple: {
+        functionals: [fnSquat, fnPull],
+        cardios: [crBike, crRow, crRun],
+      },
+      profile,
+      context: ctx,
+    });
+    const rev = scoreComposition({
+      tuple: {
+        functionals: [fnPull, fnSquat],
+        cardios: [crRun, crBike, crRow],
+      },
+      profile,
+      context: ctx,
+    });
+
+    expect(fwd.candidateVariantIds).toEqual(rev.candidateVariantIds);
+    expect(fwd.hasCardio).toBe(rev.hasCardio);
+    expect(fwd.totalScore).toBeNull();
+    expect(rev.totalScore).toBeNull();
+    expect(fwd.breakdown).toEqual(rev.breakdown);
+  });
+
+  it('7. DA-2: never awards a bonus for c >= 2 compared to c === 1 across all 5 canonical conditioning profiles', () => {
+    const profileIds = [
+      'aerobic_endurance',
+      'metabolic_threshold',
+      'strength_endurance',
+      'power_sprint',
+      'low_impact_aerobic',
+    ] as const;
+
+    const c1: CandidateTuple = { functionals: [fnSquat, fnPull], cardios: [crBike] };
+    const c2: CandidateTuple = { functionals: [fnSquat, fnPull], cardios: [crBike, crRow] };
+    const c3: CandidateTuple = {
+      functionals: [fnSquat, fnPull],
+      cardios: [crBike, crRow, crRun],
+    };
+
+    for (const id of profileIds) {
+      const profile = getConditioningProfile(id)!;
+      const s1 = scoreComposition({ tuple: c1, profile });
+      const s2 = scoreComposition({ tuple: c2, profile });
+      const s3 = scoreComposition({ tuple: c3, profile });
+
+      expect(s2.breakdown.profileAffinity.score).toBe(s1.breakdown.profileAffinity.score);
+      expect(s3.breakdown.profileAffinity.score).toBe(s1.breakdown.profileAffinity.score);
+      expect(s1.totalScore).toBeNull();
+      expect(s2.totalScore).toBeNull();
+      expect(s3.totalScore).toBeNull();
+    }
+  });
+
+  it('10. strictly preserves evaluability states (fully_evaluable, partially_evaluable, not_evaluable, not_applicable) without null->0 coercion in multi-cardio tuples', () => {
+    const fnMissingPattern = makeMockCandidate({
+      variantId: 'b_fn_no_pat',
+      primaryPattern: undefined as unknown as any,
+      primaryMuscleGroup: 'petto',
+      metadata: {
+        jointImpact: 'low',
+        lumbarLoad: 'none',
+        axialLoad: 'none',
+        technicalComplexity: 'beginner',
+        eligibility: 'eligible',
+      },
+    });
+    const crMissingAllStress = makeMockCandidate({
+      variantId: 'b_cr_no_meta',
+      isCardio: true,
+      primaryPattern: 'cyclic_cardio',
+      metadata: null as unknown as any,
+    });
+
+    // Partially evaluable motorPattern + profileAffinity + jointSpinalStress; not_applicable contextSynergy
+    const partialRes = scoreComposition({
+      tuple: {
+        functionals: [fnSquat, fnMissingPattern],
+        cardios: [crBike, crMissingAllStress],
+      },
+      profile: getConditioningProfile('aerobic_endurance')!,
+      context: null,
+    });
+    expect(partialRes.totalScore).toBeNull();
+    expect(partialRes.breakdown.motorPattern.evaluability).toBe('partially_evaluable');
+    expect(typeof partialRes.breakdown.motorPattern.score).toBe('number');
+    expect(partialRes.breakdown.jointSpinalStress.evaluability).toBe('partially_evaluable');
+    expect(partialRes.breakdown.jointSpinalStress.score).toBeNull();
+    expect(partialRes.breakdown.profileAffinity.evaluability).toBe('partially_evaluable');
+    expect(partialRes.breakdown.profileAffinity.score).toBeNull();
+    expect(partialRes.breakdown.contextSynergy.evaluability).toBe('not_applicable');
+    expect(partialRes.breakdown.contextSynergy.score).toBeNull();
+
+    // All stress missing -> not_evaluable (null), never 0
+    const nonEvalStressRes = scoreComposition({
+      tuple: {
+        functionals: [
+          makeMockCandidate({
+            variantId: 'b_fn_no_meta',
+            metadata: null as unknown as any,
+          }),
+        ],
+        cardios: [crMissingAllStress],
+      },
+      profile: null,
+    });
+    expect(nonEvalStressRes.totalScore).toBeNull();
+    expect(nonEvalStressRes.breakdown.jointSpinalStress.evaluability).toBe('not_evaluable');
+    expect(nonEvalStressRes.breakdown.jointSpinalStress.score).toBeNull();
+    expect(nonEvalStressRes.breakdown.profileAffinity.evaluability).toBe('not_applicable');
+    expect(nonEvalStressRes.breakdown.profileAffinity.score).toBeNull();
+  });
+});
+
+
 

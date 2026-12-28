@@ -2,10 +2,13 @@ import type {
   ConditioningProfileRuleSet,
   MetconConstraintSet,
   MetconIntensityLevel,
+  MetconMovementCountValue,
 } from '../types/metconEngine';
+import type { MetconCandidate } from './metconCandidateAdapter';
 import type {
   CompositionScoreBreakdown,
   DimensionScoreDetail,
+  ScorableCandidateTuple,
   ScoredCompositionResult,
 } from './metconCompositionScorer';
 import { METCON_MAX_TOTAL_MOVEMENTS } from './metconProfiles';
@@ -17,19 +20,76 @@ import {
   type MetconSpaceGenerationDiagnostics,
 } from './metconSpaceGenerator';
 
-export interface ScoredCandidateEntry {
-  readonly tuple: CandidateTuple;
-  readonly scored: ScoredCompositionResult;
+export type SelectionFallbackLevel =
+  | 'none'
+  | 'level_1_count_reduction'
+  | 'level_2_conditional_admission';
+
+export type SelectionTemporalEvaluability =
+  | 'evaluable'
+  | 'fully_evaluable'
+  | 'partially_evaluable'
+  | 'not_applicable'
+  | 'not_evaluable';
+
+/**
+ * Minimal non-persistent selection provenance metadata for cross-partition discrete tiers (MCP-2-B).
+ * Omitted metadata is never promoted to `'none'` or `'evaluable'`.
+ */
+export interface CandidateSelectionMetadata {
+  readonly fallbackLevel?: SelectionFallbackLevel;
+  readonly temporalEvaluability?: SelectionTemporalEvaluability;
 }
 
-export interface MetconCompositionSelectorParams {
-  readonly candidates: readonly ScoredCandidateEntry[];
+export interface ScoredCandidateEntry<
+  TTuple extends ScorableCandidateTuple = CandidateTuple,
+> {
+  readonly tuple: TTuple;
+  readonly scored: ScoredCompositionResult;
+  readonly selectionMetadata?: CandidateSelectionMetadata;
+}
+
+export interface MetconCompositionSelectorParams<
+  TTuple extends ScorableCandidateTuple = CandidateTuple,
+> {
+  readonly candidates: readonly ScoredCandidateEntry<TTuple>[];
   readonly constraints?: MetconConstraintSet | null;
   readonly profile?: ConditioningProfileRuleSet | null;
   readonly cardioPolicy?: MetconCardioStructuralPolicy;
   readonly intensity?: MetconIntensityLevel | null;
   readonly seed: string;
   readonly allowCardioOnly?: boolean;
+  readonly requestedFunctionalCount?: MetconMovementCountValue | null;
+  readonly requestedCardioCount?: MetconMovementCountValue | null;
+}
+
+export interface PartitionCardinality {
+  readonly functionalCount: number;
+  readonly cardioCount: number;
+}
+
+export type CrossPartitionSelectionTier =
+  | 'none'
+  | 'single_partition'
+  | 'level_1_fallback_provenance'
+  | 'level_2_temporal_evaluability'
+  | 'level_3_dimension_completeness'
+  | 'soft_cardio_preference'
+  | 'level_4_seeded_tie_break';
+
+export type PartitionExclusionReason =
+  | 'explicit_functional_count_mismatch'
+  | 'explicit_cardio_count_mismatch'
+  | 'cardio_policy_required_mismatch'
+  | 'cardio_policy_prohibited_mismatch'
+  | 'invalid_requested_cardinality';
+
+export interface ExcludedPartitionDiagnostic {
+  readonly partitionKey: string;
+  readonly functionalCount: number;
+  readonly cardioCount: number;
+  readonly candidateCount: number;
+  readonly reason: PartitionExclusionReason;
 }
 
 export interface MetconSelectionDiagnostics {
@@ -43,6 +103,13 @@ export interface MetconSelectionDiagnostics {
   readonly selectedHasCardio: boolean;
   readonly selectedVariantIds: readonly string[];
   readonly selectionReasons: readonly string[];
+  readonly examinedPartitionCount?: number;
+  readonly validPartitionCount?: number;
+  readonly nonEmptyFrontierPartitionCount?: number;
+  readonly selectedPartition?: PartitionCardinality | null;
+  readonly crossPartitionDecisionLevel?: CrossPartitionSelectionTier;
+  readonly tieBreakReason?: string | null;
+  readonly excludedPartitions?: readonly ExcludedPartitionDiagnostic[];
   readonly validationAttempts?: number;
   readonly maxValidationAttempts?: number;
   readonly remainingValidationAttempts?: number;
@@ -54,10 +121,12 @@ export interface MetconSelectionDiagnostics {
   readonly spaceDiagnostics?: MetconSpaceGenerationDiagnostics;
 }
 
-export interface MetconSelectionResult {
-  readonly selected: ScoredCandidateEntry | null;
-  readonly frontier: readonly ScoredCandidateEntry[];
-  readonly pool: readonly ScoredCandidateEntry[];
+export interface MetconSelectionResult<
+  TTuple extends ScorableCandidateTuple = CandidateTuple,
+> {
+  readonly selected: ScoredCandidateEntry<TTuple> | null;
+  readonly frontier: readonly ScoredCandidateEntry<TTuple>[];
+  readonly pool: readonly ScoredCandidateEntry<TTuple>[];
   readonly diagnostics: MetconSelectionDiagnostics;
 }
 
@@ -108,7 +177,71 @@ function countPartialOrMissingApplicableDims(scored: ScoredCompositionResult): n
   return count;
 }
 
-export function getCanonicalScoredCandidateKey(entry: ScoredCandidateEntry): string {
+/**
+ * Discrete rank for Level 1 (Fallback provenance):
+ * - 0: explicit 'none' (proven non-fallback)
+ * - 1: explicit 'level_1_count_reduction'
+ * - 2: explicit 'level_2_conditional_admission'
+ * - 3: unspecified / missing (never promoted to 'none')
+ */
+function getFallbackProvenanceRank(
+  entry: ScoredCandidateEntry<ScorableCandidateTuple>
+): number {
+  const level = entry.selectionMetadata?.fallbackLevel;
+  if (level === 'none') return 0;
+  if (level === 'level_1_count_reduction') return 1;
+  if (level === 'level_2_conditional_admission') return 2;
+  return 3;
+}
+
+/**
+ * Discrete rank for Level 2 (Temporal evaluability):
+ * - 0: completely evaluable ('evaluable' | 'fully_evaluable')
+ * - 1: 'partially_evaluable'
+ * - 2: 'not_applicable'
+ * - 3: 'not_evaluable'
+ * - 4: unspecified / missing (never promoted to 'evaluable')
+ */
+function getTemporalEvaluabilityRank(
+  entry: ScoredCandidateEntry<ScorableCandidateTuple>
+): number {
+  const ev = entry.selectionMetadata?.temporalEvaluability;
+  if (ev === 'evaluable' || ev === 'fully_evaluable') return 0;
+  if (ev === 'partially_evaluable') return 1;
+  if (ev === 'not_applicable') return 2;
+  if (ev === 'not_evaluable') return 3;
+  return 4;
+}
+
+function isValidRequestedCardinalityCount(
+  value: unknown
+): value is MetconMovementCountValue {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= METCON_MAX_TOTAL_MOVEMENTS
+  );
+}
+
+function resolveTupleCardios(
+  tuple: ScorableCandidateTuple
+): { readonly ok: boolean; readonly cardios: readonly MetconCandidate[] } {
+  if (tuple.cardios !== undefined) {
+    if (!Array.isArray(tuple.cardios)) {
+      return { ok: false, cardios: [] };
+    }
+    return { ok: true, cardios: tuple.cardios };
+  }
+  if (tuple.cardio !== undefined) {
+    return { ok: true, cardios: [tuple.cardio] };
+  }
+  return { ok: true, cardios: [] };
+}
+
+export function getCanonicalScoredCandidateKey(
+  entry: ScoredCandidateEntry<ScorableCandidateTuple>
+): string {
   return entry.scored.candidateVariantIds.join('|');
 }
 
@@ -119,6 +252,7 @@ export function getCanonicalScoredCandidateKey(entry: ScoredCandidateEntry): str
  * - Never sums or weights dimensions (`totalScore` remains `null`).
  * - Never coerces `null`, `'not_applicable'`, `'partially_evaluable'`, or `'not_evaluable'` to `0`.
  * - Evaluates ALL contract dimensions (`SCORE_DIMENSIONS`); no dimension is removed on fallback.
+ * - Never compares cardinalities directly; cross-cardinality filtering is handled via partitioning.
  * - Candidate `a` strictly Pareto-dominates `b` iff:
  *   1. On every dimension where `b` has a finite numeric score, `a` ALSO has a finite numeric score >= `b`.
  *   2. On every dimension where both have finite scores, `a >= b`.
@@ -198,21 +332,99 @@ export function computeParetoFrontier<
   return frontier;
 }
 
+interface PartitionBucket<TTuple extends ScorableCandidateTuple> {
+  readonly partitionKey: string;
+  readonly functionalCount: number;
+  readonly cardioCount: number;
+  readonly entries: ScoredCandidateEntry<TTuple>[];
+}
+
+interface EvaluatedPartition<TTuple extends ScorableCandidateTuple> {
+  readonly partitionKey: string;
+  readonly functionalCount: number;
+  readonly cardioCount: number;
+  readonly hasCardio: boolean;
+  readonly frontier: ScoredCandidateEntry<TTuple>[];
+  readonly pool: ScoredCandidateEntry<TTuple>[];
+  readonly allDimensionsNonEvaluable: boolean;
+  readonly fallbackRank: number;
+  readonly temporalRank: number;
+  readonly minMissingDims: number;
+}
+
+function narrowPoolByDiscreteTiers<TTuple extends ScorableCandidateTuple>(
+  entries: readonly ScoredCandidateEntry<TTuple>[],
+  includeCompleteness: boolean
+): {
+  readonly pool: ScoredCandidateEntry<TTuple>[];
+  readonly fallbackRank: number;
+  readonly temporalRank: number;
+  readonly minMissingDims: number;
+} {
+  let minFallback = Infinity;
+  for (const e of entries) {
+    const rank = getFallbackProvenanceRank(e);
+    if (rank < minFallback) minFallback = rank;
+  }
+  const afterFallback = entries.filter(e => getFallbackProvenanceRank(e) === minFallback);
+
+  let minTemporal = Infinity;
+  for (const e of afterFallback) {
+    const rank = getTemporalEvaluabilityRank(e);
+    if (rank < minTemporal) minTemporal = rank;
+  }
+  const afterTemporal = afterFallback.filter(
+    e => getTemporalEvaluabilityRank(e) === minTemporal
+  );
+
+  let minMissing = SCORE_DIMENSIONS.length;
+  let finalPool = [...afterTemporal];
+  if (includeCompleteness) {
+    minMissing = Infinity;
+    for (const e of afterTemporal) {
+      const missing = countPartialOrMissingApplicableDims(e.scored);
+      if (missing < minMissing) minMissing = missing;
+    }
+    finalPool = afterTemporal.filter(
+      e => countPartialOrMissingApplicableDims(e.scored) === minMissing
+    );
+  }
+
+  finalPool.sort((a, b) =>
+    compareAsciiStrings(
+      getCanonicalScoredCandidateKey(a),
+      getCanonicalScoredCandidateKey(b)
+    )
+  );
+
+  return {
+    pool: finalPool,
+    fallbackRank: minFallback,
+    temporalRank: minTemporal,
+    minMissingDims: minMissing,
+  };
+}
+
 /**
- * Deterministic, input-order-independent multidimensional selector over Pareto-optimal compositions.
+ * Deterministic, input-order-independent multidimensional selector over intra-partition Pareto frontiers.
  *
- * Guarantees:
+ * Guarantees (MCP-2-B / DA-1 / DA-2):
  * - Zero composite weighted sums (`totalScore === null` preserved end-to-end).
+ * - Zero cross-cardinality Pareto dominance comparisons (`computeParetoFrontier` strictly per `(f, c)`).
  * - Zero arbitrary balanced-floor tolerances or undocumented magic coefficients.
  * - Zero `null -> 0` coercion across missing/not_applicable/partially_evaluable/not_evaluable dimensions.
- * - When ALL dimensions are non-evaluable (`score === null`), does not fail if structurally valid
- *   candidates exist: selects deterministically without inventing scores and marks diagnostic explicitly.
- * - Soft cardio preference (`prefer_if_available`) acts here and respects prior context cardio synergy.
- * - Reproducible tie-breaking using isolated Mulberry32 PRNG keyed by `seed`.
+ * - Discrete cross-partition hierarchy:
+ *   1. Fallback provenance (`none` > `L1` > `L2` > unspecified)
+ *   2. Temporal evaluability (`evaluable` > `partially_evaluable` > `not_applicable` > `not_evaluable` > unspecified)
+ *   3. 5D evaluability completeness (`evaluable` > `allDimensionsNonEvaluable`, fewer partial/missing applicable dims)
+ *   4. Binary soft cardio resolution (`prefer_if_available` when `!hadPriorContextCardio`: `c > 0` vs `c === 0`, never `c >= 2` over `c === 1`)
+ *   5. Deterministic seeded tie-break over canonically ordered surviving partitions and Pareto pool.
  */
-export function selectScoredComposition(
-  params: MetconCompositionSelectorParams
-): MetconSelectionResult {
+export function selectScoredComposition<
+  TTuple extends ScorableCandidateTuple = CandidateTuple,
+>(
+  params: MetconCompositionSelectorParams<TTuple>
+): MetconSelectionResult<TTuple> {
   const {
     candidates,
     constraints,
@@ -220,6 +432,8 @@ export function selectScoredComposition(
     cardioPolicy,
     seed,
     allowCardioOnly = false,
+    requestedFunctionalCount,
+    requestedCardioCount,
   } = params;
   const effectiveCardioPolicy = resolveCardioPolicy(constraints, { cardioPolicy });
 
@@ -228,29 +442,59 @@ export function selectScoredComposition(
       p => p.kind === 'context_cardio_presence_to_consider'
     ) ?? false;
 
+  const hasExplicitFnCount =
+    requestedFunctionalCount !== undefined && requestedFunctionalCount !== null;
+  const hasExplicitCrCount =
+    requestedCardioCount !== undefined && requestedCardioCount !== null;
+  const validExplicitFn =
+    !hasExplicitFnCount || isValidRequestedCardinalityCount(requestedFunctionalCount);
+  const validExplicitCr =
+    !hasExplicitCrCount || isValidRequestedCardinalityCount(requestedCardioCount);
+  const combinedExceedsOrZero =
+    hasExplicitFnCount &&
+    hasExplicitCrCount &&
+    validExplicitFn &&
+    validExplicitCr &&
+    (requestedFunctionalCount + requestedCardioCount === 0 ||
+      requestedFunctionalCount + requestedCardioCount > METCON_MAX_TOTAL_MOVEMENTS);
+  const hasInvalidRequestedCardinality =
+    !validExplicitFn || !validExplicitCr || combinedExceedsOrZero;
+
   const isAllowCardioOnly = allowCardioOnly === true;
-  const structurallyValid = candidates.filter(entry => {
+  const structurallyValid: Array<{
+    readonly entry: ScoredCandidateEntry<TTuple>;
+    readonly functionalCount: number;
+    readonly cardioCount: number;
+  }> = [];
+
+  for (const entry of candidates) {
     if (
       !entry ||
       !entry.tuple ||
       !entry.scored ||
       entry.scored.totalScore !== null ||
-      !Array.isArray(entry.tuple.functionals) ||
-      !Array.isArray(entry.tuple.cardios)
+      !Array.isArray(entry.tuple.functionals)
     ) {
-      return false;
+      continue;
     }
 
-    const { functionals, cardios } = entry.tuple;
+    const cardioResolution = resolveTupleCardios(entry.tuple);
+    if (!cardioResolution.ok) {
+      continue;
+    }
+
+    const functionals = entry.tuple.functionals;
+    const cardios = cardioResolution.cardios;
     const totalMovements = functionals.length + cardios.length;
     if (totalMovements === 0 || totalMovements > METCON_MAX_TOTAL_MOVEMENTS) {
-      return false;
+      continue;
     }
     if (functionals.length === 0 && !isAllowCardioOnly) {
-      return false;
+      continue;
     }
 
     const seenIds = new Set<string>();
+    let validMovements = true;
     for (const f of functionals) {
       if (
         !f ||
@@ -260,10 +504,12 @@ export function selectScoredComposition(
         f.variantId.length === 0 ||
         seenIds.has(f.variantId)
       ) {
-        return false;
+        validMovements = false;
+        break;
       }
       seenIds.add(f.variantId);
     }
+    if (!validMovements) continue;
 
     for (const c of cardios) {
       if (
@@ -274,13 +520,19 @@ export function selectScoredComposition(
         c.variantId.length === 0 ||
         seenIds.has(c.variantId)
       ) {
-        return false;
+        validMovements = false;
+        break;
       }
       seenIds.add(c.variantId);
     }
+    if (!validMovements) continue;
 
-    return true;
-  });
+    structurallyValid.push({
+      entry,
+      functionalCount: functionals.length,
+      cardioCount: cardios.length,
+    });
+  }
 
   if (structurallyValid.length === 0) {
     return {
@@ -300,136 +552,327 @@ export function selectScoredComposition(
         selectionReasons: [
           'Nessuna composizione strutturalmente valida disponibile per la selezione.',
         ],
+        examinedPartitionCount: 0,
+        validPartitionCount: 0,
+        nonEmptyFrontierPartitionCount: 0,
+        selectedPartition: null,
+        crossPartitionDecisionLevel: 'none',
+        tieBreakReason: null,
+        excludedPartitions: [],
       },
     };
   }
 
-  // Canonicalize input for strict order-independence.
-  const canonicalValid = [...structurallyValid].sort((a, b) =>
-    compareAsciiStrings(
-      getCanonicalScoredCandidateKey(a),
-      getCanonicalScoredCandidateKey(b)
-    )
+  // Group structurally valid entries strictly by cardinality partition `(f, c)`.
+  const bucketMap = new Map<string, PartitionBucket<TTuple>>();
+  for (const item of structurallyValid) {
+    const key = `${item.functionalCount}:${item.cardioCount}`;
+    const existing = bucketMap.get(key);
+    if (existing) {
+      existing.entries.push(item.entry);
+    } else {
+      bucketMap.set(key, {
+        partitionKey: key,
+        functionalCount: item.functionalCount,
+        cardioCount: item.cardioCount,
+        entries: [item.entry],
+      });
+    }
+  }
+
+  const orderedBuckets = Array.from(bucketMap.values()).sort((a, b) =>
+    a.functionalCount !== b.functionalCount
+      ? a.functionalCount - b.functionalCount
+      : a.cardioCount - b.cardioCount
   );
 
-  const evaluableCandidates = canonicalValid.filter(entry =>
-    hasAnyEvaluableNumericScore(entry.scored)
-  );
+  const admissibleBuckets: PartitionBucket<TTuple>[] = [];
+  const excludedPartitions: ExcludedPartitionDiagnostic[] = [];
 
-  // Explicit handling when ALL dimensions on ALL valid candidates are non-evaluable (score === null).
-  // Never invents synthetic scores; preserves totalScore === null and selects deterministically.
-  if (evaluableCandidates.length === 0) {
-    let fallbackPool = [...canonicalValid];
-    const reasons: string[] = [
-      `Tutte le dimensioni di valutazione risultano non valutabili (score=null su ${canonicalValid.length} composizioni valide): selezione deterministica strutturale senza punteggi inventati.`,
-    ];
-
-    if (effectiveCardioPolicy === 'prefer_if_available' && !hadPriorContextCardio) {
-      const cardioEntries = fallbackPool.filter(e => e.scored.hasCardio);
-      if (cardioEntries.length > 0 && cardioEntries.length < fallbackPool.length) {
-        fallbackPool = cardioEntries;
-        reasons.push(
-          `Preferenza cardio soft ("prefer_if_available"${profile ? ` per profilo "${profile.id}"` : ''}): privilegiate composizioni con stazione cardio.`
-        );
-      }
+  for (const bucket of orderedBuckets) {
+    let exclusionReason: PartitionExclusionReason | null = null;
+    if (hasInvalidRequestedCardinality) {
+      exclusionReason = 'invalid_requested_cardinality';
+    } else if (hasExplicitFnCount && bucket.functionalCount !== requestedFunctionalCount) {
+      exclusionReason = 'explicit_functional_count_mismatch';
+    } else if (hasExplicitCrCount && bucket.cardioCount !== requestedCardioCount) {
+      exclusionReason = 'explicit_cardio_count_mismatch';
+    } else if (effectiveCardioPolicy === 'prohibited' && bucket.cardioCount > 0) {
+      exclusionReason = 'cardio_policy_prohibited_mismatch';
+    } else if (effectiveCardioPolicy === 'required' && bucket.cardioCount === 0) {
+      exclusionReason = 'cardio_policy_required_mismatch';
     }
 
-    fallbackPool.sort((a, b) =>
+    if (exclusionReason !== null) {
+      excludedPartitions.push({
+        partitionKey: bucket.partitionKey,
+        functionalCount: bucket.functionalCount,
+        cardioCount: bucket.cardioCount,
+        candidateCount: bucket.entries.length,
+        reason: exclusionReason,
+      });
+    } else {
+      admissibleBuckets.push(bucket);
+    }
+  }
+
+  if (admissibleBuckets.length === 0) {
+    return {
+      selected: null,
+      frontier: [],
+      pool: [],
+      diagnostics: {
+        evaluatedCount: candidates.length,
+        validCount: 0,
+        paretoFrontierCount: 0,
+        candidatePoolCount: 0,
+        allDimensionsNonEvaluable: false,
+        effectiveCardioPolicy,
+        hadPriorContextCardio,
+        selectedHasCardio: false,
+        selectedVariantIds: [],
+        selectionReasons: [
+          'Nessuna partizione compatibile con i vincoli espliciti di cardinalità o con la policy cardio.',
+        ],
+        examinedPartitionCount: orderedBuckets.length,
+        validPartitionCount: 0,
+        nonEmptyFrontierPartitionCount: 0,
+        selectedPartition: null,
+        crossPartitionDecisionLevel: 'none',
+        tieBreakReason: null,
+        excludedPartitions: Object.freeze(excludedPartitions),
+      },
+    };
+  }
+
+  let totalAdmissibleValidCount = 0;
+  const evaluatedPartitions: EvaluatedPartition<TTuple>[] = [];
+  const allPartitionFrontiers: ScoredCandidateEntry<TTuple>[] = [];
+  let nonEmptyFrontierPartitionCount = 0;
+
+  for (const bucket of admissibleBuckets) {
+    totalAdmissibleValidCount += bucket.entries.length;
+    const canonicalEntries = [...bucket.entries].sort((a, b) =>
       compareAsciiStrings(
         getCanonicalScoredCandidateKey(a),
         getCanonicalScoredCandidateKey(b)
       )
     );
-    const prng = createMulberry32Prng(hashSeedToUint32(`${seed}::pareto_selector`));
-    const selectedIndex = Math.min(
-      fallbackPool.length - 1,
-      Math.floor(prng() * fallbackPool.length)
-    );
-    const selected = fallbackPool[selectedIndex];
 
-    return {
-      selected,
-      frontier: [],
-      pool: fallbackPool,
-      diagnostics: {
-        evaluatedCount: candidates.length,
-        validCount: canonicalValid.length,
-        paretoFrontierCount: 0,
-        candidatePoolCount: fallbackPool.length,
+    const evaluable = canonicalEntries.filter(e => hasAnyEvaluableNumericScore(e.scored));
+
+    if (evaluable.length > 0) {
+      // Strictly intra-partition 5D Pareto frontier (zero cross-cardinality dominance).
+      const partitionFrontier = computeParetoFrontier(evaluable);
+      if (partitionFrontier.length > 0) {
+        nonEmptyFrontierPartitionCount++;
+        allPartitionFrontiers.push(...partitionFrontier);
+      }
+      const narrowed = narrowPoolByDiscreteTiers(partitionFrontier, true);
+      evaluatedPartitions.push({
+        partitionKey: bucket.partitionKey,
+        functionalCount: bucket.functionalCount,
+        cardioCount: bucket.cardioCount,
+        hasCardio: bucket.cardioCount > 0,
+        frontier: partitionFrontier,
+        pool: narrowed.pool,
+        allDimensionsNonEvaluable: false,
+        fallbackRank: narrowed.fallbackRank,
+        temporalRank: narrowed.temporalRank,
+        minMissingDims: narrowed.minMissingDims,
+      });
+    } else {
+      const narrowed = narrowPoolByDiscreteTiers(canonicalEntries, false);
+      evaluatedPartitions.push({
+        partitionKey: bucket.partitionKey,
+        functionalCount: bucket.functionalCount,
+        cardioCount: bucket.cardioCount,
+        hasCardio: bucket.cardioCount > 0,
+        frontier: [],
+        pool: narrowed.pool,
         allDimensionsNonEvaluable: true,
-        effectiveCardioPolicy,
-        hadPriorContextCardio,
-        selectedHasCardio: selected.scored.hasCardio,
-        selectedVariantIds: [...selected.scored.candidateVariantIds],
-        selectionReasons: Object.freeze(reasons),
-      },
-    };
-  }
-
-  const frontier = computeParetoFrontier(evaluableCandidates);
-  const reasons: string[] = [
-    `Frontiera Pareto multidimensionale: ${frontier.length} composizioni non dominate su ${evaluableCandidates.length} valutabili (nessuna somma pesata o soglia arbitraria applicata).`,
-  ];
-
-  // 1. Soft evaluability completeness narrowing on Pareto frontier
-  let minMissingDims = Infinity;
-  for (const entry of frontier) {
-    const missing = countPartialOrMissingApplicableDims(entry.scored);
-    if (missing < minMissingDims) {
-      minMissingDims = missing;
+        fallbackRank: narrowed.fallbackRank,
+        temporalRank: narrowed.temporalRank,
+        minMissingDims: SCORE_DIMENSIONS.length,
+      });
     }
   }
-  let pool = frontier.filter(
-    entry => countPartialOrMissingApplicableDims(entry.scored) === minMissingDims
-  );
 
-  // 2. Soft cardio preference resolution on Pareto frontier
-  if (effectiveCardioPolicy === 'prefer_if_available' && !hadPriorContextCardio) {
-    const cardioEntries = pool.filter(e => e.scored.hasCardio);
-    if (cardioEntries.length > 0 && cardioEntries.length < pool.length) {
-      pool = cardioEntries;
-      reasons.push(
-        `Preferenza cardio soft ("prefer_if_available"${profile ? ` per profilo "${profile.id}"` : ''}): privilegiate composizioni con stazione cardio.`
-      );
-    }
-  } else if (effectiveCardioPolicy === 'prefer_if_available' && hadPriorContextCardio) {
-    reasons.push(
-      'Attività cardio già presente nel contesto: mantenuto il trade-off Pareto tra composizioni con e senza cardio aggiuntivo.'
-    );
-  }
-
-  // 3. Deterministic seeded tie-break over canonically sorted Pareto pool
-  pool.sort((a, b) =>
+  allPartitionFrontiers.sort((a, b) =>
     compareAsciiStrings(
       getCanonicalScoredCandidateKey(a),
       getCanonicalScoredCandidateKey(b)
     )
   );
-  const prng = createMulberry32Prng(hashSeedToUint32(`${seed}::pareto_selector`));
-  const selectedIndex = Math.min(pool.length - 1, Math.floor(prng() * pool.length));
-  const selected = pool[selectedIndex];
 
-  if (pool.length > 1) {
+  // Discrete cross-partition selection (DA-1 / DA-2) — never compares 5D numeric scores across partitions.
+  let surviving = [...evaluatedPartitions];
+  let crossPartitionDecisionLevel: CrossPartitionSelectionTier =
+    surviving.length === 1 ? 'single_partition' : 'level_4_seeded_tie_break';
+
+  const reasons: string[] = [
+    `Partizioni valutate: ${evaluatedPartitions.length} su ${orderedBuckets.length} esaminate (Pareto 5D calcolato esclusivamente intra-partizione, nessuna somma pesata).`,
+  ];
+
+  if (surviving.length > 1) {
+    // Level 1: Fallback provenance
+    const bestFallback = Math.min(...surviving.map(p => p.fallbackRank));
+    const afterL1 = surviving.filter(p => p.fallbackRank === bestFallback);
+    if (afterL1.length < surviving.length) {
+      surviving = afterL1;
+      reasons.push(
+        `Livello 1 (provenienza fallback): mantenute ${surviving.length} partizioni con migliore stato di fallback.`
+      );
+      if (surviving.length === 1) {
+        crossPartitionDecisionLevel = 'level_1_fallback_provenance';
+      }
+    }
+  }
+
+  if (surviving.length > 1) {
+    // Level 2: Temporal evaluability
+    const bestTemporal = Math.min(...surviving.map(p => p.temporalRank));
+    const afterL2 = surviving.filter(p => p.temporalRank === bestTemporal);
+    if (afterL2.length < surviving.length) {
+      surviving = afterL2;
+      reasons.push(
+        `Livello 2 (valutabilità temporale): mantenute ${surviving.length} partizioni con migliore valutabilità temporale.`
+      );
+      if (surviving.length === 1) {
+        crossPartitionDecisionLevel = 'level_2_temporal_evaluability';
+      }
+    }
+  }
+
+  if (surviving.length > 1) {
+    // Level 3: Completeness across the 5 dimensions
+    const hasEvaluablePartition = surviving.some(p => !p.allDimensionsNonEvaluable);
+    let afterL3 = hasEvaluablePartition
+      ? surviving.filter(p => !p.allDimensionsNonEvaluable)
+      : [...surviving];
+
+    if (hasEvaluablePartition) {
+      const bestMissing = Math.min(...afterL3.map(p => p.minMissingDims));
+      afterL3 = afterL3.filter(p => p.minMissingDims === bestMissing);
+    }
+
+    if (afterL3.length < surviving.length) {
+      surviving = afterL3;
+      reasons.push(
+        `Livello 3 (completezza valutativa 5D): mantenute ${surviving.length} partizioni con migliore completezza dimensionale.`
+      );
+      if (surviving.length === 1) {
+        crossPartitionDecisionLevel = 'level_3_dimension_completeness';
+      }
+    }
+  }
+
+  // Binary soft cardio preference (DA-2: c > 0 vs c === 0; never rewards c >= 2 over c === 1)
+  if (effectiveCardioPolicy === 'prefer_if_available' && !hadPriorContextCardio) {
+    const cardioPartitions = surviving.filter(p => p.hasCardio);
+    if (cardioPartitions.length > 0 && cardioPartitions.length < surviving.length) {
+      surviving = cardioPartitions;
+      reasons.push(
+        `Preferenza cardio soft binaria ("prefer_if_available"${profile ? ` per profilo "${profile.id}"` : ''}): privilegiate partizioni con almeno una stazione cardio.`
+      );
+      if (surviving.length === 1) {
+        crossPartitionDecisionLevel = 'soft_cardio_preference';
+      }
+    }
+  } else if (effectiveCardioPolicy === 'prefer_if_available' && hadPriorContextCardio) {
     reasons.push(
-      `Tie-break deterministico da seed su ${pool.length} composizioni Pareto non dominate.`
+      'Attività cardio già presente nel contesto: mantenuto il confronto discreto tra partizioni con e senza cardio aggiuntivo.'
     );
+  }
+
+  // Level 4: Deterministic seeded tie-break across surviving partitions, then intra-partition Pareto pool.
+  surviving.sort((a, b) =>
+    a.functionalCount !== b.functionalCount
+      ? a.functionalCount - b.functionalCount
+      : a.cardioCount - b.cardioCount
+  );
+
+  let winningPartition: EvaluatedPartition<TTuple>;
+  if (surviving.length === 1) {
+    winningPartition = surviving[0];
+  } else {
+    crossPartitionDecisionLevel = 'level_4_seeded_tie_break';
+    const partitionPrng = createMulberry32Prng(
+      hashSeedToUint32(`${seed}::pareto_partition`)
+    );
+    const partitionIdx = Math.min(
+      surviving.length - 1,
+      Math.floor(partitionPrng() * surviving.length)
+    );
+    winningPartition = surviving[partitionIdx];
+  }
+
+  const winningPool = winningPartition.pool;
+  const selPrng = createMulberry32Prng(hashSeedToUint32(`${seed}::pareto_selector`));
+  const selectedIdx = Math.min(
+    winningPool.length - 1,
+    Math.floor(selPrng() * winningPool.length)
+  );
+  const selected = winningPool[selectedIdx];
+
+  const combinedSurvivingPool = surviving
+    .flatMap(p => p.pool)
+    .sort((a, b) =>
+      compareAsciiStrings(
+        getCanonicalScoredCandidateKey(a),
+        getCanonicalScoredCandidateKey(b)
+      )
+    );
+
+  if (winningPartition.allDimensionsNonEvaluable) {
+    reasons.push(
+      `Tutte le dimensioni di valutazione risultano non valutabili (score=null su ${winningPool.length} composizioni nella partizione (${winningPartition.functionalCount},${winningPartition.cardioCount})): selezione deterministica strutturale senza punteggi inventati.`
+    );
+  } else {
+    reasons.push(
+      `Frontiera Pareto intra-partizione (${winningPartition.functionalCount},${winningPartition.cardioCount}): ${winningPartition.frontier.length} composizioni non dominate su ${totalAdmissibleValidCount} valide complessive.`
+    );
+  }
+
+  let tieBreakReason: string | null = null;
+  if (surviving.length > 1 && winningPool.length > 1) {
+    tieBreakReason = `Tie-break deterministico da seed tra ${surviving.length} partizioni equivalenti (selezionata (${winningPartition.functionalCount},${winningPartition.cardioCount})) e ${winningPool.length} composizioni Pareto nella partizione.`;
+  } else if (surviving.length > 1) {
+    tieBreakReason = `Tie-break deterministico da seed tra ${surviving.length} partizioni equivalenti (selezionata (${winningPartition.functionalCount},${winningPartition.cardioCount})).`;
+  } else if (winningPool.length > 1) {
+    tieBreakReason = `Tie-break deterministico da seed su ${winningPool.length} composizioni Pareto non dominate nella partizione (${winningPartition.functionalCount},${winningPartition.cardioCount}).`;
+  }
+
+  if (tieBreakReason !== null) {
+    reasons.push(tieBreakReason);
   }
 
   return {
     selected,
-    frontier,
-    pool,
+    frontier: allPartitionFrontiers,
+    pool: combinedSurvivingPool,
     diagnostics: {
       evaluatedCount: candidates.length,
-      validCount: canonicalValid.length,
-      paretoFrontierCount: frontier.length,
-      candidatePoolCount: pool.length,
-      allDimensionsNonEvaluable: false,
+      validCount: totalAdmissibleValidCount,
+      paretoFrontierCount: allPartitionFrontiers.length,
+      candidatePoolCount: combinedSurvivingPool.length,
+      allDimensionsNonEvaluable: winningPartition.allDimensionsNonEvaluable,
       effectiveCardioPolicy,
       hadPriorContextCardio,
       selectedHasCardio: selected.scored.hasCardio,
       selectedVariantIds: [...selected.scored.candidateVariantIds],
       selectionReasons: Object.freeze(reasons),
+      examinedPartitionCount: orderedBuckets.length,
+      validPartitionCount: evaluatedPartitions.length,
+      nonEmptyFrontierPartitionCount,
+      selectedPartition: {
+        functionalCount: winningPartition.functionalCount,
+        cardioCount: winningPartition.cardioCount,
+      },
+      crossPartitionDecisionLevel,
+      tieBreakReason,
+      excludedPartitions: Object.freeze(excludedPartitions),
     },
   };
 }
+
