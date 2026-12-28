@@ -12,7 +12,8 @@ import type {
 } from '../types/metconDomain';
 import type {
   MetconIntervalOptions,
-  MetconIntervalPrescriptionUnitMode
+  MetconIntervalPrescriptionUnitMode,
+  MetconMovementCountValue
 } from '../types/metconEngine';
 import {
   buildIntervalExecutionPlan,
@@ -29,6 +30,7 @@ import {
   evaluateCandidateHardConstraints,
   type MetconHardFilterContext
 } from './metconHardFilter';
+import { METCON_MAX_TOTAL_MOVEMENTS } from './metconProfiles';
 import {
   evaluateEmomTemporalFeasibility,
   parsePrescribedSecondsValue,
@@ -49,6 +51,9 @@ export interface MetconValidationContext {
   expectedEmomMode?: MetconEmomMode;
   expectedEmomIntervalSec?: number;
   cardioPolicy?: MetconCardioPolicy;
+  expectedFunctionalCount?: MetconMovementCountValue;
+  expectedCardioCount?: MetconMovementCountValue;
+  requireCanonicalCardioMovements?: boolean;
   hardFilterContext: MetconHardFilterContext;
   sourceVariants: readonly ExerciseVariant[];
   intervalOptions?: MetconIntervalOptions;
@@ -978,21 +983,28 @@ function validateIntervalGeneratedMetcon(
 
   if (!Array.isArray(candidate.allMovements) || candidate.allMovements.length < 1) {
     errors.push('allMovements deve contenere almeno 1 stazione/movimento valido per circuito interval.');
-  } else if (isPlainObject(seq) && Array.isArray(seq.stations)) {
-    const sortedStations = [...seq.stations].sort((a, b) => a.order - b.order);
-    const stationMovements = sortedStations.flatMap(s =>
-      Array.isArray(s.movements) ? s.movements : []
-    );
-    if (candidate.allMovements.length !== stationMovements.length) {
+  } else {
+    if (candidate.allMovements.length > METCON_MAX_TOTAL_MOVEMENTS) {
       errors.push(
-        `Incoerenza tra allMovements (${candidate.allMovements.length}) e i movimenti delle stazioni in intervalSequence (${stationMovements.length}).`
+        `Numero totale movimenti INTERVAL (${candidate.allMovements.length}) supera il limite massimo consentito (${METCON_MAX_TOTAL_MOVEMENTS}).`
       );
-    } else {
-      for (let i = 0; i < stationMovements.length; i++) {
-        if (!movementsMatchForValidation(candidate.allMovements[i], stationMovements[i])) {
-          errors.push(
-            `allMovements[${i}] non corrisponde all'ordine o alla prescrizione di intervalSequence.stations.`
-          );
+    }
+    if (isPlainObject(seq) && Array.isArray(seq.stations)) {
+      const sortedStations = [...seq.stations].sort((a, b) => a.order - b.order);
+      const stationMovements = sortedStations.flatMap(s =>
+        Array.isArray(s.movements) ? s.movements : []
+      );
+      if (candidate.allMovements.length !== stationMovements.length) {
+        errors.push(
+          `Incoerenza tra allMovements (${candidate.allMovements.length}) e i movimenti delle stazioni in intervalSequence (${stationMovements.length}).`
+        );
+      } else {
+        for (let i = 0; i < stationMovements.length; i++) {
+          if (!movementsMatchForValidation(candidate.allMovements[i], stationMovements[i])) {
+            errors.push(
+              `allMovements[${i}] non corrisponde all'ordine o alla prescrizione di intervalSequence.stations.`
+            );
+          }
         }
       }
     }
@@ -1064,36 +1076,99 @@ function validateIntervalGeneratedMetcon(
     }
   }
 
-  if (context.cardioPolicy === 'required' && resolvedCardioMovements.length === 0) {
+  if (seenVariantIds.size > METCON_MAX_TOTAL_MOVEMENTS) {
+    errors.push(
+      `Numero movimenti distinti INTERVAL (${seenVariantIds.size}) supera il limite massimo consentito (${METCON_MAX_TOTAL_MOVEMENTS}).`
+    );
+  }
+
+  if (context.requireCanonicalCardioMovements === true && !Array.isArray(candidate.cardioMovements)) {
+    errors.push('cardioMovements canonico obbligatorio per circuito interval.');
+  } else if (candidate.cardioMovements !== undefined && !Array.isArray(candidate.cardioMovements)) {
+    errors.push('cardioMovements deve essere un array.');
+  }
+
+  if (
+    context.cardioPolicy === 'required' &&
+    resolvedCardioMovements.length === 0 &&
+    (!Array.isArray(candidate.cardioMovements) || candidate.cardioMovements.length === 0)
+  ) {
     errors.push('Movimento cardio mancante con cardioPolicy="required".');
   }
   if (
     context.cardioPolicy === 'prohibited' &&
-    (resolvedCardioMovements.length > 0 || candidate.cardioMovement !== undefined)
+    (resolvedCardioMovements.length > 0 ||
+      candidate.cardioMovement !== undefined ||
+      (Array.isArray(candidate.cardioMovements) && candidate.cardioMovements.length > 0))
   ) {
     errors.push('Movimento cardio presente con cardioPolicy="prohibited".');
   }
 
-  if (candidate.cardioMovement !== undefined) {
-    const cardioId = candidate.cardioMovement.variantId;
-    const cardioVariant = cardioId ? variantById.get(cardioId) : undefined;
-    const isDeclaredCardio =
-      cardioVariant !== undefined &&
-      (cardioVariant.category === 'cardio' || cardioVariant.primaryPattern === 'cyclic_cardio');
-    if (!isDeclaredCardio) {
+  const allResolvedCleanly =
+    resolvedFunctionalMovements.length + resolvedCardioMovements.length === allMovements.length &&
+    allMovements.length > 0 &&
+    allMovements.length === seenVariantIds.size;
+
+  if (Array.isArray(candidate.cardioMovements)) {
+    if (allResolvedCleanly) {
+      if (candidate.cardioMovements.length !== resolvedCardioMovements.length) {
+        errors.push(
+          `Incoerenza tra cardioMovements (${candidate.cardioMovements.length}) e stazioni cardio in allMovements (${resolvedCardioMovements.length}).`
+        );
+      } else {
+        for (let i = 0; i < resolvedCardioMovements.length; i++) {
+          if (!movementsMatchForValidation(candidate.cardioMovements[i], resolvedCardioMovements[i])) {
+            errors.push(
+              `cardioMovements[${i}] non corrisponde ai movimenti cardio in allMovements.`
+            );
+          }
+        }
+      }
+    }
+
+    // DA-6 derivation coherence
+    if (candidate.cardioMovements.length === 1) {
+      if (!candidate.cardioMovement) {
+        errors.push(
+          'allMovements/cardioMovements contiene 1 movimento cardio ma candidate.cardioMovement risulta assente (DA-6).'
+        );
+      } else if (!movementsMatchForValidation(candidate.cardioMovement, candidate.cardioMovements[0])) {
+        errors.push(
+          'cardioMovement non corrisponde al singolo movimento in cardioMovements[0] (DA-6).'
+        );
+      }
+    } else if (candidate.cardioMovement !== undefined) {
       errors.push(
-        `cardioMovement ("${String(cardioId)}") non è una variante cardio valida.`
-      );
-    } else if (!resolvedCardioMovements.some(m => movementsMatchForValidation(m, candidate.cardioMovement))) {
-      errors.push(
-        `cardioMovement ("${String(cardioId)}") non corrisponde ad alcuna stazione cardio in allMovements.`
+        `cardioMovement deve essere undefined quando cardioMovements contiene ${candidate.cardioMovements.length} movimenti (DA-6).`
       );
     }
-  } else if (resolvedCardioMovements.length === 1 && allMovements.length === seenVariantIds.size) {
-    // Only flag when variants resolved cleanly without duplicate variantIds blocking resolution
-    errors.push(
-      'allMovements contiene una stazione cardio ma candidate.cardioMovement risulta assente.'
-    );
+  } else {
+    // Legacy fixture without cardioMovements field
+    if (candidate.cardioMovement !== undefined) {
+      const cardioId = candidate.cardioMovement.variantId;
+      const cardioVariant = cardioId ? variantById.get(cardioId) : undefined;
+      const isDeclaredCardio =
+        cardioVariant !== undefined &&
+        (cardioVariant.category === 'cardio' || cardioVariant.primaryPattern === 'cyclic_cardio');
+      if (!isDeclaredCardio) {
+        errors.push(
+          `cardioMovement ("${String(cardioId)}") non è una variante cardio valida.`
+        );
+      } else if (resolvedCardioMovements.length >= 2) {
+        errors.push(
+          `cardioMovement deve essere undefined con ${resolvedCardioMovements.length} movimenti cardio (DA-6).`
+        );
+      } else if (!resolvedCardioMovements.some(m => movementsMatchForValidation(m, candidate.cardioMovement))) {
+        errors.push(
+          `cardioMovement ("${String(cardioId)}") non corrisponde ad alcuna stazione cardio in allMovements.`
+        );
+      }
+    } else if (resolvedCardioMovements.length === 1 && allMovements.length === seenVariantIds.size) {
+      // Only flag when variants resolved cleanly without duplicate variantIds blocking resolution
+      errors.push(
+        'allMovements contiene una stazione cardio ma candidate.cardioMovement risulta assente.'
+      );
+    }
   }
 
   if (Array.isArray(candidate.functionalMovements)) {
@@ -1115,6 +1190,34 @@ function validateIntervalGeneratedMetcon(
           }
         }
       }
+    }
+  }
+
+  if (context.expectedFunctionalCount !== undefined) {
+    const actualF = allResolvedCleanly
+      ? resolvedFunctionalMovements.length
+      : Array.isArray(candidate.functionalMovements)
+        ? candidate.functionalMovements.length
+        : -1;
+    if (actualF !== context.expectedFunctionalCount) {
+      errors.push(
+        `Numero movimenti funzionali INTERVAL (${actualF}) diverso da quello richiesto (${context.expectedFunctionalCount}).`
+      );
+    }
+  }
+
+  if (context.expectedCardioCount !== undefined) {
+    const actualC = allResolvedCleanly
+      ? resolvedCardioMovements.length
+      : Array.isArray(candidate.cardioMovements)
+        ? candidate.cardioMovements.length
+        : candidate.cardioMovement !== undefined
+          ? 1
+          : 0;
+    if (actualC !== context.expectedCardioCount) {
+      errors.push(
+        `Numero movimenti cardio INTERVAL (${actualC}) diverso da quello richiesto (${context.expectedCardioCount}).`
+      );
     }
   }
 }
@@ -1210,28 +1313,84 @@ export function validateGeneratedMetcon(
 
   if (!Array.isArray(candidate.functionalMovements) || candidate.functionalMovements.length < 2) {
     errors.push('Sono richiesti almeno 2 movimenti funzionali validi.');
+  } else if (
+    context.expectedFunctionalCount !== undefined &&
+    candidate.functionalMovements.length !== context.expectedFunctionalCount
+  ) {
+    errors.push(
+      `Numero movimenti funzionali (${candidate.functionalMovements.length}) diverso da quello richiesto (${context.expectedFunctionalCount}).`
+    );
+  }
+
+  if (context.requireCanonicalCardioMovements === true && !Array.isArray(candidate.cardioMovements)) {
+    errors.push('cardioMovements canonico obbligatorio ma assente o non valido.');
+  } else if (candidate.cardioMovements !== undefined && !Array.isArray(candidate.cardioMovements)) {
+    errors.push('cardioMovements deve essere un array.');
+  }
+
+  if (Array.isArray(candidate.cardioMovements)) {
+    if (candidate.cardioMovements.length === 1) {
+      if (!candidate.cardioMovement) {
+        errors.push('cardioMovement mancante con esattamente 1 movimento in cardioMovements (DA-6).');
+      } else if (!movementsMatchForValidation(candidate.cardioMovement, candidate.cardioMovements[0])) {
+        errors.push('cardioMovement non corrisponde al singolo movimento in cardioMovements[0] (DA-6).');
+      }
+    } else if (candidate.cardioMovement !== undefined) {
+      errors.push(
+        `cardioMovement deve essere undefined quando cardioMovements contiene ${candidate.cardioMovements.length} movimenti (DA-6).`
+      );
+    }
+  }
+
+  const resolvedExpectedCardios: MetconMovementItem[] = Array.isArray(candidate.cardioMovements)
+    ? candidate.cardioMovements
+    : candidate.cardioMovement
+      ? [candidate.cardioMovement]
+      : [];
+
+  if (
+    context.expectedCardioCount !== undefined &&
+    resolvedExpectedCardios.length !== context.expectedCardioCount
+  ) {
+    errors.push(
+      `Numero movimenti cardio (${resolvedExpectedCardios.length}) diverso da quello richiesto (${context.expectedCardioCount}).`
+    );
   }
 
   if (!Array.isArray(candidate.allMovements) || candidate.allMovements.length < 2) {
     errors.push('Lista allMovements assente o insufficiente (< 2 movimenti).');
-  } else if (Array.isArray(candidate.functionalMovements)) {
-    const expectedAll = candidate.cardioMovement
-      ? [candidate.cardioMovement, ...candidate.functionalMovements]
-      : [...candidate.functionalMovements];
+  } else {
+    if (candidate.allMovements.length > METCON_MAX_TOTAL_MOVEMENTS) {
+      errors.push(
+        `Numero totale movimenti (${candidate.allMovements.length}) supera il limite massimo consentito (${METCON_MAX_TOTAL_MOVEMENTS}).`
+      );
+    }
+    if (Array.isArray(candidate.functionalMovements)) {
+      // DA-5: canonical ordering [ ...cardioMovements, ...functionalMovements ]
+      const expectedAll = [...resolvedExpectedCardios, ...candidate.functionalMovements];
 
-    if (candidate.allMovements.length !== expectedAll.length) {
-      errors.push('Incoerenza tra allMovements e cardioMovement + functionalMovements.');
-    } else {
-      for (let i = 0; i < expectedAll.length; i++) {
-        if (!movementsMatchForValidation(candidate.allMovements[i], expectedAll[i])) {
-          errors.push(`allMovements[${i}] non corrisponde a cardio/functionalMovements.`);
+      if (candidate.allMovements.length !== expectedAll.length) {
+        errors.push('Incoerenza tra allMovements e cardioMovements + functionalMovements.');
+      } else {
+        for (let i = 0; i < expectedAll.length; i++) {
+          if (!movementsMatchForValidation(candidate.allMovements[i], expectedAll[i])) {
+            errors.push(`allMovements[${i}] non corrisponde a cardio/functionalMovements.`);
+          }
         }
       }
     }
   }
 
-  if (context.cardioPolicy === 'required' && !candidate.cardioMovement) {
-    errors.push('cardioMovement mancante con cardioPolicy="required".');
+  if (context.cardioPolicy === 'required' && resolvedExpectedCardios.length === 0) {
+    errors.push('Movimento cardio mancante con cardioPolicy="required".');
+  }
+  if (
+    context.cardioPolicy === 'prohibited' &&
+    (resolvedExpectedCardios.length > 0 ||
+      candidate.cardioMovement !== undefined ||
+      (Array.isArray(candidate.cardioMovements) && candidate.cardioMovements.length > 0))
+  ) {
+    errors.push('Movimento cardio presente con cardioPolicy="prohibited".');
   }
 
   const allMovements = Array.isArray(candidate.allMovements) ? candidate.allMovements : [];
@@ -1314,14 +1473,16 @@ export function validateGeneratedMetcon(
           );
         }
 
-        const temporalEval = evaluateEmomTemporalFeasibility({
-          movements: allMovements,
-          targetRounds: candidate.targetRounds,
-          emomIntervalSec: candidate.emomIntervalSec,
-          emomMode: candidate.emomMode
-        });
-        for (const violation of temporalEval.temporalViolations) {
-          errors.push(violation);
+        if (allMovements.every(m => Boolean(m && typeof m === 'object'))) {
+          const temporalEval = evaluateEmomTemporalFeasibility({
+            movements: allMovements,
+            targetRounds: candidate.targetRounds,
+            emomIntervalSec: candidate.emomIntervalSec,
+            emomMode: candidate.emomMode
+          });
+          for (const violation of temporalEval.temporalViolations) {
+            errors.push(violation);
+          }
         }
       }
     }
@@ -1370,6 +1531,8 @@ export function validateGeneratedMetcon(
     allowConditional: allowConditionalForCheck
   };
 
+  const expectedCardioPrefixLen = resolvedExpectedCardios.length;
+
   for (let i = 0; i < allMovements.length; i++) {
     const mov = allMovements[i];
     const id = mov?.variantId;
@@ -1396,10 +1559,10 @@ export function validateGeneratedMetcon(
 
     const isVariantCardio =
       variant.category === 'cardio' || variant.primaryPattern === 'cyclic_cardio';
-    if (candidate.cardioMovement && i === 0 && !isVariantCardio) {
-      errors.push(`cardioMovement ("${id}") non è un movimento cardio valido.`);
+    if (i < expectedCardioPrefixLen && !isVariantCardio) {
+      errors.push(`cardioMovements[${i}] ("${id}") non è un movimento cardio valido.`);
     }
-    if ((!candidate.cardioMovement || i > 0) && isVariantCardio) {
+    if (i >= expectedCardioPrefixLen && isVariantCardio) {
       errors.push(`Movimento funzionale "${id}" è in realtà una variante cardio.`);
     }
 
@@ -1411,6 +1574,12 @@ export function validateGeneratedMetcon(
         seenRedundancyGroups.add(rg);
       }
     }
+  }
+
+  if (seenVariantIds.size > METCON_MAX_TOTAL_MOVEMENTS) {
+    errors.push(
+      `Numero movimenti distinti (${seenVariantIds.size}) supera il limite massimo consentito (${METCON_MAX_TOTAL_MOVEMENTS}).`
+    );
   }
 
   return {

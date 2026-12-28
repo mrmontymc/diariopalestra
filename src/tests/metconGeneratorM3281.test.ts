@@ -45,7 +45,11 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
           expect(gen.type).toBe('emom');
           expect(gen.durationMin).toBe(durationMin);
           expect(gen.timeCapSec).toBe(durationMin * 60);
-          expect(gen.allMovements).toHaveLength(functionalCount + 1);
+          expect(gen.functionalMovements).toHaveLength(functionalCount);
+          expect(gen.allMovements.length).toBeLessThanOrEqual(6);
+          expect(gen.allMovements).toHaveLength(
+            gen.functionalMovements.length + (gen.cardioMovements?.length ?? 0)
+          );
         }
 
         const genBw = generateRandomMetcon({
@@ -71,6 +75,7 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
           emomMode: 'alternating_station',
           durationMin,
           functionalCount: 3,
+          cardioCount: 1,
           seed: `t1-4st-${durationMin}`
         });
         expect(gen4.status).toBe('complete');
@@ -105,6 +110,7 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
         emomIntervalSec: 60,
         durationMin: 12,
         functionalCount: 3,
+        cardioCount: 1,
         seed: 't2-alt-12'
       });
       expect(alt.status).toBe('complete');
@@ -607,7 +613,8 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
           ...valid.functionalMovements.slice(1)
         ]
       };
-      bwForbidden.allMovements = [bwForbidden.cardioMovement!, ...bwForbidden.functionalMovements];
+      const validCardios = valid.cardioMovements ?? (valid.cardioMovement ? [valid.cardioMovement] : []);
+      bwForbidden.allMovements = [...validCardios, ...bwForbidden.functionalMovements];
       expect(
         validateGeneratedMetcon(bwForbidden, {
           ...baseCtx,

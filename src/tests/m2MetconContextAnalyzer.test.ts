@@ -617,6 +617,7 @@ describe('FASE M.2 — Analizzatore deterministico di contesto METCON', () => {
       durationMin: 10,
       preferredType: 'amrap',
       functionalCount: 2,
+      cardioCount: 1,
       inventory: createMetconInventoryFromPreset('full_gym')
     });
     expect(generated.type).toBe('amrap');

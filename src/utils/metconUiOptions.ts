@@ -754,10 +754,10 @@ export function mapFallbackDiagnosticsToUi(
   let summary: string | null = null;
   if (countReduced && conditionalAdmittedByFallback) {
     summary =
-      'Applicati adattamenti controllati (riduzione movimenti da 3 a 2 e ammissione di varianti condizionali), mantenendo tutti i vincoli obbligatori.';
+      'Applicati adattamenti controllati (riduzione controllata dei movimenti e ammissione di varianti condizionali), mantenendo tutti i vincoli obbligatori.';
   } else if (countReduced) {
     summary =
-      'Ridotto il numero di movimenti funzionali da 3 a 2 per ottenere una proposta valida, mantenendo tutti i vincoli obbligatori.';
+      'Ridotto in modo controllato il numero di movimenti funzionali per ottenere una proposta valida, mantenendo tutti i vincoli obbligatori.';
   } else if (conditionalAdmittedByFallback) {
     summary =
       'Ammesse varianti condizionali compatibili con tutti i vincoli obbligatori.';

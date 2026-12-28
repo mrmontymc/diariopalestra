@@ -877,11 +877,13 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
           variants: INITIAL_EXERCISE_VARIANTS,
           inventory: fullGym,
           preferredType: fmt,
+          cardioCount: 1,
           seed: `full-gym-${fmt}`
         });
         expect(gen.status).toBe('complete');
         expect(gen.type).toBe(fmt);
         expect(gen.cardioMovement).toBeDefined();
+        expect(gen.cardioMovements).toHaveLength(1);
         expect(gen.functionalMovements.length).toBeGreaterThanOrEqual(2);
       }
     });

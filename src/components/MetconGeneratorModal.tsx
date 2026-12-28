@@ -8,7 +8,12 @@ import {
   toMetconConfig,
   toMetconResultLog
 } from '../utils/metconGenerator';
-import { ExerciseVariant, MetconResultLog, MetconUserInventory } from '../types/workout';
+import {
+  ExerciseVariant,
+  MetconMovementItem,
+  MetconResultLog,
+  MetconUserInventory
+} from '../types/workout';
 import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
 import {
   formatMetconGenerationFeedback,
@@ -109,6 +114,15 @@ function buildStandaloneGenerationFromSnapshot(params: {
   });
 }
 
+function resolveDisplayCardioMovements(
+  metcon: Pick<GeneratedMetcon, 'cardioMovements' | 'cardioMovement'>
+): readonly MetconMovementItem[] {
+  if (Array.isArray(metcon.cardioMovements)) {
+    return metcon.cardioMovements;
+  }
+  return metcon.cardioMovement ? [metcon.cardioMovement] : [];
+}
+
 function createInitialUnconfiguredMetcon(inventory?: MetconUserInventory): GeneratedMetcon {
   const isInvalid =
     inventory !== undefined &&
@@ -126,6 +140,7 @@ function createInitialUnconfiguredMetcon(inventory?: MetconUserInventory): Gener
     type: 'amrap',
     durationMin: 0,
     timeCapSec: 0,
+    cardioMovements: [],
     cardioMovement: undefined,
     functionalMovements: [],
     allMovements: [],
@@ -651,7 +666,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                   <Sliders className="w-3.5 h-3.5 text-orange-400" />
                   Parametri di Generazione
                 </span>
-                <span className="text-[10px] text-zinc-400">1 Cardio + 2/3 Funz.</span>
+                <span className="text-[10px] text-zinc-400">Max 6 movimenti</span>
               </div>
 
               {/* Duration Filter (OD-R5-01: contextual quick chips + custom input) */}
@@ -740,7 +755,7 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                   </label>
                   <div className="flex gap-1">
                     {([
-                      { id: 'random', label: '🎲 2 o 3' },
+                      { id: 'random', label: '🎲 Auto' },
                       { id: 2, label: '2 Ex' },
                       { id: 3, label: '3 Ex' }
                     ] as const).map(opt => (
@@ -972,99 +987,115 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
                   proposalRevision={proposalState.revision}
                   testIdPrefix="generator"
                 />
-                {/* Sequence of Exercises - Perfectly Balanced Row Layout (No Horizontal Overflow) */}
-                <div className="space-y-2">
-                  <div className="text-[10px] font-black uppercase tracking-wider text-zinc-400 flex items-center justify-between">
-                    <span>Sequenza Esercizi</span>
-                    <span className="text-orange-400 font-mono">
-                      {currentMetcon.cardioMovement ? '1 Cardio + ' : ''}
-                      {currentMetcon.functionalMovements.length} Funzionali
-                    </span>
-                  </div>
-
-                  {/* 1. CARDIO EXERCISE */}
-                  {currentMetcon.cardioMovement && (
-                    <div className="p-2.5 sm:p-3 bg-gradient-to-r from-orange-950/35 via-zinc-950 to-zinc-950 border border-orange-500/35 rounded-xl flex items-center justify-between gap-2.5">
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <div className="w-7 h-7 rounded-lg bg-orange-500/20 text-orange-400 font-black text-xs flex items-center justify-center shrink-0 border border-orange-500/40">
-                          1
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs sm:text-sm font-bold text-white leading-snug break-words">
-                            {currentMetcon.cardioMovement.name}
-                          </div>
-                          {currentMetcon.cardioMovement.note && (
-                            <p className="text-[10px] text-zinc-400 mt-0.5 leading-tight line-clamp-1">
-                              {currentMetcon.cardioMovement.note}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="shrink-0">
-                        {(() => {
-                          const unit = currentMetcon.cardioMovement.prescriptionUnit;
-                          const isCal = unit === 'calorie';
-                          const IconComp =
-                            unit === 'calorie'
-                              ? Flame
-                              : unit === 'metri'
-                              ? Activity
-                              : unit === 'secondi'
-                              ? Clock
-                              : unit === 'ripetizioni'
-                              ? Repeat
-                              : Activity;
-                          const badgeCls =
-                            unit === 'calorie'
-                              ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-zinc-950'
-                              : unit === 'metri' || unit === 'secondi' || unit === 'ripetizioni'
-                              ? 'bg-zinc-800 text-orange-300 border border-orange-500/30'
-                              : 'bg-zinc-800 text-zinc-300 border border-zinc-700';
-                          return (
-                            <span
-                              data-prescription-unit={unit ?? 'legacy'}
-                              className={`px-2.5 py-1 ${badgeCls} font-black font-mono text-xs rounded-lg shadow-sm flex items-center gap-1 whitespace-nowrap`}
-                            >
-                              <IconComp className={`w-3.5 h-3.5 shrink-0 ${isCal ? 'fill-current' : ''}`} />
-                              {currentMetcon.cardioMovement.repsOrDist}
-                            </span>
-                          );
-                        })()}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 2 & 3 (and 4) FUNCTIONAL EXERCISES */}
-                  {currentMetcon.functionalMovements.map((mov, idx) => (
-                    <div
-                      key={idx}
-                      className="p-2.5 sm:p-3 bg-zinc-950 border border-zinc-800 rounded-xl flex items-center justify-between gap-2.5 hover:border-zinc-700 transition-colors"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <div className="w-7 h-7 rounded-lg bg-zinc-800 text-zinc-300 font-black text-xs flex items-center justify-center shrink-0 border border-zinc-700/60">
-                          {idx + (currentMetcon.cardioMovement ? 2 : 1)}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs sm:text-sm font-bold text-white leading-snug break-words">
-                            {mov.name}
-                          </div>
-                          {mov.note && (
-                            <p className="text-[10px] text-zinc-400 mt-0.5 leading-tight line-clamp-1">
-                              {mov.note}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="shrink-0">
-                        <span className="px-2.5 py-1 bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono font-bold text-xs rounded-lg whitespace-nowrap">
-                          {mov.repsOrDist}
+                {/* Sequence of Exercises - Balanced Row Layout (0..N Cardio + M Functional, max 6) */}
+                {(() => {
+                  const displayCardioMovements = resolveDisplayCardioMovements(currentMetcon);
+                  const cardioCount = displayCardioMovements.length;
+                  const functionalCount = currentMetcon.functionalMovements.length;
+                  const countSummaryParts: string[] = [];
+                  if (cardioCount > 0) {
+                    countSummaryParts.push(`${cardioCount} Cardio`);
+                  }
+                  if (functionalCount > 0 || cardioCount === 0) {
+                    countSummaryParts.push(`${functionalCount} Funzionali`);
+                  }
+                  return (
+                    <div className="space-y-2">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-zinc-400 flex items-center justify-between">
+                        <span>Sequenza Esercizi</span>
+                        <span className="text-orange-400 font-mono">
+                          {countSummaryParts.join(' + ')}
                         </span>
                       </div>
+
+                      {/* CARDIO EXERCISES (0..N) */}
+                      {displayCardioMovements.map((cardio, cardioIdx) => (
+                        <div
+                          key={cardio.variantId ?? `cardio-${cardioIdx}`}
+                          className="p-2.5 sm:p-3 bg-gradient-to-r from-orange-950/35 via-zinc-950 to-zinc-950 border border-orange-500/35 rounded-xl flex items-center justify-between gap-2.5"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <div className="w-7 h-7 rounded-lg bg-orange-500/20 text-orange-400 font-black text-xs flex items-center justify-center shrink-0 border border-orange-500/40">
+                              {cardioIdx + 1}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs sm:text-sm font-bold text-white leading-snug break-words">
+                                {cardio.name}
+                              </div>
+                              {cardio.note && (
+                                <p className="text-[10px] text-zinc-400 mt-0.5 leading-tight line-clamp-1">
+                                  {cardio.note}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="shrink-0">
+                            {(() => {
+                              const unit = cardio.prescriptionUnit;
+                              const isCal = unit === 'calorie';
+                              const IconComp =
+                                unit === 'calorie'
+                                  ? Flame
+                                  : unit === 'metri'
+                                  ? Activity
+                                  : unit === 'secondi'
+                                  ? Clock
+                                  : unit === 'ripetizioni'
+                                  ? Repeat
+                                  : Activity;
+                              const badgeCls =
+                                unit === 'calorie'
+                                  ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-zinc-950'
+                                  : unit === 'metri' || unit === 'secondi' || unit === 'ripetizioni'
+                                  ? 'bg-zinc-800 text-orange-300 border border-orange-500/30'
+                                  : 'bg-zinc-800 text-zinc-300 border border-zinc-700';
+                              return (
+                                <span
+                                  data-prescription-unit={unit ?? 'legacy'}
+                                  className={`px-2.5 py-1 ${badgeCls} font-black font-mono text-xs rounded-lg shadow-sm flex items-center gap-1 whitespace-nowrap`}
+                                >
+                                  <IconComp className={`w-3.5 h-3.5 shrink-0 ${isCal ? 'fill-current' : ''}`} />
+                                  {cardio.repsOrDist}
+                                </span>
+                              );
+                            })()}
+                          </div>
+                        </div>
+                      ))}
+
+                      {/* FUNCTIONAL EXERCISES */}
+                      {currentMetcon.functionalMovements.map((mov, idx) => (
+                        <div
+                          key={mov.variantId ?? `func-${idx}`}
+                          className="p-2.5 sm:p-3 bg-zinc-950 border border-zinc-800 rounded-xl flex items-center justify-between gap-2.5 hover:border-zinc-700 transition-colors"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <div className="w-7 h-7 rounded-lg bg-zinc-800 text-zinc-300 font-black text-xs flex items-center justify-center shrink-0 border border-zinc-700/60">
+                              {cardioCount + idx + 1}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs sm:text-sm font-bold text-white leading-snug break-words">
+                                {mov.name}
+                              </div>
+                              {mov.note && (
+                                <p className="text-[10px] text-zinc-400 mt-0.5 leading-tight line-clamp-1">
+                                  {mov.note}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="shrink-0">
+                            <span className="px-2.5 py-1 bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono font-bold text-xs rounded-lg whitespace-nowrap">
+                              {mov.repsOrDist}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
+                  );
+                })()}
 
                 {/* Strategy / Instructions */}
                 <div className="p-2.5 bg-zinc-950/80 border border-zinc-800 rounded-xl">

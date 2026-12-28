@@ -30,6 +30,7 @@ import type {
   MetconIntensityInput,
   MetconIntensityLevel,
   MetconIntervalOptions,
+  MetconMovementCountValue,
   MetconProfileSource,
   MetconProtocolProfileCoherenceReport,
   MetconTemporalFeasibilityReport,
@@ -57,6 +58,7 @@ import { bridgeMetconContextAnalysis } from './metconContextBridge';
 import { buildMetconConstraints } from './metconConstraintBuilder';
 import {
   getConditioningProfile,
+  METCON_MAX_TOTAL_MOVEMENTS,
   normalizeMetconGenerationRequest
 } from './metconProfiles';
 import {
@@ -163,6 +165,7 @@ export interface GeneratedMetconBase {
   emomIntervalSec?: number;
   emomMode?: MetconEmomMode;
   emomTotalIntervals?: number;
+  cardioMovements?: MetconMovementItem[];
   cardioMovement?: MetconMovementItem;
   functionalMovements: MetconMovementItem[];
   allMovements: MetconMovementItem[];
@@ -247,7 +250,8 @@ export function isLegacyGeneratedMetcon(
 export interface GeneratorOptions {
   seed?: string | number;
   durationMin?: number; // finite > 0 minutes; omitted uses deterministic baseline selection (legacy) or leaves target unset (interval)
-  functionalCount?: 0 | 1 | 2 | 3; // 0..3 for 'interval'; legacy formats strictly 2 | 3
+  functionalCount?: MetconMovementCountValue; // 0..6 for 'interval'; legacy formats 2..6 (capped by 6 - cardioCount)
+  cardioCount?: MetconMovementCountValue; // 0..6 (capped by 6 - functionalCount; omitted => adaptive)
   preferredType?: MetconRuntimeValidationFormat | 'random';
   emomMode?: MetconEmomMode;
   emomIntervalSec?: number;
@@ -293,8 +297,14 @@ const VALID_MODE_SET: ReadonlySet<string> = new Set([
 ]);
 
 const RUNTIME_MAX_FUNCTIONAL_POOL_SIZE = 18;
-const RUNTIME_MAX_CARDIO_POOL_SIZE = 4;
+const RUNTIME_MAX_CARDIO_POOL_SIZE = 9;
 const RUNTIME_MAX_TUPLES = 2400;
+
+function deriveLegacySingleCardio(
+  cardioMovements: readonly MetconMovementItem[]
+): MetconMovementItem | undefined {
+  return cardioMovements.length === 1 ? cardioMovements[0] : undefined;
+}
 
 function isSupportedGeneratorFormat(
   value: unknown
@@ -435,6 +445,7 @@ function buildIntervalFailureResult(params: {
     type: 'interval',
     durationMin: null,
     timeCapSec: null,
+    cardioMovements: [],
     cardioMovement: undefined,
     functionalMovements: [],
     allMovements: [],
@@ -500,6 +511,7 @@ function buildInvalidOptionsResult(
     type: fallbackType,
     durationMin: 0,
     timeCapSec: 0,
+    cardioMovements: [],
     cardioMovement: undefined,
     functionalMovements: [],
     allMovements: [],
@@ -878,6 +890,12 @@ export function buildCanonicalMetconValidationKey(
       : serializeMovementForValidation(candidate.cardioMovement);
   if (cardioKey === null) return null;
 
+  const cardiosKey =
+    candidate.cardioMovements === undefined
+      ? 'u'
+      : serializeMovementArray(candidate.cardioMovements);
+  if (cardiosKey === null) return null;
+
   const fnKey = serializeMovementArray(candidate.functionalMovements);
   if (fnKey === null) return null;
 
@@ -911,6 +929,7 @@ export function buildCanonicalMetconValidationKey(
       }
     };
     collectIds(candidate.allMovements);
+    collectIds(candidate.cardioMovements);
     if (candidate.cardioMovement && typeof candidate.cardioMovement.variantId === 'string') {
       refIds.add(candidate.cardioMovement.variantId);
     }
@@ -955,6 +974,9 @@ export function buildCanonicalMetconValidationKey(
     expectedEmomMode: context.expectedEmomMode,
     expectedEmomIntervalSec: context.expectedEmomIntervalSec,
     cardioPolicy: context.cardioPolicy,
+    expectedFunctionalCount: context.expectedFunctionalCount,
+    expectedCardioCount: context.expectedCardioCount,
+    requireCanonicalCardioMovements: context.requireCanonicalCardioMovements,
     hardFilterFormat: context.hardFilterContext.format,
     effectiveAllowConditional
   });
@@ -970,10 +992,10 @@ export function buildCanonicalMetconValidationKey(
   if (isIntervalNamespace) {
     const intervalSectionKey = buildIntervalSectionForValidationKey(candidate, context);
     if (intervalSectionKey === null) return null;
-    return `v2|interval|${headerKey}|cr:${cardioKey}|fn:${fnKey}|all:${allKey}|iv:${intervalSectionKey}|${baseContextKey}`;
+    return `v2|interval|${headerKey}|cr:${cardioKey}|crs:${cardiosKey}|fn:${fnKey}|all:${allKey}|iv:${intervalSectionKey}|${baseContextKey}`;
   }
 
-  return `v1|${headerKey}|cr:${cardioKey}|fn:${fnKey}|all:${allKey}|${baseContextKey}`;
+  return `v1|${headerKey}|cr:${cardioKey}|crs:${cardiosKey}|fn:${fnKey}|all:${allKey}|${baseContextKey}`;
 }
 
 export interface MetconValidationCacheStats {
@@ -1284,15 +1306,17 @@ export function validateCandidateWithGlobalBudget(params: {
 }
 
 interface CandidateAssemblyInput {
-  cardioMovement?: MetconMovementItem;
+  cardioMovements: MetconMovementItem[];
   functionalMovements: MetconMovementItem[];
   emomPlan?: EmomExactPlan;
   hardFilterReport: MetconHardFilterReport;
   effectiveCardioPolicy: MetconCardioPolicy;
   spaceDiagnostics: MetconSpaceGenerationDiagnostics;
-  usedFunctionalCount: 2 | 3;
+  usedFunctionalCount: MetconMovementCountValue;
+  usedCardioCount: MetconMovementCountValue;
   usedConditional: boolean;
   countReducedByFallback: boolean;
+  reducedFromCount?: number;
   excludeHighImpactPostFatigue: boolean;
 }
 
@@ -1435,9 +1459,12 @@ function prefilterBuildableCandidates(params: {
 function getCanonicalTupleKey(tuple: CandidateTuple): string {
   const fnKey = tuple.functionals
     .map(f => f.variantId)
-    .sort((a, b) => (a === b ? 0 : a < b ? -1 : 1))
+    .sort(compareAsciiStrings)
     .join('|');
-  const crKey = tuple.cardio ? tuple.cardio.variantId : '';
+  const crKey = tuple.cardios
+    .map(c => c.variantId)
+    .sort(compareAsciiStrings)
+    .join('|');
   return `${fnKey}::${crKey}`;
 }
 
@@ -1459,9 +1486,9 @@ function deterministicShuffleTuples(
  * hard assembly & validation prior to ranking.
  *
  * - If `tuples.length <= maxCount`, returns ALL tuples in canonical order.
- * - If `tuples.length > maxCount`, interleaves cardio and non-cardio seeded subsets
- *   when policy is `optional`/`prefer_if_available` so both alternatives enter the
- *   bounded validation window fairly.
+ * - If `tuples.length > maxCount`, partitions tuples by `(functionalCount, cardioCount)`
+ *   and interleaves seeded subsets round-robin so every partition enters the bounded
+ *   validation window fairly without starvation.
  * - When `sliceToMaxCount === false`, preserves the exact interleaved ordering without
  *   dropping the tail so cache hits (which consume 0 budget) do not prematurely shorten
  *   the effective validation window before `validationBudget.used` reaches `maxAttempts`.
@@ -1479,37 +1506,156 @@ function buildValidationWindow(params: {
   const canonical = [...tuples].sort((a, b) => {
     const ka = getCanonicalTupleKey(a);
     const kb = getCanonicalTupleKey(b);
-    return ka === kb ? 0 : ka < kb ? -1 : 1;
+    return compareAsciiStrings(ka, kb);
   });
 
   if (canonical.length <= maxCount) {
     return canonical;
   }
 
-  if (cardioPolicy === 'optional' || cardioPolicy === 'prefer_if_available') {
-    const withCardio = deterministicShuffleTuples(
-      canonical.filter(t => t.cardio !== undefined),
-      `${seed}::val_window_cardio`
-    );
-    const withoutCardio = deterministicShuffleTuples(
-      canonical.filter(t => t.cardio === undefined),
-      `${seed}::val_window_nocardio`
-    );
-
-    const interleaved: CandidateTuple[] = [];
-    const maxLen = Math.max(withCardio.length, withoutCardio.length);
-    const limit = sliceToMaxCount ? maxCount : canonical.length;
-    for (let i = 0; i < maxLen && interleaved.length < limit; i++) {
-      if (i < withCardio.length) interleaved.push(withCardio[i]);
-      if (i < withoutCardio.length && interleaved.length < limit) {
-        interleaved.push(withoutCardio[i]);
-      }
+  const partitionMap = new Map<
+    string,
+    { readonly f: number; readonly c: number; readonly items: CandidateTuple[] }
+  >();
+  for (const tuple of canonical) {
+    const f = tuple.functionals.length;
+    const c = tuple.cardios.length;
+    const key = `${f}:${c}`;
+    let bucket = partitionMap.get(key);
+    if (!bucket) {
+      bucket = { f, c, items: [] };
+      partitionMap.set(key, bucket);
     }
-    return interleaved;
+    bucket.items.push(tuple);
   }
 
-  const shuffled = deterministicShuffleTuples(canonical, `${seed}::val_window_all`);
-  return sliceToMaxCount ? shuffled.slice(0, maxCount) : shuffled;
+  const preferCardioFirst =
+    cardioPolicy === 'optional' || cardioPolicy === 'prefer_if_available';
+  const sortedPartitions = Array.from(partitionMap.values()).sort((a, b) => {
+    if (preferCardioFirst) {
+      const aHas = a.c > 0 ? 0 : 1;
+      const bHas = b.c > 0 ? 0 : 1;
+      if (aHas !== bHas) return aHas - bHas;
+    }
+    if (a.f !== b.f) return a.f - b.f;
+    return a.c - b.c;
+  });
+
+  const shuffledPartitions = sortedPartitions.map(p =>
+    deterministicShuffleTuples(p.items, `${seed}::val_window_part_${p.f}_${p.c}`)
+  );
+
+  const interleaved: CandidateTuple[] = [];
+  const maxLen = shuffledPartitions.reduce((acc, arr) => Math.max(acc, arr.length), 0);
+  const limit = sliceToMaxCount ? maxCount : canonical.length;
+  for (let i = 0; i < maxLen && interleaved.length < limit; i++) {
+    for (let p = 0; p < shuffledPartitions.length && interleaved.length < limit; p++) {
+      if (i < shuffledPartitions[p].length) {
+        interleaved.push(shuffledPartitions[p][i]);
+      }
+    }
+  }
+  return interleaved;
+}
+
+function mergeSpaceDiagnostics(
+  diagnosticsList: readonly MetconSpaceGenerationDiagnostics[]
+): MetconSpaceGenerationDiagnostics {
+  if (diagnosticsList.length === 1) {
+    return diagnosticsList[0];
+  }
+  let initialFunctionalCount = 0;
+  let initialCardioCount = 0;
+  let candidatesRejectedByConstraints = 0;
+  let boundedFunctionalPoolCount = 0;
+  let boundedCardioPoolCount = 0;
+  let tuplesEmitted = 0;
+  let tupleEmissionAttempts = 0;
+  let explorationSteps = 0;
+  let maxExplorationBudgetSum = 0;
+  let hasMaxExplorationBudget = false;
+  let maxTuplesBudgetSum = 0;
+  let hasMaxTuplesBudget = false;
+  let explorationBudgetExhausted = false;
+  let tupleBudgetExhausted = false;
+  let functionalCombinationsEvaluated = 0;
+  let cardioCompatibilityChecks = 0;
+  let dfsNodesVisited = 0;
+  let tuplesDiscardedByConstraintsOrRedundancy = 0;
+  let stoppedEarly = false;
+  let allInfeasible = true;
+  let firstInfeasibleReason: MetconSpaceGenerationDiagnostics['infeasibleReason'] = null;
+
+  for (const d of diagnosticsList) {
+    initialFunctionalCount = Math.max(initialFunctionalCount, d.initialFunctionalCount);
+    initialCardioCount = Math.max(initialCardioCount, d.initialCardioCount);
+    candidatesRejectedByConstraints = Math.max(
+      candidatesRejectedByConstraints,
+      d.candidatesRejectedByConstraints
+    );
+    boundedFunctionalPoolCount = Math.max(boundedFunctionalPoolCount, d.boundedFunctionalPoolCount);
+    boundedCardioPoolCount = Math.max(boundedCardioPoolCount, d.boundedCardioPoolCount);
+    tuplesEmitted += d.tuplesEmitted;
+    tupleEmissionAttempts += d.tupleEmissionAttempts;
+    explorationSteps += d.explorationSteps;
+    if (d.maxExplorationBudget !== null) {
+      hasMaxExplorationBudget = true;
+      maxExplorationBudgetSum += d.maxExplorationBudget;
+    }
+    if (d.maxTuplesBudget !== null) {
+      hasMaxTuplesBudget = true;
+      maxTuplesBudgetSum += d.maxTuplesBudget;
+    }
+    if (d.explorationBudgetExhausted) explorationBudgetExhausted = true;
+    if (d.tupleBudgetExhausted) tupleBudgetExhausted = true;
+    functionalCombinationsEvaluated += d.functionalCombinationsEvaluated;
+    cardioCompatibilityChecks += d.cardioCompatibilityChecks;
+    dfsNodesVisited += d.dfsNodesVisited;
+    tuplesDiscardedByConstraintsOrRedundancy += d.tuplesDiscardedByConstraintsOrRedundancy;
+    if (d.stoppedEarly) stoppedEarly = true;
+    if (!d.requestInfeasible) {
+      allInfeasible = false;
+    } else if (firstInfeasibleReason === null && d.infeasibleReason !== null) {
+      firstInfeasibleReason = d.infeasibleReason;
+    }
+  }
+
+  return {
+    initialFunctionalCount,
+    initialCardioCount,
+    candidatesRejectedByConstraints,
+    boundedFunctionalPoolCount,
+    boundedCardioPoolCount,
+    maxExplorationBudget: hasMaxExplorationBudget ? maxExplorationBudgetSum : null,
+    explorationSteps,
+    dfsNodesVisited,
+    functionalCombinationsEvaluated,
+    cardioCompatibilityChecks,
+    tupleEmissionAttempts,
+    tuplesDiscardedByConstraintsOrRedundancy,
+    tuplesEmitted,
+    maxTuplesBudget: hasMaxTuplesBudget
+      ? Math.min(RUNTIME_MAX_TUPLES, maxTuplesBudgetSum)
+      : null,
+    explorationBudgetExhausted,
+    tupleBudgetExhausted,
+    stoppedEarly,
+    requestInfeasible: allInfeasible && diagnosticsList.length > 0,
+    infeasibleReason: allInfeasible ? firstInfeasibleReason : null
+  };
+}
+
+interface PrefilteredPoolResult {
+  readonly buildable: MetconCandidate[];
+  readonly movementById: Map<string, MetconMovementItem>;
+}
+
+interface LegacyFeasiblePartitionPlan {
+  readonly f: number;
+  readonly c: number;
+  readonly emomPlan: EmomExactPlan | undefined;
+  readonly fnBuild: PrefilteredPoolResult;
+  readonly crBuild: PrefilteredPoolResult;
 }
 
 function tryExecuteSinglePipelineSpec(params: {
@@ -1520,9 +1666,11 @@ function tryExecuteSinglePipelineSpec(params: {
   profile: ConditioningProfileRuleSet | null;
   format: MetconSupportedGeneratorFormat;
   durationMin: number;
-  targetCount: 2 | 3;
+  targetCounts: readonly number[];
   allowConditional: boolean;
   countReducedByFallback: boolean;
+  reducedFromCount?: number;
+  activeFallbackLevel: MetconFallbackLevelId;
   seedResolution: { seed: string; isAutoGenerated: boolean };
   catalogFingerprint: string;
   validationBudget: ValidationBudgetState;
@@ -1536,9 +1684,11 @@ function tryExecuteSinglePipelineSpec(params: {
     profile,
     format,
     durationMin,
-    targetCount,
+    targetCounts,
     allowConditional,
     countReducedByFallback,
+    reducedFromCount,
+    activeFallbackLevel,
     seedResolution,
     catalogFingerprint,
     validationBudget,
@@ -1605,11 +1755,26 @@ function tryExecuteSinglePipelineSpec(params: {
     intensity: effectiveRequest.intensity ?? undefined
   });
 
-  const baseCardioPolicy = resolveCardioPolicy(constraints, {
+  const rawCardioPolicy = resolveCardioPolicy(constraints, {
     cardioPolicy: options.cardioPolicy
   });
+  const explicitCardioCount = normalizedRequest.cardioCount;
+  const baseCardioPolicy: MetconCardioPolicy =
+    explicitCardioCount === 0
+      ? 'prohibited'
+      : explicitCardioCount !== null && explicitCardioCount > 0
+        ? 'required'
+        : rawCardioPolicy;
 
-  if (baseCardioPolicy === 'required' && pools.cardioCandidates.length === 0) {
+  if (explicitCardioCount !== null && explicitCardioCount > 0) {
+    if (pools.cardioCandidates.length < explicitCardioCount) {
+      return {
+        ok: false,
+        failureKind: 'missing_cardio',
+        hardFilterReport: hardFilterRes.report
+      };
+    }
+  } else if (baseCardioPolicy === 'required' && pools.cardioCandidates.length === 0) {
     return {
       ok: false,
       failureKind: 'missing_cardio',
@@ -1617,114 +1782,78 @@ function tryExecuteSinglePipelineSpec(params: {
     };
   }
 
-  const canTryWithCardio =
-    baseCardioPolicy !== 'prohibited' && pools.cardioCandidates.length > 0;
-  const canTryWithoutCardio = baseCardioPolicy !== 'required';
-
-  const withCardioPlans: ReadonlyArray<EmomExactPlan | undefined> =
-    format === 'emom' && canTryWithCardio
-      ? resolveExactEmomPlansForDuration({
-          requestedDurationMin: durationMin,
-          movementsCount: targetCount + 1,
-          preferredMode: options.emomMode,
-          preferredIntervalSec: options.emomIntervalSec
-        })
-      : canTryWithCardio
-        ? [undefined]
-        : [];
-
-  const withoutCardioPlans: ReadonlyArray<EmomExactPlan | undefined> =
-    format === 'emom' && canTryWithoutCardio
-      ? resolveExactEmomPlansForDuration({
-          requestedDurationMin: durationMin,
-          movementsCount: targetCount,
-          preferredMode: options.emomMode,
-          preferredIntervalSec: options.emomIntervalSec
-        })
-      : canTryWithoutCardio
-        ? [undefined]
-        : [];
+  const sortedTargetFnCounts = Array.from(
+    new Set(targetCounts.filter(f => Number.isInteger(f) && f >= 2 && f <= METCON_MAX_TOTAL_MOVEMENTS))
+  ).sort((a, b) => a - b);
 
   if (
-    format === 'emom' &&
-    withCardioPlans.length === 0 &&
-    withoutCardioPlans.length === 0
+    sortedTargetFnCounts.length === 0 ||
+    pools.functionalCandidates.length < sortedTargetFnCounts[0]
   ) {
-    const reqCount = baseCardioPolicy === 'required' ? targetCount + 1 : targetCount;
     return {
       ok: false,
-      failureKind: 'invalid_options',
-      error: `Impossibile comporre un EMOM esatto di ${durationMin} minuti con ${reqCount} movimenti e i parametri EMOM richiesti.`,
+      failureKind: 'insufficient_candidates',
       hardFilterReport: hardFilterRes.report
     };
   }
 
-  let effectiveSpaceCardioPolicy: MetconCardioPolicy = baseCardioPolicy;
-  if (format === 'emom') {
-    if (
-      baseCardioPolicy === 'required' &&
-      withCardioPlans.length === 0
-    ) {
-      return {
-        ok: false,
-        failureKind: 'invalid_options',
-        error: `Impossibile comporre un EMOM esatto di ${durationMin} minuti con ${targetCount + 1} movimenti e i parametri EMOM richiesti.`,
-        hardFilterReport: hardFilterRes.report
-      };
-    }
-    if (canTryWithCardio && withCardioPlans.length === 0 && withoutCardioPlans.length > 0) {
-      effectiveSpaceCardioPolicy = 'prohibited';
-    } else if (
-      canTryWithoutCardio &&
-      withoutCardioPlans.length === 0 &&
-      withCardioPlans.length > 0
-    ) {
-      effectiveSpaceCardioPolicy = 'required';
-    }
-  }
+  const activeProfileId = profile?.id ?? effectiveRequest.profileId ?? null;
+  const fnPrefilterMemo = new Map<string, PrefilteredPoolResult>();
+  const crPrefilterMemo = new Map<string, PrefilteredPoolResult>();
+  const emptyCardioBuild: PrefilteredPoolResult = {
+    buildable: [],
+    movementById: new Map()
+  };
 
-  // Prescriptive pre-filtering (D5 / DA-03 Stage 8 prep) across exact plans for each arity
-  const withCardioPlanCandidates: ReadonlyArray<EmomExactPlan | undefined> =
-    effectiveSpaceCardioPolicy !== 'prohibited' && withCardioPlans.length > 0
-      ? withCardioPlans
-      : [undefined];
-  const withoutCardioPlanCandidates: ReadonlyArray<EmomExactPlan | undefined> =
-    effectiveSpaceCardioPolicy !== 'required' && withoutCardioPlans.length > 0
-      ? withoutCardioPlans
-      : [undefined];
-
-  let chosenWithCardioPlan: EmomExactPlan | undefined = withCardioPlanCandidates[0];
-  let chosenWithoutCardioPlan: EmomExactPlan | undefined = withoutCardioPlanCandidates[0];
-
-  let prefilteredCardio: {
-    buildable: MetconCandidate[];
-    movementById: Map<string, MetconMovementItem>;
-  } = { buildable: [], movementById: new Map() };
-
-  let prefilteredFuncWithCardio: {
-    buildable: MetconCandidate[];
-    movementById: Map<string, MetconMovementItem>;
-  } = { buildable: [], movementById: new Map() };
-
-  let prefilteredFuncWithoutCardio: {
-    buildable: MetconCandidate[];
-    movementById: Map<string, MetconMovementItem>;
-  } = { buildable: [], movementById: new Map() };
-
-  if (effectiveSpaceCardioPolicy !== 'prohibited' && pools.cardioCandidates.length > 0) {
-    for (const plan of withCardioPlanCandidates) {
+  const getCachedFnBuild = (
+    plan: EmomExactPlan | undefined,
+    movementsCount: number
+  ): PrefilteredPoolResult => {
+    const key = plan ? `${plan.emomMode}:${plan.intervalSec}:${movementsCount}` : 'continuous';
+    let cached = fnPrefilterMemo.get(key);
+    if (!cached) {
       const scalingCtx: PrescriptionScalingContext = {
         ...(plan
           ? {
               emomMode: plan.emomMode,
               emomIntervalSec: plan.intervalSec,
-              movementsCount: targetCount + 1
+              movementsCount
             }
           : {}),
         intensity: effectiveRequest.intensity
       };
-      const activeProfileId = profile?.id ?? effectiveRequest.profileId ?? null;
-      const crBuild = prefilterBuildableCandidates({
+      cached = prefilterBuildableCandidates({
+        candidates: pools.functionalCandidates,
+        durationMin,
+        format,
+        preferCalories: false,
+        sourceVariants,
+        scalingContext: scalingCtx,
+        profileId: activeProfileId
+      });
+      fnPrefilterMemo.set(key, cached);
+    }
+    return cached;
+  };
+
+  const getCachedCrBuild = (
+    plan: EmomExactPlan | undefined,
+    movementsCount: number
+  ): PrefilteredPoolResult => {
+    const key = plan ? `${plan.emomMode}:${plan.intervalSec}:${movementsCount}` : 'continuous';
+    let cached = crPrefilterMemo.get(key);
+    if (!cached) {
+      const scalingCtx: PrescriptionScalingContext = {
+        ...(plan
+          ? {
+              emomMode: plan.emomMode,
+              emomIntervalSec: plan.intervalSec,
+              movementsCount
+            }
+          : {}),
+        intensity: effectiveRequest.intensity
+      };
+      cached = prefilterBuildableCandidates({
         candidates: pools.cardioCandidates,
         durationMin,
         format,
@@ -1733,73 +1862,94 @@ function tryExecuteSinglePipelineSpec(params: {
         scalingContext: scalingCtx,
         profileId: activeProfileId
       });
-      const fnBuild = prefilterBuildableCandidates({
-        candidates: pools.functionalCandidates,
-        durationMin,
-        format,
-        preferCalories: false,
-        sourceVariants,
-        scalingContext: scalingCtx,
-        profileId: activeProfileId
-      });
-      if (crBuild.buildable.length > 0 && fnBuild.buildable.length >= targetCount) {
-        chosenWithCardioPlan = plan;
-        prefilteredCardio = crBuild;
-        prefilteredFuncWithCardio = fnBuild;
+      crPrefilterMemo.set(key, cached);
+    }
+    return cached;
+  };
+
+  const feasiblePartitions: LegacyFeasiblePartitionPlan[] = [];
+  let anyCandidatePartitionEvaluated = false;
+  let anyExactEmomPlanFound = format !== 'emom';
+  let cardioPrefilterBlockedRequired = false;
+
+  for (const f of sortedTargetFnCounts) {
+    const maxCForF = Math.min(METCON_MAX_TOTAL_MOVEMENTS - f, pools.cardioCandidates.length);
+    let cValues: number[] = [];
+    if (explicitCardioCount !== null) {
+      if (f + explicitCardioCount <= METCON_MAX_TOTAL_MOVEMENTS) {
+        cValues = [explicitCardioCount];
+      }
+    } else {
+      const cMin = baseCardioPolicy === 'required' ? 1 : 0;
+      const cMax = baseCardioPolicy === 'prohibited' ? 0 : maxCForF;
+      for (let c = cMin; c <= cMax; c++) {
+        cValues.push(c);
+      }
+    }
+
+    for (const c of cValues) {
+      anyCandidatePartitionEvaluated = true;
+      const totalMovements = f + c;
+      const exactPlans: ReadonlyArray<EmomExactPlan | undefined> =
+        format === 'emom'
+          ? resolveExactEmomPlansForDuration({
+              requestedDurationMin: durationMin,
+              movementsCount: totalMovements,
+              preferredMode: options.emomMode,
+              preferredIntervalSec: options.emomIntervalSec
+            })
+          : [undefined];
+
+      if (exactPlans.length === 0) {
+        continue;
+      }
+      anyExactEmomPlanFound = true;
+
+      for (const plan of exactPlans) {
+        const crBuild = c > 0 ? getCachedCrBuild(plan, totalMovements) : emptyCardioBuild;
+        if (crBuild.buildable.length < c) {
+          if (c > 0 && (explicitCardioCount !== null || baseCardioPolicy === 'required')) {
+            cardioPrefilterBlockedRequired = true;
+          }
+          continue;
+        }
+        const fnBuild = getCachedFnBuild(plan, totalMovements);
+        if (fnBuild.buildable.length < f) {
+          continue;
+        }
+        feasiblePartitions.push({ f, c, emomPlan: plan, fnBuild, crBuild });
         break;
       }
     }
   }
 
-  if (effectiveSpaceCardioPolicy !== 'required') {
-    const activeProfileId = profile?.id ?? effectiveRequest.profileId ?? null;
-    for (const plan of withoutCardioPlanCandidates) {
-      const scalingCtx: PrescriptionScalingContext = {
-        ...(plan
-          ? {
-              emomMode: plan.emomMode,
-              emomIntervalSec: plan.intervalSec,
-              movementsCount: targetCount
-            }
-          : {}),
-        intensity: effectiveRequest.intensity
+  if (feasiblePartitions.length === 0) {
+    if (format === 'emom' && anyCandidatePartitionEvaluated && !anyExactEmomPlanFound) {
+      const reqCount =
+        explicitCardioCount !== null
+          ? sortedTargetFnCounts[0] + explicitCardioCount
+          : baseCardioPolicy === 'required'
+            ? sortedTargetFnCounts[0] + 1
+            : sortedTargetFnCounts[0];
+      return {
+        ok: false,
+        failureKind: 'invalid_options',
+        error: `Impossibile comporre un EMOM esatto di ${durationMin} minuti con ${reqCount} movimenti e i parametri EMOM richiesti.`,
+        hardFilterReport: hardFilterRes.report
       };
-      const fnBuild = prefilterBuildableCandidates({
-        candidates: pools.functionalCandidates,
-        durationMin,
-        format,
-        preferCalories: false,
-        sourceVariants,
-        scalingContext: scalingCtx,
-        profileId: activeProfileId
-      });
-      if (fnBuild.buildable.length >= targetCount) {
-        chosenWithoutCardioPlan = plan;
-        prefilteredFuncWithoutCardio = fnBuild;
-        break;
-      }
     }
-  }
 
-  if (effectiveSpaceCardioPolicy === 'required' && prefilteredCardio.buildable.length === 0) {
-    return {
-      ok: false,
-      failureKind: 'missing_cardio',
-      hardFilterReport: hardFilterRes.report
-    };
-  }
+    if (
+      cardioPrefilterBlockedRequired &&
+      (baseCardioPolicy === 'required' || (explicitCardioCount !== null && explicitCardioCount > 0))
+    ) {
+      return {
+        ok: false,
+        failureKind: 'missing_cardio',
+        hardFilterReport: hardFilterRes.report
+      };
+    }
 
-  // Merge functional buildable candidates across allowed arities; per-tuple filter checks exact arity fit
-  const functionalUnionMap = new Map<string, MetconCandidate>();
-  for (const c of prefilteredFuncWithCardio.buildable) {
-    functionalUnionMap.set(c.variantId, c);
-  }
-  for (const c of prefilteredFuncWithoutCardio.buildable) {
-    functionalUnionMap.set(c.variantId, c);
-  }
-  const buildableFunctionals = Array.from(functionalUnionMap.values());
-
-  if (buildableFunctionals.length < targetCount) {
     return {
       ok: false,
       failureKind: 'insufficient_candidates',
@@ -1807,62 +1957,85 @@ function tryExecuteSinglePipelineSpec(params: {
     };
   }
 
-  // Adjust effective policy if cardio was optional/preferred but all cardio failed prescriptive pre-filter
-  if (
-    effectiveSpaceCardioPolicy !== 'required' &&
-    effectiveSpaceCardioPolicy !== 'prohibited' &&
-    prefilteredCardio.buildable.length === 0
-  ) {
-    effectiveSpaceCardioPolicy = 'prohibited';
-  }
+  const hasZeroCardioPart = feasiblePartitions.some(p => p.c === 0);
+  const hasPositiveCardioPart = feasiblePartitions.some(p => p.c > 0);
+  const effectiveSpaceCardioPolicy: MetconCardioPolicy = !hasPositiveCardioPart
+    ? 'prohibited'
+    : !hasZeroCardioPart
+      ? 'required'
+      : baseCardioPolicy;
 
-  const spaceSeed = `${seed}::${format}::${targetCount}::${allowConditional ? 'cond' : 'elig'}`;
+  const fnDescriptor =
+    sortedTargetFnCounts.length === 1
+      ? String(sortedTargetFnCounts[0])
+      : `${sortedTargetFnCounts[0]}to${sortedTargetFnCounts[sortedTargetFnCounts.length - 1]}`;
+  const crDescriptor = explicitCardioCount !== null ? `c${explicitCardioCount}` : 'cad';
+  const spaceSeed = `${seed}::${format}::${fnDescriptor}::${crDescriptor}::${allowConditional ? 'cond' : 'elig'}`;
 
-  // DA-03 Stage 7: Bounded incremental space generation (dual exploration + tuple budgets, zero unbounded retry)
-  const spaceResult = generateCandidateSpaceWithDiagnostics({
-    functionalCandidates: buildableFunctionals,
-    cardioCandidates: prefilteredCardio.buildable,
-    targetFunctionalCount: targetCount,
-    constraints,
-    options: {
-      cardioPolicy: effectiveSpaceCardioPolicy,
-      maxFunctionalPoolSize: RUNTIME_MAX_FUNCTIONAL_POOL_SIZE,
-      maxCardioPoolSize: RUNTIME_MAX_CARDIO_POOL_SIZE,
-      maxTuples: RUNTIME_MAX_TUPLES,
-      seed: spaceSeed,
-      freezeTuples: false
-    }
-  });
-
-  // Keep only tuples matching exact arity prescription maps (Stage 8 prerequisite)
+  // DA-03 Stage 7: Bounded incremental space generation partitioned across feasible (f, c) within global 2400 tuple budget
+  const partitionByKey = new Map<string, LegacyFeasiblePartitionPlan>();
+  const partitionDiagList: MetconSpaceGenerationDiagnostics[] = [];
   const buildableTuples: CandidateTuple[] = [];
-  for (const tuple of spaceResult.tuples) {
-    const usesCardio = tuple.cardio !== undefined;
-    const fnMap = usesCardio
-      ? prefilteredFuncWithCardio.movementById
-      : prefilteredFuncWithoutCardio.movementById;
+  let remainingTupleBudget = RUNTIME_MAX_TUPLES;
 
-    if (usesCardio && !prefilteredCardio.movementById.has(tuple.cardio!.variantId)) {
-      continue;
+  for (let pIdx = 0; pIdx < feasiblePartitions.length; pIdx++) {
+    const part = feasiblePartitions[pIdx];
+    const partKey = `${part.f}:${part.c}`;
+    partitionByKey.set(partKey, part);
+
+    if (remainingTupleBudget <= 0) {
+      break;
     }
-    if (!tuple.functionals.every(f => fnMap.has(f.variantId))) {
-      continue;
+
+    const remainingPartitions = feasiblePartitions.length - pIdx;
+    const perPartMaxTuples = Math.min(
+      remainingTupleBudget,
+      Math.max(1, Math.floor(remainingTupleBudget / remainingPartitions))
+    );
+
+    const partSpaceResult = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: part.fnBuild.buildable,
+      cardioCandidates: part.crBuild.buildable,
+      targetFunctionalCount: part.f,
+      targetCardioCount: part.c,
+      constraints,
+      options: {
+        cardioPolicy: part.c === 0 ? 'prohibited' : 'required',
+        maxFunctionalPoolSize: RUNTIME_MAX_FUNCTIONAL_POOL_SIZE,
+        maxCardioPoolSize: RUNTIME_MAX_CARDIO_POOL_SIZE,
+        maxTuples: perPartMaxTuples,
+        seed: `${spaceSeed}::p_${part.f}_${part.c}`,
+        freezeTuples: false
+      }
+    });
+
+    partitionDiagList.push(partSpaceResult.diagnostics);
+    remainingTupleBudget = Math.max(0, remainingTupleBudget - partSpaceResult.tuples.length);
+
+    for (const tuple of partSpaceResult.tuples) {
+      if (
+        tuple.cardios.every(cr => part.crBuild.movementById.has(cr.variantId)) &&
+        tuple.functionals.every(fn => part.fnBuild.movementById.has(fn.variantId))
+      ) {
+        buildableTuples.push(tuple);
+      }
     }
-    buildableTuples.push(tuple);
   }
+
+  const aggregatedSpaceDiagnostics = mergeSpaceDiagnostics(partitionDiagList);
 
   if (buildableTuples.length === 0) {
     return {
       ok: false,
       failureKind:
-        baseCardioPolicy === 'required' && prefilteredCardio.buildable.length === 0
+        baseCardioPolicy === 'required' && !hasPositiveCardioPart
           ? 'missing_cardio'
           : 'insufficient_candidates',
-      error: spaceResult.diagnostics.explorationBudgetExhausted
-        ? `Budget massimo di esplorazione (${spaceResult.diagnostics.maxExplorationBudget}) esaurito senza tuple valide emesse.`
+      error: aggregatedSpaceDiagnostics.explorationBudgetExhausted
+        ? `Budget massimo di esplorazione (${aggregatedSpaceDiagnostics.maxExplorationBudget}) esaurito senza tuple valide emesse.`
         : undefined,
       hardFilterReport: hardFilterRes.report,
-      spaceDiagnostics: spaceResult.diagnostics
+      spaceDiagnostics: aggregatedSpaceDiagnostics
     };
   }
 
@@ -1893,34 +2066,32 @@ function tryExecuteSinglePipelineSpec(params: {
       break;
     }
 
-    const usesCardio = tuple.cardio !== undefined;
-    const fnMap = usesCardio
-      ? prefilteredFuncWithCardio.movementById
-      : prefilteredFuncWithoutCardio.movementById;
+    const partKey = `${tuple.functionals.length}:${tuple.cardios.length}`;
+    const part = partitionByKey.get(partKey);
+    if (!part) {
+      continue;
+    }
 
-    const cardioMovement = usesCardio
-      ? prefilteredCardio.movementById.get(tuple.cardio!.variantId)
-      : undefined;
+    const cardioMovements = tuple.cardios.map(
+      c => part.crBuild.movementById.get(c.variantId)!
+    );
     const functionalMovements = tuple.functionals.map(
-      f => fnMap.get(f.variantId)!
+      f => part.fnBuild.movementById.get(f.variantId)!
     );
 
     const assembled = assembleAndValidateCandidate({
       attempt: {
-        cardioMovement,
+        cardioMovements,
         functionalMovements,
-        emomPlan:
-          format === 'emom'
-            ? usesCardio
-              ? chosenWithCardioPlan
-              : chosenWithoutCardioPlan
-            : undefined,
+        emomPlan: format === 'emom' ? part.emomPlan : undefined,
         hardFilterReport: hardFilterRes.report,
         effectiveCardioPolicy: baseCardioPolicy,
-        spaceDiagnostics: spaceResult.diagnostics,
-        usedFunctionalCount: targetCount,
+        spaceDiagnostics: aggregatedSpaceDiagnostics,
+        usedFunctionalCount: part.f as MetconMovementCountValue,
+        usedCardioCount: part.c as MetconMovementCountValue,
         usedConditional: allowConditional,
         countReducedByFallback,
+        reducedFromCount,
         excludeHighImpactPostFatigue: Boolean(
           hardFilterContext.excludeHighImpactPostFatigue
         )
@@ -2002,7 +2173,7 @@ function tryExecuteSinglePipelineSpec(params: {
         ? [errorDetail]
         : ['Nessuna composizione ha superato la validazione finale.'],
       ...getGlobalBudgetDiagnosticsFields(validationBudget, validationCache),
-      spaceDiagnostics: spaceResult.diagnostics
+      spaceDiagnostics: aggregatedSpaceDiagnostics
     };
 
     return {
@@ -2010,7 +2181,7 @@ function tryExecuteSinglePipelineSpec(params: {
       failureKind: 'insufficient_candidates',
       error: errorDetail,
       hardFilterReport: hardFilterRes.report,
-      spaceDiagnostics: spaceResult.diagnostics,
+      spaceDiagnostics: aggregatedSpaceDiagnostics,
       selectionDiagnostics: failedSelectionDiag
     };
   }
@@ -2018,7 +2189,11 @@ function tryExecuteSinglePipelineSpec(params: {
   // DA-03 Stage 10: Deterministic multidimensional ranking strictly over HARD-VALIDATED compositions
   const scoredEntries: ScoredCandidateEntry[] = validatedEntries.map(e => ({
     tuple: e.tuple,
-    scored: e.scored
+    scored: e.scored,
+    selectionMetadata: {
+      fallbackLevel: activeFallbackLevel,
+      temporalEvaluability: e.metcon.temporalFeasibility?.status ?? 'not_evaluable'
+    }
   }));
   const validatedByKey = new Map<string, GeneratedMetcon>();
   for (const e of validatedEntries) {
@@ -2031,6 +2206,8 @@ function tryExecuteSinglePipelineSpec(params: {
     profile,
     cardioPolicy: effectiveSpaceCardioPolicy,
     intensity: effectiveRequest.intensity,
+    requestedFunctionalCount: normalizedRequest.functionalCount,
+    requestedCardioCount: normalizedRequest.cardioCount,
     seed: spaceSeed
   });
 
@@ -2040,11 +2217,11 @@ function tryExecuteSinglePipelineSpec(params: {
       failureKind: 'insufficient_candidates',
       error: 'Nessuna composizione validata selezionabile dal ranking multidimensionale.',
       hardFilterReport: hardFilterRes.report,
-      spaceDiagnostics: spaceResult.diagnostics,
+      spaceDiagnostics: aggregatedSpaceDiagnostics,
       selectionDiagnostics: {
         ...selection.diagnostics,
         ...getGlobalBudgetDiagnosticsFields(validationBudget, validationCache),
-        spaceDiagnostics: spaceResult.diagnostics
+        spaceDiagnostics: aggregatedSpaceDiagnostics
       }
     };
   }
@@ -2057,18 +2234,23 @@ function tryExecuteSinglePipelineSpec(params: {
   const finalSelectionDiagnostics: MetconRuntimeSelectionDiagnostics = {
     ...selection.diagnostics,
     ...getGlobalBudgetDiagnosticsFields(validationBudget, validationCache),
-    spaceDiagnostics: spaceResult.diagnostics
+    spaceDiagnostics: aggregatedSpaceDiagnostics
   };
 
   const reasons: string[] = [...selection.diagnostics.selectionReasons];
-  if (!winningMetcon.cardioMovement && baseCardioPolicy !== 'prohibited') {
+  const winnerCardioCount = winningMetcon.cardioMovements?.length ?? (winningMetcon.cardioMovement ? 1 : 0);
+  if (winnerCardioCount === 0 && baseCardioPolicy !== 'prohibited') {
     reasons.push(
       'Nessun esercizio cardio incluso nella composizione selezionata: generato METCON puramente funzionale.'
     );
   }
   if (countReducedByFallback) {
+    const fromCount = reducedFromCount ?? 3;
+    const toCount = winningMetcon.functionalMovements.length;
     reasons.push(
-      'Fallback D-06 Livello 1: ridotto il numero di movimenti funzionali da 3 a 2 mantenendo tutti i vincoli hard.'
+      fromCount === 3 && toCount === 2
+        ? 'Fallback D-06 Livello 1: ridotto il numero di movimenti funzionali da 3 a 2 mantenendo tutti i vincoli hard.'
+        : `Fallback D-06 Livello 1: ridotto il numero di movimenti funzionali da ${fromCount} a ${toCount} mantenendo tutti i vincoli hard.`
     );
   }
   if (allowConditional && options.allowConditional !== true) {
@@ -2080,7 +2262,7 @@ function tryExecuteSinglePipelineSpec(params: {
   const finalizedMetcon: GeneratedMetcon = {
     ...winningMetcon,
     selectionDiagnostics: finalSelectionDiagnostics,
-    spaceDiagnostics: spaceResult.diagnostics,
+    spaceDiagnostics: aggregatedSpaceDiagnostics,
     reasons
   };
 
@@ -2104,7 +2286,7 @@ function tryExecuteSinglePipelineSpec(params: {
 /**
  * Executes the strict 2-level sequential controlled degradation defined by ADR 002 D-06 (M.3.2.9.3.7):
  * - Level 0 (nominal): requested/nominal count, conditional disabled unless explicit, pure Pareto selection.
- * - Level 1 (`level_1_count_reduction`): 3 -> 2 functionals ONLY if `options.functionalCount === undefined`.
+ * - Level 1 (`level_1_count_reduction`): reduces to 2 functionals ONLY if `options.functionalCount === undefined` and Level 0 started >= 3.
  * - Level 2 (`level_2_conditional_admission`): admit eligible `conditional` variants ONLY if `options.allowConditional === undefined`.
  *
  * Soft preferences are handled exclusively by the pure multidimensional Pareto selector across ALL levels
@@ -2139,11 +2321,24 @@ function runControlledFallbackForFormat(params: {
     validationCache
   } = params;
 
-  const explicitCount: 2 | 3 | undefined =
-    options.functionalCount === 2 || options.functionalCount === 3
-      ? options.functionalCount
-      : undefined;
-  const initialTargetCount: 2 | 3 = explicitCount ?? nominalCount;
+  const explicitF = normalizedRequest.functionalCount;
+  const explicitC = normalizedRequest.cardioCount;
+  const maxAllowedF =
+    explicitC !== null
+      ? Math.max(2, METCON_MAX_TOTAL_MOVEMENTS - explicitC)
+      : METCON_MAX_TOTAL_MOVEMENTS;
+
+  const l0Counts: number[] = [];
+  if (explicitF !== null) {
+    l0Counts.push(explicitF);
+  } else {
+    const startF = nominalCount === 3 && maxAllowedF >= 3 ? 3 : 2;
+    for (let f = startF; f <= maxAllowedF; f++) {
+      l0Counts.push(f);
+    }
+  }
+  const initialMinF = l0Counts[0];
+
   const baseAllowConditional = options.allowConditional === true;
   const canEscalateToConditional = options.allowConditional === undefined;
 
@@ -2176,9 +2371,10 @@ function runControlledFallbackForFormat(params: {
     profile,
     format,
     durationMin,
-    targetCount: initialTargetCount,
+    targetCounts: l0Counts,
     allowConditional: baseAllowConditional,
     countReducedByFallback: false,
+    activeFallbackLevel: 'none',
     seedResolution,
     catalogFingerprint,
     validationBudget,
@@ -2201,7 +2397,7 @@ function runControlledFallbackForFormat(params: {
 
   let latestFailure: FormatAttemptFailure = nominalAttempt;
 
-  // D-06 Level 1: Composition reduction (3 -> 2) ONLY when options.functionalCount === undefined
+  // D-06 Level 1: Composition reduction (to 2) ONLY when options.functionalCount === undefined and L0 started >= 3
   if (validationBudget.exhausted) {
     skippedLevels.push('level_1_count_reduction');
     records.push({
@@ -2216,14 +2412,14 @@ function runControlledFallbackForFormat(params: {
       status: 'skipped',
       reason: 'invalid_options'
     });
-  } else if (explicitCount !== undefined) {
+  } else if (explicitF !== null) {
     skippedLevels.push('level_1_count_reduction');
     records.push({
       level: 'level_1_count_reduction',
       status: 'skipped',
       reason: 'explicit_functional_count'
     });
-  } else if (initialTargetCount !== 3) {
+  } else if (initialMinF <= 2) {
     skippedLevels.push('level_1_count_reduction');
     records.push({
       level: 'level_1_count_reduction',
@@ -2240,9 +2436,11 @@ function runControlledFallbackForFormat(params: {
       profile,
       format,
       durationMin,
-      targetCount: 2,
+      targetCounts: [2],
       allowConditional: baseAllowConditional,
       countReducedByFallback: true,
+      reducedFromCount: initialMinF,
+      activeFallbackLevel: 'level_1_count_reduction',
       seedResolution,
       catalogFingerprint,
       validationBudget,
@@ -2253,7 +2451,7 @@ function runControlledFallbackForFormat(params: {
       records.push({
         level: 'level_1_count_reduction',
         status: 'applied',
-        reason: 'Riduzione composizione funzionale da 3 a 2 movimenti.'
+        reason: `Riduzione composizione funzionale da ${initialMinF} a 2 movimenti.`
       });
       const diag = finalizeFallbackDiagnostics({
         appliedLevel: 'level_1_count_reduction',
@@ -2303,18 +2501,19 @@ function runControlledFallbackForFormat(params: {
     });
   } else {
     attemptedLevels.push('level_2_conditional_admission');
-    const condCounts: readonly (2 | 3)[] =
-      explicitCount !== undefined
-        ? [explicitCount]
-        : initialTargetCount === 3
-          ? [3, 2]
-          : [2];
+    const condGroups: ReadonlyArray<{ counts: number[]; reduced: boolean }> =
+      explicitF !== null
+        ? [{ counts: [explicitF], reduced: false }]
+        : initialMinF >= 3
+          ? [
+              { counts: l0Counts, reduced: false },
+              { counts: [2], reduced: true }
+            ]
+          : [{ counts: l0Counts, reduced: false }];
 
     let condSucceeded = false;
-    for (const cnt of condCounts) {
+    for (const grp of condGroups) {
       if (validationBudget.exhausted) break;
-      const countWasReduced =
-        explicitCount === undefined && initialTargetCount === 3 && cnt === 2;
       const condAttempt = tryExecuteSinglePipelineSpec({
         sourceVariants,
         options,
@@ -2323,9 +2522,11 @@ function runControlledFallbackForFormat(params: {
         profile,
         format,
         durationMin,
-        targetCount: cnt,
+        targetCounts: grp.counts,
         allowConditional: true,
-        countReducedByFallback: countWasReduced,
+        countReducedByFallback: grp.reduced,
+        reducedFromCount: grp.reduced ? initialMinF : undefined,
+        activeFallbackLevel: 'level_2_conditional_admission',
         seedResolution,
         catalogFingerprint,
         validationBudget,
@@ -2333,14 +2534,15 @@ function runControlledFallbackForFormat(params: {
       });
 
       if (condAttempt.ok) {
+        const chosenFnLen = condAttempt.metcon.functionalMovements.length;
         records.push({
           level: 'level_2_conditional_admission',
           status: 'applied',
-          reason: `Ammissione varianti conditional eleggibili con ${cnt} movimenti funzionali.`
+          reason: `Ammissione varianti conditional eleggibili con ${chosenFnLen} movimenti funzionali.`
         });
         const diag = finalizeFallbackDiagnostics({
           appliedLevel: 'level_2_conditional_admission',
-          countReduced: countWasReduced,
+          countReduced: grp.reduced,
           conditionalAdmittedByFallback: true,
           exhaustedAllPermittedLevels: false
         });
@@ -2411,7 +2613,7 @@ function assembleAndValidateCandidate(params: {
   } = params;
 
   const {
-    cardioMovement,
+    cardioMovements,
     functionalMovements,
     emomPlan,
     hardFilterReport,
@@ -2419,12 +2621,13 @@ function assembleAndValidateCandidate(params: {
     spaceDiagnostics,
     usedConditional,
     countReducedByFallback,
+    reducedFromCount,
     excludeHighImpactPostFatigue
   } = attempt;
 
-  const allMovements = cardioMovement
-    ? [cardioMovement, ...functionalMovements]
-    : [...functionalMovements];
+  const cardioMovement = deriveLegacySingleCardio(cardioMovements);
+  // DA-5: canonical ordering [ ...cardioMovements, ...functionalMovements ]
+  const allMovements = [...cardioMovements, ...functionalMovements];
 
   let title = '';
   let effectiveDurationMin = requestedDurationMin;
@@ -2512,33 +2715,49 @@ function assembleAndValidateCandidate(params: {
 
   let instructions = '';
   if (type === 'amrap') {
-    instructions = cardioMovement
-      ? `Esegui il massimo numero di giri completi in ${effectiveDurationMin} minuti. Gestisci la stazione cardio (${cardioMovement.repsOrDist}) senza compromettere la continuità sui movimenti funzionali. ${pacingCue}`
-      : `Esegui il massimo numero di giri completi in ${effectiveDurationMin} minuti sui ${functionalMovements.length} movimenti funzionali. ${pacingCue}`;
+    if (cardioMovements.length === 1) {
+      instructions = `Esegui il massimo numero di giri completi in ${effectiveDurationMin} minuti. Gestisci la stazione cardio (${cardioMovements[0].repsOrDist}) senza compromettere la continuità sui movimenti funzionali. ${pacingCue}`;
+    } else if (cardioMovements.length >= 2) {
+      instructions = `Esegui il massimo numero di giri completi in ${effectiveDurationMin} minuti combinando ${cardioMovements.length} stazioni cardio e ${functionalMovements.length} movimenti funzionali. ${pacingCue}`;
+    } else {
+      instructions = `Esegui il massimo numero di giri completi in ${effectiveDurationMin} minuti sui ${functionalMovements.length} movimenti funzionali. ${pacingCue}`;
+    }
   } else if (type === 'for_time') {
     const roundsForText = targetRounds || 4;
     const capPerRoundExactSec = Math.round(timeCapSec / roundsForText);
     const capPerRoundLabel = formatEmomDurationLabel(capPerRoundExactSec);
     instructions = `Completa i ${roundsForText} giri nel minor tempo possibile entro il time cap massimo di ${effectiveDurationMin} minuti (riferimento puramente aritmetico del cap: ~${capPerRoundLabel} a giro, nessuna stima del tempo reale di completamento). ${pacingCue}`;
   } else if (emomMode === 'all_movements') {
-    instructions = cardioMovement
-      ? `EMOM All Movements (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s): in ogni intervallo esegui ${cardioMovement.repsOrDist} e tutti i ${functionalMovements.length} movimenti funzionali per ${effectiveDurationMin} minuti totali. ${pacingCue}`
-      : `EMOM All Movements (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s): in ogni intervallo esegui tutti i ${allMovements.length} movimenti funzionali per ${effectiveDurationMin} minuti totali. ${pacingCue}`;
+    if (cardioMovements.length === 1) {
+      instructions = `EMOM All Movements (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s): in ogni intervallo esegui ${cardioMovements[0].repsOrDist} e tutti i ${functionalMovements.length} movimenti funzionali per ${effectiveDurationMin} minuti totali. ${pacingCue}`;
+    } else if (cardioMovements.length >= 2) {
+      instructions = `EMOM All Movements (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s): in ogni intervallo esegui tutte le ${cardioMovements.length} stazioni cardio e i ${functionalMovements.length} movimenti funzionali per ${effectiveDurationMin} minuti totali. ${pacingCue}`;
+    } else {
+      instructions = `EMOM All Movements (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s): in ogni intervallo esegui tutti i ${allMovements.length} movimenti funzionali per ${effectiveDurationMin} minuti totali. ${pacingCue}`;
+    }
   } else {
-    instructions = cardioMovement
-      ? `EMOM Alternating Station (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s · ${targetRounds} rotazioni): intervallo 1 cardio (${cardioMovement.repsOrDist}), intervalli successivi un esercizio funzionale a rotazione ciclica per ${effectiveDurationMin} minuti totali. ${pacingCue}`
-      : `EMOM Alternating Station (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s · ${targetRounds} rotazioni): esegui un movimento funzionale per stazione a rotazione ciclica per ${effectiveDurationMin} minuti totali. ${pacingCue}`;
+    if (cardioMovements.length === 1) {
+      instructions = `EMOM Alternating Station (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s · ${targetRounds} rotazioni): intervallo 1 cardio (${cardioMovements[0].repsOrDist}), intervalli successivi un esercizio funzionale a rotazione ciclica per ${effectiveDurationMin} minuti totali. ${pacingCue}`;
+    } else if (cardioMovements.length >= 2) {
+      instructions = `EMOM Alternating Station (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s · ${targetRounds} rotazioni): alterna le ${cardioMovements.length} stazioni cardio e i ${functionalMovements.length} movimenti funzionali (una stazione per intervallo) per ${effectiveDurationMin} minuti totali. ${pacingCue}`;
+    } else {
+      instructions = `EMOM Alternating Station (${effectiveDurationMin}' effettivi, ${emomTotalIntervals} intervalli da ${emomIntervalSec}s · ${targetRounds} rotazioni): esegui un movimento funzionale per stazione a rotazione ciclica per ${effectiveDurationMin} minuti totali. ${pacingCue}`;
+    }
   }
 
   const reasons: string[] = [];
-  if (!cardioMovement && effectiveCardioPolicy !== 'prohibited') {
+  if (cardioMovements.length === 0 && effectiveCardioPolicy !== 'prohibited') {
     reasons.push(
       'Nessun esercizio cardio incluso nella composizione selezionata: generato METCON puramente funzionale.'
     );
   }
   if (countReducedByFallback) {
+    const fromCount = reducedFromCount ?? 3;
+    const toCount = functionalMovements.length;
     reasons.push(
-      'Fallback D-06 Livello 1: ridotto il numero di movimenti funzionali da 3 a 2 mantenendo tutti i vincoli hard.'
+      fromCount === 3 && toCount === 2
+        ? 'Fallback D-06 Livello 1: ridotto il numero di movimenti funzionali da 3 a 2 mantenendo tutti i vincoli hard.'
+        : `Fallback D-06 Livello 1: ridotto il numero di movimenti funzionali da ${fromCount} a ${toCount} mantenendo tutti i vincoli hard.`
     );
   }
   if (usedConditional && options.allowConditional !== true) {
@@ -2581,6 +2800,7 @@ function assembleAndValidateCandidate(params: {
     emomIntervalSec,
     emomMode,
     emomTotalIntervals,
+    cardioMovements,
     cardioMovement,
     functionalMovements,
     allMovements,
@@ -2608,6 +2828,13 @@ function assembleAndValidateCandidate(params: {
     expectedEmomMode: options.emomMode,
     expectedEmomIntervalSec: options.emomIntervalSec,
     cardioPolicy: effectiveCardioPolicy,
+    ...(normalizedRequest.functionalCount !== null
+      ? { expectedFunctionalCount: normalizedRequest.functionalCount }
+      : {}),
+    ...(normalizedRequest.cardioCount !== null
+      ? { expectedCardioCount: normalizedRequest.cardioCount }
+      : {}),
+    requireCanonicalCardioMovements: true,
     hardFilterContext: {
       inventory: options.inventory,
       contextAnalysis: options.contextAnalysis,
@@ -2767,8 +2994,10 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
   bridgedContext: MetconEngineContext;
   profile: ConditioningProfileRuleSet | null;
   intervalOptions: MetconIntervalOptions;
-  targetCount: 0 | 1 | 2 | 3;
+  targetCounts: readonly number[];
   countReducedByFallback: boolean;
+  reducedFromCount?: number;
+  activeFallbackLevel: MetconFallbackLevelId;
   seedResolution: { seed: string; isAutoGenerated: boolean };
   catalogFingerprint: string;
   validationBudget: ValidationBudgetState;
@@ -2781,8 +3010,10 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
     bridgedContext,
     profile,
     intervalOptions,
-    targetCount,
+    targetCounts,
     countReducedByFallback,
+    reducedFromCount,
+    activeFallbackLevel,
     seedResolution,
     catalogFingerprint,
     validationBudget,
@@ -2793,11 +3024,12 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
   const seed = seedResolution.seed;
   const allowZeroFunctionals = options.allowZeroFunctionals === true;
   const allowCardioOnly = options.allowCardioOnly === true;
-  const isMonoCardioRequested = targetCount === 0;
+  const isMonoCardioOnly = targetCounts.length === 1 && targetCounts[0] === 0;
+  const includesZeroFunctional = targetCounts.includes(0);
   const canUseMonoCardio =
-    isMonoCardioRequested && allowZeroFunctionals && allowCardioOnly;
+    includesZeroFunctional && allowZeroFunctionals && allowCardioOnly;
 
-  if (isMonoCardioRequested && !canUseMonoCardio) {
+  if (isMonoCardioOnly && !canUseMonoCardio) {
     return {
       ok: false,
       failureKind: 'invalid_options',
@@ -2877,11 +3109,12 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
     intensity: effectiveRequest.intensity ?? undefined
   });
 
-  const baseCardioPolicy = resolveCardioPolicy(constraints, {
+  const rawCardioPolicy = resolveCardioPolicy(constraints, {
     cardioPolicy: options.cardioPolicy
   });
+  const explicitCardioCount = normalizedRequest.cardioCount;
 
-  if (canUseMonoCardio && baseCardioPolicy === 'prohibited') {
+  if (canUseMonoCardio && rawCardioPolicy === 'prohibited' && explicitCardioCount === null) {
     return {
       ok: false,
       failureKind: 'invalid_options',
@@ -2891,14 +3124,34 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
     };
   }
 
-  const effectiveSpaceCardioPolicy: MetconCardioPolicy = canUseMonoCardio
-    ? 'required'
-    : baseCardioPolicy;
+  if (isMonoCardioOnly && explicitCardioCount === 0) {
+    return {
+      ok: false,
+      failureKind: 'invalid_options',
+      error:
+        'Composizione INTERVAL vuota (functionalCount=0 e cardioCount=0) non ammessa.',
+      hardFilterReport: hardFilterRes.report
+    };
+  }
 
-  if (
-    effectiveSpaceCardioPolicy === 'required' &&
-    pools.cardioCandidates.length === 0
-  ) {
+  const baseCardioPolicy: MetconCardioPolicy =
+    explicitCardioCount === 0
+      ? 'prohibited'
+      : explicitCardioCount !== null && explicitCardioCount > 0
+        ? 'required'
+        : canUseMonoCardio && isMonoCardioOnly
+          ? 'required'
+          : rawCardioPolicy;
+
+  if (explicitCardioCount !== null && explicitCardioCount > 0) {
+    if (pools.cardioCandidates.length < explicitCardioCount) {
+      return {
+        ok: false,
+        failureKind: 'missing_cardio',
+        hardFilterReport: hardFilterRes.report
+      };
+    }
+  } else if (baseCardioPolicy === 'required' && pools.cardioCandidates.length === 0) {
     return {
       ok: false,
       failureKind: 'missing_cardio',
@@ -2906,7 +3159,19 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
     };
   }
 
-  if (!canUseMonoCardio && pools.functionalCandidates.length < targetCount) {
+  const minFnForInterval = canUseMonoCardio ? 0 : 1;
+  const sortedTargetFnCounts = Array.from(
+    new Set(
+      targetCounts.filter(
+        f => Number.isInteger(f) && f >= minFnForInterval && f <= METCON_MAX_TOTAL_MOVEMENTS
+      )
+    )
+  ).sort((a, b) => a - b);
+
+  if (
+    sortedTargetFnCounts.length === 0 ||
+    pools.functionalCandidates.length < sortedTargetFnCounts[0]
+  ) {
     return {
       ok: false,
       failureKind: 'insufficient_candidates',
@@ -2914,37 +3179,116 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
     };
   }
 
-  const spaceSeed = `${seed}::interval::${targetCount}::elig`;
-
-  // Stage 6: Bounded deterministic space generation (mono-cardio strictly opt-in via allowZeroFunctionals)
-  const spaceResult = generateCandidateSpaceWithDiagnostics({
-    functionalCandidates: pools.functionalCandidates,
-    cardioCandidates: pools.cardioCandidates,
-    targetFunctionalCount: targetCount,
-    constraints,
-    options: {
-      cardioPolicy: effectiveSpaceCardioPolicy,
-      maxFunctionalPoolSize: RUNTIME_MAX_FUNCTIONAL_POOL_SIZE,
-      maxCardioPoolSize: RUNTIME_MAX_CARDIO_POOL_SIZE,
-      maxTuples: RUNTIME_MAX_TUPLES,
-      seed: spaceSeed,
-      freezeTuples: false,
-      ...(canUseMonoCardio ? { allowZeroFunctionals: true } : {})
+  const feasiblePartitions: Array<{ readonly f: number; readonly c: number }> = [];
+  for (const f of sortedTargetFnCounts) {
+    if (pools.functionalCandidates.length < f) {
+      continue;
     }
-  });
+    const maxCForF = Math.min(METCON_MAX_TOTAL_MOVEMENTS - f, pools.cardioCandidates.length);
+    if (explicitCardioCount !== null) {
+      if (
+        f + explicitCardioCount <= METCON_MAX_TOTAL_MOVEMENTS &&
+        explicitCardioCount <= pools.cardioCandidates.length &&
+        f + explicitCardioCount >= 1
+      ) {
+        feasiblePartitions.push({ f, c: explicitCardioCount });
+      }
+    } else {
+      const effectiveFCardioPolicy: MetconCardioPolicy = f === 0 ? 'required' : baseCardioPolicy;
+      const cMin = effectiveFCardioPolicy === 'required' ? 1 : 0;
+      const cMax = effectiveFCardioPolicy === 'prohibited' ? 0 : maxCForF;
+      for (let c = cMin; c <= cMax; c++) {
+        if (f + c >= 1) {
+          feasiblePartitions.push({ f, c });
+        }
+      }
+    }
+  }
 
-  if (spaceResult.tuples.length === 0) {
+  if (feasiblePartitions.length === 0) {
+    const needsCardio =
+      (explicitCardioCount !== null && explicitCardioCount > 0) ||
+      baseCardioPolicy === 'required';
     return {
       ok: false,
       failureKind:
-        effectiveSpaceCardioPolicy === 'required' && pools.cardioCandidates.length === 0
+        needsCardio && pools.cardioCandidates.length === 0
           ? 'missing_cardio'
           : 'insufficient_candidates',
-      error: spaceResult.diagnostics.explorationBudgetExhausted
-        ? `Budget massimo di esplorazione (${spaceResult.diagnostics.maxExplorationBudget}) esaurito senza tuple valide emesse.`
+      hardFilterReport: hardFilterRes.report
+    };
+  }
+
+  const hasZeroCardioPart = feasiblePartitions.some(p => p.c === 0);
+  const hasPositiveCardioPart = feasiblePartitions.some(p => p.c > 0);
+  const effectiveSpaceCardioPolicy: MetconCardioPolicy = !hasPositiveCardioPart
+    ? 'prohibited'
+    : !hasZeroCardioPart
+      ? 'required'
+      : baseCardioPolicy;
+
+  const fnDescriptor =
+    sortedTargetFnCounts.length === 1
+      ? String(sortedTargetFnCounts[0])
+      : `${sortedTargetFnCounts[0]}to${sortedTargetFnCounts[sortedTargetFnCounts.length - 1]}`;
+  const crDescriptor = explicitCardioCount !== null ? `c${explicitCardioCount}` : 'cad';
+  const spaceSeed = `${seed}::interval::${fnDescriptor}::${crDescriptor}::elig`;
+
+  // Stage 6: Bounded deterministic space generation partitioned across feasible (f, c) within global 2400 tuple budget
+  const partitionDiagList: MetconSpaceGenerationDiagnostics[] = [];
+  const allTuples: CandidateTuple[] = [];
+  let remainingTupleBudget = RUNTIME_MAX_TUPLES;
+
+  for (let pIdx = 0; pIdx < feasiblePartitions.length; pIdx++) {
+    const part = feasiblePartitions[pIdx];
+    if (remainingTupleBudget <= 0) {
+      break;
+    }
+
+    const remainingPartitions = feasiblePartitions.length - pIdx;
+    const perPartMaxTuples = Math.min(
+      remainingTupleBudget,
+      Math.max(1, Math.floor(remainingTupleBudget / remainingPartitions))
+    );
+
+    const partSpaceResult = generateCandidateSpaceWithDiagnostics({
+      functionalCandidates: pools.functionalCandidates,
+      cardioCandidates: pools.cardioCandidates,
+      targetFunctionalCount: part.f,
+      targetCardioCount: part.c,
+      constraints,
+      options: {
+        cardioPolicy: part.c === 0 ? 'prohibited' : 'required',
+        maxFunctionalPoolSize: RUNTIME_MAX_FUNCTIONAL_POOL_SIZE,
+        maxCardioPoolSize: RUNTIME_MAX_CARDIO_POOL_SIZE,
+        maxTuples: perPartMaxTuples,
+        seed: `${spaceSeed}::p_${part.f}_${part.c}`,
+        freezeTuples: false,
+        ...(part.f === 0 ? { allowZeroFunctionals: true } : {})
+      }
+    });
+
+    partitionDiagList.push(partSpaceResult.diagnostics);
+    remainingTupleBudget = Math.max(0, remainingTupleBudget - partSpaceResult.tuples.length);
+    for (const tuple of partSpaceResult.tuples) {
+      allTuples.push(tuple);
+    }
+  }
+
+  const aggregatedSpaceDiagnostics = mergeSpaceDiagnostics(partitionDiagList);
+
+  if (allTuples.length === 0) {
+    return {
+      ok: false,
+      failureKind:
+        effectiveSpaceCardioPolicy === 'required' && !hasPositiveCardioPart
+          ? 'missing_cardio'
+          : 'insufficient_candidates',
+      error: aggregatedSpaceDiagnostics.explorationBudgetExhausted
+        ? `Budget massimo di esplorazione (${aggregatedSpaceDiagnostics.maxExplorationBudget}) esaurito senza tuple valide emesse.`
         : undefined,
       hardFilterReport: hardFilterRes.report,
-      spaceDiagnostics: spaceResult.diagnostics
+      spaceDiagnostics: aggregatedSpaceDiagnostics
     };
   }
 
@@ -2953,7 +3297,7 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
     validationBudget.maxAttempts - validationBudget.used
   );
   const validationWindow = buildValidationWindow({
-    tuples: spaceResult.tuples,
+    tuples: allTuples,
     maxCount: remainingBudget,
     cardioPolicy: effectiveSpaceCardioPolicy,
     seed: spaceSeed,
@@ -2987,9 +3331,8 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
     const functionalComposerCandidates = tuple.functionals.map(
       toIntervalComposerCandidate
     );
-    const cardioComposerCandidates = tuple.cardio
-      ? [toIntervalComposerCandidate(tuple.cardio)]
-      : [];
+    const cardioComposerCandidates = tuple.cardios.map(toIntervalComposerCandidate);
+    const isZeroFunctionalTuple = tuple.functionals.length === 0;
 
     const composed = composeIntervalSequence({
       functionalCandidates: functionalComposerCandidates,
@@ -3002,7 +3345,7 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
       intensity: effectiveRequest.intensity,
       sourceVariants,
       generationMetadata,
-      ...(canUseMonoCardio ? { allowCardioOnly: true } : {})
+      ...(isZeroFunctionalTuple ? { allowCardioOnly: true } : {})
     });
 
     if (!composed.ok) {
@@ -3018,15 +3361,14 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
     const allMovements = orderedStations.flatMap(st =>
       st.movements.map(m => ({ ...m }))
     );
-    const cardioVariantId = tuple.cardio?.variantId;
-    const cardioMovement =
-      cardioVariantId !== undefined
-        ? allMovements.find(m => m.variantId === cardioVariantId)
-        : undefined;
-    const functionalMovements =
-      cardioVariantId !== undefined
-        ? allMovements.filter(m => m.variantId !== cardioVariantId)
-        : [...allMovements];
+    const cardioVariantIdSet = new Set(tuple.cardios.map(c => c.variantId));
+    const cardioMovements = allMovements.filter(
+      m => m.variantId !== undefined && cardioVariantIdSet.has(m.variantId)
+    );
+    const functionalMovements = allMovements.filter(
+      m => m.variantId === undefined || !cardioVariantIdSet.has(m.variantId)
+    );
+    const cardioMovement = deriveLegacySingleCardio(cardioMovements);
 
     // D2: strictly distinguish deterministic total duration from partial/unknown durations and explicit timeCapSec
     const summary = composed.durationSummary;
@@ -3069,6 +3411,7 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
       durationMin: effectiveDurationMin,
       timeCapSec: effectiveTimeCapSec,
       targetRounds: composed.intervalSequence.rounds,
+      cardioMovements,
       cardioMovement,
       functionalMovements,
       allMovements,
@@ -3091,14 +3434,25 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
         : {}),
       isPersistableToRoutine,
       ...(persistenceBlockReason !== undefined ? { persistenceBlockReason } : {}),
-      spaceDiagnostics: spaceResult.diagnostics,
+      spaceDiagnostics: aggregatedSpaceDiagnostics,
       hardFilterReport: hardFilterRes.report,
       reasons: [...composed.diagnostics]
     };
 
+    const candidateCardioPolicy: MetconCardioPolicy = isZeroFunctionalTuple
+      ? 'required'
+      : baseCardioPolicy;
+
     const validationContext: MetconValidationContext = {
       expectedFormat: 'interval',
-      cardioPolicy: effectiveSpaceCardioPolicy,
+      cardioPolicy: candidateCardioPolicy,
+      ...(normalizedRequest.functionalCount !== null
+        ? { expectedFunctionalCount: normalizedRequest.functionalCount }
+        : {}),
+      ...(normalizedRequest.cardioCount !== null
+        ? { expectedCardioCount: normalizedRequest.cardioCount }
+        : {}),
+      requireCanonicalCardioMovements: true,
       intervalOptions,
       precomputedIntervalPlan: composed.executionPlan,
       hardFilterContext: {
@@ -3200,7 +3554,7 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
         ? [errorDetail]
         : ['Nessuna composizione INTERVAL ha superato composizione o validazione.'],
       ...getGlobalBudgetDiagnosticsFields(validationBudget, validationCache),
-      spaceDiagnostics: spaceResult.diagnostics
+      spaceDiagnostics: aggregatedSpaceDiagnostics
     };
 
     return {
@@ -3208,14 +3562,18 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
       failureKind: invalidComposerError !== null ? 'invalid_options' : 'insufficient_candidates',
       error: errorDetail,
       hardFilterReport: hardFilterRes.report,
-      spaceDiagnostics: spaceResult.diagnostics,
+      spaceDiagnostics: aggregatedSpaceDiagnostics,
       selectionDiagnostics: failedSelectionDiag
     };
   }
 
   const scoredEntries: ScoredCandidateEntry[] = validatedEntries.map(e => ({
     tuple: e.tuple,
-    scored: e.scored
+    scored: e.scored,
+    selectionMetadata: {
+      fallbackLevel: activeFallbackLevel,
+      temporalEvaluability: e.metcon.temporalFeasibility?.status ?? 'not_evaluable'
+    }
   }));
   const validatedByKey = new Map<string, IntervalGeneratedMetcon>();
   for (const e of validatedEntries) {
@@ -3228,6 +3586,8 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
     profile,
     cardioPolicy: effectiveSpaceCardioPolicy,
     intensity: effectiveRequest.intensity,
+    requestedFunctionalCount: normalizedRequest.functionalCount,
+    requestedCardioCount: normalizedRequest.cardioCount,
     seed: spaceSeed,
     ...(canUseMonoCardio ? { allowCardioOnly: true } : {})
   });
@@ -3239,11 +3599,11 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
       error:
         'Nessuna composizione INTERVAL validata selezionabile dal ranking multidimensionale.',
       hardFilterReport: hardFilterRes.report,
-      spaceDiagnostics: spaceResult.diagnostics,
+      spaceDiagnostics: aggregatedSpaceDiagnostics,
       selectionDiagnostics: {
         ...selection.diagnostics,
         ...getGlobalBudgetDiagnosticsFields(validationBudget, validationCache),
-        spaceDiagnostics: spaceResult.diagnostics
+        spaceDiagnostics: aggregatedSpaceDiagnostics
       }
     };
   }
@@ -3254,7 +3614,7 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
   const finalSelectionDiagnostics: MetconRuntimeSelectionDiagnostics = {
     ...selection.diagnostics,
     ...getGlobalBudgetDiagnosticsFields(validationBudget, validationCache),
-    spaceDiagnostics: spaceResult.diagnostics
+    spaceDiagnostics: aggregatedSpaceDiagnostics
   };
 
   const reasons: string[] = [
@@ -3262,15 +3622,19 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
     ...selection.diagnostics.selectionReasons
   ];
   if (countReducedByFallback) {
+    const fromCount = reducedFromCount ?? 3;
+    const toCount = winningMetcon.functionalMovements.length;
     reasons.push(
-      'Fallback D-06 Livello 1: ridotto il numero di movimenti funzionali da 3 a 2 mantenendo tutti i vincoli hard.'
+      fromCount === 3 && toCount === 2
+        ? 'Fallback D-06 Livello 1: ridotto il numero di movimenti funzionali da 3 a 2 mantenendo tutti i vincoli hard.'
+        : `Fallback D-06 Livello 1: ridotto il numero di movimenti funzionali da ${fromCount} a ${toCount} mantenendo tutti i vincoli hard.`
     );
   }
 
   const finalizedMetcon: IntervalGeneratedMetcon = {
     ...winningMetcon,
     selectionDiagnostics: finalSelectionDiagnostics,
-    spaceDiagnostics: spaceResult.diagnostics,
+    spaceDiagnostics: aggregatedSpaceDiagnostics,
     reasons
   };
 
@@ -3298,7 +3662,7 @@ function runControlledFallbackForInterval(params: {
   bridgedContext: MetconEngineContext;
   profile: ConditioningProfileRuleSet | null;
   intervalOptions: MetconIntervalOptions;
-  nominalCount: 0 | 1 | 2 | 3;
+  nominalCount: 2 | 3;
   seedResolution: { seed: string; isAutoGenerated: boolean };
   catalogFingerprint: string;
   validationBudget: ValidationBudgetState;
@@ -3318,8 +3682,27 @@ function runControlledFallbackForInterval(params: {
     validationCache
   } = params;
 
-  const explicitCount = options.functionalCount;
-  const initialTargetCount: 0 | 1 | 2 | 3 = explicitCount ?? nominalCount;
+  const explicitF = normalizedRequest.functionalCount;
+  const explicitC = normalizedRequest.cardioCount;
+  const maxAllowedF =
+    explicitC !== null
+      ? Math.max(0, METCON_MAX_TOTAL_MOVEMENTS - explicitC)
+      : METCON_MAX_TOTAL_MOVEMENTS;
+
+  const l0Counts: number[] = [];
+  if (explicitF !== null) {
+    l0Counts.push(explicitF);
+  } else if (maxAllowedF === 0) {
+    // Only 0 functionals possible (e.g. cardioCount=6): requires mono-cardio opt-in inside Level 0
+    l0Counts.push(0);
+  } else {
+    const startF =
+      nominalCount === 3 && maxAllowedF >= 3 ? 3 : Math.min(2, maxAllowedF);
+    for (let f = startF; f <= maxAllowedF; f++) {
+      l0Counts.push(f);
+    }
+  }
+  const initialMinF = l0Counts[0];
 
   const attemptedLevels: MetconFallbackStepId[] = [];
   const skippedLevels: MetconFallbackStepId[] = [];
@@ -3349,8 +3732,9 @@ function runControlledFallbackForInterval(params: {
     bridgedContext,
     profile,
     intervalOptions,
-    targetCount: initialTargetCount,
+    targetCounts: l0Counts,
     countReducedByFallback: false,
+    activeFallbackLevel: 'none',
     seedResolution,
     catalogFingerprint,
     validationBudget,
@@ -3373,7 +3757,7 @@ function runControlledFallbackForInterval(params: {
 
   let latestFailure: FormatAttemptFailure = nominalAttempt;
 
-  // D-06 Level 1: Count reduction ONLY 3 -> 2 when functionalCount was omitted (D3: NEVER drops to 0)
+  // D-06 Level 1: Count reduction ONLY to 2 when functionalCount was omitted and L0 started >= 3 (D3: NEVER drops to 0)
   if (validationBudget.exhausted) {
     skippedLevels.push('level_1_count_reduction');
     records.push({
@@ -3388,14 +3772,14 @@ function runControlledFallbackForInterval(params: {
       status: 'skipped',
       reason: 'invalid_options'
     });
-  } else if (explicitCount !== undefined) {
+  } else if (explicitF !== null) {
     skippedLevels.push('level_1_count_reduction');
     records.push({
       level: 'level_1_count_reduction',
       status: 'skipped',
       reason: 'explicit_functional_count'
     });
-  } else if (initialTargetCount !== 3) {
+  } else if (initialMinF <= 2) {
     skippedLevels.push('level_1_count_reduction');
     records.push({
       level: 'level_1_count_reduction',
@@ -3411,8 +3795,10 @@ function runControlledFallbackForInterval(params: {
       bridgedContext,
       profile,
       intervalOptions,
-      targetCount: 2,
+      targetCounts: [2],
       countReducedByFallback: true,
+      reducedFromCount: initialMinF,
+      activeFallbackLevel: 'level_1_count_reduction',
       seedResolution,
       catalogFingerprint,
       validationBudget,
@@ -3423,7 +3809,7 @@ function runControlledFallbackForInterval(params: {
       records.push({
         level: 'level_1_count_reduction',
         status: 'applied',
-        reason: 'Riduzione composizione funzionale da 3 a 2 movimenti.'
+        reason: `Riduzione composizione funzionale da ${initialMinF} a 2 movimenti.`
       });
       const diag = finalizeFallbackDiagnostics({
         appliedLevel: 'level_1_count_reduction',
@@ -3584,39 +3970,19 @@ export function generateRandomMetcon(
     );
   }
 
-  if (options.functionalCount !== undefined) {
-    const isValidLegacyCount =
-      options.functionalCount === 2 || options.functionalCount === 3;
-    const isValidIntervalCount =
-      options.functionalCount === 0 ||
-      options.functionalCount === 1 ||
-      isValidLegacyCount;
-
-    if (isIntervalRequested ? !isValidIntervalCount : !isValidLegacyCount) {
-      return buildInvalidOptionsResult(
-        options,
-        isIntervalRequested
-          ? `Numero di movimenti funzionali non valido per INTERVAL: ${String(options.functionalCount)} (ammessi 0, 1, 2 o 3).`
-          : `Numero di movimenti funzionali non valido: ${String(options.functionalCount)} (ammessi 2 o 3).`,
-        { seed: seedResolution.seed, isAutoGenerated: seedResolution.isAutoGenerated },
-        catalogFingerprint
-      );
-    }
-
-    if (
-      isIntervalRequested &&
-      options.functionalCount === 0 &&
-      (options.allowZeroFunctionals !== true || options.allowCardioOnly !== true)
-    ) {
-      return buildInvalidOptionsResult(
-        options,
-        'functionalCount=0 (mono-cardio INTERVAL) richiede entrambi gli opt-in espliciti allowZeroFunctionals=true e allowCardioOnly=true.',
-        { seed: seedResolution.seed, isAutoGenerated: seedResolution.isAutoGenerated },
-        catalogFingerprint,
-        undefined,
-        'interval'
-      );
-    }
+  if (
+    isIntervalRequested &&
+    options.functionalCount === 0 &&
+    (options.allowZeroFunctionals !== true || options.allowCardioOnly !== true)
+  ) {
+    return buildInvalidOptionsResult(
+      options,
+      'functionalCount=0 (mono-cardio INTERVAL) richiede entrambi gli opt-in espliciti allowZeroFunctionals=true e allowCardioOnly=true.',
+      { seed: seedResolution.seed, isAutoGenerated: seedResolution.isAutoGenerated },
+      catalogFingerprint,
+      undefined,
+      'interval'
+    );
   }
 
   let effectiveIntervalOptions: MetconIntervalOptions | undefined;
@@ -3701,6 +4067,7 @@ export function generateRandomMetcon(
     preferredFormat: options.preferredType,
     durationMin: options.durationMin,
     functionalCount: options.functionalCount,
+    cardioCount: options.cardioCount,
     emomMode: options.emomMode,
     emomIntervalSec: options.emomIntervalSec,
     seed: seedResolution.seed,
@@ -3721,11 +4088,69 @@ export function generateRandomMetcon(
       options,
       firstError,
       { seed: seedResolution.seed, isAutoGenerated: seedResolution.isAutoGenerated },
-      catalogFingerprint
+      catalogFingerprint,
+      undefined,
+      isIntervalRequested ? 'interval' : undefined
     );
   }
 
   const normalizedRequest = normalizedReqRes.value;
+  if (
+    normalizedRequest.functionalCount === 0 &&
+    normalizedRequest.cardioCount === 0
+  ) {
+    return buildInvalidOptionsResult(
+      options,
+      'Composizione vuota non ammessa: functionalCount=0 e cardioCount=0.',
+      { seed: seedResolution.seed, isAutoGenerated: seedResolution.isAutoGenerated },
+      catalogFingerprint,
+      undefined,
+      isIntervalRequested ? 'interval' : undefined
+    );
+  }
+  if (
+    normalizedRequest.cardioCount !== null &&
+    normalizedRequest.cardioCount > 0 &&
+    options.cardioPolicy === 'prohibited'
+  ) {
+    return buildInvalidOptionsResult(
+      options,
+      `cardioCount=${normalizedRequest.cardioCount} incompatibile con cardioPolicy="prohibited".`,
+      { seed: seedResolution.seed, isAutoGenerated: seedResolution.isAutoGenerated },
+      catalogFingerprint,
+      undefined,
+      isIntervalRequested ? 'interval' : undefined
+    );
+  }
+  if (
+    normalizedRequest.cardioCount === 0 &&
+    options.cardioPolicy === 'required'
+  ) {
+    return buildInvalidOptionsResult(
+      options,
+      'cardioCount=0 incompatibile con cardioPolicy="required".',
+      { seed: seedResolution.seed, isAutoGenerated: seedResolution.isAutoGenerated },
+      catalogFingerprint,
+      undefined,
+      isIntervalRequested ? 'interval' : undefined
+    );
+  }
+  if (
+    isIntervalRequested &&
+    normalizedRequest.functionalCount === null &&
+    normalizedRequest.cardioCount === METCON_MAX_TOTAL_MOVEMENTS &&
+    options.cardioPolicy === 'prohibited'
+  ) {
+    return buildInvalidOptionsResult(
+      options,
+      `cardioCount=${METCON_MAX_TOTAL_MOVEMENTS} incompatibile con cardioPolicy="prohibited".`,
+      { seed: seedResolution.seed, isAutoGenerated: seedResolution.isAutoGenerated },
+      catalogFingerprint,
+      undefined,
+      'interval'
+    );
+  }
+
   const profile =
     normalizedRequest.profileId !== null
       ? getConditioningProfile(normalizedRequest.profileId)
@@ -3819,6 +4244,7 @@ export function generateRandomMetcon(
       type: fallbackType,
       durationMin: 0,
       timeCapSec: 0,
+      cardioMovements: [],
       cardioMovement: undefined,
       functionalMovements: [],
       allMovements: [],
@@ -3918,7 +4344,7 @@ export function generateRandomMetcon(
             bridgedContext,
             profile,
             intervalOptions: effectiveIntervalOptions ?? {},
-            nominalCount: options.functionalCount ?? nominalCount,
+            nominalCount,
             seedResolution: {
               seed: seedResolution.seed,
               isAutoGenerated: seedResolution.isAutoGenerated
@@ -4123,6 +4549,7 @@ export function generateRandomMetcon(
       type: failureType,
       durationMin,
       timeCapSec: durationMin * 60,
+      cardioMovements: [],
       cardioMovement: undefined,
       functionalMovements: [],
       allMovements: [],
@@ -4199,6 +4626,7 @@ export function generateRandomMetcon(
     type: failureType,
     durationMin,
     timeCapSec: durationMin * 60,
+    cardioMovements: [],
     cardioMovement: undefined,
     functionalMovements: [],
     allMovements: [],

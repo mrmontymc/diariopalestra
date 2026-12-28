@@ -757,7 +757,7 @@ describe('FASE M.4.3.3.5 — Mapper diagnostico METCON (metconUiOptions)', () =>
       conditionalAdmittedByFallback: true,
       hardConstraintsPreserved: true
     });
-    expect(diag.fallbackInfo!.summary).toContain('riduzione movimenti da 3 a 2');
+    expect(diag.fallbackInfo!.summary).toContain('riduzione controllata dei movimenti');
     expect(diag.additionalNotes).toEqual([
       'Nessun esercizio cardio incluso nella composizione selezionata: generato METCON puramente funzionale.'
     ]);
