@@ -19,7 +19,12 @@ import {
 import { isVariantArchived } from '../utils/exerciseSemantics';
 import { useWorkout } from '../context/WorkoutContext';
 import { useToast } from '../context/ToastContext';
-import { generateRandomMetcon, toMetconConfig } from '../utils/metconGenerator';
+import {
+  AnyGeneratedMetcon,
+  generateRandomMetcon,
+  isIntervalGeneratedMetcon,
+  toMetconConfig
+} from '../utils/metconGenerator';
 import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
 import {
   formatMetconGenerationFeedback,
@@ -1402,7 +1407,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
       },
       variants
     );
-    const result = generateRandomMetcon({
+    const result: AnyGeneratedMetcon = generateRandomMetcon({
       mode: 'planned',
       variants,
       inventory: metconInventory,
@@ -1420,10 +1425,14 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   };
 
   const commitGeneratedMetcon = (
-    gen: ReturnType<typeof generateRandomMetcon>,
+    gen: AnyGeneratedMetcon,
     snapshot: RoutineMetconContextSnapshot,
     options?: { clearWarningBanner?: boolean; successMessage?: string }
   ) => {
+    if (isIntervalGeneratedMetcon(gen)) {
+      handleMetconGenerationFailure('invalid_options');
+      return;
+    }
     if (gen.status !== 'complete') {
       handleMetconGenerationFailure(gen.status);
       return;

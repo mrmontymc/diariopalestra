@@ -7,7 +7,11 @@ import {
   MetconEmomMode,
   WorkoutSessionLog
 } from '../types/workout';
-import { generateRandomMetcon } from '../utils/metconGenerator';
+import {
+  AnyGeneratedMetcon,
+  generateRandomMetcon,
+  isIntervalGeneratedMetcon
+} from '../utils/metconGenerator';
 import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
 import {
   formatMetconGenerationFeedback,
@@ -928,7 +932,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
           },
           variants
         );
-    const gen = generateRandomMetcon({
+    const gen: AnyGeneratedMetcon = generateRandomMetcon({
       mode: session ? 'executed' : 'standalone',
       variants,
       inventory: metconInventory,
@@ -937,6 +941,11 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       intensity: metconGenOptions.intensity,
       userLevel: metconGenOptions.userLevel
     });
+    if (isIntervalGeneratedMetcon(gen)) {
+      setMetconUiDiagnostics(prevDiagnostics);
+      setGeneratorFeedbackStatus('invalid_options');
+      return;
+    }
     if (gen.status !== 'complete' || gen.allMovements.length === 0) {
       setMetconUiDiagnostics(prevDiagnostics);
       setGeneratorFeedbackStatus(

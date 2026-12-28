@@ -901,4 +901,177 @@ describe('metconIntervalComposer (M.4.3.4-R5.2.1)', () => {
       expect(mapTemporalFeasibilityToUi(res.temporalFeasibility)).toBeNull();
     });
   });
+
+  describe('I. Mono-cardio opt-in e validazioni (M.4.3.4-R5.2.2-D-R1)', () => {
+    const bikeTimed = makeCandidate({
+      variantId: 'bike_erg_mono',
+      name: 'Assault Bike',
+      primaryPattern: 'cyclic_cardio',
+      isCardio: true,
+      prescriptions: [{ unit: 'secondi', min: 40, max: 40 }],
+    });
+    const squatTimed = makeCandidate({
+      variantId: 'squat_mono_reg',
+      name: 'Air Squat',
+      primaryPattern: 'squat',
+      isCardio: false,
+      prescriptions: [{ unit: 'secondi', min: 30, max: 30 }],
+    });
+
+    it('D-R1-07: compone una sequenza mono-cardio valida con functionalCandidates: [] e allowCardioOnly=true', () => {
+      const res = composeIntervalSequence({
+        functionalCandidates: [],
+        cardioCandidates: [bikeTimed],
+        seed: 'mono_cardio_ok',
+        allowCardioOnly: true,
+        options: {
+          rounds: 3,
+          restMode: 'after_each_station',
+          restAfterSec: 20,
+          includeFinalRest: false,
+        },
+      });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+
+      expect(res.intervalSequence.stations).toHaveLength(1);
+      expect(res.intervalSequence.stations[0].movements[0].variantId).toBe('bike_erg_mono');
+      expect(res.durationSummary.durationEvaluability).toBe('evaluable');
+      expect(res.durationSummary.prescribedDurationSec).toBe(160);
+      expect(buildIntervalExecutionPlan(res.intervalSequence).ok).toBe(true);
+      expect(
+        validateIntervalSequence(res.intervalSequence, {
+          requireStationIds: true,
+          requireStrictMovementPrescriptions: true,
+        })
+      ).toEqual([]);
+    });
+
+    it('D-R1-11: rifiuta functionalCandidates: [] senza opt-in esplicito allowCardioOnly=true', () => {
+      const resDefault = composeIntervalSequence({
+        functionalCandidates: [],
+        cardioCandidates: [bikeTimed],
+        seed: 'mono_cardio_no_optin',
+        options: { rounds: 2 },
+      });
+      expect(resDefault.ok).toBe(false);
+      if (resDefault.ok) return;
+      expect(resDefault.code).toBe('station_composition_failed');
+
+      const resFalse = composeIntervalSequence({
+        functionalCandidates: [],
+        cardioCandidates: [bikeTimed],
+        seed: 'mono_cardio_false_optin',
+        allowCardioOnly: false,
+        options: { rounds: 2 },
+      });
+      expect(resFalse.ok).toBe(false);
+      if (resFalse.ok) return;
+      expect(resFalse.code).toBe('station_composition_failed');
+    });
+
+    it('D-R1-08: rifiuta input completamente vuoti (né funzionali né cardio) anche con allowCardioOnly=true', () => {
+      const res = composeIntervalSequence({
+        functionalCandidates: [],
+        cardioCandidates: [],
+        seed: 'mono_cardio_empty',
+        allowCardioOnly: true,
+        options: { rounds: 2 },
+      });
+      expect(res.ok).toBe(false);
+      if (res.ok) return;
+      expect(res.code).toBe('station_composition_failed');
+
+      const resOmitted = composeIntervalSequence({
+        functionalCandidates: [],
+        seed: 'mono_cardio_omitted',
+        allowCardioOnly: true,
+        options: { rounds: 2 },
+      });
+      expect(resOmitted.ok).toBe(false);
+      if (resOmitted.ok) return;
+      expect(resOmitted.code).toBe('station_composition_failed');
+    });
+
+    it('D-R1-09: rifiuta candidati cardio non validi o non-cardio in modalità mono-cardio', () => {
+      const nonCardioInCardioSlot = makeCandidate({
+        variantId: 'not_cardio_in_slot',
+        name: 'Air Squat Non Cardio',
+        primaryPattern: 'squat',
+        isCardio: false,
+        prescriptions: [{ unit: 'secondi', min: 30, max: 30 }],
+      });
+      const resNonCardio = composeIntervalSequence({
+        functionalCandidates: [],
+        cardioCandidates: [nonCardioInCardioSlot],
+        seed: 'mono_bad_flag',
+        allowCardioOnly: true,
+        options: { rounds: 2 },
+      });
+      expect(resNonCardio.ok).toBe(false);
+      if (resNonCardio.ok) return;
+      expect(resNonCardio.code).toBe('invalid_composer_input');
+
+      const incompatibleCardio = makeCandidate({
+        variantId: 'legacy_cardio_bad',
+        name: 'Legacy Cardio',
+        primaryPattern: 'cyclic_cardio',
+        isCardio: true,
+        allowedFormats: ['amrap'],
+        prescriptions: [{ unit: 'secondi', min: 30, max: 30 }],
+      });
+      const resIncompat = composeIntervalSequence({
+        functionalCandidates: [],
+        cardioCandidates: [incompatibleCardio],
+        seed: 'mono_bad_format',
+        allowCardioOnly: true,
+        options: { rounds: 2 },
+      });
+      expect(resIncompat.ok).toBe(false);
+      if (resIncompat.ok) return;
+      expect(resIncompat.code).toBe('candidate_incompatible');
+
+      const emptyRxCardio = makeCandidate({
+        variantId: 'empty_rx_cardio',
+        name: 'Empty Rx Cardio',
+        primaryPattern: 'cyclic_cardio',
+        isCardio: true,
+        prescriptions: [],
+      });
+      const resEmptyRx = composeIntervalSequence({
+        functionalCandidates: [],
+        cardioCandidates: [emptyRxCardio],
+        seed: 'mono_empty_rx',
+        allowCardioOnly: true,
+        options: { rounds: 2 },
+      });
+      expect(resEmptyRx.ok).toBe(false);
+      if (resEmptyRx.ok) return;
+      expect(resEmptyRx.code).toBe('invalid_composer_input');
+    });
+
+    it('preserva il comportamento precedente su composizione funzionale + cardio e rifiuta allowCardioOnly non booleano', () => {
+      const reg = composeIntervalSequence({
+        functionalCandidates: [squatTimed],
+        cardioCandidates: [bikeTimed],
+        seed: 'mono_regression_mixed',
+        options: { rounds: 2 },
+      });
+      expect(reg.ok).toBe(true);
+      if (!reg.ok) return;
+      expect(reg.intervalSequence.stations).toHaveLength(2);
+      expect(reg.durationSummary.prescribedDurationSec).toBe(140);
+
+      const badFlag = composeIntervalSequence({
+        functionalCandidates: [],
+        cardioCandidates: [bikeTimed],
+        seed: 'mono_bad_optin_type',
+        allowCardioOnly: 'yes' as unknown as boolean,
+        options: { rounds: 2 },
+      });
+      expect(badFlag.ok).toBe(false);
+      if (badFlag.ok) return;
+      expect(badFlag.code).toBe('invalid_composer_input');
+    });
+  });
 });

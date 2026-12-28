@@ -99,6 +99,7 @@ export interface IntervalComposerInput {
   readonly sourceVariants?: readonly ExerciseVariant[];
   readonly generationMetadata?: MetconGenerationMetadata;
   readonly preserveInputOrder?: boolean;
+  readonly allowCardioOnly?: boolean;
 }
 
 export interface IntervalComposerSuccess {
@@ -671,13 +672,21 @@ export function composeIntervalSequence(
     }
   }
 
-  // Validate functional / cardio candidate lists.
+  // Validate optional allowCardioOnly flag (strictly opt-in, default false).
   if (
-    !Array.isArray(input.functionalCandidates) ||
-    input.functionalCandidates.length === 0
+    input.allowCardioOnly !== undefined &&
+    typeof input.allowCardioOnly !== 'boolean'
   ) {
+    return fail('invalid_composer_input', [
+      'allowCardioOnly deve essere un booleano quando specificato.',
+    ]);
+  }
+  const allowCardioOnly = input.allowCardioOnly === true;
+
+  // Validate functional / cardio candidate lists.
+  if (!Array.isArray(input.functionalCandidates)) {
     return fail('station_composition_failed', [
-      'functionalCandidates deve contenere almeno un candidato.',
+      'functionalCandidates deve essere un array.',
     ]);
   }
   const cardioCandidates =
@@ -686,6 +695,20 @@ export function composeIntervalSequence(
     return fail('invalid_composer_input', [
       'cardioCandidates deve essere un array quando specificato.',
     ]);
+  }
+
+  const isMonoCardio = input.functionalCandidates.length === 0;
+  if (isMonoCardio) {
+    if (cardioCandidates.length === 0) {
+      return fail('station_composition_failed', [
+        'Specificare almeno un candidato funzionale o cardio valido.',
+      ]);
+    }
+    if (!allowCardioOnly) {
+      return fail('station_composition_failed', [
+        'functionalCandidates deve contenere almeno un candidato (mono-cardio consentito solo con allowCardioOnly=true).',
+      ]);
+    }
   }
 
   const allInputCandidates: IntervalComposerCandidate[] = [
@@ -734,6 +757,11 @@ export function composeIntervalSequence(
       );
     } else {
       seenVariantIds.add(cand.variantId);
+    }
+    if (isMonoCardio && cand.isCardio !== true) {
+      validationErrors.push(
+        `Candidato "${cand.variantId}": la composizione mono-cardio richiede candidati cardio validi (isCardio=true).`
+      );
     }
   }
 

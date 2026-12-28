@@ -1,203 +1,194 @@
-# M.4.3.4-R5.2.2-D — INTERVAL Generator Pipeline Integration Report
+# M.4.3.4-R5.2.2-D-R1 — INTERVAL Generator Pipeline Integration & Contract Unblocking Report
 
 - **Progetto:** IronTrack (`mrmontymc/diariopalestra`)
 - **Workspace:** `/app/applet`
-- **Fase:** `M.4.3.4-R5.2.2-D` (`ACT — CONTROLLED IMPLEMENTATION`)
+- **Fase:** `M.4.3.4-R5.2.2-D-R1` (`CONTROLLED IMPLEMENTATION` — estensione correttiva di `M.4.3.4-R5.2.2-D`)
 - **Data report:** 2026-12-28
 - **Stato Git:** `NO_GIT` (nessuna cartella `.git`; nessun diff Git simulabile o ispezionabile)
 - **Stato ESLint:** `NO_ESLINT_CONFIG` (`npm run lint` esegue `tsc --noEmit`, non ESLint)
-- **Esito fase:** **`R5.2.2-D — BLOCKED`**
+- **Esito fase:** **`R5.2.2-D-R1 — COMPLETED`**
 
 ---
 
 ## 1. Sintesi esecutiva
 
-Durante l'ispezione preliminare obbligatoria del repository reale prima di qualsiasi modifica applicativa, sono emersi **3 blocchi architetturali e contrattuali dimostrati** che impediscono di implementare fedelmente il contratto di **`M.4.3.4-R5.2.2-D`** restando nel perimetro autorizzato di soli 3 file (`src/utils/metconGenerator.ts`, `src/tests/metconIntervalPipeline.test.ts`, `docs/audit/R5-2-2-D-interval-pipeline-integration-report.md`).
+I 3 blocchi architetturali e contrattuali individuati nella precedente iterazione `M.4.3.4-R5.2.2-D` (`BLOCKED`) sono stati risolti restando rigorosamente nel perimetro autorizzato di **10 file**, senza modificare file READ-ONLY, senza duplicare composer/pipeline/budget e senza introdurre `any` o cast forzati:
 
-In applicazione della regola vincolante di **STOP** (nessun ampliamento autonomo del perimetro, nessuna modifica a file READ-ONLY, nessuna duplicazione del composer o della pipeline, nessun workaround di tipo che nasconda o scarti `IntervalGeneratedMetcon`), **nessun file di codice applicativo o di test è stato modificato**.
-
-Il repository rimane nello stato pulito post-`M.4.3.4-R5.2.2-C-R1`.
-
----
-
-## 2. Perimetro autorizzato vs file modificati
-
-### File autorizzati in fase D
-1. `src/utils/metconGenerator.ts` — **NON modificato** (STOP prima dell'implementazione).
-2. `src/tests/metconIntervalPipeline.test.ts` — **NON modificato** (STOP prima dell'implementazione).
-3. `docs/audit/R5-2-2-D-interval-pipeline-integration-report.md` — **Creato** (questo report).
-
-### File creati / eliminati / modificati
-- **Creati:** `docs/audit/R5-2-2-D-interval-pipeline-integration-report.md`
-- **Modificati:** nessuno
-- **Eliminati:** nessuno
+1. **Composer puro (`composeIntervalSequence`)**: aggiunto supporto **opt-in esplicito** `allowCardioOnly?: boolean` per composizioni mono-cardio (`functionalCandidates: []` con almeno un candidato cardio valido); liste entrambe vuote e candidati non-cardio in modalità mono-cardio continuano a essere rifiutati.
+2. **Contratti di normalizzazione (`metconEngine.ts`, `metconProfiles.ts`)**: `functionalCount` esteso a `0 | 1 | 2 | 3` **esclusivamente** quando `preferredFormat === 'interval'`; i formati legacy (`amrap`, `for_time`, `emom`), `'random'` e omesso restano vincolati a `2 | 3` con errore `invalid_movement_count`.
+3. **Integrazione pipeline comune (`generateRandomMetcon`)**: integrato `composeIntervalSequence()` nel ramo `preferredType: 'interval'` riusando integralmente `filterMetconCandidatesWithDiagnostics()`, `generateMetconCandidateSpace()`, `metconCompositionScorer`, `selectScoredComposition()` (Pareto 5D con `totalScore: null`), `validateGeneratedMetcon()`, cache canonica `v2|interval|...` e budget globale unico `64`, con overload TypeScript sound (`IntervalGeneratedMetcon` per `'interval'`, `GeneratedMetcon` per legacy/`'random'`/omesso, `AnyGeneratedMetcon` per unioni generali).
+4. **Guardie UI minime (3 consumer)**: `MetconGeneratorModal.tsx`, `MetconCustomizerModal.tsx` e `RoutineEditorModal.tsx` tipizzano esplicitamente `AnyGeneratedMetcon` e rifiutano in modo non distruttivo i risultati `isIntervalGeneratedMetcon(...)` senza toccare `toMetconConfig()` / `toMetconResultLog()` (riservati a `R5.2.2-E`).
 
 ---
 
-## 3. Baseline verificata dei moduli a monte (pronti per fase D)
+## 2. Baseline e ambiente di verifica
 
-L'ispezione diretta dei file sorgente conferma che i seguenti componenti approvati nelle fasi precedenti risultano già allineati:
-
-| Modulo | Stato verificato | Riferimenti |
-|---|---|---|
-| D1-A hard filter | **VERIFICATO — pronto** | `src/utils/metconHardFilter.ts:784, 933-951` (`policy.format === 'interval'` esclude `allowedFormats` legacy e `specific_formats_only` privi di `'interval'`) |
-| Adapter candidato INTERVAL | **VERIFICATO — pronto** | `src/utils/metconCandidateAdapter.ts:725-756` (`toIntervalComposerCandidate()`) |
-| Compatibilità composer | **VERIFICATO — allineata a D1-A** | `src/utils/metconIntervalComposer.ts:274-308` (`validateCandidateCompatibility()`) |
-| Mono-cardio opt-in nel space generator | **VERIFICATO — pronto** | `src/utils/metconSpaceGenerator.ts:38, 892-899` (`allowZeroFunctionals?: boolean`) |
-| Mono-cardio opt-in nel selettore Pareto | **VERIFICATO — pronto** | `src/utils/metconCompositionSelector.ts:31, 221-249` (`allowCardioOnly?: boolean`) |
-| Validazione ramo `'interval'` | **VERIFICATO — pronto** | `src/utils/metconValidation.ts:1128, 1157` |
-| Chiave cache canonica + lookup-before-budget | **VERIFICATO — pronto** | `src/utils/metconGenerator.ts` (`v1\|...` legacy / `v2\|interval\|...`, `lookupCached()` + `storeValidationResult()`, budget globale unico `64`) |
-| Coerenza profilo / formato `'interval'` | **VERIFICATO — pronto** | `src/utils/metconTiming.ts:1185, 1190-1206, 1308-1320` (`evaluateProtocolProfileCoherence()` accetta `format: 'interval'`) |
-| Risoluzione time cap `'interval'` | **VERIFICATO — pronto** | `src/utils/metconTiming.ts:653-658` (`resolveMetconTimeCapSec()` delega a `buildIntervalExecutionPlan`) |
+- **Workspace:** `/app/applet`
+- **Stato Git:** `NO_GIT`
+- **ESLint reale:** `NO_ESLINT_CONFIG`
+- **Bundler / Test runner verificati:** `vite v8.3.6`, `PWA v2.0.0` (`generateSW`), `vitest v5.1.2`
+- **Baseline di riferimento:** `M.4.3.4-R5.2.2-C-R1` accettata; `M.4.3.4-R5.2.2-D` inizialmente fermata come `BLOCKED` (baseline `npx tsc --noEmit` exit `0`).
+- **Nota nominale confermata:** l'unica funzione esportata dal composer puro (`src/utils/metconIntervalComposer.ts`) è `composeIntervalSequence()`, non `composeMetconInterval()`.
 
 ---
 
-## 4. Blocchi dimostrati che impongono lo STOP
+## 3. Verifica del perimetro autorizzato (10 file)
 
-### Blocco 1 (P0 — Hard Contract) — `src/utils/metconIntervalComposer.ts` (READ-ONLY) rifiuta `functionalCandidates: []`
-
-- **File e righe:** `src/utils/metconIntervalComposer.ts:675-682`
-- **Codice verificato:**
-  ```ts
-  if (
-    !Array.isArray(input.functionalCandidates) ||
-    input.functionalCandidates.length === 0
-  ) {
-    return fail('station_composition_failed', [
-      'functionalCandidates deve contenere almeno un candidato.',
-    ]);
-  }
-  ```
-- **Impatto sul contratto di fase D:**
-  - `M.4.3.4-R5.2.2-D` richiede di supportare la composizione **mono-cardio** (`functionals: []`, `cardio: <candidato>`, `allowZeroFunctionals: true`, `allowCardioOnly: true`) passando dal composer puro e non tramite una logica parallela.
-  - Il composer puro R5.2.1 rifiuta qualsiasi input con `functionalCandidates.length === 0` restituendo `station_composition_failed`, anche quando `cardioCandidates` contiene un candidato cardio valido e compatibile.
-  - Nota: la roadmap R5.2.2 (`docs/audit/R5-2-2-integration-preimplementation-analysis.md:529`) aveva assunto che il composer fosse già pronto per mono-cardio; la verifica diretta del codice reale smentisce tale assunzione per questo guard esplicito.
-- **Alternative valutate e scartate:**
-  1. *Passare il candidato cardio dentro `input.functionalCandidates`:* **scartata** perché viola la semantica del contratto `IntervalComposerInput` (`functionalCandidates` vs `cardioCandidates`) e maschera il ruolo reale della stazione cardio.
-  2. *Costruire una `MetconIntervalSequenceSpec` mono-cardio dentro `metconGenerator.ts` senza chiamare `composeIntervalSequence()`:* **scartata** perché duplica la responsabilità del composer e viola il divieto esplicito di creare una seconda pipeline.
-  3. *Omettere il supporto mono-cardio:* **scartata** perché viola D3 (`N >= 1` incluso mono-cardio con doppio opt-in) e i criteri di test della fase D.
-
----
-
-### Blocco 2 (P0 — Public Type Contract) — Ritorno `generateRandomMetcon()` vs 3 consumer UI READ-ONLY
-
-- **File e righe coinvolte:**
-  - `src/utils/metconGenerator.ts:221`:
-    ```ts
-    export interface GeneratedMetcon extends LegacyGeneratedMetcon {}
-    ```
-  - `src/utils/metconGenerator.ts:2583`:
-    ```ts
-    export function generateRandomMetcon(options: GeneratorOptions = {}): GeneratedMetcon
-    ```
-  - **3 file UI esplicitamente READ-ONLY** assumono che `generateRandomMetcon()` restituisca sempre il contratto legacy `GeneratedMetcon` (`type: 'amrap' | 'for_time' | 'emom'`, `durationMin: number`, `timeCapSec: number`):
-    1. `src/components/MetconGeneratorModal.tsx:91, 102` — `buildStandaloneGenerationFromSnapshot(): GeneratedMetcon` restituisce direttamente `generateRandomMetcon({ ..., preferredType: snapshot.typeFilter, ... })`.
-    2. `src/components/MetconCustomizerModal.tsx:959-965` — passa direttamente `gen.type` a `setType(...)`, `gen.durationMin` (atteso `number`, non `number | null`) a `setTimeCapMin(...)`, e legge `gen.emomIntervalSec` / `gen.emomMode`.
-    3. `src/components/RoutineEditorModal.tsx:1423, 1441` — dichiara `gen: ReturnType<typeof generateRandomMetcon>` e lo passa direttamente a `toMetconConfig(gen, variants)` (che accetta solo `GeneratedMetcon`, non `AnyGeneratedMetcon`).
-- **Analisi delle alternative in `src/utils/metconGenerator.ts` senza toccare i file UI:**
-  1. *Cambiare il ritorno in `AnyGeneratedMetcon`:* rompe immediatamente `tsc --noEmit` nei 3 file UI READ-ONLY sopra elencati.
-  2. *Overload con `AnyGeneratedMetcon` come ultima firma:* in TypeScript `ReturnType<typeof generateRandomMetcon>` valuta l'**ultima** firma dell'overload; quindi `RoutineEditorModal.tsx:1423` inferisce `AnyGeneratedMetcon` e rompe `tsc --noEmit` su `toMetconConfig(gen, variants)` a riga `1441`.
-  3. *Overload con `GeneratedMetcon` come ultima firma:* una chiamata con una variabile tipizzata `GeneratorOptions` (dove `preferredType?: MetconRuntimeValidationFormat | 'random'`) verrebbe tipizzata in modo **unsound** come `GeneratedMetcon` legacy anche quando a runtime può restituire `IntervalGeneratedMetcon`, mascherando il tipo `'interval'` e violando la regola *«Non introdurre un workaround che nasconda o scarti il risultato INTERVAL»*.
-  4. *Esportare un secondo entrypoint pubblico separato (es. `generateIntervalMetcon`):* devia dal contratto di integrazione nella pipeline comune `generateRandomMetcon()` con `preferredType: 'interval'`, e introduce una seconda superficie pubblica non autorizzata (inoltre `docs/audit/R5-2-2-integration-preimplementation-analysis.md:519` aveva esplicitamente previsto la possibilità di aggiornare in modo sincrono i consumer o decidere il cambio firma pubblica).
-
----
-
-### Blocco 3 (P1 — Request Normalization Contract) — `functionalCount` limitato a `2 | 3` in file READ-ONLY
-
-- **File e righe:**
-  - `src/types/metconEngine.ts:211`: `readonly functionalCount?: 2 | 3;`
-  - `src/types/metconEngine.ts:236`: `readonly functionalCount: 2 | 3 | null;`
-  - `src/utils/metconProfiles.ts:577-589`:
-    ```ts
-    let functionalCount: 2 | 3 | null = null;
-    if (req.functionalCount !== undefined) {
-      if (req.functionalCount !== 2 && req.functionalCount !== 3) {
-        diagnostics.push({
-          code: 'invalid_movement_count',
-          severity: 'error',
-          field: 'functionalCount',
-          message: `Numero movimenti funzionali non valido: atteso 2 o 3, ricevuto "${String(req.functionalCount)}".`,
-        });
-      } else {
-        functionalCount = req.functionalCount;
-      }
-    }
-    ```
-  - `src/utils/metconGenerator.ts:2691-2721` delega a `normalizeMetconGenerationRequest({ ..., functionalCount: options.functionalCount, ... })`.
-- **Impatto sul contratto di fase D:**
-  - Per abilitare `functionalCount: 0` (mono-cardio) e `functionalCount: 1` (mono-funzionale o 1 funzionale + 1 cardio) su `preferredType: 'interval'`, `normalizeMetconGenerationRequest()` e i tipi in `src/types/metconEngine.ts` rifiutano il valore a monte.
-  - Rimuovere `functionalCount` dalla chiamata a `normalizeMetconGenerationRequest()` dentro `metconGenerator.ts` aggirerebbe la single source of truth lasciando `normalizedRequest.functionalCount === null` anche quando l'utente ha richiesto esplicitamente `0` o `1`.
-
----
-
-## 5. Discrepanza nominale registrata (non bloccante)
-
-- Il prompt di fase D fa riferimento al simbolo `composeMetconInterval()`.
-- Nel repository reale l'unica funzione esportata dal composer puro (`src/utils/metconIntervalComposer.ts:643`) è:
-  ```ts
-  export function composeIntervalSequence(
-    input: IntervalComposerInput
-  ): IntervalComposerResult
-  ```
-- La verifica `grep -rnIE 'function compose(Interval|Metcon)' src/utils/` conferma l'assenza di qualsiasi `composeMetconInterval`.
-
----
-
-## 6. Modifiche interne già individuate in `src/utils/metconGenerator.ts` (in attesa di sblocco)
-
-Quando i blocchi sopra saranno autorizzati, le modifiche previste in `src/utils/metconGenerator.ts` sono già circoscritte e chiaramente mappate:
-1. Estendere `GeneratorOptions`:
-   - `preferredType?: MetconRuntimeValidationFormat | 'random'`
-   - `functionalCount?: 0 | 1 | 2 | 3` (solo per `preferredType === 'interval'`; i formati legacy restano vincolati a `2 | 3`)
-   - `allowZeroFunctionals?: boolean` (opt-in esplicito)
-   - `allowCardioOnly?: boolean` (opt-in esplicito)
-2. Mantenere `selectCandidateFormatOrder()` invariata (nessuna auto-selezione di `'interval'` su `'random'` o omesso, decisione D5).
-3. Allargare `nominalCount` e `runControlledFallbackForFormat()` per gestire `targetCount` `0..3` esclusivamente nel ramo `format === 'interval'`, preservando L0/L1/L2, budget globale unico `64`, `globalValidationCache` (`v2|interval|...`) e selezione Pareto a 5 dimensioni con `totalScore: null`.
-4. Chiamare `toIntervalComposerCandidate()` + `composeIntervalSequence()` nella fase di assembly per `format === 'interval'`, propagando `intervalSequence`, `executionPlan`, `intervalDurationSummary`, `timingContract`, `temporalFeasibility` e `profileCoherence` (già pronta in `evaluateProtocolProfileCoherence()`).
-5. Restituire `IntervalGeneratedMetcon` con nullability D2 (`durationMin: number | null`, `timeCapSec: number | null`, zero sentinel `0`) anche sui rami di errore / `inventory_unspecified` / `invalid_options` / `insufficient_candidates` / `missing_cardio` quando `preferredType === 'interval'`.
-6. NON modificare `toMetconConfig()` né `toMetconResultLog()` (riservati a `R5.2.2-E`).
-
----
-
-## 7. Perimetro minimo proposto per sbloccare `M.4.3.4-R5.2.2-D`
-
-Per completare `R5.2.2-D` in modo pulito, type-safe e privo di workaround, si richiede l'autorizzazione esplicita ad aggiungere i seguenti file al perimetro (mantenendo invariati `defaultVariants.ts`, `backupService.ts`, `intervalEngine.ts`, `metconSemanticSnapshot.ts`, `metconCompositionScorer.ts`, `metconValidation.ts`, `metconHardFilter.ts`, `metconSpaceGenerator.ts`, `metconCompositionSelector.ts`):
-
-1. **`src/utils/metconIntervalComposer.ts`** *(fix minimo e mirato)*:
-   - Consentire `functionalCandidates: []` esclusivamente quando `cardioCandidates` contiene almeno 1 candidato valido (`totalCandidates >= 1`), preservando il rifiuto di liste entrambe vuote (`station_composition_failed`) e tutte le invarianti DD-R5.2-01..08.
-   - *(Opzionale: aggiungere 1 test mirato in `src/tests/metconIntervalComposer.test.ts` per la composizione mono-cardio pura.)*
-2. **`src/types/metconEngine.ts`** *(allargamento tipo minimo)*:
-   - Estendere `functionalCount` su `MetconGenerationRequest` / `NormalizedMetconGenerationRequest` a `0 | 1 | 2 | 3` (oppure confermare che `0 | 1` resti accettato nella normalizzazione solo con `preferredFormat === 'interval'`, preservando `invalid_movement_count` per i formati legacy).
-3. **`src/utils/metconProfiles.ts`** *(validazione coerente per `'interval'`)*:
-   - In `normalizeMetconGenerationRequest()`, ammettere `functionalCount` `0 | 1` solo quando `preferredFormat === 'interval'` (mantenendo l'errore `invalid_movement_count` per `amrap` / `for_time` / `emom` / `random` / omesso).
-4. **Decisione esplicita sul contratto pubblico di `generateRandomMetcon()`** — due opzioni:
-   - **Opzione 4A (raccomandata — coerenza totale D2, nessuna ambiguità di tipo):** cambiare il ritorno di `generateRandomMetcon()` in `AnyGeneratedMetcon` (`LegacyGeneratedMetcon | IntervalGeneratedMetcon`) e applicare **guardie TS minime** (nessuna UX R5.3, nessuna modifica a `toMetconConfig`/`toMetconResultLog`) nei 3 caller UI:
-     - `src/components/MetconGeneratorModal.tsx` (guardia `isLegacyGeneratedMetcon`)
-     - `src/components/MetconCustomizerModal.tsx` (guardia `isLegacyGeneratedMetcon`)
-     - `src/components/RoutineEditorModal.tsx` (guardia `isLegacyGeneratedMetcon`)
-   - **Opzione 4B (solo se si vuole rimandare qualsiasi modifica UI a `R5.2.2-E`):** autorizzare un entrypoint puro di transizione o una firma tipizzata esplicita per la fase D, accettando la riconciliazione finale in `R5.2.2-E`. *(Sconsigliata se si desidera un'unica superficie `generateRandomMetcon()` senza duplicazioni.)*
-
-*(Nota: `src/utils/metconGenerator.ts` e `src/tests/metconIntervalPipeline.test.ts` restano già inclusi nel perimetro D.)*
-
----
-
-## 8. Verifiche eseguite in questa sessione
-
-| Verifica | Comando / Attività | Exit code | Risultato |
+| # | File | Stato | Ruolo nella fase `D-R1` |
 |---|---|---|---|
-| Ispezione codice sorgente | `view_file` + `grep` su `metconGenerator.ts`, `metconIntervalComposer.ts`, `metconProfiles.ts`, `metconTiming.ts`, `metconSpaceGenerator.ts`, `metconCompositionSelector.ts`, `metconCandidateAdapter.ts`, `metconHardFilter.ts`, `metconValidation.ts`, `types/metconEngine.ts`, `MetconGeneratorModal.tsx`, `MetconCustomizerModal.tsx`, `RoutineEditorModal.tsx`, `docs/audit/R5-2-2-integration-preimplementation-analysis.md` | `0` | Completata; 3 blocchi reali dimostrati con righe esatte |
-| TypeScript check baseline | `npx tsc --noEmit` | `0` | Superato senza errori (nessuna modifica codice applicativo effettuata) |
+| 1 | `src/utils/metconGenerator.ts` | Modificato | Integrazione ramo `'interval'`, overload sound `generateRandomMetcon()`, validazioni D2/D3/D4/D5, riuso pipeline/cache/budget 64 |
+| 2 | `src/utils/metconIntervalComposer.ts` | Modificato | Opt-in `allowCardioOnly?: boolean` su `IntervalComposerInput` per `functionalCandidates: []` |
+| 3 | `src/types/metconEngine.ts` | Modificato | `functionalCount?: 0 \| 1 \| 2 \| 3` e `functionalCount: 0 \| 1 \| 2 \| 3 \| null` |
+| 4 | `src/utils/metconProfiles.ts` | Modificato | `functionalCount` `0 \| 1` ammesso solo con `preferredFormat === 'interval'` (narrowing senza cast) |
+| 5 | `src/components/MetconGeneratorModal.tsx` | Modificato | Tipizzazione `AnyGeneratedMetcon` e guardia `isIntervalGeneratedMetcon(...)` non distruttiva |
+| 6 | `src/components/MetconCustomizerModal.tsx` | Modificato | Tipizzazione `AnyGeneratedMetcon` e guardia `isIntervalGeneratedMetcon(...)` non distruttiva |
+| 7 | `src/components/RoutineEditorModal.tsx` | Modificato | Tipizzazione `AnyGeneratedMetcon` e guardia `isIntervalGeneratedMetcon(...)` non distruttiva |
+| 8 | `src/tests/metconIntervalPipeline.test.ts` | Modificato | Sezione `8. R5.2.2-D-R1` (8 nuovi test E2E su `generateRandomMetcon({ preferredType: 'interval' })`) |
+| 9 | `src/tests/metconIntervalComposer.test.ts` | Modificato | Sezione `I. Mono-cardio opt-in e validazioni` (5 nuovi test unitari su `composeIntervalSequence()`) |
+| 10 | `docs/audit/R5-2-2-D-interval-pipeline-integration-report.md` | Aggiornato | Questo report conclusivo `R5.2.2-D-R1` |
+
+### File READ-ONLY preservati integralmente (nessuna modifica)
+`metconCandidateAdapter.ts`, `metconValidation.ts`, `intervalEngine.ts`, `metconHardFilter.ts`, `metconSpaceGenerator.ts`, `metconCompositionSelector.ts`, `metconCompositionScorer.ts`, `metconSemanticSnapshot.ts`, `metconTiming.ts`, `backupService.ts`, `defaultVariants.ts` e **tutti** gli altri file di test esistenti (inclusi `metconGeneratorM3291.test.ts` e `routineEditorMetconContextLifecycleB4.test.tsx`).
+
+---
+
+## 4. Dettaglio delle modifiche per intervento (A–D)
+
+### A. `src/utils/metconIntervalComposer.ts`
+- Aggiunto `readonly allowCardioOnly?: boolean;` a `IntervalComposerInput`.
+- Validazione esplicita di tipo booleano quando definito.
+- `functionalCandidates: []` consentito **solo** quando `allowCardioOnly === true` e `cardioCandidates.length > 0`.
+- Input con entrambe le liste vuote rifiutato con `station_composition_failed`.
+- Candidati non-cardio (`isCardio !== true`) in modalità mono-cardio rifiutati con `invalid_composer_input`.
+- Preservati ordinamento deterministico, compatibilità D1-A e contratti R4/R5.1.
+
+### B. `src/types/metconEngine.ts` e `src/utils/metconProfiles.ts`
+- `MetconGenerationRequest.functionalCount` esteso a `0 | 1 | 2 | 3` e `NormalizedMetconGenerationRequest.functionalCount` a `0 | 1 | 2 | 3 | null`.
+- `normalizeMetconGenerationRequest()` ammette `0 | 1` esclusivamente quando `preferredFormat === 'interval'`; per `amrap`, `for_time`, `emom`, `random` o formato omesso emette diagnostica `invalid_movement_count`.
+- Narrowing esplicito basato su confronti di valore (`rawCount === 2 || rawCount === 3`, `isIntervalRequest && (rawCount === 0 || rawCount === 1)`) senza alcun cast.
+
+### C. `src/utils/metconGenerator.ts`
+- Esteso `GeneratorOptions` con:
+  - `preferredType?: MetconRuntimeValidationFormat | 'random'`
+  - `functionalCount?: 0 | 1 | 2 | 3`
+  - `allowZeroFunctionals?: boolean`
+  - `allowCardioOnly?: boolean`
+  - mantenuto `contextAnalysis?: MetconContextAnalysis` (allineato a tutti i consumer e test READ-ONLY).
+- Aggiunti helper interni dedicati al ramo `'interval'`: `buildIntervalFailureResult()`, `buildEffectiveIntervalOptions()`, `buildIntervalTitleAndInstructions()`, `tryExecuteSingleIntervalPipelineSpec()`, `runControlledFallbackForInterval()`.
+- `buildInvalidOptionsResult()` restituisce `IntervalGeneratedMetcon` (`durationMin: null`, `timeCapSec: null`, `isPersistableToRoutine: false`) quando `preferredType === 'interval'` o `resolvedType === 'interval'`.
+- Validazione rigorosa delle opzioni `'interval'`:
+  - `allowZeroFunctionals` e `allowCardioOnly` rifiutati sui formati legacy;
+  - `functionalCount: 0` richiede doppio opt-in (`allowZeroFunctionals === true && allowCardioOnly === true`) e `cardioPolicy !== 'prohibited'`;
+  - rifiuto dell'alias `targetDurationSec` e di conflitti tra `durationMin` e `desiredDurationSec`;
+  - nei rami `inventory_unspecified` / `inventory_invalid` / `inventory_conflicting`, `missing_cardio`, `insufficient_candidates` e `invalid_options`, il formato `'interval'` restituisce `IntervalGeneratedMetcon` con durate `null` (zero sentinel `0`).
+- Overload pubblici **sound** su `generateRandomMetcon`:
+  1. `(options: GeneratorOptions & { preferredType: 'interval' }): IntervalGeneratedMetcon`
+  2. `(options?: GeneratorOptions & { preferredType?: MetconSupportedGeneratorFormat | 'random' }): GeneratedMetcon`
+  3. `(options?: GeneratorOptions): AnyGeneratedMetcon`
+- `selectCandidateFormatOrder()`, `validateCandidateWithGlobalBudget()`, `MetconValidationCache`, budget globale `64`, `toMetconConfig()` e `toMetconResultLog()` lasciati intatti.
+- Correzioni di narrowing TypeScript emerse nella verifica finale (`explicitCount: 2 | 3 | undefined` nel fallback legacy, `invalidComposerError` per correlare il controllo di nullabilità su `lastComposerFailure`, narrowing diretto `options.preferredType === 'interval'` in `filterMetconCandidatesWithDiagnostics`).
+
+### D. Consumer UI (guardie minime)
+- **Perché `isIntervalGeneratedMetcon(gen)` invece di `!isLegacyGeneratedMetcon(gen)`:**
+  - Durante la suite completa è emerso che `src/tests/routineEditorMetconContextLifecycleB4.test.tsx` (READ-ONLY) usa mock `GeneratedMetcon` con `type: 'rounds_cap'` e `type: 'tabata'`.
+  - Poiché `isLegacyGeneratedMetcon()` ammette solo `'amrap' | 'for_time' | 'emom'`, `!isLegacyGeneratedMetcon(gen)` rigettava anche quei mock legacy preesistenti (3 test falliti in `routineEditorMetconContextLifecycleB4.test.tsx`).
+  - L'uso di `if (isIntervalGeneratedMetcon(gen))` restringe il tipo esattamente allo stesso `LegacyGeneratedMetcon` a compile time (grazie all'unione discriminata `AnyGeneratedMetcon = LegacyGeneratedMetcon | IntervalGeneratedMetcon`), blocca ogni risultato `'interval'` a runtime in modo non distruttivo e preserva al 100% i test esistenti.
+- `MetconGeneratorModal.tsx`: gestisce sia l'inizializzazione che `commitGenerationResult` (se esiste già una proposta valida imposta `invalid_options` preservandola; altrimenti restituisce stato esplicito non supportato).
+- `MetconCustomizerModal.tsx`: preserva `prevDiagnostics` e imposta `generatorFeedbackStatus('invalid_options')`.
+- `RoutineEditorModal.tsx`: chiama `handleMetconGenerationFailure('invalid_options')` prima di `toMetconConfig(gen, variants)`.
+
+---
+
+## 5. Invarianti architetturali preservate
+
+| Decisione | Stato | Evidenza |
+|---|---|---|
+| **D1-A** (Hard filter INTERVAL senza toccare catalogo/snapshot/fingerprint) | **PRESERVATA** | Test `D-R1-12/13`: esclude varianti con `allowedFormats` legacy e varianti `conditional`; `defaultVariants.ts` e `formulaVersion = 1` intatti |
+| **D2** (`AnyGeneratedMetcon`, zero sentinel `0`, nessuna durata parziale promossa a totale) | **PRESERVATA** | Test `D-R1-16/17`: `prescription_only` produce `durationMin: null`, `timeCapSec: null`, `isPersistableToRoutine: false`; `timeCapSec: 600` resta distinto da `durationMin: null` con `isPersistableToRoutine: true` |
+| **D3** (`functionalCount: 0..3` su `'interval'`, `2 \| 3` legacy, doppio opt-in mono-cardio) | **PRESERVATA** | Test `D-R1-04/05/06/07/08/09/11` |
+| **D4** (Cardio ammesso in qualsiasi posizione) | **PRESERVATA** | Test `D-R1-10`: stazione cardio valida anche a indice `1` |
+| **D5** (Nessuna auto-selezione di `'interval'`) | **PRESERVATA** | Test `D-R1-01/02/03/14`: `selectCandidateFormatOrder()` intatta; `undefined` e `'random'` non selezionano mai `'interval'` |
+| **D6** (Unico composer `composeIntervalSequence`) | **PRESERVATA** | Nessun composer alternativo né pipeline parallela |
+| **R5.2.2-C-R1** (Cache-before-budget, chiave `v2\|interval\|...`, budget globale `64`) | **PRESERVATA** | Test `R1 A–E` + `D-R1-18/19/20` |
+| **Pareto 5D & `totalScore: null`** | **PRESERVATA** | Test `D-R1-07/23` |
+| **Separazione Fase E** (`toMetconConfig` / `toMetconResultLog` solo legacy) | **PRESERVATA** | Nessuna modifica ai due adapter |
+
+---
+
+## 6. Mappatura test `D-R1-01…24`
+
+### `src/tests/metconIntervalComposer.test.ts` (31/31 test — 5 nuovi in sezione `I`)
+- `D-R1-07`: sequenza mono-cardio valida con `functionalCandidates: []` e `allowCardioOnly: true`.
+- `D-R1-11`: rifiuto `functionalCandidates: []` senza `allowCardioOnly: true`.
+- `D-R1-08`: rifiuto input completamente vuoti anche con `allowCardioOnly: true`.
+- `D-R1-09`: rifiuto candidati non-cardio/invalidi in modalità mono-cardio.
+- Regressione mista + rifiuto `allowCardioOnly` non booleano.
+
+### `src/tests/metconIntervalPipeline.test.ts` (22/22 test — 8 nuovi in sezione `8`, più test `R1 A–E` preesistenti)
+- `D-R1-01/02/03/14`: generazione `'interval'` solo esplicita; legacy, omesso e `'random'` mai `'interval'`.
+- `D-R1-04/05/06/11`: normalizzazione/validazione `functionalCount` `0/1/2/3` e doppio opt-in mono-cardio.
+- `D-R1-07/23`: mono-cardio E2E attraverso `generateRandomMetcon()` con Pareto 5D e `totalScore: null`.
+- `D-R1-10`: cardio accettato in posizione non-0 decisa da `composeIntervalSequence()`.
+- `D-R1-12/13`: enforcement D1-A ed esclusione `conditional`.
+- `D-R1-16/17`: contratto temporale D2 (nessuna promozione parziale, zero sentinel `0`, inventario assente senza sentinel `0`, distinzione `timeCapSec` vs `durationMin`).
+- `D-R1-21/24`: determinismo da seed e tipizzazione pubblica `AnyGeneratedMetcon`.
+- `D-R1-18/19/20`: rispetto del budget globale unico `64` (nessun budget parallelo); copertura cache-hit-at-64 invariata nella sezione `R1 A–E` dello stesso file.
+
+*(Nota fixture: in `buildTimedCardioFixture()` la proprietà non valida `requiredEquipmentAnyOf` e `environment` su `MetconExerciseMetadata` e `isCardio` su `ExerciseVariant` sono state sostituite con il campo reale `category: 'cardio'` verificato in `src/utils/metconCandidateAdapter.ts:466-467`.)*
+
+---
+
+## 7. Audit dei call-site `generateRandomMetcon(` e audit `any` / cast
+
+### Call-site di produzione verificati (`grep -rnIE 'generateRandomMetcon\(' src/ --exclude-dir=node_modules --exclude-dir=tests`)
+1. `src/components/MetconGeneratorModal.tsx:93` — tipizzato `AnyGeneratedMetcon` + guardia `isIntervalGeneratedMetcon`.
+2. `src/components/MetconCustomizerModal.tsx:935` — tipizzato `AnyGeneratedMetcon` + guardia `isIntervalGeneratedMetcon`.
+3. `src/components/RoutineEditorModal.tsx:1410` — tipizzato `AnyGeneratedMetcon` + guardia `isIntervalGeneratedMetcon`.
+
+Tutti i call-site di test esistenti restano verdi senza modifiche grazie agli overload sound di `generateRandomMetcon()`.
+
+### Audit `any` / `as unknown as` sui 7 file sorgente/UI modificati
+Comando: `grep -rnIE '\bas any\b|:\s*any\b|\bas unknown as\b' ...`
+- **Nuovi `any` o `as unknown as` introdotti:** **0**.
+- Occorrenze preesistenti su righe non toccate:
+  - `src/utils/metconProfiles.ts:68` (`cloned as unknown as NormalizedMetconGenerationRequest['inventory']`)
+  - `src/components/RoutineEditorModal.tsx:1894` (`handleDayChange(e.target.value as any)`)
+
+---
+
+## 8. Quality gates realmente eseguiti
+
+| Verifica | Comando esatto | Exit code | Risultato verificato |
+|---|---|---|---|
+| TypeScript | `npx tsc --noEmit` | `0` | Zero errori (incluso `src/tests/*`, perché `tsconfig.json` esclude solo `dist`) |
 | ESLint reale | — | — | **NON ESEGUITO** (`NO_ESLINT_CONFIG`) |
-| Suite Vitest / nuovi test D | — | — | **NON ESEGUITI** (nessuna modifica codice applicativo effettuata; stato precedente post-`C-R1`: `84/84` file, `1213/1213` test **DICHIARATI** dalla fase precedente) |
-| Build di produzione / PWA | — | — | **NON ESEGUITA** (nessuna modifica codice applicativo effettuata; stato precedente post-`C-R1`: exit `0` **DICHIARATO** dalla fase precedente) |
+| Test mirati UI + pipeline + composer | `npx vitest run src/tests/routineEditorMetconContextLifecycleB4.test.tsx src/tests/metconIntervalPipeline.test.ts src/tests/metconIntervalComposer.test.ts src/tests/metconGeneratorModal.test.tsx src/tests/metconHubCustomizerLifecycleB3.test.tsx` | `0` | **`5/5` file, `115/115` test superati** (`36.52s`) |
+| Suite completa Vitest | `npx vitest run` | `0` | **`84/84` file, `1226/1226` test superati** (`286.94s`) |
+| Build di produzione + PWA | `npm run build && ls -la dist/sw.js dist/manifest.webmanifest dist/workbox-*.js` | `0` | `vite v8.3.6`, `1952 modules transformed`, built in `5.55s`; `PWA v2.0.0` (`generateSW`, `20 entries`, `3081.73 KiB`); verificati `dist/manifest.webmanifest` (`613` B), `dist/sw.js` (`5036` B), `dist/workbox-afac4cd2.js` (`174524` B) |
 | Diff Git | — | — | **NON ESEGUITO** (`NO_GIT`) |
 
+### Warning osservati (non bloccanti, preesistenti)
+- `vite.config.ts:89:27`: warning deprecazione `__dirname` con futuro `configLoader: 'native'`.
+- `vite-reporter`: chunk `dist/assets/index-haDsZWfT.js` > 500 kB (`2,581.98 kB` / gzip `626.33 kB`).
+
+### Regressioni riscontrate e risolte nella sessione
+- Durante la prima run della suite completa post-edit, `src/tests/routineEditorMetconContextLifecycleB4.test.tsx` aveva riportato `3` fallimenti causati da `!isLegacyGeneratedMetcon(gen)` che rigettava i mock `rounds_cap` e `tabata`. Risolto sostituendo la guardia con `isIntervalGeneratedMetcon(gen)` in tutti e 3 i consumer UI; ri-verificata l'intera suite `84/84` file, `1226/1226` test con exit `0`.
+
 ---
 
-## 9. Verdetto e STOP obbligatorio
+## 9. Limitazioni e verifiche non eseguite
 
-**`R5.2.2-D — BLOCKED`**
+1. **`NO_GIT`:** nessun diff Git ispezionabile localmente.
+2. **`NO_ESLINT_CONFIG`:** nessun ESLint reale configurato nel progetto (`npm run lint` esegue solo `tsc --noEmit`).
+3. **Nessuna verifica manuale browser / dispositivo reale:** build PWA e generazione di `sw.js`/`manifest.webmanifest` non equivalgono a un test runtime su browser o installazione su smartphone.
+4. **Adapter di persistenza e UI INTERVAL:** `toMetconConfig()`, `toMetconResultLog()` e qualsiasi flusso UX di creazione/esecuzione `'interval'` restano intenzionalmente fuori perimetro (riservati alle fasi successive `R5.2.2-E` / `R5.3`).
 
-- **Motivazione sintetica:** impossibile soddisfare fedelmente il contratto `R5.2.2-D` (mono-cardio via `composeIntervalSequence()`, `functionalCount: 0..3`, ritorno tipizzato `IntervalGeneratedMetcon` senza workaround unsound) restando nel solo perimetro di 3 file senza violare i file esplicitamente READ-ONLY.
-- **Azioni NON effettuate:** nessun file di codice o test modificato, nessun workaround introdotto, `R5.2.2-E` non avviata, nessuna auto-accettazione dichiarata.
-- **STOP** in attesa di decisione esplicita e autorizzazione dell'utente sul perimetro minimo sbloccante (Sezione 7).
+---
+
+## 10. Verdetto finale e STOP
+
+**`R5.2.2-D-R1 — COMPLETED`**
+
+- Tutti i 3 blocchi della precedente fase `D` risultano sbloccati e verificati entro il perimetro autorizzato di 10 file.
+- `npx tsc --noEmit`, suite mirata (`5/5`, `115/115`), suite completa (`84/84`, `1226/1226`) e `npm run build` + verifica artefatti PWA hanno terminato tutti con exit code **`0`**.
+- **STOP obbligatorio:** la fase `M.4.3.4-R5.2.2-E` (e qualsiasi lavoro successivo su persistenza o UI `INTERVAL`) **non** è stata avviata ed è in attesa di revisione e autorizzazione esplicita dell'utente.

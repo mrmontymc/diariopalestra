@@ -208,7 +208,7 @@ export interface MetconGenerationRequest {
   readonly userLevel?: TechnicalComplexityLevel;
   readonly preferredFormat?: MetconProtocolType | 'random';
   readonly durationMin?: number;
-  readonly functionalCount?: 2 | 3;
+  readonly functionalCount?: 0 | 1 | 2 | 3;
   readonly emomMode?: MetconEmomMode;
   readonly emomIntervalSec?: number;
   readonly seed?: string | number;
@@ -233,7 +233,7 @@ export interface NormalizedMetconGenerationRequest {
   readonly userLevelSource: MetconUserLevelSource;
   readonly preferredFormat: MetconProtocolType | 'random' | null;
   readonly durationMin: number | null;
-  readonly functionalCount: 2 | 3 | null;
+  readonly functionalCount: 0 | 1 | 2 | 3 | null;
   readonly emomMode: MetconEmomMode | null;
   readonly emomIntervalSec: number | null;
   readonly seed: string | null;

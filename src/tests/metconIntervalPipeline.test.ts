@@ -19,14 +19,17 @@ import {
   isLegacyGeneratedMetcon,
   validateCandidateWithGlobalBudget,
   type AnyGeneratedMetcon,
+  type GeneratorOptions,
   type IntervalGeneratedMetcon
 } from '../utils/metconGenerator';
+import * as metconScorer from '../utils/metconCompositionScorer';
 import {
   composeIntervalSequence,
   type IntervalComposerCandidate,
   type IntervalComposerSuccess
 } from '../utils/metconIntervalComposer';
 import { createMetconInventoryFromPreset } from '../utils/metconInventory';
+import { normalizeMetconGenerationRequest } from '../utils/metconProfiles';
 import * as metconValidation from '../utils/metconValidation';
 import { validateGeneratedMetcon, type MetconValidationContext } from '../utils/metconValidation';
 
@@ -1457,6 +1460,475 @@ describe('M.4.3.4-R5.2.2-C — Interval Validation, Cache Key, Global Budget 64 
       expect(rBaseRepeat.ok).toBe(true);
       expect(rBaseRepeat.cacheHit).toBe(true);
       expect(budget.used).toBe(3);
+    });
+  });
+
+  describe('8. R5.2.2-D-R1 — Integrazione pipeline generateRandomMetcon() con preferredType="interval"', () => {
+    function buildCatalogWithTimedFunctionalFixture(): ExerciseVariant[] {
+      const timed = getTimedFunctionalFixtureVariant();
+      return [...INITIAL_EXERCISE_VARIANTS, timed];
+    }
+
+    function buildTimedCardioFixture(): ExerciseVariant {
+      const base = getVariant('farmer_walk');
+      return {
+        ...base,
+        id: 'timed_cardio_interval_fixture',
+        name: 'Timed Cardio Interval Fixture',
+        category: 'cardio',
+        primaryPattern: 'cyclic_cardio',
+        defaultUnit: 'secondi',
+        metconMetadata: {
+          ...base.metconMetadata!,
+          eligibility: 'eligible',
+          eligibilityRestrictions: [],
+          allowedFormats: undefined,
+          prescriptions: [{ unit: 'secondi', min: 30, max: 30 }]
+        }
+      };
+    }
+
+    function buildStrictD1ALegacyOnlyVariant(): ExerciseVariant {
+      const base = getVariant('air_squat');
+      return {
+        ...base,
+        id: 'legacy_only_d1a_fixture',
+        name: 'Legacy Only D1-A Fixture',
+        metconMetadata: {
+          ...base.metconMetadata!,
+          eligibility: 'eligible',
+          eligibilityRestrictions: ['specific_formats_only'],
+          allowedFormats: ['amrap', 'for_time'],
+          prescriptions: [{ unit: 'secondi', min: 30, max: 30 }]
+        }
+      };
+    }
+
+    function buildConditionalFixture(): ExerciseVariant {
+      const base = getVariant('air_squat');
+      return {
+        ...base,
+        id: 'conditional_interval_fixture',
+        name: 'Conditional Interval Fixture',
+        metconMetadata: {
+          ...base.metconMetadata!,
+          eligibility: 'conditional',
+          eligibilityRestrictions: ['low_fatigue_context'],
+          allowedFormats: undefined,
+          prescriptions: [{ unit: 'secondi', min: 30, max: 30 }]
+        }
+      };
+    }
+
+    it('D-R1-01/02/03/14: INTERVAL generato solo esplicitamente; legacy, omitted e random non selezionano mai interval', () => {
+      const explicitInterval = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        seed: 'dr1-explicit-iv',
+        inventory: fullGym,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        functionalCount: 2,
+        intervalOptions: { rounds: 2 }
+      });
+      expect(isIntervalGeneratedMetcon(explicitInterval)).toBe(true);
+      expect(isLegacyGeneratedMetcon(explicitInterval)).toBe(false);
+      expect(explicitInterval.status).toBe('complete');
+      expect(explicitInterval.type).toBe('interval');
+      expect(explicitInterval.intervalSequence?.stations.length).toBeGreaterThanOrEqual(2);
+      expect(explicitInterval.generationMetadata?.rulesVersion).toBe('2.3.0');
+      expect(explicitInterval.selectionDiagnostics?.validationAttempts).toBeLessThanOrEqual(
+        METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS
+      );
+      expect((explicitInterval as { intervalState?: unknown }).intervalState).toBeUndefined();
+
+      for (const fmt of ['amrap', 'for_time', 'emom'] as const) {
+        const legacy = generateRandomMetcon({
+          mode: 'standalone',
+          preferredType: fmt,
+          seed: `dr1-legacy-${fmt}`,
+          inventory: fullGym,
+          variants: INITIAL_EXERCISE_VARIANTS,
+          durationMin: 12,
+          functionalCount: 2
+        });
+        expect(isLegacyGeneratedMetcon(legacy)).toBe(true);
+        expect(legacy.type).toBe(fmt);
+        expect(legacy.status).toBe('complete');
+      }
+
+      for (let i = 0; i < 20; i++) {
+        const omitted = generateRandomMetcon({
+          mode: 'standalone',
+          seed: `dr1-omitted-${i}`,
+          inventory: fullGym,
+          variants: INITIAL_EXERCISE_VARIANTS
+        });
+        const random = generateRandomMetcon({
+          mode: 'standalone',
+          preferredType: 'random',
+          seed: `dr1-random-${i}`,
+          inventory: fullGym,
+          variants: INITIAL_EXERCISE_VARIANTS
+        });
+        expect(omitted.type).not.toBe('interval');
+        expect(random.type).not.toBe('interval');
+        expect(isLegacyGeneratedMetcon(omitted)).toBe(true);
+        expect(isLegacyGeneratedMetcon(random)).toBe(true);
+      }
+    });
+
+    it('D-R1-04/05/06/11: normalizzazione e validazione functionalCount 0/1/2/3 e doppio opt-in mono-cardio', () => {
+      // normalizeMetconGenerationRequest: 0 e 1 ammessi solo per interval
+      expect(
+        normalizeMetconGenerationRequest({
+          mode: 'standalone',
+          preferredFormat: 'interval',
+          functionalCount: 0
+        }).ok
+      ).toBe(true);
+      expect(
+        normalizeMetconGenerationRequest({
+          mode: 'standalone',
+          preferredFormat: 'interval',
+          functionalCount: 1
+        }).ok
+      ).toBe(true);
+      expect(
+        normalizeMetconGenerationRequest({
+          mode: 'standalone',
+          preferredFormat: 'amrap',
+          functionalCount: 0
+        }).ok
+      ).toBe(false);
+      expect(
+        normalizeMetconGenerationRequest({
+          mode: 'standalone',
+          preferredFormat: 'emom',
+          functionalCount: 1
+        }).ok
+      ).toBe(false);
+      expect(
+        normalizeMetconGenerationRequest({
+          mode: 'standalone',
+          preferredFormat: 'random',
+          functionalCount: 1
+        }).ok
+      ).toBe(false);
+
+      // Generator: functionalCount 0 senza doppio opt-in rifiutato esplicitamente (zero fallback a 2/3)
+      const missingBoth = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 0,
+        seed: 'dr1-mono-missing-both',
+        inventory: fullGym,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        intervalOptions: { rounds: 2 }
+      });
+      expect(missingBoth.status).toBe('invalid_options');
+      expect(missingBoth.durationMin).toBeNull();
+      expect(missingBoth.timeCapSec).toBeNull();
+
+      const onlyZero = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 0,
+        allowZeroFunctionals: true,
+        seed: 'dr1-mono-only-zero',
+        inventory: fullGym,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        intervalOptions: { rounds: 2 }
+      });
+      expect(onlyZero.status).toBe('invalid_options');
+
+      const onlyCardio = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 0,
+        allowCardioOnly: true,
+        seed: 'dr1-mono-only-cardio',
+        inventory: fullGym,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        intervalOptions: { rounds: 2 }
+      });
+      expect(onlyCardio.status).toBe('invalid_options');
+
+      // Opt-in mono-cardio rifiutati sui formati legacy
+      const legacyOptIn = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'amrap',
+        allowZeroFunctionals: true,
+        allowCardioOnly: true,
+        seed: 'dr1-legacy-optin',
+        inventory: fullGym,
+        variants: INITIAL_EXERCISE_VARIANTS
+      });
+      expect(legacyOptIn.status).toBe('invalid_options');
+
+      // functionalCount: 1 su interval ammesso
+      const oneFunc = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 1,
+        cardioPolicy: 'prohibited',
+        seed: 'dr1-one-func',
+        inventory: fullGym,
+        variants: [getTimedFunctionalFixtureVariant()],
+        intervalOptions: { rounds: 3 }
+      });
+      expect(oneFunc.status).toBe('complete');
+      expect(oneFunc.functionalMovements).toHaveLength(1);
+      expect(oneFunc.cardioMovement).toBeUndefined();
+      expect(oneFunc.intervalSequence?.stations).toHaveLength(1);
+      expect(oneFunc.durationMin).toBe(1.5);
+
+      // functionalCount: 2 e 3 su interval ammessi
+      const twoFunc = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 2,
+        cardioPolicy: 'prohibited',
+        seed: 'dr1-two-func',
+        inventory: fullGym,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        intervalOptions: { rounds: 2 }
+      });
+      expect(twoFunc.status).toBe('complete');
+      expect(twoFunc.functionalMovements).toHaveLength(2);
+
+      const threeFunc = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 3,
+        cardioPolicy: 'prohibited',
+        seed: 'dr1-three-func',
+        inventory: fullGym,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        intervalOptions: { rounds: 2 }
+      });
+      expect(threeFunc.status).toBe('complete');
+      expect(threeFunc.functionalMovements).toHaveLength(3);
+    });
+
+    it('D-R1-07/23: mono-cardio E2E attraverso generateRandomMetcon() preserva Pareto 5D e totalScore=null', () => {
+      const scoreSpy = vi.spyOn(metconScorer, 'scoreComposition');
+      const cardioOnlyCatalog = [buildTimedCardioFixture()];
+
+      const mono = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 0,
+        allowZeroFunctionals: true,
+        allowCardioOnly: true,
+        seed: 'dr1-mono-e2e',
+        inventory: fullGym,
+        variants: cardioOnlyCatalog,
+        intervalOptions: {
+          rounds: 3,
+          restMode: 'after_each_station',
+          restAfterSec: 15,
+          includeFinalRest: false
+        }
+      });
+
+      expect(mono.status).toBe('complete');
+      expect(mono.type).toBe('interval');
+      expect(mono.functionalMovements).toHaveLength(0);
+      expect(mono.cardioMovement?.variantId).toBe('timed_cardio_interval_fixture');
+      expect(mono.allMovements).toHaveLength(1);
+      expect(mono.intervalSequence?.stations).toHaveLength(1);
+      expect(mono.intervalDurationSummary?.durationEvaluability).toBe('evaluable');
+      expect(mono.intervalDurationSummary?.prescribedDurationSec).toBe(120);
+      expect(mono.durationMin).toBe(2);
+      expect(mono.timeCapSec).toBeNull();
+      expect(mono.isPersistableToRoutine).toBe(true);
+      expect(mono.selectionDiagnostics?.validationAttempts).toBeLessThanOrEqual(
+        METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS
+      );
+      expect(scoreSpy).toHaveBeenCalled();
+      for (const ret of scoreSpy.mock.results) {
+        if (ret.type === 'return') {
+          expect(ret.value.totalScore).toBeNull();
+        }
+      }
+    });
+
+    it('D-R1-10: accetta cardio in qualsiasi posizione determinata da composeIntervalSequence (non vincolato a indice 0)', () => {
+      const funcA = { ...getTimedFunctionalFixtureVariant(), id: 'aaa_func_interval', name: 'AAA Func' };
+      const cardioZ = { ...buildTimedCardioFixture(), id: 'zzz_cardio_interval', name: 'ZZZ Cardio' };
+
+      const res = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 1,
+        cardioPolicy: 'required',
+        seed: 'dr1-cardio-pos',
+        inventory: fullGym,
+        variants: [funcA, cardioZ],
+        intervalOptions: { rounds: 2 }
+      });
+      expect(res.status).toBe('complete');
+      expect(res.allMovements).toHaveLength(2);
+      expect(res.allMovements[1].variantId).toBe('zzz_cardio_interval');
+      expect(res.cardioMovement?.variantId).toBe('zzz_cardio_interval');
+    });
+
+    it('D-R1-12/13: applica D1-A (esclude allowedFormats legacy) ed esclude varianti conditional', () => {
+      const legacyOnly = buildStrictD1ALegacyOnlyVariant();
+      const conditionalVar = buildConditionalFixture();
+      const validFunc = getTimedFunctionalFixtureVariant();
+
+      const res = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 1,
+        cardioPolicy: 'prohibited',
+        allowConditional: false,
+        seed: 'dr1-d1a-cond',
+        inventory: fullGym,
+        variants: [legacyOnly, conditionalVar, validFunc],
+        intervalOptions: { rounds: 2 }
+      });
+
+      expect(res.status).toBe('complete');
+      expect(res.allMovements.map(m => m.variantId)).toEqual(['timed_functional_interval_fixture']);
+
+      // Solo conditional bloccata + legacyOnly -> insufficient_candidates senza bypass
+      const blocked = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 1,
+        cardioPolicy: 'prohibited',
+        allowConditional: true,
+        seed: 'dr1-only-blocked',
+        inventory: fullGym,
+        variants: [legacyOnly, conditionalVar],
+        intervalOptions: { rounds: 2 }
+      });
+      expect(blocked.status).toBe('insufficient_candidates');
+      expect(blocked.durationMin).toBeNull();
+      expect(blocked.timeCapSec).toBeNull();
+    });
+
+    it('D-R1-16/17: contratto temporale D2 (nessuna durata totale inventata da parziale/non valutabile, zero sentinel 0, inventario assente senza sentinel 0)', () => {
+      const mixedVariants = buildCatalogWithTimedFunctionalFixture();
+      const partialOrNotEval = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 2,
+        cardioPolicy: 'prohibited',
+        seed: 'dr1-d2-not-eval',
+        inventory: fullGym,
+        variants: mixedVariants,
+        intervalOptions: {
+          rounds: 2,
+          prescriptionUnitMode: 'prescription_only'
+        }
+      });
+      expect(partialOrNotEval.status).toBe('complete');
+      expect(partialOrNotEval.intervalDurationSummary?.durationEvaluability).toBe('not_evaluable');
+      expect(partialOrNotEval.intervalDurationSummary?.prescribedDurationSec).toBeNull();
+      expect(partialOrNotEval.durationMin).toBeNull();
+      expect(partialOrNotEval.timeCapSec).toBeNull();
+      expect(partialOrNotEval.isPersistableToRoutine).toBe(false);
+      expect(partialOrNotEval.persistenceBlockReason).toBeTruthy();
+
+      // Con timeCapSec esplicito resta distinto da durationMin (ancora null!) e diventa persistibile
+      const withCapOnly = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 2,
+        cardioPolicy: 'prohibited',
+        seed: 'dr1-d2-cap-only',
+        inventory: fullGym,
+        variants: mixedVariants,
+        intervalOptions: {
+          rounds: 2,
+          prescriptionUnitMode: 'prescription_only',
+          timeCapSec: 600
+        }
+      });
+      expect(withCapOnly.status).toBe('complete');
+      expect(withCapOnly.durationMin).toBeNull();
+      expect(withCapOnly.timeCapSec).toBe(600);
+      expect(withCapOnly.isPersistableToRoutine).toBe(true);
+
+      // Conflitto durationMin vs desiredDurationSec -> invalid_options senza fallback silenzioso
+      const conflict = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        durationMin: 10,
+        seed: 'dr1-d2-conflict',
+        inventory: fullGym,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        intervalOptions: { desiredDurationSec: 300 }
+      });
+      expect(conflict.status).toBe('invalid_options');
+      expect(conflict.durationMin).toBeNull();
+      expect(conflict.timeCapSec).toBeNull();
+
+      // Inventario non configurato su INTERVAL -> durationMin=null, timeCapSec=null (no sentinel 0)
+      const unconfigured = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        seed: 'dr1-unconfigured',
+        variants: INITIAL_EXERCISE_VARIANTS,
+        intervalOptions: { rounds: 2 }
+      });
+      expect(unconfigured.status).toBe('inventory_unspecified');
+      expect(unconfigured.type).toBe('interval');
+      expect(unconfigured.durationMin).toBeNull();
+      expect(unconfigured.timeCapSec).toBeNull();
+      expect(unconfigured.isPersistableToRoutine).toBe(false);
+    });
+
+    it('D-R1-21/24: determinismo da seed e tipizzazione pubblica AnyGeneratedMetcon coerente', () => {
+      const opts: GeneratorOptions = {
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 2,
+        seed: 'dr1-determinism-seed',
+        inventory: fullGym,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        intervalOptions: { rounds: 3, restMode: 'after_sequence', restAfterSequenceSec: 30 }
+      };
+
+      const a: AnyGeneratedMetcon = generateRandomMetcon(opts);
+      const b: AnyGeneratedMetcon = generateRandomMetcon(opts);
+      expect(isIntervalGeneratedMetcon(a)).toBe(true);
+      expect(isIntervalGeneratedMetcon(b)).toBe(true);
+      if (!isIntervalGeneratedMetcon(a) || !isIntervalGeneratedMetcon(b)) return;
+
+      expect(a.status).toBe('complete');
+      expect(b.status).toBe('complete');
+      expect(a.allMovements).toEqual(b.allMovements);
+      expect(a.intervalSequence).toEqual(b.intervalSequence);
+      expect(a.timingContract).toEqual(b.timingContract);
+      expect(a.intervalDurationSummary).toEqual(b.intervalDurationSummary);
+      expect(a.stationOrderingApplied).toBe(b.stationOrderingApplied);
+      expect(a.selectionDiagnostics?.validationAttempts).toBeLessThanOrEqual(
+        METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS
+      );
+    });
+
+    it('D-R1-18/19/20: integrazione pipeline rispetta budget globale unico 64 e non crea budget paralleli', () => {
+      const res = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 2,
+        seed: 'dr1-budget-check',
+        inventory: fullGym,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        intervalOptions: { rounds: 2 }
+      });
+      expect(res.status).toBe('complete');
+      expect(res.selectionDiagnostics?.maxValidationAttempts).toBe(
+        METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS
+      );
+      expect(res.selectionDiagnostics?.validationAttempts).toBeLessThanOrEqual(
+        METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS
+      );
+      expect(res.selectionDiagnostics?.attemptedFormats).toEqual(['interval']);
     });
   });
 });

@@ -573,18 +573,24 @@ export function normalizeMetconGenerationRequest(
     }
   }
 
-  // Functional count
-  let functionalCount: 2 | 3 | null = null;
+  // Functional count (0 and 1 allowed strictly for explicit 'interval'; legacy formats stay 2 | 3)
+  let functionalCount: 0 | 1 | 2 | 3 | null = null;
   if (req.functionalCount !== undefined) {
-    if (req.functionalCount !== 2 && req.functionalCount !== 3) {
+    const isIntervalRequest = preferredFormat === 'interval';
+    const rawCount = req.functionalCount;
+    if (rawCount === 2 || rawCount === 3) {
+      functionalCount = rawCount;
+    } else if (isIntervalRequest && (rawCount === 0 || rawCount === 1)) {
+      functionalCount = rawCount;
+    } else {
       diagnostics.push({
         code: 'invalid_movement_count',
         severity: 'error',
         field: 'functionalCount',
-        message: `Numero movimenti funzionali non valido: atteso 2 o 3, ricevuto "${String(req.functionalCount)}".`,
+        message: isIntervalRequest
+          ? `Numero movimenti funzionali non valido per INTERVAL: atteso 0, 1, 2 o 3, ricevuto "${String(rawCount)}".`
+          : `Numero movimenti funzionali non valido: atteso 2 o 3, ricevuto "${String(rawCount)}".`,
       });
-    } else {
-      functionalCount = req.functionalCount;
     }
   }
 

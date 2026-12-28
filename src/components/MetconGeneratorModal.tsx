@@ -1,8 +1,10 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import {
+  AnyGeneratedMetcon,
   GeneratedMetcon,
   generateRandomMetcon,
+  isIntervalGeneratedMetcon,
   toMetconConfig,
   toMetconResultLog
 } from '../utils/metconGenerator';
@@ -79,7 +81,7 @@ function buildStandaloneGenerationFromSnapshot(params: {
   inventory: MetconUserInventory | undefined;
   playedVolleyballFriday: boolean;
   variants: ExerciseVariant[];
-}): GeneratedMetcon {
+}): AnyGeneratedMetcon {
   const { snapshot, inventory, playedVolleyballFriday, variants } = params;
   const contextAnalysis = analyzeMetconContext(
     {
@@ -202,6 +204,22 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
         playedVolleyballFriday,
         variants
       });
+      if (isIntervalGeneratedMetcon(generated)) {
+        return {
+          metcon: {
+            ...createInitialUnconfiguredMetcon(metconInventory),
+            status: 'invalid_options',
+            title: 'Formato INTERVAL non supportato in questa vista',
+            instructions:
+              'La vista generatore corrente gestisce solo formati legacy (AMRAP, For Time, EMOM).',
+            error:
+              'Formato INTERVAL non ancora supportato nella UI o persistenza routine.'
+          },
+          diagnostics: null,
+          optionsSnapshot: null,
+          revision: null
+        };
+      }
       if (generated.status === 'complete') {
         proposalRevisionCounterRef.current = 1;
         return {
@@ -283,11 +301,36 @@ export const MetconGeneratorModal: React.FC<MetconGeneratorModalProps> = ({
   proposalStatusRef.current = proposalState.metcon.status;
 
   const commitGenerationResult = (params: {
-    generated: GeneratedMetcon;
+    generated: AnyGeneratedMetcon;
     snapshot: MetconGenerationOptionsSnapshot;
     requestId: number;
   }) => {
     if (!isMountedRef.current || params.requestId !== requestSeqRef.current) {
+      return;
+    }
+
+    if (isIntervalGeneratedMetcon(params.generated)) {
+      const hadValidProposal = proposalStatusRef.current === 'complete';
+      if (hadValidProposal) {
+        setGenerationErrorStatus('invalid_options');
+        return;
+      }
+      proposalStatusRef.current = 'invalid_options';
+      setProposalState({
+        metcon: {
+          ...createInitialUnconfiguredMetcon(metconInventory),
+          status: 'invalid_options',
+          title: 'Formato INTERVAL non supportato in questa vista',
+          instructions:
+            'La vista generatore corrente gestisce solo formati legacy (AMRAP, For Time, EMOM).',
+          error:
+            'Formato INTERVAL non ancora supportato nella UI o persistenza routine.'
+        },
+        diagnostics: null,
+        optionsSnapshot: null,
+        revision: null
+      });
+      setGenerationErrorStatus(null);
       return;
     }
 
