@@ -35,7 +35,10 @@ import type {
   MetconTemporalFeasibilityReport,
   NormalizedMetconGenerationRequest
 } from '../types/metconEngine';
-import type { IntervalExecutionPlan } from './intervalEngine';
+import {
+  buildIntervalExecutionPlan,
+  type IntervalExecutionPlan
+} from './intervalEngine';
 import {
   composeIntervalSequence,
   type IntervalComposerFailure,
@@ -4220,11 +4223,114 @@ export function generateRandomMetcon(
   };
 }
 
+function cloneUnknownPreservingShape<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(item => cloneUnknownPreservingShape(item)) as unknown as T;
+  }
+  const cloned: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (val !== undefined) {
+      cloned[key] = cloneUnknownPreservingShape(val);
+    }
+  }
+  return cloned as T;
+}
+
+function resolveIntervalMovementForPersistence(
+  mov: MetconMovementItem,
+  targetVariants: readonly ExerciseVariant[]
+): MetconMovementItem {
+  // Snapshot-First: preserve any existing snapshot verbatim (S1-R, S1-U, or S3 — including falsy malformed S3).
+  if (mov.semanticSnapshot !== undefined && mov.semanticSnapshot !== null) {
+    return {
+      ...mov,
+      semanticSnapshot: cloneUnknownPreservingShape(mov.semanticSnapshot)
+    };
+  }
+  // Missing snapshot (S2 on freshly generated movement): delegate to canonical ID-only builder.
+  return {
+    ...mov,
+    semanticSnapshot: buildMetconMovementSemanticSnapshot({
+      variantId: mov.variantId,
+      name: mov.name,
+      variants: targetVariants
+    })
+  };
+}
+
+function resolveValidPositiveTimeCapSec(timeCapSec: number | null): number | undefined {
+  return typeof timeCapSec === 'number' &&
+    Number.isFinite(timeCapSec) &&
+    timeCapSec > 0
+    ? timeCapSec
+    : undefined;
+}
+
+function prepareIntervalPersistencePayload(
+  gen: IntervalGeneratedMetcon,
+  targetVariants: readonly ExerciseVariant[],
+  adapterName: 'MetconConfig' | 'MetconResultLog'
+): {
+  plan: IntervalExecutionPlan;
+  clonedSequence: MetconIntervalSequenceSpec;
+  orderedMovements: MetconMovementItem[];
+  validTimeCapSec: number | undefined;
+} {
+  if (!gen.intervalSequence) {
+    throw new Error(
+      `Impossibile convertire in ${adapterName} un Metcon INTERVAL privo di intervalSequence.`
+    );
+  }
+  const planRes = buildIntervalExecutionPlan(gen.intervalSequence);
+  if (!planRes.ok) {
+    const detail = planRes.errors[0] || 'sequenza INTERVAL non valida';
+    throw new Error(
+      `Impossibile convertire in ${adapterName} un Metcon INTERVAL con sequenza non valida: ${detail}`
+    );
+  }
+
+  const orderedStations = [...gen.intervalSequence.stations].sort(
+    (a, b) => a.order - b.order
+  );
+  const clonedStations: MetconStation[] = orderedStations.map(st => ({
+    ...st,
+    movements: st.movements.map(m =>
+      resolveIntervalMovementForPersistence(m, targetVariants)
+    )
+  }));
+  const clonedSequence: MetconIntervalSequenceSpec = {
+    ...gen.intervalSequence,
+    stations: clonedStations
+  };
+  // Separate movement clones so mutating top-level `movements` never mutates `intervalSequence.stations`.
+  const orderedMovements: MetconMovementItem[] = clonedStations.flatMap(st =>
+    st.movements.map(m =>
+      m.semanticSnapshot !== undefined && m.semanticSnapshot !== null
+        ? {
+            ...m,
+            semanticSnapshot: cloneUnknownPreservingShape(m.semanticSnapshot)
+          }
+        : { ...m }
+    )
+  );
+
+  return {
+    plan: planRes.value,
+    clonedSequence,
+    orderedMovements,
+    validTimeCapSec: resolveValidPositiveTimeCapSec(gen.timeCapSec)
+  };
+}
+
 /**
- * Converts a GeneratedMetcon to MetconResultLog for direct workout activation
+ * Converts a GeneratedMetcon (legacy or INTERVAL) to MetconResultLog for direct workout activation.
+ * Does not create `intervalState`, `completionRecord`, or `activeTimerStartedAt` (runtime lifecycle only).
  */
 export function toMetconResultLog(
-  gen: GeneratedMetcon,
+  gen: AnyGeneratedMetcon,
   variants?: readonly ExerciseVariant[]
 ): MetconResultLog {
   if (gen.status !== 'complete') {
@@ -4233,6 +4339,26 @@ export function toMetconResultLog(
     );
   }
   const targetVariants = variants || INITIAL_EXERCISE_VARIANTS;
+  if (isIntervalGeneratedMetcon(gen)) {
+    const { clonedSequence, orderedMovements, validTimeCapSec } =
+      prepareIntervalPersistencePayload(gen, targetVariants, 'MetconResultLog');
+    return {
+      title: gen.title,
+      type: 'interval',
+      movements: orderedMovements,
+      roundsCompleted: 0,
+      partialReps: 0,
+      elapsedTimeSec: 0,
+      sensations: '',
+      instructions: gen.instructions,
+      ...(validTimeCapSec !== undefined ? { timeCapSec: validTimeCapSec } : {}),
+      targetRounds: clonedSequence.rounds,
+      intervalSequence: clonedSequence,
+      ...(gen.generationMetadata
+        ? { generationMetadata: { ...gen.generationMetadata } }
+        : {})
+    };
+  }
   return {
     title: gen.title,
     type: gen.type,
@@ -4262,10 +4388,13 @@ export function toMetconResultLog(
 }
 
 /**
- * Converts a GeneratedMetcon to MetconConfig for routine saving
+ * Converts a GeneratedMetcon (legacy or INTERVAL) to MetconConfig for routine saving.
+ * For INTERVAL (Strategy 1 — Strict D2 + Backup V2 unchanged): requires `isPersistableToRoutine === true`
+ * AND a deterministic finite `prescribedDurationSec > 0` from `buildIntervalExecutionPlan()`; never uses
+ * sentinel `0` and never conflates `timeCapSec` with `durationSec`.
  */
 export function toMetconConfig(
-  gen: GeneratedMetcon,
+  gen: AnyGeneratedMetcon,
   variants?: readonly ExerciseVariant[]
 ): MetconConfig {
   if (gen.status !== 'complete') {
@@ -4274,6 +4403,53 @@ export function toMetconConfig(
     );
   }
   const targetVariants = variants || INITIAL_EXERCISE_VARIANTS;
+  if (isIntervalGeneratedMetcon(gen)) {
+    const { plan, clonedSequence, orderedMovements, validTimeCapSec } =
+      prepareIntervalPersistencePayload(gen, targetVariants, 'MetconConfig');
+
+    if (gen.isPersistableToRoutine !== true) {
+      const reason =
+        gen.persistenceBlockReason ||
+        'sequenza INTERVAL contrassegnata come non persistibile in routine.';
+      throw new Error(
+        `Impossibile convertire in MetconConfig il Metcon INTERVAL: ${reason}`
+      );
+    }
+
+    const summary = plan.durationSummary;
+    const prescribedDurationSec = summary.prescribedDurationSec;
+    const hasDeterministicDuration =
+      summary.durationEvaluability === 'evaluable' &&
+      typeof prescribedDurationSec === 'number' &&
+      Number.isFinite(prescribedDurationSec) &&
+      prescribedDurationSec > 0;
+
+    if (!hasDeterministicDuration) {
+      if (validTimeCapSec !== undefined) {
+        throw new Error(
+          `Impossibile convertire in MetconConfig il Metcon INTERVAL: la sequenza possiede un time cap esplicito (${validTimeCapSec}s) ma nessuna durata prescritta deterministica (durationEvaluability="${summary.durationEvaluability}"). Il contratto corrente vieta sentinel 0 e conflazione tra timeCapSec e durationSec.`
+        );
+      }
+      throw new Error(
+        `Impossibile convertire in MetconConfig il Metcon INTERVAL: durata prescritta non deterministica (durationEvaluability="${summary.durationEvaluability}").`
+      );
+    }
+
+    return {
+      id: gen.id,
+      title: gen.title,
+      type: 'interval',
+      durationSec: prescribedDurationSec,
+      targetRounds: clonedSequence.rounds,
+      ...(validTimeCapSec !== undefined ? { timeCapSec: validTimeCapSec } : {}),
+      intervalSequence: clonedSequence,
+      movements: orderedMovements,
+      instructions: gen.instructions,
+      ...(gen.generationMetadata
+        ? { generationMetadata: { ...gen.generationMetadata } }
+        : {})
+    };
+  }
   return {
     id: gen.id,
     title: gen.title,
