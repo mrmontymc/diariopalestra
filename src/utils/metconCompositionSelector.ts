@@ -242,7 +242,9 @@ function resolveTupleCardios(
 export function getCanonicalScoredCandidateKey(
   entry: ScoredCandidateEntry<ScorableCandidateTuple>
 ): string {
-  return entry.scored.candidateVariantIds.join('|');
+  return [...entry.scored.candidateVariantIds]
+    .sort(compareAsciiStrings)
+    .join('|');
 }
 
 /**
@@ -308,8 +310,8 @@ export function computeParetoFrontier<
   // Deduplicate/sort canonically first so dominance computation is deterministic regardless of input order.
   const sorted = [...items].sort((a, b) =>
     compareAsciiStrings(
-      a.scored.candidateVariantIds.join('|'),
-      b.scored.candidateVariantIds.join('|')
+      [...a.scored.candidateVariantIds].sort(compareAsciiStrings).join('|'),
+      [...b.scored.candidateVariantIds].sort(compareAsciiStrings).join('|')
     )
   );
 
@@ -473,6 +475,8 @@ export function selectScoredComposition<
       !entry.tuple ||
       !entry.scored ||
       entry.scored.totalScore !== null ||
+      typeof entry.scored.hasCardio !== 'boolean' ||
+      !Array.isArray(entry.scored.candidateVariantIds) ||
       !Array.isArray(entry.tuple.functionals)
     ) {
       continue;
@@ -490,6 +494,11 @@ export function selectScoredComposition<
       continue;
     }
     if (functionals.length === 0 && !isAllowCardioOnly) {
+      continue;
+    }
+
+    const tupleHasCardio = cardios.length > 0;
+    if (entry.scored.hasCardio !== tupleHasCardio) {
       continue;
     }
 
@@ -526,6 +535,30 @@ export function selectScoredComposition<
       seenIds.add(c.variantId);
     }
     if (!validMovements) continue;
+
+    // Validate exact set equality (order-independent, zero duplicates, zero missing/extra IDs)
+    // between tuple movement variantIds and scored.candidateVariantIds without mutating scored.
+    const scoredIds = entry.scored.candidateVariantIds;
+    if (scoredIds.length !== seenIds.size) {
+      continue;
+    }
+    const scoredIdSet = new Set<string>();
+    let consistentScoredIds = true;
+    for (const id of scoredIds) {
+      if (
+        typeof id !== 'string' ||
+        id.length === 0 ||
+        scoredIdSet.has(id) ||
+        !seenIds.has(id)
+      ) {
+        consistentScoredIds = false;
+        break;
+      }
+      scoredIdSet.add(id);
+    }
+    if (!consistentScoredIds || scoredIdSet.size !== seenIds.size) {
+      continue;
+    }
 
     structurallyValid.push({
       entry,

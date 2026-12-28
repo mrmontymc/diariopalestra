@@ -1388,5 +1388,350 @@ describe('MCP-2-B — Multi-Cardinality Pareto & Discrete Cross-Partition Select
   });
 });
 
+describe('MCP-2-B-R1 — Candidate Tuple / Scored Result Consistency Validation', () => {
+  function makeConsistentScored(params: {
+    variantIds: readonly string[];
+    hasCardio: boolean;
+    scoreValue?: number;
+  }): ScoredCompositionResult {
+    const v = params.scoreValue ?? 0.8;
+    return {
+      totalScore: null,
+      hasCardio: params.hasCardio,
+      candidateVariantIds: [...params.variantIds],
+      summaryRationale: [],
+      breakdown: {
+        motorPattern: makeDim(v, 'fully_evaluable'),
+        muscleDistribution: makeDim(v, 'fully_evaluable'),
+        jointSpinalStress: makeDim(v, 'fully_evaluable'),
+        profileAffinity: makeDim(v, 'fully_evaluable'),
+        contextSynergy: { ...makeDim(null, 'not_applicable'), contextMode: 'none' },
+      },
+    };
+  }
+
+  const fnA = makeCandidate('r1_fn_a', false);
+  const fnB = makeCandidate('r1_fn_b', false);
+  const cr1 = makeCandidate('r1_cr_1', true);
+  const cr2 = makeCandidate('r1_cr_2', true);
+
+  it('1. excludes entry when tuple has two cardios but scored.hasCardio is false', () => {
+    const badEntry: ScoredCandidateEntry = {
+      tuple: { functionals: [fnA, fnB], cardios: [cr1, cr2] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_cr_1', 'r1_cr_2', 'r1_fn_a', 'r1_fn_b'],
+        hasCardio: false,
+      }),
+    };
+
+    const res = selectScoredComposition({
+      candidates: [badEntry],
+      seed: 'r1_two_cardio_false',
+    });
+
+    expect(res.selected).toBeNull();
+    expect(res.diagnostics.validCount).toBe(0);
+    expect(res.diagnostics.selectedHasCardio).toBe(false);
+  });
+
+  it('2. excludes entry when tuple has no cardio but scored.hasCardio is true', () => {
+    const badEntry: ScoredCandidateEntry = {
+      tuple: { functionals: [fnA, fnB], cardios: [] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_fn_a', 'r1_fn_b'],
+        hasCardio: true,
+      }),
+    };
+
+    const res = selectScoredComposition({
+      candidates: [badEntry],
+      seed: 'r1_no_cardio_true',
+    });
+
+    expect(res.selected).toBeNull();
+    expect(res.diagnostics.validCount).toBe(0);
+    expect(res.diagnostics.selectedHasCardio).toBe(false);
+  });
+
+  it('3. excludes entry when a functional movement ID is missing from candidateVariantIds', () => {
+    const missingFnEntry: ScoredCandidateEntry = {
+      tuple: { functionals: [fnA, fnB], cardios: [cr1] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_cr_1', 'r1_fn_a'],
+        hasCardio: true,
+      }),
+    };
+
+    const res = selectScoredComposition({
+      candidates: [missingFnEntry],
+      seed: 'r1_missing_fn',
+    });
+
+    expect(res.selected).toBeNull();
+    expect(res.diagnostics.validCount).toBe(0);
+  });
+
+  it('4. excludes entry when a cardio ID is missing from candidateVariantIds', () => {
+    const missingCardioEntry: ScoredCandidateEntry = {
+      tuple: { functionals: [fnA, fnB], cardios: [cr1, cr2] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_cr_1', 'r1_fn_a', 'r1_fn_b'],
+        hasCardio: true,
+      }),
+    };
+
+    const res = selectScoredComposition({
+      candidates: [missingCardioEntry],
+      seed: 'r1_missing_cardio',
+    });
+
+    expect(res.selected).toBeNull();
+    expect(res.diagnostics.validCount).toBe(0);
+  });
+
+  it('5. excludes entry when candidateVariantIds contains an extra ID', () => {
+    const extraIdEntry: ScoredCandidateEntry = {
+      tuple: { functionals: [fnA, fnB], cardios: [cr1] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_cr_1', 'r1_extra_ghost', 'r1_fn_a', 'r1_fn_b'],
+        hasCardio: true,
+      }),
+    };
+
+    const res = selectScoredComposition({
+      candidates: [extraIdEntry],
+      seed: 'r1_extra_id',
+    });
+
+    expect(res.selected).toBeNull();
+    expect(res.diagnostics.validCount).toBe(0);
+  });
+
+  it('6. excludes entry when candidateVariantIds contains a duplicate ID', () => {
+    const duplicateExtraLengthEntry: ScoredCandidateEntry = {
+      tuple: { functionals: [fnA, fnB], cardios: [cr1] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_cr_1', 'r1_fn_a', 'r1_fn_a', 'r1_fn_b'],
+        hasCardio: true,
+      }),
+    };
+    const duplicateSameLengthEntry: ScoredCandidateEntry = {
+      tuple: { functionals: [fnA, fnB], cardios: [cr1] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_cr_1', 'r1_fn_a', 'r1_fn_a'],
+        hasCardio: true,
+      }),
+    };
+
+    const res = selectScoredComposition({
+      candidates: [duplicateExtraLengthEntry, duplicateSameLengthEntry],
+      seed: 'r1_duplicate_id',
+    });
+
+    expect(res.selected).toBeNull();
+    expect(res.diagnostics.validCount).toBe(0);
+  });
+
+  it('7. accepts entry with identical IDs in a different order without mutating scored data', () => {
+    const reversedIds = ['r1_fn_b', 'r1_cr_1', 'r1_fn_a'];
+    const unorderedIdsEntry: ScoredCandidateEntry = {
+      tuple: { functionals: [fnB, fnA], cardios: [cr1] },
+      scored: makeConsistentScored({
+        variantIds: reversedIds,
+        hasCardio: true,
+      }),
+    };
+
+    const res = selectScoredComposition({
+      candidates: [unorderedIdsEntry],
+      seed: 'r1_unordered_valid',
+    });
+
+    expect(res.selected).not.toBeNull();
+    expect(res.diagnostics.validCount).toBe(1);
+    expect(res.diagnostics.selectedHasCardio).toBe(true);
+    // Scored data is not silently rewritten or mutated
+    expect(res.selected?.scored.candidateVariantIds).toEqual(reversedIds);
+    expect(res.selected?.scored.totalScore).toBeNull();
+  });
+
+  it('8. accepts valid legacy single-cardio tuple and rejects inconsistent legacy single-cardio scoring', () => {
+    const validLegacy: ScoredCandidateEntry<{
+      readonly functionals: readonly MetconCandidate[];
+      readonly cardio?: MetconCandidate;
+    }> = {
+      tuple: { functionals: [fnA, fnB], cardio: cr1 },
+      scored: makeConsistentScored({
+        variantIds: ['r1_cr_1', 'r1_fn_a', 'r1_fn_b'],
+        hasCardio: true,
+      }),
+    };
+    const inconsistentLegacyFlag: ScoredCandidateEntry<{
+      readonly functionals: readonly MetconCandidate[];
+      readonly cardio?: MetconCandidate;
+    }> = {
+      tuple: { functionals: [fnA, fnB], cardio: cr1 },
+      scored: makeConsistentScored({
+        variantIds: ['r1_cr_1', 'r1_fn_a', 'r1_fn_b'],
+        hasCardio: false,
+      }),
+    };
+    const inconsistentLegacyMissingId: ScoredCandidateEntry<{
+      readonly functionals: readonly MetconCandidate[];
+      readonly cardio?: MetconCandidate;
+    }> = {
+      tuple: { functionals: [fnA, fnB], cardio: cr1 },
+      scored: makeConsistentScored({
+        variantIds: ['r1_fn_a', 'r1_fn_b'],
+        hasCardio: true,
+      }),
+    };
+
+    const res = selectScoredComposition({
+      candidates: [inconsistentLegacyFlag, inconsistentLegacyMissingId, validLegacy],
+      seed: 'r1_legacy_valid',
+    });
+
+    expect(res.diagnostics.validCount).toBe(1);
+    expect(res.selected).not.toBeNull();
+    expect(res.selected?.scored.hasCardio).toBe(true);
+    expect(res.diagnostics.selectedHasCardio).toBe(true);
+    expect(res.diagnostics.selectedPartition).toEqual({
+      functionalCount: 2,
+      cardioCount: 1,
+    });
+  });
+
+  it('9. selects exclusively among consistent entries when mixed with inconsistent higher-scoring entries and keeps selectedHasCardio aligned', () => {
+    const inconsistentHigherCardio: ScoredCandidateEntry = {
+      tuple: { functionals: [fnA, fnB], cardios: [cr1, cr2] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_cr_1', 'r1_fn_a', 'r1_fn_b'], // missing cr2!
+        hasCardio: true,
+        scoreValue: 0.99,
+      }),
+    };
+    const inconsistentHigherNonCardioFlag: ScoredCandidateEntry = {
+      tuple: { functionals: [fnA, fnB], cardios: [] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_fn_a', 'r1_fn_b'],
+        hasCardio: true, // mismatch with cardios: []
+        scoreValue: 0.99,
+      }),
+    };
+    const validNonCardio: ScoredCandidateEntry = {
+      tuple: { functionals: [fnA, fnB], cardios: [] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_fn_a', 'r1_fn_b'],
+        hasCardio: false,
+        scoreValue: 0.72,
+      }),
+    };
+    const validWithCardio: ScoredCandidateEntry = {
+      tuple: { functionals: [fnA, fnB], cardios: [cr1] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_cr_1', 'r1_fn_a', 'r1_fn_b'],
+        hasCardio: true,
+        scoreValue: 0.75,
+      }),
+    };
+
+    const resCardio = selectScoredComposition({
+      candidates: [
+        inconsistentHigherCardio,
+        inconsistentHigherNonCardioFlag,
+        validNonCardio,
+        validWithCardio,
+      ],
+      cardioPolicy: 'prefer_if_available',
+      seed: 'r1_mixed_pool',
+    });
+
+    expect(resCardio.diagnostics.evaluatedCount).toBe(4);
+    expect(resCardio.diagnostics.validCount).toBe(2);
+    expect(resCardio.selected?.scored.candidateVariantIds).toEqual([
+      'r1_cr_1',
+      'r1_fn_a',
+      'r1_fn_b',
+    ]);
+    expect(resCardio.selected?.scored.hasCardio).toBe(true);
+    expect(resCardio.diagnostics.selectedHasCardio).toBe(true);
+
+    const resNoCardioOnlyValid = selectScoredComposition({
+      candidates: [inconsistentHigherNonCardioFlag, validNonCardio],
+      seed: 'r1_mixed_non_cardio',
+    });
+    expect(resNoCardioOnlyValid.diagnostics.validCount).toBe(1);
+    expect(resNoCardioOnlyValid.selected?.scored.hasCardio).toBe(false);
+    expect(resNoCardioOnlyValid.diagnostics.selectedHasCardio).toBe(false);
+  });
+
+  it('10. remains strictly deterministic across different candidate and variantId input orders', () => {
+    const fnC = makeCandidate('r1_fn_c', false);
+    const fnD = makeCandidate('r1_fn_d', false);
+
+    const validOneA: ScoredCandidateEntry = {
+      tuple: { functionals: [fnA, fnB], cardios: [cr1] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_cr_1', 'r1_fn_a', 'r1_fn_b'],
+        hasCardio: true,
+        scoreValue: 0.85,
+      }),
+    };
+    const validOneB: ScoredCandidateEntry = {
+      tuple: { functionals: [fnB, fnA], cardios: [cr1] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_fn_b', 'r1_fn_a', 'r1_cr_1'],
+        hasCardio: true,
+        scoreValue: 0.85,
+      }),
+    };
+
+    const validTwoA: ScoredCandidateEntry = {
+      tuple: { functionals: [fnC, fnD], cardios: [cr2] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_cr_2', 'r1_fn_c', 'r1_fn_d'],
+        hasCardio: true,
+        scoreValue: 0.85,
+      }),
+    };
+    const validTwoB: ScoredCandidateEntry = {
+      tuple: { functionals: [fnD, fnC], cardios: [cr2] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_fn_d', 'r1_cr_2', 'r1_fn_c'],
+        hasCardio: true,
+        scoreValue: 0.85,
+      }),
+    };
+
+    const invalidNoise: ScoredCandidateEntry = {
+      tuple: { functionals: [fnA, fnC], cardios: [cr1, cr2] },
+      scored: makeConsistentScored({
+        variantIds: ['r1_cr_1', 'r1_fn_a', 'r1_fn_c'],
+        hasCardio: false,
+        scoreValue: 0.99,
+      }),
+    };
+
+    const rFwd = selectScoredComposition({
+      candidates: [invalidNoise, validOneA, validTwoA],
+      seed: 'r1_det_seed_42',
+    });
+    const rRev = selectScoredComposition({
+      candidates: [validTwoB, validOneB, invalidNoise],
+      seed: 'r1_det_seed_42',
+    });
+
+    expect(rFwd.diagnostics.validCount).toBe(2);
+    expect(rRev.diagnostics.validCount).toBe(2);
+    expect([...rFwd.selected!.scored.candidateVariantIds].sort()).toEqual(
+      [...rRev.selected!.scored.candidateVariantIds].sort()
+    );
+    expect(rFwd.diagnostics.selectedHasCardio).toBe(rRev.diagnostics.selectedHasCardio);
+    expect(rFwd.diagnostics.selectedPartition).toEqual(rRev.diagnostics.selectedPartition);
+  });
+});
+
+
 
 
