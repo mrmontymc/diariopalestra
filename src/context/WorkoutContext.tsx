@@ -1905,7 +1905,11 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
                   ? mc.durationSec
                   : undefined
                 : mcType === 'interval'
-                ? mc.timeCapSec || (mc.durationSec > 0 ? mc.durationSec : undefined)
+                ? typeof mc.timeCapSec === 'number' &&
+                  Number.isFinite(mc.timeCapSec) &&
+                  mc.timeCapSec > 0
+                  ? mc.timeCapSec
+                  : undefined
                 : mc.timeCapSec || mc.durationSec;
             const clonedIntervalSeq =
               mcType === 'interval' ? cloneIntervalSequence(mc.intervalSequence) : undefined;
@@ -2121,6 +2125,35 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     session: WorkoutSessionLog,
     options?: { title?: string; dayKey?: WorkoutRoutine['dayKey'] }
   ): WorkoutRoutine => {
+    let validatedIntervalDurationSec: number | null = null;
+    if (session.metconLog?.type === 'interval') {
+      const m = session.metconLog;
+      if (!m.intervalSequence) {
+        throw new Error(
+          'Impossibile salvare come scheda riutilizzabile: sequenza INTERVAL mancante. La sessione può rimanere nello storico, ma non può essere trasformata in una routine riutilizzabile finché la durata prescritta non è deterministica.'
+        );
+      }
+      const intervalPlanRes = buildIntervalExecutionPlan(m.intervalSequence);
+      if (!intervalPlanRes.ok) {
+        const firstError = intervalPlanRes.errors[0] || 'sequenza INTERVAL non valida';
+        throw new Error(
+          `Impossibile salvare come scheda riutilizzabile (${firstError}). La sessione può rimanere nello storico, ma non può essere trasformata in una routine riutilizzabile finché la durata prescritta non è deterministica.`
+        );
+      }
+      const summary = intervalPlanRes.value.durationSummary;
+      if (
+        summary.durationEvaluability !== 'evaluable' ||
+        typeof summary.prescribedDurationSec !== 'number' ||
+        !Number.isFinite(summary.prescribedDurationSec) ||
+        summary.prescribedDurationSec <= 0
+      ) {
+        throw new Error(
+          'Questa sessione INTERVAL non ha una durata prescritta deterministica: la sessione può rimanere nello storico, ma non può essere trasformata in una routine riutilizzabile finché la durata prescritta non è deterministica.'
+        );
+      }
+      validatedIntervalDurationSec = summary.prescribedDurationSec;
+    }
+
     const dayLabels: Record<WorkoutRoutine['dayKey'], string> = {
       lun: 'Lunedì',
       mar: 'Martedì',
@@ -2212,10 +2245,6 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       metcon: session.metconLog
         ? (() => {
             const m = session.metconLog;
-            const intervalPlanRes =
-              m.type === 'interval' && m.intervalSequence
-                ? buildIntervalExecutionPlan(m.intervalSequence)
-                : null;
             const resolvedDurationSec =
               m.type === 'free'
                 ? 0
@@ -2226,24 +2255,25 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
                 : m.type === 'tabata'
                 ? getTabataTotalDurationSec(m) ?? 0
                 : m.type === 'interval'
-                ? intervalPlanRes?.ok
-                  ? intervalPlanRes.value.durationSummary.prescribedDurationSec ?? 0
-                  : 0
+                ? (validatedIntervalDurationSec as number)
                 : getEffectiveMetconTimeCapSec(m) ?? 0;
+            const resolvedRoutineTimeCapSec =
+              m.type === 'free'
+                ? undefined
+                : m.type === 'for_time' || m.type === 'interval'
+                ? typeof m.timeCapSec === 'number' &&
+                  Number.isFinite(m.timeCapSec) &&
+                  m.timeCapSec > 0
+                  ? m.timeCapSec
+                  : undefined
+                : m.timeCapSec;
             return {
               id: `metcon_${uid}`,
               title: m.title,
               type: m.type,
               durationSec: resolvedDurationSec,
               targetRounds: m.type === 'free' ? undefined : m.targetRounds,
-              timeCapSec:
-                m.type === 'free'
-                  ? undefined
-                  : m.type === 'for_time'
-                  ? m.timeCapSec && m.timeCapSec > 0
-                    ? m.timeCapSec
-                    : undefined
-                  : m.timeCapSec,
+              timeCapSec: resolvedRoutineTimeCapSec,
               emomIntervalSec: m.type === 'emom' ? m.emomIntervalSec : undefined,
               ...(m.type === 'emom' && m.emomMode !== undefined
                 ? { emomMode: m.emomMode }

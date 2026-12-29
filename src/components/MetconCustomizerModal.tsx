@@ -728,8 +728,13 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       rpe: currentMetcon?.rpe,
       finishedBeforeCap: isSwitchingProtocolWithInterval ? false : preservedFinishedBeforeCap,
       timeCapSec:
-        type === 'interval' && intervalPlanRes?.ok
-          ? intervalPlanRes.value.durationSummary.prescribedDurationSec ?? undefined
+        type === 'interval'
+          ? currentMetcon?.type === 'interval' &&
+            typeof currentMetcon.timeCapSec === 'number' &&
+            Number.isFinite(currentMetcon.timeCapSec) &&
+            currentMetcon.timeCapSec > 0
+            ? currentMetcon.timeCapSec
+            : undefined
           : timeCapSec,
       targetRounds: type === 'interval' ? undefined : nextTargetRounds,
       emomIntervalSec: type === 'emom' ? emomIntervalSec : undefined,

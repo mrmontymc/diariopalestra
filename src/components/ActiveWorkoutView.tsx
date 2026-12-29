@@ -3834,10 +3834,22 @@ export const ActiveWorkoutView: React.FC = () => {
             : activeSession;
 
           if (isCustomEmptySession && saveAlsoAsRoutine && !isSessionEmpty) {
-            saveSessionAsRoutine(sessionForSave, {
-              title: finalTitle,
-              dayKey: saveRoutineDayKey
-            });
+            try {
+              saveSessionAsRoutine(sessionForSave, {
+                title: finalTitle,
+                dayKey: saveRoutineDayKey
+              });
+            } catch (err) {
+              const message =
+                err instanceof Error && err.message.trim().length > 0
+                  ? err.message
+                  : 'La sessione può rimanere nello storico, ma non può essere trasformata in una routine riutilizzabile finché la durata prescritta non è deterministica.';
+              showToast({
+                tone: 'warning',
+                title: 'Scheda non salvata',
+                message
+              });
+            }
           }
 
           const hasExecutedMetcon = Boolean(
