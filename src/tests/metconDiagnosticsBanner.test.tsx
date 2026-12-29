@@ -8,7 +8,12 @@ import type {
   MetconProtocolProfileCoherenceReport
 } from '../types/metconEngine';
 import { MetconGenerationDiagnosticsBanner } from '../components/MetconGenerationOptionsPanel';
-import type { GeneratedMetcon } from '../utils/metconGenerator';
+import {
+  generateRandomMetcon,
+  type GeneratedMetcon
+} from '../utils/metconGenerator';
+import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
+import { createMetconInventoryFromPreset } from '../utils/metconInventory';
 import {
   extractMetconUiDiagnostics,
   METCON_STALE_OPTIONS_MESSAGE,
@@ -716,6 +721,80 @@ describe('FASE M.4.3.3.7-B1 — D3 notice e reset dettagli per revisione propost
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
     expect(screen.getByTestId('combo-profile-source')).toBeInTheDocument();
     expect(screen.getByTestId('combo-diagnostics-details-toggle')).toBeInTheDocument();
+  });
+
+  it('MCP-3-D: visualizza esattamente una volta la nota informativa EMOM all_movements 6 movimenti in Dettagli analisi senza bloccare l esito', () => {
+    const fullGym = createMetconInventoryFromPreset('full_gym');
+    const gen = generateRandomMetcon({
+      variants: INITIAL_EXERCISE_VARIANTS,
+      inventory: fullGym,
+      preferredType: 'emom',
+      emomMode: 'all_movements',
+      emomIntervalSec: 60,
+      functionalCount: 6,
+      cardioPolicy: 'prohibited',
+      durationMin: 12,
+      seed: 'mcp3d-ui-banner-all6'
+    });
+    expect(gen.status).toBe('complete');
+
+    const diag = extractMetconUiDiagnostics(gen);
+    expect(diag).not.toBeNull();
+    expect(diag?.generationOutcome.isComplete).toBe(true);
+
+    render(
+      <MetconGenerationDiagnosticsBanner
+        diagnostics={diag}
+        proposalRevision="mcp3d-all6"
+        testIdPrefix="mcp3d"
+      />
+    );
+
+    const toggle = screen.getByTestId('mcp3d-diagnostics-details-toggle');
+    fireEvent.click(toggle);
+
+    const notesSection = screen.getByTestId('mcp3d-details-notes');
+    const matchingItems = within(notesSection)
+      .getAllByRole('listitem')
+      .filter(el =>
+        el.textContent?.includes('Nota informativa EMOM (all_movements con 6 movimenti)')
+      );
+    expect(matchingItems).toHaveLength(1);
+    expect(matchingItems[0]).toHaveTextContent('10 s');
+    expect(matchingItems[0].textContent).not.toMatch(/pericolos|non sicur|arresto automatico/i);
+
+    const detailsRegion = screen.getByTestId('mcp3d-diagnostics-details');
+    expect(detailsRegion).toHaveTextContent('Finestra per movimento');
+    expect(detailsRegion).toHaveTextContent('10 s');
+  });
+
+  it('MCP-3-D: il pannello temporale con timeCapSec non dichiara arresto automatico live', () => {
+    const diag = extractMetconUiDiagnostics(
+      makeBaseGeneratedMetcon({
+        type: 'for_time',
+        durationMin: 12,
+        timeCapSec: 720,
+        temporalFeasibility: makeContinuousTemporal({
+          protocolType: 'for_time',
+          durationMin: 12,
+          timeCapSec: 720
+        })
+      })
+    );
+    expect(diag).not.toBeNull();
+
+    render(
+      <MetconGenerationDiagnosticsBanner
+        diagnostics={diag}
+        proposalRevision="mcp3d-cap"
+        testIdPrefix="cap"
+      />
+    );
+    fireEvent.click(screen.getByTestId('cap-diagnostics-details-toggle'));
+    const temporalSection = screen.getByTestId('cap-details-temporal');
+    expect(temporalSection).toHaveTextContent('Time cap massimo');
+    expect(temporalSection).toHaveTextContent('720 s');
+    expect(temporalSection.textContent).not.toMatch(/arresto automatico|interromp/i);
   });
 });
 

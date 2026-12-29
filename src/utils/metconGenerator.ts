@@ -2300,6 +2300,21 @@ function tryExecuteSinglePipelineSpec(params: {
       'Fallback D-06 Livello 2: ammessi candidati conditional compatibili con tutti i vincoli hard.'
     );
   }
+  if (
+    winningMetcon.type === 'emom' &&
+    winningMetcon.emomMode === 'all_movements' &&
+    winningMetcon.allMovements.length === 6 &&
+    winningMetcon.temporalFeasibility?.protocolType === 'emom'
+  ) {
+    const windowSec = winningMetcon.temporalFeasibility.availableWorkWindowSecPerMovement;
+    const roundedWindow = Math.round(windowSec * 10) / 10;
+    const formattedWindow = Number.isInteger(roundedWindow)
+      ? String(roundedWindow)
+      : roundedWindow.toFixed(1).replace('.', ',');
+    reasons.push(
+      `Nota informativa EMOM (all_movements con 6 movimenti): finestra temporale disponibile per movimento pari a ${formattedWindow} s (dato aritmetico dell'intervallo; nessuna soglia di sicurezza né stima dei tempi di esecuzione per movimenti non in secondi).`
+    );
+  }
 
   const finalizedMetcon: GeneratedMetcon = {
     ...winningMetcon,

@@ -10,6 +10,8 @@ import { evaluateCandidateHardConstraints } from '../utils/metconHardFilter';
 import {
   generateRandomMetcon,
   METCON_GENERATOR_RULES_VERSION,
+  toMetconConfig,
+  toMetconResultLog,
   validateGeneratedMetcon
 } from '../utils/metconGenerator';
 import {
@@ -19,6 +21,7 @@ import {
 } from '../utils/metconTiming';
 import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
 import { normalizeVariantMetconMetadata } from '../utils/metconCatalog';
+import { extractMetconUiDiagnostics } from '../utils/metconUiOptions';
 
 const fullGym = createMetconInventoryFromPreset('full_gym');
 const bwOnly = createMetconInventoryFromPreset('bodyweight_only');
@@ -1198,6 +1201,120 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
       expect(second.error).toBe(first.error);
       expect(mathRandomSpy).not.toHaveBeenCalled();
       mathRandomSpy.mockRestore();
+    });
+  });
+
+  describe('T11 — MCP-3-D: Nota informativa D3-3 EMOM all_movements con 6 movimenti e non regressione', () => {
+    it('emette la nota informativa non bloccante solo per all_movements con 6 movimenti, usando availableWorkWindowSecPerMovement', () => {
+      const emomAll6 = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'all_movements',
+        emomIntervalSec: 60,
+        functionalCount: 6,
+        cardioPolicy: 'prohibited',
+        durationMin: 12,
+        seed: 'mcp3d-all-6-60s'
+      });
+      expect(emomAll6.status).toBe('complete');
+      expect(emomAll6.emomMode).toBe('all_movements');
+      expect(emomAll6.allMovements).toHaveLength(6);
+      expect(emomAll6.temporalFeasibility?.protocolType).toBe('emom');
+      if (emomAll6.temporalFeasibility?.protocolType !== 'emom') return;
+
+      expect(emomAll6.temporalFeasibility.availableWorkWindowSecPerMovement).toBe(10);
+      const matchingNotes = (emomAll6.reasons ?? []).filter(r =>
+        r.includes('Nota informativa EMOM (all_movements con 6 movimenti)')
+      );
+      expect(matchingNotes).toHaveLength(1);
+      expect(matchingNotes[0]).toContain('10 s');
+      expect(matchingNotes[0]).not.toMatch(/pericolos|non sicur|sotto \d+ s/i);
+
+      // Movimenti non in secondi restano not_evaluable con occupiedWorkSec/residualRestSec === null
+      for (const m of emomAll6.temporalFeasibility.movements) {
+        if (m.prescriptionUnit !== 'secondi') {
+          expect(m.evaluability).toBe('not_evaluable');
+          expect(m.occupiedWorkSec).toBeNull();
+          expect(m.residualRestSec).toBeNull();
+        }
+      }
+
+      // Non bloccante: conversioni config/log riuscite
+      expect(() => toMetconConfig(emomAll6, INITIAL_EXERCISE_VARIANTS)).not.toThrow();
+      expect(() => toMetconResultLog(emomAll6, INITIAL_EXERCISE_VARIANTS)).not.toThrow();
+
+      // Estratta esattamente una volta dal mapper UI
+      const diag = extractMetconUiDiagnostics(emomAll6);
+      expect(diag).not.toBeNull();
+      const mappedMatches = (diag?.additionalNotes ?? []).filter(n =>
+        n.includes('Nota informativa EMOM (all_movements con 6 movimenti)')
+      );
+      expect(mappedMatches).toHaveLength(1);
+      expect(mappedMatches[0]).toBe(matchingNotes[0]);
+
+      // Caso decimale (90s / 6 = 15s, 45s / 6 = 7,5s quando generabile)
+      const emomAll6_45 = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'all_movements',
+        emomIntervalSec: 45,
+        functionalCount: 6,
+        cardioPolicy: 'prohibited',
+        durationMin: 9,
+        seed: 'mcp3d-all-6-45s'
+      });
+      if (emomAll6_45.status === 'complete' && emomAll6_45.temporalFeasibility?.protocolType === 'emom') {
+        expect(emomAll6_45.temporalFeasibility.availableWorkWindowSecPerMovement).toBe(7.5);
+        const notes45 = (emomAll6_45.reasons ?? []).filter(r =>
+          r.includes('Nota informativa EMOM (all_movements con 6 movimenti)')
+        );
+        expect(notes45).toHaveLength(1);
+        expect(notes45[0]).toContain('7,5 s');
+      }
+    });
+
+    it('NON emette la nota informativa per alternating_station (6 mov) né per all_movements con meno di 6 movimenti', () => {
+      const alt6 = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        functionalCount: 6,
+        cardioPolicy: 'prohibited',
+        durationMin: 24,
+        seed: 'mcp3d-alt-6-no-note'
+      });
+      expect(alt6.status).toBe('complete');
+      expect(alt6.emomMode).toBe('alternating_station');
+      expect(alt6.allMovements).toHaveLength(6);
+      expect(
+        (alt6.reasons ?? []).some(r =>
+          r.includes('Nota informativa EMOM (all_movements con 6 movimenti)')
+        )
+      ).toBe(false);
+
+      const all5 = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'all_movements',
+        emomIntervalSec: 60,
+        functionalCount: 5,
+        cardioPolicy: 'prohibited',
+        durationMin: 10,
+        seed: 'mcp3d-all-5-no-note'
+      });
+      expect(all5.status).toBe('complete');
+      expect(all5.emomMode).toBe('all_movements');
+      expect(all5.allMovements).toHaveLength(5);
+      expect(
+        (all5.reasons ?? []).some(r =>
+          r.includes('Nota informativa EMOM (all_movements con 6 movimenti)')
+        )
+      ).toBe(false);
     });
   });
 });
