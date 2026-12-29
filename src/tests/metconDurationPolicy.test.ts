@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import {
   buildProtocolTimingContract,
+  evaluateIntervalDurationAgainstPolicy,
   evaluateProtocolDurationContract,
   getContextualDurationQuickOptions,
   getProtocolDurationPolicyMeta,
@@ -12,12 +13,16 @@ import {
   requiresDurationEqualsTimeCap,
   resolveDefaultRandomDurationMin,
   resolveInitialMaxMetconDurationMin,
+  resolveInitialMaxMetconDurationSec,
+  validateDurationMinutesAgainstPolicy,
+  validateDurationSecondsAgainstPolicy,
   validateRequestedDurationMin,
 } from '../utils/metconDurationPolicy';
 import {
   generateRandomMetcon,
   METCON_GENERATOR_RULES_VERSION,
   METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS,
+  toMetconConfig,
 } from '../utils/metconGenerator';
 import { createMetconInventoryFromPreset } from '../utils/metconInventory';
 import { evaluateWorkRestCharacterFormatCoherence } from '../utils/metconTiming';
@@ -434,6 +439,328 @@ describe('M.4.3.4-R5.1 — Modular Duration Policy & Removal of Global 9-15 min 
       expect(validateRequestedDurationMin(35)).toEqual({ ok: true, value: 35 });
       expect(validateRequestedDurationMin(45)).toEqual({ ok: true, value: 45 });
       expect(validateRequestedDurationMin(90)).toEqual({ ok: true, value: 90 });
+    });
+  });
+
+  describe('6. MCP-3-A — Policy temporale iniziale 35 minuti (2100s) applicata ai 4 formati', () => {
+    it('resolveInitialMaxMetconDurationSec deriva dalla singola fonte di verità (35 * 60 = 2100)', () => {
+      expect(resolveInitialMaxMetconDurationSec()).toBe(resolveInitialMaxMetconDurationMin() * 60);
+      expect(resolveInitialMaxMetconDurationSec()).toBe(2100);
+    });
+
+    it('accetta esattamente 35 min / 2100s e valori inferiori senza imporre 35 come obiettivo', () => {
+      for (const mins of [0.5, 6, 12, 20, 34.999, 35]) {
+        const res = validateDurationMinutesAgainstPolicy(mins);
+        expect(res).toEqual({
+          ok: true,
+          value: mins,
+          maxDurationMin: 35,
+          maxDurationSec: 2100,
+        });
+      }
+
+      for (const secs of [30, 600, 2099.5, 2100]) {
+        const res = validateDurationSecondsAgainstPolicy(secs, 'desiredDurationSec');
+        expect(res).toEqual({
+          ok: true,
+          value: secs,
+          maxDurationMin: 35,
+          maxDurationSec: 2100,
+        });
+      }
+
+      for (const format of ['amrap', 'for_time'] as const) {
+        const atLimit = generateRandomMetcon({
+          seed: `mcp3a-${format}-35`,
+          preferredType: format,
+          durationMin: 35,
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGymInventory,
+        });
+        expect(atLimit.status).toBe('complete');
+        expect(atLimit.durationMin).toBe(35);
+        expect(atLimit.timeCapSec).toBe(2100);
+
+        const shorter = generateRandomMetcon({
+          seed: `mcp3a-${format}-12`,
+          preferredType: format,
+          durationMin: 12,
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGymInventory,
+        });
+        expect(shorter.status).toBe('complete');
+        expect(shorter.durationMin).toBe(12);
+        expect(shorter.timeCapSec).toBe(720);
+      }
+
+      const emom35 = generateRandomMetcon({
+        seed: 'mcp3a-emom-35',
+        preferredType: 'emom',
+        durationMin: 35,
+        functionalCount: 5,
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        cardioPolicy: 'prohibited',
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+      });
+      expect(emom35.status).toBe('complete');
+      expect(emom35.durationMin).toBe(35);
+      expect(emom35.timeCapSec).toBe(2100);
+    });
+
+    it('rifiuta esplicitamente valori > 35 min / > 2100s senza clamp silenzioso su tutti i formati', () => {
+      for (const overMin of [35.001, 36, 45, 60]) {
+        const check = validateDurationMinutesAgainstPolicy(overMin);
+        expect(check.ok).toBe(false);
+        if (!check.ok) {
+          expect(check.code).toBe('duration_exceeds_policy_max');
+          expect(check.field).toBe('durationMin');
+          expect(check.maxDurationMin).toBe(35);
+          expect(check.maxDurationSec).toBe(2100);
+          expect(check.error).toMatch(/35 minuti/i);
+        }
+      }
+
+      for (const bad of [0, -1, -0, NaN, Infinity, -Infinity, '35', null, undefined]) {
+        const check = validateDurationMinutesAgainstPolicy(bad);
+        expect(check.ok).toBe(false);
+        if (!check.ok) {
+          expect(check.code).toBe('invalid_duration_value');
+        }
+      }
+
+      for (const format of ['amrap', 'for_time', 'emom', 'random', 'interval'] as const) {
+        const gen = generateRandomMetcon({
+          seed: `mcp3a-over-${format}`,
+          preferredType: format,
+          durationMin: 36,
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGymInventory,
+        });
+        expect(gen.status).toBe('invalid_options');
+        expect(gen.error).toMatch(/35 minuti/i);
+        if (format === 'interval') {
+          expect(gen.durationMin).toBeNull();
+          expect(gen.timeCapSec).toBeNull();
+        }
+      }
+    });
+
+    it('mantiene codici di rifiuto distinti tra desiredDurationSec, timeCapSec, prescribedDurationSec e deterministicKnownDurationSec', () => {
+      const desiredOver = validateDurationSecondsAgainstPolicy(2101, 'desiredDurationSec');
+      expect(desiredOver.ok).toBe(false);
+      if (!desiredOver.ok) expect(desiredOver.code).toBe('duration_exceeds_policy_max');
+
+      const capOver = validateDurationSecondsAgainstPolicy(2101, 'timeCapSec');
+      expect(capOver.ok).toBe(false);
+      if (!capOver.ok) expect(capOver.code).toBe('time_cap_exceeds_policy_max');
+
+      const prescribedOver = validateDurationSecondsAgainstPolicy(2101, 'prescribedDurationSec');
+      expect(prescribedOver.ok).toBe(false);
+      if (!prescribedOver.ok) expect(prescribedOver.code).toBe('prescribed_duration_exceeds_policy_max');
+
+      const knownOver = validateDurationSecondsAgainstPolicy(2101, 'deterministicKnownDurationSec');
+      expect(knownOver.ok).toBe(false);
+      if (!knownOver.ok) expect(knownOver.code).toBe('known_duration_exceeds_policy_max');
+    });
+
+    it('INTERVAL: rifiuta desiredDurationSec > 2100s, timeCapSec > 2100s, prescribedDurationSec > 2100s e known > 2100s', () => {
+      const desiredOver = generateRandomMetcon({
+        seed: 'mcp3a-iv-desired-over',
+        preferredType: 'interval',
+        intervalOptions: { desiredDurationSec: 2160 },
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+      });
+      expect(desiredOver.status).toBe('invalid_options');
+      expect(desiredOver.durationMin).toBeNull();
+      expect(desiredOver.timeCapSec).toBeNull();
+      expect(desiredOver.error).toMatch(/2100s/);
+
+      const capOver = generateRandomMetcon({
+        seed: 'mcp3a-iv-cap-over',
+        preferredType: 'interval',
+        intervalOptions: { rounds: 3, timeCapSec: 2101 },
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+      });
+      expect(capOver.status).toBe('invalid_options');
+      expect(capOver.durationMin).toBeNull();
+      expect(capOver.timeCapSec).toBeNull();
+      expect(capOver.error).toMatch(/timeCapSec/i);
+      expect(capOver.error).toMatch(/2100s/);
+
+      const prescribedOver = generateRandomMetcon({
+        seed: 'mcp3a-iv-prescribed-over',
+        preferredType: 'interval',
+        functionalCount: 0,
+        cardioCount: 1,
+        allowZeroFunctionals: true,
+        allowCardioOnly: true,
+        intervalOptions: {
+          rounds: 100,
+          prescriptionUnitMode: 'timed_only',
+        },
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+      });
+      expect(prescribedOver.status).toBe('invalid_options');
+      expect(prescribedOver.durationMin).toBeNull();
+      expect(prescribedOver.timeCapSec).toBeNull();
+      expect(prescribedOver.error).toMatch(/prescribedDurationSec/i);
+
+      const knownOver = generateRandomMetcon({
+        seed: 'mcp3a-iv-known-over',
+        preferredType: 'interval',
+        functionalCount: 1,
+        cardioCount: 1,
+        intervalOptions: {
+          rounds: 20,
+          restMode: 'after_sequence',
+          restAfterSequenceSec: 120,
+          includeFinalRest: true,
+        },
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+      });
+      expect(knownOver.status).toBe('invalid_options');
+      expect(knownOver.durationMin).toBeNull();
+      expect(knownOver.timeCapSec).toBeNull();
+      expect(knownOver.error).toMatch(/quota deterministica nota/i);
+    });
+
+    it('INTERVAL non deterministico (B-1): cap opzionale, nessuna promozione a durata prescritta e nessuna falsa garanzia live', () => {
+      const noCapEval = evaluateIntervalDurationAgainstPolicy({
+        durationEvaluability: 'partially_evaluable',
+        prescribedDurationSec: null,
+        deterministicKnownDurationSec: 600,
+        timeCapSec: null,
+      });
+      expect(noCapEval).toEqual({
+        ok: true,
+        maxDurationMin: 35,
+        maxDurationSec: 2100,
+        runtimeTimeCapEnforced: false,
+      });
+
+      const withCapEval = evaluateIntervalDurationAgainstPolicy({
+        durationEvaluability: 'not_evaluable',
+        prescribedDurationSec: null,
+        deterministicKnownDurationSec: 0,
+        timeCapSec: 600,
+      });
+      expect(withCapEval).toEqual({
+        ok: true,
+        maxDurationMin: 35,
+        maxDurationSec: 2100,
+        runtimeTimeCapEnforced: false,
+      });
+
+      // Rifiuta promozione impropria di prescribedDurationSec non-null su non-deterministico
+      const promotedEval = evaluateIntervalDurationAgainstPolicy({
+        durationEvaluability: 'partially_evaluable',
+        prescribedDurationSec: 600,
+        deterministicKnownDurationSec: 600,
+        timeCapSec: 600,
+      });
+      expect(promotedEval.ok).toBe(false);
+      if (!promotedEval.ok) {
+        expect(promotedEval.code).toBe('invalid_duration_value');
+      }
+
+      const rxNoCap = generateRandomMetcon({
+        seed: 'mcp3a-iv-rx-nocap',
+        preferredType: 'interval',
+        functionalCount: 2,
+        cardioCount: 0,
+        intervalOptions: {
+          rounds: 3,
+          prescriptionUnitMode: 'prescription_only',
+        },
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+      });
+      expect(rxNoCap.status).toBe('complete');
+      if (rxNoCap.type === 'interval' && rxNoCap.status === 'complete') {
+        expect(rxNoCap.durationMin).toBeNull();
+        expect(rxNoCap.timeCapSec).toBeNull();
+        expect(rxNoCap.intervalDurationSummary?.prescribedDurationSec).toBeNull();
+        expect(rxNoCap.timingContract?.prescribedDurationSec).toBeUndefined();
+        expect(rxNoCap.instructions).not.toMatch(/interromp|garantit|arresto automatico/i);
+      }
+
+      const rxWithCap = generateRandomMetcon({
+        seed: 'mcp3a-iv-rx-withcap',
+        preferredType: 'interval',
+        functionalCount: 2,
+        cardioCount: 0,
+        intervalOptions: {
+          rounds: 3,
+          prescriptionUnitMode: 'prescription_only',
+          timeCapSec: 600,
+        },
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+      });
+      expect(rxWithCap.status).toBe('complete');
+      if (rxWithCap.type === 'interval' && rxWithCap.status === 'complete') {
+        expect(rxWithCap.durationMin).toBeNull();
+        expect(rxWithCap.timeCapSec).toBe(600);
+        expect(rxWithCap.intervalDurationSummary?.prescribedDurationSec).toBeNull();
+        expect(rxWithCap.intervalDurationSummary?.durationEvaluability).toBe('not_evaluable');
+        expect(rxWithCap.timingContract?.prescribedDurationSec).toBeUndefined();
+        expect(rxWithCap.timingContract?.timeCapSec).toBe(600);
+        expect(rxWithCap.instructions).not.toMatch(/interromp|garantit|arresto automatico/i);
+      }
+    });
+
+    it('preserva compatibilità legacy FOR TIME verso MetconConfig, determinismo e budget globale 64', () => {
+      const ft1 = generateRandomMetcon({
+        seed: 'mcp3a-ft-compat',
+        preferredType: 'for_time',
+        durationMin: 20,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+      });
+      const ft2 = generateRandomMetcon({
+        seed: 'mcp3a-ft-compat',
+        preferredType: 'for_time',
+        durationMin: 20,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+      });
+      expect(ft1.status).toBe('complete');
+      expect(ft1.durationMin).toBe(20);
+      expect(ft1.timeCapSec).toBe(1200);
+      const cfg = toMetconConfig(ft1, INITIAL_EXERCISE_VARIANTS);
+      expect(cfg.durationSec).toBe(1200);
+      expect(cfg.timeCapSec).toBe(1200);
+
+      expect(ft1.allMovements.map(m => m.variantId)).toEqual(
+        ft2.allMovements.map(m => m.variantId)
+      );
+      expect(ft1.selectionDiagnostics?.maxValidationAttempts).toBe(64);
+
+      const rej1 = generateRandomMetcon({
+        seed: 'mcp3a-det-rej',
+        preferredType: 'amrap',
+        durationMin: 40,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+      });
+      const rej2 = generateRandomMetcon({
+        seed: 'mcp3a-det-rej',
+        preferredType: 'amrap',
+        durationMin: 40,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGymInventory,
+      });
+      expect(rej1.status).toBe('invalid_options');
+      expect(rej2.status).toBe('invalid_options');
+      expect(rej1.error).toBe(rej2.error);
+      expect(METCON_RUNTIME_MAX_VALIDATION_ATTEMPTS).toBe(64);
+      expect(METCON_GENERATOR_RULES_VERSION).toBe('2.3.0');
     });
   });
 });

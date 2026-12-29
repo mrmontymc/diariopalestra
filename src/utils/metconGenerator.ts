@@ -111,8 +111,11 @@ import type {
   MetconValidationResult
 } from './metconValidation';
 import {
+  evaluateIntervalDurationAgainstPolicy,
   resolveDefaultRandomDurationMin,
-  validateRequestedDurationMin
+  validateDurationMinutesAgainstPolicy,
+  validateDurationSecondsAgainstPolicy,
+  type MetconIntervalDurationPolicyResult
 } from './metconDurationPolicy';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 
@@ -2920,8 +2923,37 @@ function buildEffectiveIntervalOptions(
 
   const base: MetconIntervalOptions = raw ? { ...raw } : {};
 
+  if (base.desiredDurationSec !== undefined) {
+    const desiredCheck = validateDurationSecondsAgainstPolicy(
+      base.desiredDurationSec,
+      'desiredDurationSec'
+    );
+    if (!desiredCheck.ok) {
+      return { ok: false, error: desiredCheck.error };
+    }
+  }
+
+  // Per B-1: `timeCapSec` remains strictly optional; if provided explicitly, enforce the 2100s ceiling
+  // without claiming automatic live enforcement during execution.
+  if (base.timeCapSec !== undefined) {
+    const capCheck = validateDurationSecondsAgainstPolicy(
+      base.timeCapSec,
+      'timeCapSec'
+    );
+    if (!capCheck.ok) {
+      return { ok: false, error: capCheck.error };
+    }
+  }
+
   if (options.durationMin !== undefined) {
     const requestedDurationSec = options.durationMin * 60;
+    const requestedCheck = validateDurationSecondsAgainstPolicy(
+      requestedDurationSec,
+      'desiredDurationSec'
+    );
+    if (!requestedCheck.ok) {
+      return { ok: false, error: requestedCheck.error };
+    }
     if (base.desiredDurationSec !== undefined) {
       if (Math.abs(base.desiredDurationSec - requestedDurationSec) > 1e-6) {
         return {
@@ -3320,6 +3352,9 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
   let lastValidationError: string | undefined;
   let lastComposerFailure: IntervalComposerFailure | null = null;
   let composerFailureCount = 0;
+  let lastDurationPolicyFailure: Extract<MetconIntervalDurationPolicyResult, { ok: false }> | null =
+    null;
+  let durationPolicyFailureCount = 0;
 
   // Stages 7-8: Single INTERVAL composer + dedicated validator via shared global budget & cache
   for (const tuple of validationWindow) {
@@ -3352,6 +3387,26 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
       composerFailureCount++;
       lastComposerFailure = composed;
       lastValidationError = composed.error;
+      continue;
+    }
+
+    const durationPolicyCheck = evaluateIntervalDurationAgainstPolicy({
+      durationEvaluability: composed.durationSummary.durationEvaluability,
+      prescribedDurationSec: composed.durationSummary.prescribedDurationSec,
+      deterministicKnownDurationSec:
+        composed.durationSummary.deterministicKnownDurationSec,
+      ...(intervalOptions.desiredDurationSec !== undefined
+        ? { desiredDurationSec: intervalOptions.desiredDurationSec }
+        : {}),
+      timeCapSec:
+        intervalOptions.timeCapSec !== undefined
+          ? intervalOptions.timeCapSec
+          : null
+    });
+    if (!durationPolicyCheck.ok) {
+      durationPolicyFailureCount++;
+      lastDurationPolicyFailure = durationPolicyCheck;
+      lastValidationError = durationPolicyCheck.error;
       continue;
     }
 
@@ -3522,20 +3577,32 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
       validationBudget.exhausted = true;
     }
 
+    const allRejectedBeforeValidation =
+      validationWindow.length > 0 &&
+      composerFailureCount + durationPolicyFailureCount === validationWindow.length;
     const invalidComposerError =
       composerFailureCount === validationWindow.length &&
       lastComposerFailure !== null &&
       INTERVAL_INVALID_OPTIONS_COMPOSER_CODES.has(lastComposerFailure.code)
         ? lastComposerFailure.error
         : null;
+    const invalidDurationPolicyError =
+      !budgetHit &&
+      durationPolicyFailureCount > 0 &&
+      allRejectedBeforeValidation &&
+      lastDurationPolicyFailure !== null
+        ? lastDurationPolicyFailure.error
+        : null;
 
     const errorDetail = budgetHit
       ? `Budget massimo di validazione (${validationBudget.maxAttempts} tentativi) esaurito dopo ${validationBudget.rejected} composizioni scartate.${lastValidationError ? ` Ultimo errore: ${lastValidationError}` : ''}`
-      : invalidComposerError !== null
-        ? invalidComposerError
-        : lastValidationError
-          ? `Tutte le composizioni INTERVAL candidate risultano non valide (${validationBudget.rejected} scartate). Ultimo errore: ${lastValidationError}`
-          : undefined;
+      : invalidDurationPolicyError !== null
+        ? invalidDurationPolicyError
+        : invalidComposerError !== null
+          ? invalidComposerError
+          : lastValidationError
+            ? `Tutte le composizioni INTERVAL candidate risultano non valide (${validationBudget.rejected} scartate). Ultimo errore: ${lastValidationError}`
+            : undefined;
 
     const failedSelectionDiag: MetconRuntimeSelectionDiagnostics = {
       evaluatedCount: 0,
@@ -3559,7 +3626,10 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
 
     return {
       ok: false,
-      failureKind: invalidComposerError !== null ? 'invalid_options' : 'insufficient_candidates',
+      failureKind:
+        invalidDurationPolicyError !== null || invalidComposerError !== null
+          ? 'invalid_options'
+          : 'insufficient_candidates',
       error: errorDetail,
       hardFilterReport: hardFilterRes.report,
       spaceDiagnostics: aggregatedSpaceDiagnostics,
@@ -3907,7 +3977,7 @@ export function generateRandomMetcon(
   }
 
   if (options.durationMin !== undefined) {
-    const durationCheck = validateRequestedDurationMin(options.durationMin);
+    const durationCheck = validateDurationMinutesAgainstPolicy(options.durationMin);
     if (!durationCheck.ok) {
       return buildInvalidOptionsResult(
         options,

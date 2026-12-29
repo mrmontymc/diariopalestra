@@ -223,6 +223,305 @@ export function resolveInitialMaxMetconDurationMin(): number {
   return METCON_INITIAL_MAX_DURATION_MIN;
 }
 
+/**
+ * Pure helper returning the initial maximum METCON duration ceiling in seconds (2100),
+ * derived from the single source of truth `resolveInitialMaxMetconDurationMin()`.
+ * Applies exclusively to the METCON block (excluding warm-up, cool-down, and accessories).
+ */
+export function resolveInitialMaxMetconDurationSec(): number {
+  return resolveInitialMaxMetconDurationMin() * 60;
+}
+
+export type MetconDurationCeilingField =
+  | 'durationMin'
+  | 'desiredDurationSec'
+  | 'timeCapSec'
+  | 'prescribedDurationSec'
+  | 'deterministicKnownDurationSec';
+
+export type MetconDurationCeilingRejectionCode =
+  | 'invalid_duration_value'
+  | 'duration_exceeds_policy_max'
+  | 'time_cap_exceeds_policy_max'
+  | 'prescribed_duration_exceeds_policy_max'
+  | 'known_duration_exceeds_policy_max';
+
+export type MetconDurationPolicyEvaluation =
+  | {
+      readonly ok: true;
+      readonly value: number;
+      readonly maxDurationMin: number;
+      readonly maxDurationSec: number;
+    }
+  | {
+      readonly ok: false;
+      readonly code: MetconDurationCeilingRejectionCode;
+      readonly field: MetconDurationCeilingField;
+      readonly value: unknown;
+      readonly maxDurationMin: number;
+      readonly maxDurationSec: number;
+      readonly error: string;
+    };
+
+export type MetconIntervalDurationPolicyResult =
+  | {
+      readonly ok: true;
+      readonly maxDurationMin: number;
+      readonly maxDurationSec: number;
+      /**
+       * Honest B-1 contract: live INTERVAL execution currently does NOT enforce `timeCapSec`.
+       * Policy validation checks the numeric ceiling only and never claims automatic live stop.
+       */
+      readonly runtimeTimeCapEnforced: false;
+    }
+  | {
+      readonly ok: false;
+      readonly code: MetconDurationCeilingRejectionCode;
+      readonly field: MetconDurationCeilingField;
+      readonly value: unknown;
+      readonly maxDurationMin: number;
+      readonly maxDurationSec: number;
+      readonly runtimeTimeCapEnforced: false;
+      readonly error: string;
+    };
+
+function resolveSecondsFieldRejectionCode(
+  field: Exclude<MetconDurationCeilingField, 'durationMin'>
+): Exclude<MetconDurationCeilingRejectionCode, 'invalid_duration_value'> {
+  switch (field) {
+    case 'timeCapSec':
+      return 'time_cap_exceeds_policy_max';
+    case 'prescribedDurationSec':
+      return 'prescribed_duration_exceeds_policy_max';
+    case 'deterministicKnownDurationSec':
+      return 'known_duration_exceeds_policy_max';
+    case 'desiredDurationSec':
+    default:
+      return 'duration_exceeds_policy_max';
+  }
+}
+
+function buildSecondsFieldLabel(
+  field: Exclude<MetconDurationCeilingField, 'durationMin'>
+): string {
+  switch (field) {
+    case 'timeCapSec':
+      return 'Time cap (timeCapSec)';
+    case 'prescribedDurationSec':
+      return 'Durata prescritta (prescribedDurationSec)';
+    case 'deterministicKnownDurationSec':
+      return 'Durata deterministica nota (deterministicKnownDurationSec)';
+    case 'desiredDurationSec':
+    default:
+      return 'Durata richiesta (desiredDurationSec)';
+  }
+}
+
+/**
+ * Pure policy check for a duration value in minutes against the METCON ceiling (default: 35 min).
+ * Never clamps silently and never conflates the METCON block with warm-up/cool-down/session duration.
+ */
+export function validateDurationMinutesAgainstPolicy(
+  value: unknown,
+  maxDurationMin: number = resolveInitialMaxMetconDurationMin()
+): MetconDurationPolicyEvaluation {
+  const effectiveMaxMin =
+    typeof maxDurationMin === 'number' && Number.isFinite(maxDurationMin) && maxDurationMin > 0
+      ? maxDurationMin
+      : resolveInitialMaxMetconDurationMin();
+  const effectiveMaxSec = effectiveMaxMin * 60;
+
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return {
+      ok: false,
+      code: 'invalid_duration_value',
+      field: 'durationMin',
+      value,
+      maxDurationMin: effectiveMaxMin,
+      maxDurationSec: effectiveMaxSec,
+      error: `Durata non valida: è richiesto un numero finito maggiore di 0 minuti (ricevuto: ${String(value)}).`,
+    };
+  }
+
+  if (value > effectiveMaxMin) {
+    return {
+      ok: false,
+      code: 'duration_exceeds_policy_max',
+      field: 'durationMin',
+      value,
+      maxDurationMin: effectiveMaxMin,
+      maxDurationSec: effectiveMaxSec,
+      error: `La durata richiesta per il blocco METCON (${value} min) supera il limite massimo iniziale di ${effectiveMaxMin} minuti (${effectiveMaxSec}s). Nessuna riduzione automatica applicata.`,
+    };
+  }
+
+  return {
+    ok: true,
+    value,
+    maxDurationMin: effectiveMaxMin,
+    maxDurationSec: effectiveMaxSec,
+  };
+}
+
+/**
+ * Pure policy check for a duration or cap value in seconds against the METCON ceiling (default: 2100s).
+ * Never clamps silently and keeps each temporal field semantically distinct via its rejection code.
+ */
+export function validateDurationSecondsAgainstPolicy(
+  value: unknown,
+  field: Exclude<MetconDurationCeilingField, 'durationMin'> = 'desiredDurationSec',
+  maxDurationMin: number = resolveInitialMaxMetconDurationMin()
+): MetconDurationPolicyEvaluation {
+  const effectiveMaxMin =
+    typeof maxDurationMin === 'number' && Number.isFinite(maxDurationMin) && maxDurationMin > 0
+      ? maxDurationMin
+      : resolveInitialMaxMetconDurationMin();
+  const effectiveMaxSec = effectiveMaxMin * 60;
+
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return {
+      ok: false,
+      code: 'invalid_duration_value',
+      field,
+      value,
+      maxDurationMin: effectiveMaxMin,
+      maxDurationSec: effectiveMaxSec,
+      error: `${buildSecondsFieldLabel(field)} non valido: è richiesto un numero finito maggiore di 0 secondi (ricevuto: ${String(value)}).`,
+    };
+  }
+
+  if (value > effectiveMaxSec) {
+    return {
+      ok: false,
+      code: resolveSecondsFieldRejectionCode(field),
+      field,
+      value,
+      maxDurationMin: effectiveMaxMin,
+      maxDurationSec: effectiveMaxSec,
+      error: `${buildSecondsFieldLabel(field)} (${value}s) supera il limite massimo iniziale del blocco METCON di ${effectiveMaxMin} minuti (${effectiveMaxSec}s). Nessuna riduzione automatica applicata.`,
+    };
+  }
+
+  return {
+    ok: true,
+    value,
+    maxDurationMin: effectiveMaxMin,
+    maxDurationSec: effectiveMaxSec,
+  };
+}
+
+/**
+ * Evaluates an INTERVAL composition's temporal fields against the METCON ceiling without
+ * promoting `timeCapSec` to `prescribedDurationSec`, converting `null` to `0`, or claiming
+ * live `timeCapSec` enforcement (B-1: `runtimeTimeCapEnforced` is always `false`).
+ */
+export function evaluateIntervalDurationAgainstPolicy(params: {
+  readonly durationEvaluability: MetconDurationEvaluability;
+  readonly prescribedDurationSec: number | null;
+  readonly deterministicKnownDurationSec: number | null;
+  readonly desiredDurationSec?: number;
+  readonly timeCapSec?: number | null;
+  readonly maxDurationMin?: number;
+}): MetconIntervalDurationPolicyResult {
+  const maxDurationMin =
+    typeof params.maxDurationMin === 'number' &&
+    Number.isFinite(params.maxDurationMin) &&
+    params.maxDurationMin > 0
+      ? params.maxDurationMin
+      : resolveInitialMaxMetconDurationMin();
+  const maxDurationSec = maxDurationMin * 60;
+
+  if (params.desiredDurationSec !== undefined) {
+    const desiredCheck = validateDurationSecondsAgainstPolicy(
+      params.desiredDurationSec,
+      'desiredDurationSec',
+      maxDurationMin
+    );
+    if (!desiredCheck.ok) {
+      return { ...desiredCheck, runtimeTimeCapEnforced: false };
+    }
+  }
+
+  // Per B-1: `timeCapSec` remains strictly optional; if provided explicitly, validate `0 < cap <= maxDurationSec`.
+  if (params.timeCapSec !== undefined && params.timeCapSec !== null) {
+    const capCheck = validateDurationSecondsAgainstPolicy(
+      params.timeCapSec,
+      'timeCapSec',
+      maxDurationMin
+    );
+    if (!capCheck.ok) {
+      return { ...capCheck, runtimeTimeCapEnforced: false };
+    }
+  }
+
+  if (params.durationEvaluability === 'evaluable') {
+    const prescribedCheck = validateDurationSecondsAgainstPolicy(
+      params.prescribedDurationSec,
+      'prescribedDurationSec',
+      maxDurationMin
+    );
+    if (!prescribedCheck.ok) {
+      return { ...prescribedCheck, runtimeTimeCapEnforced: false };
+    }
+    return {
+      ok: true,
+      maxDurationMin,
+      maxDurationSec,
+      runtimeTimeCapEnforced: false,
+    };
+  }
+
+  // Non-deterministic INTERVAL (`partially_evaluable` | `not_evaluable`):
+  // `prescribedDurationSec` MUST remain `null` (never promoted from `timeCapSec` or `0`).
+  if (params.prescribedDurationSec !== null) {
+    return {
+      ok: false,
+      code: 'invalid_duration_value',
+      field: 'prescribedDurationSec',
+      value: params.prescribedDurationSec,
+      maxDurationMin,
+      maxDurationSec,
+      runtimeTimeCapEnforced: false,
+      error: `prescribedDurationSec deve essere null per un INTERVAL non deterministico (durationEvaluability="${params.durationEvaluability}").`,
+    };
+  }
+
+  const known = params.deterministicKnownDurationSec;
+  if (known !== null) {
+    if (typeof known !== 'number' || !Number.isFinite(known) || known < 0) {
+      return {
+        ok: false,
+        code: 'invalid_duration_value',
+        field: 'deterministicKnownDurationSec',
+        value: known,
+        maxDurationMin,
+        maxDurationSec,
+        runtimeTimeCapEnforced: false,
+        error: `deterministicKnownDurationSec non valido: atteso numero finito >= 0 o null (ricevuto: ${String(known)}).`,
+      };
+    }
+    if (known > maxDurationSec) {
+      return {
+        ok: false,
+        code: 'known_duration_exceeds_policy_max',
+        field: 'deterministicKnownDurationSec',
+        value: known,
+        maxDurationMin,
+        maxDurationSec,
+        runtimeTimeCapEnforced: false,
+        error: `La quota deterministica nota dell'INTERVAL (${known}s) supera il limite massimo iniziale del blocco METCON di ${maxDurationMin} minuti (${maxDurationSec}s). Nessuna riduzione automatica applicata.`,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    maxDurationMin,
+    maxDurationSec,
+    runtimeTimeCapEnforced: false,
+  };
+}
+
 export type CustomDurationParseResult =
   | { readonly ok: true; readonly value: number | 'random' }
   | { readonly ok: false; readonly error: string };
