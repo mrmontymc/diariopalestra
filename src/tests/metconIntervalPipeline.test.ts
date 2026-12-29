@@ -1833,7 +1833,7 @@ describe('M.4.3.4-R5.2.2-C — Interval Validation, Cache Key, Global Budget 64 
       expect(partialOrNotEval.isPersistableToRoutine).toBe(false);
       expect(partialOrNotEval.persistenceBlockReason).toBeTruthy();
 
-      // Con timeCapSec esplicito resta distinto da durationMin (ancora null!) e diventa persistibile
+      // Con timeCapSec esplicito resta distinto da durationMin (ancora null!) e NON è persistibile (MCP-3-C: nessuna promozione a durationSec)
       const withCapOnly = generateRandomMetcon({
         mode: 'standalone',
         preferredType: 'interval',
@@ -1851,7 +1851,10 @@ describe('M.4.3.4-R5.2.2-C — Interval Validation, Cache Key, Global Budget 64 
       expect(withCapOnly.status).toBe('complete');
       expect(withCapOnly.durationMin).toBeNull();
       expect(withCapOnly.timeCapSec).toBe(600);
-      expect(withCapOnly.isPersistableToRoutine).toBe(true);
+      expect(withCapOnly.isPersistableToRoutine).toBe(false);
+      expect(withCapOnly.persistenceBlockReason).toMatch(
+        /time cap esplicito.*600s.*durata prescritta deterministica/i
+      );
 
       // Conflitto durationMin vs desiredDurationSec -> invalid_options senza fallback silenzioso
       const conflict = generateRandomMetcon({

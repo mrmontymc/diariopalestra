@@ -3464,26 +3464,21 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
     );
     const cardioMovement = deriveLegacySingleCardio(cardioMovements);
 
-    // D2: strictly distinguish deterministic total duration from partial/unknown durations and explicit timeCapSec
-    const summary = composed.durationSummary;
-    const hasDeterministicTotalDuration =
-      summary.durationEvaluability === 'evaluable' &&
-      summary.prescribedDurationSec !== null &&
-      Number.isFinite(summary.prescribedDurationSec) &&
-      summary.prescribedDurationSec > 0;
+    // D2 / MCP-3-C: compute routine persistability strictly via the same canonical contract enforced by toMetconConfig().
     const effectiveTimeCapSec =
       intervalOptions.timeCapSec !== undefined ? intervalOptions.timeCapSec : null;
-    const effectiveDurationMin = hasDeterministicTotalDuration
-      ? summary.prescribedDurationSec! / 60
+    const routinePersistence = evaluateIntervalRoutinePersistence({
+      status: 'complete',
+      intervalSequence: composed.intervalSequence,
+      timeCapSec: effectiveTimeCapSec
+    });
+    const summary = routinePersistence.durationSummary ?? composed.durationSummary;
+    const hasDeterministicTotalDuration = routinePersistence.isPersistableToRoutine;
+    const effectiveDurationMin = routinePersistence.isPersistableToRoutine
+      ? routinePersistence.prescribedDurationSec / 60
       : null;
-    const isPersistableToRoutine =
-      hasDeterministicTotalDuration ||
-      (effectiveTimeCapSec !== null &&
-        Number.isFinite(effectiveTimeCapSec) &&
-        effectiveTimeCapSec > 0);
-    const persistenceBlockReason = isPersistableToRoutine
-      ? undefined
-      : 'Sequenza INTERVAL priva di durata totale deterministica e di timeCapSec esplicito: non convertibile in configurazione persistibile.';
+    const isPersistableToRoutine = routinePersistence.isPersistableToRoutine;
+    const persistenceBlockReason = routinePersistence.persistenceBlockReason;
 
     const { title, instructions } = buildIntervalTitleAndInstructions({
       stationsCount: orderedStations.length,
@@ -3491,7 +3486,7 @@ function tryExecuteSingleIntervalPipelineSpec(params: {
       repeatMode: composed.intervalSequence.repeatMode,
       restMode: composed.intervalSequence.restMode,
       prescribedDurationSec: hasDeterministicTotalDuration
-        ? summary.prescribedDurationSec
+        ? routinePersistence.prescribedDurationSec
         : null,
       timeCapSec: effectiveTimeCapSec,
       bodyweightOnly: Boolean(options.bodyweightOnly),
@@ -4806,6 +4801,95 @@ function resolveValidPositiveTimeCapSec(timeCapSec: number | null): number | und
     : undefined;
 }
 
+function hasDeterministicIntervalDuration(
+  summary: MetconIntervalDurationSummary | null | undefined
+): summary is MetconIntervalDurationSummary & { prescribedDurationSec: number } {
+  return (
+    summary != null &&
+    summary.durationEvaluability === 'evaluable' &&
+    typeof summary.prescribedDurationSec === 'number' &&
+    Number.isFinite(summary.prescribedDurationSec) &&
+    summary.prescribedDurationSec > 0
+  );
+}
+
+/**
+ * Single canonical predicate aligned with `toMetconConfig()` for INTERVAL routine persistability (MCP-3-C).
+ * Never promotes `timeCapSec` to `prescribedDurationSec`, never uses sentinel `0`, and always reads
+ * duration from `buildIntervalExecutionPlan()`. Does NOT express live activation capability.
+ */
+function evaluateIntervalRoutinePersistence(params: {
+  status: AnyGeneratedMetcon['status'];
+  intervalSequence: MetconIntervalSequenceSpec | undefined;
+  timeCapSec: number | null;
+}):
+  | {
+      readonly isPersistableToRoutine: true;
+      readonly prescribedDurationSec: number;
+      readonly durationSummary: MetconIntervalDurationSummary;
+      readonly validTimeCapSec: number | undefined;
+      readonly persistenceBlockReason: undefined;
+    }
+  | {
+      readonly isPersistableToRoutine: false;
+      readonly prescribedDurationSec: null;
+      readonly durationSummary: MetconIntervalDurationSummary | null;
+      readonly validTimeCapSec: number | undefined;
+      readonly persistenceBlockReason: string;
+    } {
+  const validTimeCapSec = resolveValidPositiveTimeCapSec(params.timeCapSec);
+  if (params.status !== 'complete') {
+    return {
+      isPersistableToRoutine: false,
+      prescribedDurationSec: null,
+      durationSummary: null,
+      validTimeCapSec,
+      persistenceBlockReason: `Sequenza INTERVAL incompleta (stato: ${params.status}): non convertibile in MetconConfig.`
+    };
+  }
+  if (!params.intervalSequence) {
+    return {
+      isPersistableToRoutine: false,
+      prescribedDurationSec: null,
+      durationSummary: null,
+      validTimeCapSec,
+      persistenceBlockReason:
+        'Sequenza INTERVAL priva di intervalSequence: non convertibile in MetconConfig.'
+    };
+  }
+  const planRes = buildIntervalExecutionPlan(params.intervalSequence);
+  if (!planRes.ok) {
+    const detail = planRes.errors[0] || 'sequenza INTERVAL non valida';
+    return {
+      isPersistableToRoutine: false,
+      prescribedDurationSec: null,
+      durationSummary: null,
+      validTimeCapSec,
+      persistenceBlockReason: `Sequenza INTERVAL non valida (${detail}): non convertibile in MetconConfig.`
+    };
+  }
+  const summary = planRes.value.durationSummary;
+  if (!hasDeterministicIntervalDuration(summary)) {
+    return {
+      isPersistableToRoutine: false,
+      prescribedDurationSec: null,
+      durationSummary: summary,
+      validTimeCapSec,
+      persistenceBlockReason:
+        validTimeCapSec !== undefined
+          ? `Sequenza INTERVAL con time cap esplicito (${validTimeCapSec}s) ma priva di durata prescritta deterministica (durationEvaluability="${summary.durationEvaluability}"): non convertibile in MetconConfig senza promuovere timeCapSec a durationSec o usare sentinel 0.`
+          : `Sequenza INTERVAL priva di durata prescritta deterministica (durationEvaluability="${summary.durationEvaluability}"): non convertibile in configurazione persistibile.`
+    };
+  }
+  return {
+    isPersistableToRoutine: true,
+    prescribedDurationSec: summary.prescribedDurationSec,
+    durationSummary: summary,
+    validTimeCapSec,
+    persistenceBlockReason: undefined
+  };
+}
+
 function prepareIntervalPersistencePayload(
   gen: IntervalGeneratedMetcon,
   targetVariants: readonly ExerciseVariant[],
@@ -4954,14 +5038,7 @@ export function toMetconConfig(
     }
 
     const summary = plan.durationSummary;
-    const prescribedDurationSec = summary.prescribedDurationSec;
-    const hasDeterministicDuration =
-      summary.durationEvaluability === 'evaluable' &&
-      typeof prescribedDurationSec === 'number' &&
-      Number.isFinite(prescribedDurationSec) &&
-      prescribedDurationSec > 0;
-
-    if (!hasDeterministicDuration) {
+    if (!hasDeterministicIntervalDuration(summary)) {
       if (validTimeCapSec !== undefined) {
         throw new Error(
           `Impossibile convertire in MetconConfig il Metcon INTERVAL: la sequenza possiede un time cap esplicito (${validTimeCapSec}s) ma nessuna durata prescritta deterministica (durationEvaluability="${summary.durationEvaluability}"). Il contratto corrente vieta sentinel 0 e conflazione tra timeCapSec e durationSec.`
@@ -4971,6 +5048,8 @@ export function toMetconConfig(
         `Impossibile convertire in MetconConfig il Metcon INTERVAL: durata prescritta non deterministica (durationEvaluability="${summary.durationEvaluability}").`
       );
     }
+
+    const prescribedDurationSec = summary.prescribedDurationSec;
 
     return {
       id: gen.id,

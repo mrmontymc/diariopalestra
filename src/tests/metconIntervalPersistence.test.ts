@@ -270,10 +270,19 @@ describe('M.4.3.4-R5.2.2-E1 — INTERVAL Persistence Adapters & Backup V2 Round-
     expect(gen.status).toBe('complete');
     expect(gen.durationMin).toBeNull();
     expect(gen.timeCapSec).toBe(600);
-    expect(gen.isPersistableToRoutine).toBe(true);
+    // MCP-3-C: timeCapSec non costituisce durata prescritta -> non persistibile in routine
+    expect(gen.isPersistableToRoutine).toBe(false);
+    expect(gen.persistenceBlockReason).toMatch(
+      /time cap esplicito.*600s.*durata prescritta deterministica/i
+    );
     expect(gen.intervalDurationSummary?.durationEvaluability).toBe('not_evaluable');
 
     expect(() => toMetconConfig(gen, variants)).toThrowError(
+      /time cap esplicito.*600s.*durata prescritta deterministica/i
+    );
+
+    // L'adapter non è stato reso più permissivo: anche forzando il flag a true, toMetconConfig() rifiuta comunque
+    expect(() => toMetconConfig({ ...gen, isPersistableToRoutine: true }, variants)).toThrowError(
       /time cap esplicito.*600s.*durata prescritta deterministica/i
     );
 
@@ -657,5 +666,158 @@ describe('M.4.3.4-R5.2.2-E1 — INTERVAL Persistence Adapters & Backup V2 Round-
     expect(restoredLogs[0].metconLog?.intervalState).toBeUndefined();
     expect(restoredLogs[0].metconLog?.completionRecord).toBeUndefined();
     expect(restoredLogs[0].metconLog?.generationMetadata).toEqual(log.generationMetadata);
+  });
+
+  it('MCP-3-C: verifica implicazione isPersistableToRoutine === true => toMetconConfig() valida su casi A, B, C, parziali e valori temporali invalidi', () => {
+    const timedVariants = buildTimedIntervalVariants();
+    const rxVariants = buildPrescriptionOnlyVariants();
+    const mixedVariants = [timedVariants[0], rxVariants[0]];
+
+    // Caso A (deterministico senza cap) e Caso A con cap
+    const caseANoCap = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'interval',
+      functionalCount: 2,
+      cardioPolicy: 'prohibited',
+      seed: 'mcp3c-case-a-nocap',
+      inventory: fullGym,
+      variants: timedVariants,
+      intervalOptions: { rounds: 2, prescriptionUnitMode: 'timed_only' }
+    });
+    const caseAWithCap = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'interval',
+      functionalCount: 2,
+      cardioPolicy: 'prohibited',
+      seed: 'mcp3c-case-a-withcap',
+      inventory: fullGym,
+      variants: timedVariants,
+      intervalOptions: { rounds: 2, prescriptionUnitMode: 'timed_only', timeCapSec: 600 }
+    });
+
+    // Caso B (non deterministico senza cap) e Caso C (non deterministico con solo timeCapSec)
+    const caseB = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'interval',
+      functionalCount: 2,
+      cardioPolicy: 'prohibited',
+      seed: 'mcp3c-case-b',
+      inventory: fullGym,
+      variants: rxVariants,
+      intervalOptions: { rounds: 2, prescriptionUnitMode: 'prescription_only' }
+    });
+    const caseC = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'interval',
+      functionalCount: 2,
+      cardioPolicy: 'prohibited',
+      seed: 'mcp3c-case-c',
+      inventory: fullGym,
+      variants: rxVariants,
+      intervalOptions: { rounds: 2, prescriptionUnitMode: 'prescription_only', timeCapSec: 600 }
+    });
+
+    // Caso parzialmente valutabile (mixed timed + prescription) con e senza timeCapSec
+    const partialNoCap = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'interval',
+      functionalCount: 2,
+      cardioPolicy: 'prohibited',
+      seed: 'mcp3c-partial-nocap',
+      inventory: fullGym,
+      variants: mixedVariants,
+      intervalOptions: { rounds: 2 }
+    });
+    const partialWithCap = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'interval',
+      functionalCount: 2,
+      cardioPolicy: 'prohibited',
+      seed: 'mcp3c-partial-withcap',
+      inventory: fullGym,
+      variants: mixedVariants,
+      intervalOptions: { rounds: 2, timeCapSec: 600 }
+    });
+
+    const cases: Array<{ gen: IntervalGeneratedMetcon; variants: ExerciseVariant[]; expectedPersistable: boolean }> = [
+      { gen: caseANoCap, variants: timedVariants, expectedPersistable: true },
+      { gen: caseAWithCap, variants: timedVariants, expectedPersistable: true },
+      { gen: caseB, variants: rxVariants, expectedPersistable: false },
+      { gen: caseC, variants: rxVariants, expectedPersistable: false },
+      { gen: partialNoCap, variants: mixedVariants, expectedPersistable: false },
+      { gen: partialWithCap, variants: mixedVariants, expectedPersistable: false }
+    ];
+
+    for (const { gen, variants, expectedPersistable } of cases) {
+      expect(gen.status).toBe('complete');
+      expect(gen.isPersistableToRoutine).toBe(expectedPersistable);
+
+      if (gen.isPersistableToRoutine === true) {
+        const planRes = buildIntervalExecutionPlan(gen.intervalSequence!);
+        expect(planRes.ok).toBe(true);
+        if (!planRes.ok) continue;
+        expect(planRes.value.durationSummary.durationEvaluability).toBe('evaluable');
+        expect(planRes.value.durationSummary.prescribedDurationSec).toBeGreaterThan(0);
+
+        const cfg = toMetconConfig(gen, variants);
+        expect(cfg.durationSec).toBe(planRes.value.durationSummary.prescribedDurationSec);
+        if (gen.timeCapSec !== null) {
+          expect(cfg.timeCapSec).toBe(gen.timeCapSec);
+          expect(cfg.durationSec).not.toBe(gen.timeCapSec);
+        } else {
+          expect(cfg.timeCapSec).toBeUndefined();
+        }
+      } else {
+        expect(gen.durationMin).toBeNull();
+        expect(gen.intervalDurationSummary?.prescribedDurationSec).toBeNull();
+        expect(gen.persistenceBlockReason).toBeTruthy();
+        expect(() => toMetconConfig(gen, variants)).toThrow();
+        // Anche forzando manualmente il flag, l'adapter rifiuta comunque (nessuna promozione di timeCapSec)
+        expect(() => toMetconConfig({ ...gen, isPersistableToRoutine: true }, variants)).toThrow();
+      }
+    }
+
+    // Valori temporali invalidi o mancanti: 0, NaN, negativi su timeCapSec e sequenze invalide
+    for (const invalidCap of [0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const rejected = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 2,
+        cardioPolicy: 'prohibited',
+        seed: `mcp3c-bad-cap-${String(invalidCap)}`,
+        inventory: fullGym,
+        variants: rxVariants,
+        intervalOptions: { rounds: 2, prescriptionUnitMode: 'prescription_only', timeCapSec: invalidCap }
+      });
+      expect(rejected.status).toBe('invalid_options');
+      expect(rejected.isPersistableToRoutine).toBe(false);
+      expect(rejected.persistenceBlockReason).toBeTruthy();
+      expect(() => toMetconConfig(rejected, rxVariants)).toThrow();
+    }
+
+    // Tampering su durationSummary/sequenza mancante o non valida: toMetconConfig() resta rigoroso
+    expect(() => toMetconConfig({ ...caseANoCap, intervalSequence: undefined }, timedVariants)).toThrow();
+    expect(() =>
+      toMetconConfig(
+        { ...caseANoCap, intervalSequence: { ...caseANoCap.intervalSequence!, rounds: 0 } },
+        timedVariants
+      )
+    ).toThrow();
+    // Legacy formats preservano compatibilità (FOR TIME proietta durationSec === timeCapSec)
+    for (const legacyFormat of ['amrap', 'for_time', 'emom'] as const) {
+      const legacy = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: legacyFormat,
+        durationMin: 12,
+        seed: `mcp3c-legacy-${legacyFormat}`,
+        inventory: fullGym,
+        variants: INITIAL_EXERCISE_VARIANTS
+      });
+      expect(legacy.status).toBe('complete');
+      const cfg = toMetconConfig(legacy, INITIAL_EXERCISE_VARIANTS);
+      expect(cfg.type).toBe(legacyFormat);
+      expect(cfg.durationSec).toBe(720);
+      expect(cfg.timeCapSec).toBe(720);
+    }
   });
 });
