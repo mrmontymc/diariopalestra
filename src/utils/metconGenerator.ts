@@ -1661,6 +1661,38 @@ interface LegacyFeasiblePartitionPlan {
   readonly crBuild: PrefilteredPoolResult;
 }
 
+function formatEmomInfeasibilityError(params: {
+  durationMin: number;
+  evaluatedFunctionalCounts: ReadonlySet<number>;
+  evaluatedCardioCounts: ReadonlySet<number>;
+  evaluatedTotalCounts: ReadonlySet<number>;
+}): string {
+  const fnSorted = Array.from(params.evaluatedFunctionalCounts).sort((a, b) => a - b);
+  const crSorted = Array.from(params.evaluatedCardioCounts).sort((a, b) => a - b);
+  const totalSorted = Array.from(params.evaluatedTotalCounts).sort((a, b) => a - b);
+
+  const breakdownParts: string[] = [];
+  if (fnSorted.length > 0) {
+    breakdownParts.push(`funzionali: ${fnSorted.join(', ')}`);
+  }
+  if (crSorted.length > 0) {
+    breakdownParts.push(`cardio: ${crSorted.join(', ')}`);
+  }
+  const breakdownSuffix =
+    breakdownParts.length > 0 ? ` (${breakdownParts.join('; ')})` : '';
+
+  const isSingleCardinality =
+    totalSorted.length === 1 && fnSorted.length <= 1 && crSorted.length <= 1;
+
+  if (isSingleCardinality) {
+    const total = totalSorted[0];
+    const unit = total === 1 ? 'movimento totale' : 'movimenti totali';
+    return `Impossibile comporre un EMOM esatto di ${params.durationMin} minuti con ${total} ${unit}${breakdownSuffix} e i parametri EMOM richiesti.`;
+  }
+
+  return `Impossibile comporre un EMOM esatto di ${params.durationMin} minuti per le cardinalità valutate: ${totalSorted.join(', ')} movimenti totali${breakdownSuffix} con i parametri EMOM richiesti.`;
+}
+
 function tryExecuteSinglePipelineSpec(params: {
   sourceVariants: readonly ExerciseVariant[];
   options: GeneratorOptions;
@@ -1874,6 +1906,9 @@ function tryExecuteSinglePipelineSpec(params: {
   let anyCandidatePartitionEvaluated = false;
   let anyExactEmomPlanFound = format !== 'emom';
   let cardioPrefilterBlockedRequired = false;
+  const evaluatedFunctionalCounts = new Set<number>();
+  const evaluatedCardioCounts = new Set<number>();
+  const evaluatedTotalCounts = new Set<number>();
 
   for (const f of sortedTargetFnCounts) {
     const maxCForF = Math.min(METCON_MAX_TOTAL_MOVEMENTS - f, pools.cardioCandidates.length);
@@ -1893,6 +1928,11 @@ function tryExecuteSinglePipelineSpec(params: {
     for (const c of cValues) {
       anyCandidatePartitionEvaluated = true;
       const totalMovements = f + c;
+      if (format === 'emom') {
+        evaluatedFunctionalCounts.add(f);
+        evaluatedCardioCounts.add(c);
+        evaluatedTotalCounts.add(totalMovements);
+      }
       const exactPlans: ReadonlyArray<EmomExactPlan | undefined> =
         format === 'emom'
           ? resolveExactEmomPlansForDuration({
@@ -1928,16 +1968,15 @@ function tryExecuteSinglePipelineSpec(params: {
 
   if (feasiblePartitions.length === 0) {
     if (format === 'emom' && anyCandidatePartitionEvaluated && !anyExactEmomPlanFound) {
-      const reqCount =
-        explicitCardioCount !== null
-          ? sortedTargetFnCounts[0] + explicitCardioCount
-          : baseCardioPolicy === 'required'
-            ? sortedTargetFnCounts[0] + 1
-            : sortedTargetFnCounts[0];
       return {
         ok: false,
         failureKind: 'invalid_options',
-        error: `Impossibile comporre un EMOM esatto di ${durationMin} minuti con ${reqCount} movimenti e i parametri EMOM richiesti.`,
+        error: formatEmomInfeasibilityError({
+          durationMin,
+          evaluatedFunctionalCounts,
+          evaluatedCardioCounts,
+          evaluatedTotalCounts
+        }),
         hardFilterReport: hardFilterRes.report
       };
     }

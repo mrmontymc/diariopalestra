@@ -18,6 +18,7 @@ import {
   tryComputeEmomTiming
 } from '../utils/metconTiming';
 import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
+import { normalizeVariantMetconMetadata } from '../utils/metconCatalog';
 
 const fullGym = createMetconInventoryFromPreset('full_gym');
 const bwOnly = createMetconInventoryFromPreset('bodyweight_only');
@@ -866,6 +867,337 @@ describe('FASE M.3.2.8.1 — Fattibilità EMOM, durata esatta, gerarchia fallbac
           }
         }
       }
+    });
+  });
+
+  describe('T10 — MCP-3-B: Diagnostica EMOM adattiva, distinzione errori e matrice 24 min', () => {
+    it('riporta tutte le cardinalità effettivamente valutate in modalità adattiva (non solo sortedTargetFnCounts[0])', () => {
+      // Cardio proibito + functionalCount omesso + 11' alternating_station 60s:
+      // nessun n in [2..6] divide 660s con rotazione n*60s
+      const resProhibited = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        cardioPolicy: 'prohibited',
+        durationMin: 11,
+        seed: 'mcp3b-adaptive-prohibited-11'
+      });
+      expect(resProhibited.status).toBe('invalid_options');
+      expect(resProhibited.error).toBeDefined();
+      expect(resProhibited.error).toMatch(/11 minuti/);
+      expect(resProhibited.error).toMatch(/per le cardinalità valutate:/);
+      expect(resProhibited.error).toMatch(/movimenti totali/);
+      expect(resProhibited.error).toMatch(/funzionali:\s*(2,\s*)?3,\s*4,\s*5,\s*6/);
+      expect(resProhibited.error).toMatch(/cardio:\s*0\)/);
+      // Non deve riportare il vecchio messaggio ingannevole basato sulla sola prima cardinalità
+      expect(resProhibited.error).not.toMatch(/con (2|3) movimenti e i parametri EMOM richiesti/);
+
+      // Verifica almeno un seed che parte da f=2 e uno che parte da f=3
+      const observedStarts = new Set<string>();
+      for (let i = 0; i < 30 && observedStarts.size < 2; i++) {
+        const probe = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGym,
+          preferredType: 'emom',
+          emomMode: 'alternating_station',
+          emomIntervalSec: 60,
+          cardioPolicy: 'prohibited',
+          durationMin: 11,
+          seed: `mcp3b-start-probe-${i}`
+        });
+        expect(probe.status).toBe('invalid_options');
+        if (probe.error?.includes('funzionali: 2, 3, 4, 5, 6')) observedStarts.add('2');
+        if (probe.error?.includes('funzionali: 3, 4, 5, 6')) observedStarts.add('3');
+      }
+      expect(observedStarts.has('2')).toBe(true);
+      expect(observedStarts.has('3')).toBe(true);
+    });
+
+    it('esclude cardinalità non valutate e distingue movimenti totali, funzionali e cardio', () => {
+      // Pool con 1 solo cardio + cardioPolicy='required' + functionalCount omesso:
+      // f=6 non può avere c>=1 con totale <=6, quindi NON viene valutato e NON deve comparire.
+      const singleCardioCatalog = [
+        getVariant('air_bike'),
+        ...INITIAL_EXERCISE_VARIANTS.filter(
+          v =>
+            v.category !== 'cardio' &&
+            normalizeVariantMetconMetadata(v).primaryPattern !== 'cyclic_cardio'
+        )
+      ];
+      const resReqSingleCardio = generateRandomMetcon({
+        variants: singleCardioCatalog,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        cardioPolicy: 'required',
+        durationMin: 11,
+        seed: 'mcp3b-req-single-cardio-11'
+      });
+      expect(resReqSingleCardio.status).toBe('invalid_options');
+      expect(resReqSingleCardio.error).toMatch(/per le cardinalità valutate:/);
+      expect(resReqSingleCardio.error).toMatch(/cardio:\s*1\)/);
+      // I totali valutati includono 6, ma i funzionali arrivano al massimo a 5
+      expect(resReqSingleCardio.error).toMatch(/movimenti totali/);
+      expect(resReqSingleCardio.error).toMatch(/funzionali:\s*(2,\s*)?3,\s*4,\s*5;/);
+      expect(resReqSingleCardio.error).not.toMatch(/funzionali:[^;]*6/);
+
+      // Caso cardioCount esplicito + functionalCount esplicito (singola partizione valutata: 2F + 1C = 3 totali)
+      const resExplicitSingle = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        functionalCount: 2,
+        cardioCount: 1,
+        durationMin: 11,
+        seed: 'mcp3b-explicit-2f-1c-11'
+      });
+      expect(resExplicitSingle.status).toBe('invalid_options');
+      expect(resExplicitSingle.error).toBe(
+        'Impossibile comporre un EMOM esatto di 11 minuti con 3 movimenti totali (funzionali: 2; cardio: 1) e i parametri EMOM richiesti.'
+      );
+
+      // Caso functionalCount=2 esplicito + prefer_if_available + 1 cardio: valuta (2,0)=2 e (2,1)=3
+      const resExplicitFnAdaptiveCardio = generateRandomMetcon({
+        variants: [
+          getVariant('air_bike'),
+          getVariant('air_squat'),
+          getVariant('push_up')
+        ],
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        functionalCount: 2,
+        cardioPolicy: 'prefer_if_available',
+        durationMin: 11,
+        seed: 'mcp3b-2f-adaptive-cardio-11'
+      });
+      expect(resExplicitFnAdaptiveCardio.status).toBe('invalid_options');
+      expect(resExplicitFnAdaptiveCardio.error).toBe(
+        'Impossibile comporre un EMOM esatto di 11 minuti per le cardinalità valutate: 2, 3 movimenti totali (funzionali: 2; cardio: 0, 1) con i parametri EMOM richiesti.'
+      );
+
+      // Caso adaptive functional + explicit cardioCount=2 (f max = 4, totali 4..6)
+      const resAdaptiveFnExplicit2C = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        cardioCount: 2,
+        durationMin: 11,
+        seed: 'mcp3b-adaptive-fn-2c-11'
+      });
+      expect(resAdaptiveFnExplicit2C.status).toBe('invalid_options');
+      expect(resAdaptiveFnExplicit2C.error).toMatch(/cardio:\s*2\)/);
+      expect(resAdaptiveFnExplicit2C.error).toMatch(/funzionali:\s*(2,\s*)?3,\s*4;/);
+      expect(resAdaptiveFnExplicit2C.error).not.toMatch(/funzionali:[^;]*(5|6)/);
+      expect(resAdaptiveFnExplicit2C.error).toMatch(/4,\s*5,\s*6 movimenti totali|5,\s*6 movimenti totali/);
+    });
+
+    it('preserva la distinzione tra invalid_options, missing_cardio e insufficient_candidates (nessuna falsa diagnosi temporale)', () => {
+      // 1) Piano temporale esatto ESISTE (12' alternating_station 60s, 3 movimenti), ma mancano candidati funzionali validi -> insufficient_candidates
+      const onlyTwoFn = [getVariant('air_squat'), getVariant('push_up')];
+      const insRes = generateRandomMetcon({
+        variants: onlyTwoFn,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        functionalCount: 3,
+        cardioPolicy: 'prohibited',
+        durationMin: 12,
+        seed: 'mcp3b-insufficient-not-timing'
+      });
+      expect(insRes.status).toBe('insufficient_candidates');
+      expect(insRes.error ?? '').not.toMatch(/Impossibile comporre un EMOM esatto/);
+
+      // 2) Piano temporale esatto ESISTE (12' alternating_station 60s, 3 movimenti), ma manca cardio richiesto -> missing_cardio
+      const missingCardioRes = generateRandomMetcon({
+        variants: [getVariant('air_squat'), getVariant('push_up'), getVariant('burpees_classici')],
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        functionalCount: 2,
+        cardioPolicy: 'required',
+        durationMin: 12,
+        seed: 'mcp3b-missing-cardio-not-timing'
+      });
+      expect(missingCardioRes.status).toBe('missing_cardio');
+      expect(missingCardioRes.error ?? '').not.toMatch(/Impossibile comporre un EMOM esatto/);
+
+      // 3) Nessun piano esatto ESISTE -> invalid_options
+      const invRes = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        functionalCount: 3,
+        cardioPolicy: 'prohibited',
+        durationMin: 11,
+        seed: 'mcp3b-invalid-timing'
+      });
+      expect(invRes.status).toBe('invalid_options');
+      expect(invRes.error).toMatch(/Impossibile comporre un EMOM esatto di 11 minuti/);
+
+      // 4) Piano esatto esiste per la partizione valutata ma fallisce il prefilter unità secondi (plank min 20s su 10s/mov) -> NON invalid_options
+      const prefilterFail = generateRandomMetcon({
+        variants: [getVariant('air_bike'), getVariant('air_squat'), getVariant('plank_isometrico')],
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'all_movements',
+        emomIntervalSec: 30,
+        functionalCount: 2,
+        cardioPolicy: 'required',
+        durationMin: 11,
+        seed: 'mcp3b-prefilter-not-invalid-options'
+      });
+      expect(prefilterFail.status).toBe('insufficient_candidates');
+      expect(prefilterFail.error ?? '').not.toMatch(/Impossibile comporre un EMOM esatto/);
+    });
+
+    it('conferma la fattibilità esatta per alternating_station 24 minuti con 3 e 6 movimenti (intervalli 60s, 30s, 120s)', () => {
+      const plans3 = resolveExactEmomPlansForDuration({
+        requestedDurationMin: 24,
+        movementsCount: 3,
+        preferredMode: 'alternating_station'
+      });
+      expect(plans3.map(p => ({ intervalSec: p.intervalSec, targetRounds: p.targetRounds, totalIntervals: p.totalIntervals, totalDurationSec: p.totalDurationSec }))).toEqual([
+        { intervalSec: 60, targetRounds: 8, totalIntervals: 24, totalDurationSec: 1440 },
+        { intervalSec: 30, targetRounds: 16, totalIntervals: 48, totalDurationSec: 1440 },
+        { intervalSec: 120, targetRounds: 4, totalIntervals: 12, totalDurationSec: 1440 }
+      ]);
+
+      const plans6 = resolveExactEmomPlansForDuration({
+        requestedDurationMin: 24,
+        movementsCount: 6,
+        preferredMode: 'alternating_station'
+      });
+      expect(plans6.map(p => ({ intervalSec: p.intervalSec, targetRounds: p.targetRounds, totalIntervals: p.totalIntervals, totalDurationSec: p.totalDurationSec }))).toEqual([
+        { intervalSec: 60, targetRounds: 4, totalIntervals: 24, totalDurationSec: 1440 },
+        { intervalSec: 30, targetRounds: 8, totalIntervals: 48, totalDurationSec: 1440 },
+        { intervalSec: 120, targetRounds: 2, totalIntervals: 12, totalDurationSec: 1440 }
+      ]);
+
+      // Generazione end-to-end per ciascun intervallo esatto (60s, 30s, 120s) su 24' con 3 e 6 movimenti
+      for (const intervalSec of [60, 30, 120] as const) {
+        const gen3 = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGym,
+          preferredType: 'emom',
+          emomMode: 'alternating_station',
+          emomIntervalSec: intervalSec,
+          functionalCount: 3,
+          cardioPolicy: 'prohibited',
+          durationMin: 24,
+          seed: `mcp3b-24-3m-${intervalSec}`
+        });
+        expect(gen3.status).toBe('complete');
+        expect(gen3.emomMode).toBe('alternating_station');
+        expect(gen3.emomIntervalSec).toBe(intervalSec);
+        expect(gen3.durationMin).toBe(24);
+        expect(gen3.timeCapSec).toBe(1440);
+        expect(gen3.allMovements).toHaveLength(3);
+
+        const gen6 = generateRandomMetcon({
+          variants: INITIAL_EXERCISE_VARIANTS,
+          inventory: fullGym,
+          preferredType: 'emom',
+          emomMode: 'alternating_station',
+          emomIntervalSec: intervalSec,
+          functionalCount: 6,
+          cardioPolicy: 'prohibited',
+          durationMin: 24,
+          seed: `mcp3b-24-6m-${intervalSec}`
+        });
+        expect(gen6.status).toBe('complete');
+        expect(gen6.emomMode).toBe('alternating_station');
+        expect(gen6.emomIntervalSec).toBe(intervalSec);
+        expect(gen6.durationMin).toBe(24);
+        expect(gen6.timeCapSec).toBe(1440);
+        expect(gen6.allMovements).toHaveLength(6);
+      }
+    });
+
+    it('resta compatibile con il ceiling MCP-3-A di 35 minuti senza limitare il resolver matematico generale', () => {
+      const emom35 = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        functionalCount: 5,
+        cardioPolicy: 'prohibited',
+        durationMin: 35,
+        seed: 'mcp3b-ceiling-35-ok'
+      });
+      expect(emom35.status).toBe('complete');
+      expect(emom35.durationMin).toBe(35);
+      expect(emom35.timeCapSec).toBe(2100);
+
+      const emom36 = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        functionalCount: 6,
+        cardioPolicy: 'prohibited',
+        durationMin: 36,
+        seed: 'mcp3b-ceiling-36-reject'
+      });
+      expect(emom36.status).toBe('invalid_options');
+      expect(emom36.error).toMatch(/35 minuti/);
+
+      // Il resolver matematico rimane generale e valuta anche durate storiche > 35' (es. 40')
+      const historicalPlans = resolveExactEmomPlansForDuration({
+        requestedDurationMin: 40,
+        movementsCount: 4,
+        preferredMode: 'alternating_station',
+        preferredIntervalSec: 60
+      });
+      expect(historicalPlans).toHaveLength(1);
+      expect(historicalPlans[0].totalDurationSec).toBe(2400);
+    });
+
+    it('produce messaggi diagnostici deterministici e indipendenti dall ordine varianti e da Math.random', () => {
+      const mathRandomSpy = vi.spyOn(Math, 'random').mockImplementation(() => {
+        throw new Error('Math.random non consentito');
+      });
+
+      const reversed = [...INITIAL_EXERCISE_VARIANTS].reverse();
+      const first = generateRandomMetcon({
+        variants: INITIAL_EXERCISE_VARIANTS,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        cardioPolicy: 'prohibited',
+        durationMin: 11,
+        seed: 'mcp3b-determinism-diag'
+      });
+      const second = generateRandomMetcon({
+        variants: reversed,
+        inventory: fullGym,
+        preferredType: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        cardioPolicy: 'prohibited',
+        durationMin: 11,
+        seed: 'mcp3b-determinism-diag'
+      });
+
+      expect(first.status).toBe('invalid_options');
+      expect(second.status).toBe('invalid_options');
+      expect(second.error).toBe(first.error);
+      expect(mathRandomSpy).not.toHaveBeenCalled();
+      mathRandomSpy.mockRestore();
     });
   });
 });
