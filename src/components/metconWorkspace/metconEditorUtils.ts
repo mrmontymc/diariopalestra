@@ -279,14 +279,81 @@ export function syncDraftEmomTimeCap(draft: MetconResultLog): MetconResultLog {
 }
 
 /**
- * Parses a positive leading integer from legacy `repsOrDist` when explicit `repsNum` is absent.
+ * Optional trailing single-weight suffix produced by `buildRepsOrDistLabelForUnit`
+ * (e.g. " (20 kg)"). Intentionally NOT accepted for `secondi` to preserve strict B3 parsing.
  */
-export function parseLeadingPositiveInteger(text?: string): number | undefined {
-  if (typeof text !== 'string') return undefined;
-  const match = /^\s*(\d+)\b/.exec(text);
-  if (!match) return undefined;
+const OPTIONAL_TRAILING_WEIGHT_PATTERN = '(?:\\s*\\(\\d+(?:[.,]\\d+)?\\s*kg\\))?';
+
+/**
+ * Parses an explicit positive integer repetition target from `repsOrDist`
+ * (e.g. "15", "15 rip", "15 reps", "15 ripetizioni", optionally followed by "(20 kg)").
+ * Returns `null` for free-text/custom prescriptions like "max ripetizioni", "10-12 rip",
+ * "21-15-9", or "10 rip per lato".
+ */
+export function parsePrescribedReps(text?: string): number | null {
+  if (typeof text !== 'string') return null;
+  const regex = new RegExp(
+    `^\\s*(\\d+)(?:\\s*(?:rip|rep|reps|ripetizione|ripetizioni))?${OPTIONAL_TRAILING_WEIGHT_PATTERN}\\s*$`,
+    'i'
+  );
+  const match = regex.exec(text);
+  if (!match) return null;
   const parsed = Number(match[1]);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/**
+ * Parses an explicit positive integer distance in meters from `repsOrDist`
+ * (e.g. "400 m", "400m", "400 mt", "400 metri", optionally followed by "(20 kg)").
+ * Intentionally does NOT convert km or infer ambiguous strings.
+ */
+export function parsePrescribedDistanceMeters(text?: string): number | null {
+  if (typeof text !== 'string') return null;
+  const regex = new RegExp(
+    `^\\s*(\\d+)\\s*(?:m|mt|metro|metri)${OPTIONAL_TRAILING_WEIGHT_PATTERN}\\s*$`,
+    'i'
+  );
+  const match = regex.exec(text);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/**
+ * Parses an explicit positive integer calorie target from `repsOrDist`
+ * (e.g. "20 cal", "20kcal", "15 calorie", optionally followed by "(20 kg)").
+ * Returns `null` for ranges or free-text prescriptions like "max cal".
+ */
+export function parsePrescribedCalories(text?: string): number | null {
+  if (typeof text !== 'string') return null;
+  const regex = new RegExp(
+    `^\\s*(\\d+)\\s*(?:k?cal|calorie)${OPTIONAL_TRAILING_WEIGHT_PATTERN}\\s*$`,
+    'i'
+  );
+  const match = regex.exec(text);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/**
+ * Strict per-unit parser for structured prescription synchronization.
+ * Reuses `parsePrescribedSecondsValue` verbatim for `'secondi'` (B3 contract).
+ */
+export function parsePrescribedValueForUnit(
+  text: string | undefined,
+  unit: MetconPrescriptionUnit
+): number | null {
+  switch (unit) {
+    case 'secondi':
+      return parsePrescribedSecondsValue(text);
+    case 'metri':
+      return parsePrescribedDistanceMeters(text);
+    case 'calorie':
+      return parsePrescribedCalories(text);
+    case 'ripetizioni':
+      return parsePrescribedReps(text);
+  }
 }
 
 /**
@@ -354,7 +421,7 @@ function buildRepsOrDistLabelForUnit(
 
 /**
  * Builds a new `MetconMovementItem` from an active catalog variant, preserving
- * `variantId` and resolved `semanticSnapshot`.
+ * `variantId` and resolved `semanticSnapshot`, without inventing default quantities.
  */
 export function createMovementFromVariant(
   variant: ExerciseVariant,
@@ -373,45 +440,19 @@ export function createMovementFromVariant(
     variants: allVariants
   });
 
-  const base: MetconMovementItem = {
+  return {
     variantId: variant.id,
     name: variant.name,
     prescriptionUnit: unit,
     repsOrDist: '',
     semanticSnapshot: snapshot
   };
-
-  if (unit === 'metri') {
-    return {
-      ...base,
-      distanceMeters: 200,
-      repsOrDist: '200 m'
-    };
-  }
-  if (unit === 'calorie') {
-    return {
-      ...base,
-      caloriesKcal: 15,
-      repsOrDist: '15 cal'
-    };
-  }
-  if (unit === 'secondi') {
-    return {
-      ...base,
-      durationSec: 30,
-      repsOrDist: '30 s'
-    };
-  }
-  return {
-    ...base,
-    repsNum: 10,
-    repsOrDist: '10 rip'
-  };
 }
 
 /**
  * Reconciles a movement when its explicit `prescriptionUnit` changes.
- * Clears conflicting numeric fields from other units without performing cross-unit conversions.
+ * Clears conflicting numeric fields from other units without performing cross-unit
+ * conversions and without injecting fabricated default quantities.
  */
 export function reconcileMovementForUnitChange(
   movement: MetconMovementItem,
@@ -426,51 +467,56 @@ export function reconcileMovementForUnitChange(
   delete next.caloriesKcal;
   delete next.durationSec;
 
+  const parsedForNextUnit = parsePrescribedValueForUnit(movement.repsOrDist, nextUnit);
+
   if (nextUnit === 'secondi') {
-    const parsedSec = parsePrescribedSecondsValue(movement.repsOrDist);
-    const seedSec =
-      typeof movement.durationSec === 'number' &&
-      Number.isFinite(movement.durationSec) &&
-      movement.durationSec > 0
-        ? movement.durationSec
-        : parsedSec ?? 30;
-    next.durationSec = seedSec;
-    next.repsOrDist = `${seedSec} s`;
+    if (parsedForNextUnit !== null) {
+      next.durationSec = parsedForNextUnit;
+      next.repsOrDist = buildRepsOrDistLabelForUnit('secondi', parsedForNextUnit);
+    } else {
+      next.repsOrDist = '';
+    }
     return next;
   }
 
   if (nextUnit === 'metri') {
-    const seedMeters =
-      typeof movement.distanceMeters === 'number' &&
-      Number.isFinite(movement.distanceMeters) &&
-      movement.distanceMeters > 0
-        ? movement.distanceMeters
-        : 200;
-    next.distanceMeters = seedMeters;
-    next.repsOrDist = buildRepsOrDistLabelForUnit('metri', seedMeters, movement.weightKg);
+    if (parsedForNextUnit !== null) {
+      next.distanceMeters = parsedForNextUnit;
+      next.repsOrDist = buildRepsOrDistLabelForUnit(
+        'metri',
+        parsedForNextUnit,
+        movement.weightKg
+      );
+    } else {
+      next.repsOrDist = '';
+    }
     return next;
   }
 
   if (nextUnit === 'calorie') {
-    const seedCalories =
-      typeof movement.caloriesKcal === 'number' &&
-      Number.isFinite(movement.caloriesKcal) &&
-      movement.caloriesKcal > 0
-        ? movement.caloriesKcal
-        : 15;
-    next.caloriesKcal = seedCalories;
-    next.repsOrDist = buildRepsOrDistLabelForUnit('calorie', seedCalories, movement.weightKg);
+    if (parsedForNextUnit !== null) {
+      next.caloriesKcal = parsedForNextUnit;
+      next.repsOrDist = buildRepsOrDistLabelForUnit(
+        'calorie',
+        parsedForNextUnit,
+        movement.weightKg
+      );
+    } else {
+      next.repsOrDist = '';
+    }
     return next;
   }
 
-  const seedReps =
-    typeof movement.repsNum === 'number' &&
-    Number.isFinite(movement.repsNum) &&
-    movement.repsNum > 0
-      ? movement.repsNum
-      : parseLeadingPositiveInteger(movement.repsOrDist) ?? 10;
-  next.repsNum = seedReps;
-  next.repsOrDist = buildRepsOrDistLabelForUnit('ripetizioni', seedReps, movement.weightKg);
+  if (parsedForNextUnit !== null) {
+    next.repsNum = parsedForNextUnit;
+    next.repsOrDist = buildRepsOrDistLabelForUnit(
+      'ripetizioni',
+      parsedForNextUnit,
+      movement.weightKg
+    );
+  } else {
+    next.repsOrDist = '';
+  }
   return next;
 }
 
@@ -505,6 +551,9 @@ export function computeUpdatedMovement(
     const val = patch.repsNum;
     if (val === undefined || val <= 0) {
       delete next.repsNum;
+      if (parsePrescribedReps(movement.repsOrDist) !== null) {
+        next.repsOrDist = '';
+      }
     } else if (Number.isFinite(val)) {
       const rounded = Math.round(val);
       next.repsNum = rounded;
@@ -520,6 +569,9 @@ export function computeUpdatedMovement(
     const val = patch.distanceMeters;
     if (val === undefined || val <= 0) {
       delete next.distanceMeters;
+      if (parsePrescribedDistanceMeters(movement.repsOrDist) !== null) {
+        next.repsOrDist = '';
+      }
     } else if (Number.isFinite(val)) {
       const rounded = Math.round(val);
       next.distanceMeters = rounded;
@@ -535,6 +587,9 @@ export function computeUpdatedMovement(
     const val = patch.caloriesKcal;
     if (val === undefined || val <= 0) {
       delete next.caloriesKcal;
+      if (parsePrescribedCalories(movement.repsOrDist) !== null) {
+        next.repsOrDist = '';
+      }
     } else if (Number.isFinite(val)) {
       const rounded = Math.round(val);
       next.caloriesKcal = rounded;
@@ -554,6 +609,9 @@ export function computeUpdatedMovement(
     const patchedDuration = patch.durationSec;
     if (patchedDuration === undefined) {
       delete next.durationSec;
+      if (!('repsOrDist' in patch) && parsePrescribedSecondsValue(movement.repsOrDist) !== null) {
+        next.repsOrDist = '';
+      }
     } else {
       const isValidDuration =
         typeof patchedDuration === 'number' &&
@@ -580,12 +638,49 @@ export function computeUpdatedMovement(
         }
       }
     }
-  } else if (repsOrDistChanged && movement.durationSec !== undefined) {
-    const parsedNewSec = parsePrescribedSecondsValue(next.repsOrDist);
-    if (parsedNewSec !== null) {
-      next.durationSec = parsedNewSec;
-    } else {
+  } else if (repsOrDistChanged) {
+    // Synchronize the structured numeric field strictly for the active unit.
+    // Non-parseable custom text clears any previous structured numeric value so
+    // no contradictory number remains stored alongside the edited target text.
+    const activeUnit = next.prescriptionUnit ?? inferMovementPrescriptionUnit(movement);
+    const parsedForUnit = parsePrescribedValueForUnit(next.repsOrDist, activeUnit);
+
+    if (activeUnit === 'secondi') {
+      delete next.repsNum;
+      delete next.distanceMeters;
+      delete next.caloriesKcal;
+      if (parsedForUnit !== null) {
+        next.durationSec = parsedForUnit;
+      } else {
+        delete next.durationSec;
+      }
+    } else if (activeUnit === 'metri') {
+      delete next.repsNum;
+      delete next.caloriesKcal;
       delete next.durationSec;
+      if (parsedForUnit !== null) {
+        next.distanceMeters = parsedForUnit;
+      } else {
+        delete next.distanceMeters;
+      }
+    } else if (activeUnit === 'calorie') {
+      delete next.repsNum;
+      delete next.distanceMeters;
+      delete next.durationSec;
+      if (parsedForUnit !== null) {
+        next.caloriesKcal = parsedForUnit;
+      } else {
+        delete next.caloriesKcal;
+      }
+    } else {
+      delete next.distanceMeters;
+      delete next.caloriesKcal;
+      delete next.durationSec;
+      if (parsedForUnit !== null) {
+        next.repsNum = parsedForUnit;
+      } else {
+        delete next.repsNum;
+      }
     }
   }
 
@@ -639,29 +734,64 @@ export function computeUpdatedMovement(
 }
 
 /**
- * Validates B3 coherence on a single movement for inline user feedback.
+ * Validates coherence between structured numeric fields and `repsOrDist` for all
+ * prescription units without mutating the source movement. Strictly preserves B3
+ * constraints for `durationSec`.
  */
 export function getMovementCoherenceWarning(movement: MetconMovementItem): string | null {
-  if (movement.durationSec === undefined) {
-    return null;
-  }
   const unit = inferMovementPrescriptionUnit(movement);
-  if (unit !== 'secondi') {
-    return 'La durata in secondi non è coerente con l’unità selezionata.';
+
+  if (movement.durationSec !== undefined) {
+    if (unit !== 'secondi') {
+      return 'La durata in secondi non è coerente con l’unità selezionata.';
+    }
+    if (!Number.isFinite(movement.durationSec) || movement.durationSec <= 0) {
+      return 'La durata in secondi deve essere maggiore di zero.';
+    }
+    const parsedSec = parsePrescribedSecondsValue(movement.repsOrDist);
+    if (parsedSec !== null && Math.abs(parsedSec - movement.durationSec) > 1e-6) {
+      return 'Il testo target indica una durata diversa dal campo Secondi.';
+    }
   }
-  if (!Number.isFinite(movement.durationSec) || movement.durationSec <= 0) {
-    return 'La durata in secondi deve essere maggiore di zero.';
+
+  if (unit === 'metri' && movement.distanceMeters !== undefined) {
+    const parsedMeters = parsePrescribedDistanceMeters(movement.repsOrDist);
+    if (parsedMeters !== null && parsedMeters !== movement.distanceMeters) {
+      return 'Il testo target indica una distanza diversa dal campo Metri.';
+    }
   }
-  const parsedSec = parsePrescribedSecondsValue(movement.repsOrDist);
-  if (parsedSec !== null && Math.abs(parsedSec - movement.durationSec) > 1e-6) {
-    return 'Il testo target indica una durata diversa dal campo Secondi.';
+
+  if (unit === 'calorie' && movement.caloriesKcal !== undefined) {
+    const parsedCalories = parsePrescribedCalories(movement.repsOrDist);
+    if (parsedCalories !== null && parsedCalories !== movement.caloriesKcal) {
+      return 'Il testo target indica un valore diverso dal campo Calorie.';
+    }
   }
+
+  if (unit === 'ripetizioni' && movement.repsNum !== undefined) {
+    const parsedReps = parsePrescribedReps(movement.repsOrDist);
+    if (parsedReps !== null && parsedReps !== movement.repsNum) {
+      return 'Il testo target indica un numero diverso dal campo Ripetizioni.';
+    }
+  }
+
   return null;
 }
+
+export const EMPTY_METCON_MOVEMENTS_MESSAGE =
+  'Aggiungi almeno un esercizio per continuare';
 
 export type EditorTimingValidationResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly error: string };
+
+export type EditorDraftApplicabilityResult =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly code: 'no_draft' | 'empty_movements' | 'invalid_timing';
+      readonly error: string;
+    };
 
 /**
  * Validates protocol timing invariants without imposing generator caps
@@ -704,5 +834,47 @@ export function validateEditorDraftTiming(
           error: plan.errors[0] || 'Sequenza a intervalli non valida.'
         };
   }
+  return { ok: true };
+}
+
+/**
+ * Checks whether the workspace draft can be applied or started as a workout.
+ * Deliberately separated from `validateEditorDraftTiming` so structural emptiness
+ * (`movements.length === 0`) is never conflated with protocol timing math.
+ */
+export function validateEditorDraftApplicability(
+  draft: MetconResultLog | null
+): EditorDraftApplicabilityResult {
+  if (!draft) {
+    return {
+      ok: false,
+      code: 'no_draft',
+      error: EMPTY_METCON_MOVEMENTS_MESSAGE
+    };
+  }
+
+  const hasAnyMovement =
+    draft.type === 'interval'
+      ? draft.movements.length > 0 ||
+        Boolean(draft.intervalSequence?.stations.some(st => st.movements.length > 0))
+      : draft.movements.length > 0;
+
+  if (!hasAnyMovement) {
+    return {
+      ok: false,
+      code: 'empty_movements',
+      error: EMPTY_METCON_MOVEMENTS_MESSAGE
+    };
+  }
+
+  const timing = validateEditorDraftTiming(draft);
+  if (!timing.ok) {
+    return {
+      ok: false,
+      code: 'invalid_timing',
+      error: timing.error
+    };
+  }
+
   return { ok: true };
 }

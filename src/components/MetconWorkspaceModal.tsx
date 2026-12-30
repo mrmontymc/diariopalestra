@@ -50,7 +50,7 @@ import {
 import { MetconInventoryModal } from './MetconInventoryModal';
 import { MetconCatalogPanel } from './metconWorkspace/MetconCatalogPanel';
 import { MetconEditorPanel } from './metconWorkspace/MetconEditorPanel';
-import { validateEditorDraftTiming } from './metconWorkspace/metconEditorUtils';
+import { validateEditorDraftApplicability } from './metconWorkspace/metconEditorUtils';
 import { MetconGeneratePanel } from './metconWorkspace/MetconGeneratePanel';
 import { MetconWorkspaceFooter } from './metconWorkspace/MetconWorkspaceFooter';
 import { MetconWorkspaceHeader } from './metconWorkspace/MetconWorkspaceHeader';
@@ -556,23 +556,37 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
     [state.draftMetcon]
   );
 
-  const editorTimingValidation = useMemo(
-    () => validateEditorDraftTiming(state.draftMetcon),
+  const draftApplicability = useMemo(
+    () => validateEditorDraftApplicability(state.draftMetcon),
     [state.draftMetcon]
   );
-  const editorTimingError = editorTimingValidation.ok
-    ? null
-    : editorTimingValidation.error;
 
   const canSaveToRoutine =
     hasValidDraft &&
-    intervalPersistenceBlockedReason === null &&
-    editorTimingError === null;
+    draftApplicability.ok &&
+    intervalPersistenceBlockedReason === null;
   const canApplyPrimary =
-    (contextMode === 'planned' ? canSaveToRoutine : hasValidDraft) &&
-    editorTimingError === null;
+    hasValidDraft &&
+    draftApplicability.ok &&
+    (contextMode !== 'planned' || intervalPersistenceBlockedReason === null);
+
+  const footerDraftDisabledReason =
+    !draftApplicability.ok &&
+    (draftApplicability.code !== 'no_draft' || state.activeTab === 'edit')
+      ? draftApplicability.error
+      : null;
+
+  const ensureDraftApplicable = (): boolean => {
+    const applicability = validateEditorDraftApplicability(state.draftMetcon);
+    if (!applicability.ok) {
+      setAdapterError(applicability.error);
+      return false;
+    }
+    return true;
+  };
 
   const handleStartStandaloneSession = () => {
+    if (!ensureDraftApplicable()) return;
     if (!state.draftMetcon || !hasValidDraft) return;
     setAdapterError(null);
     const res = applyStandaloneMetcon({
@@ -595,6 +609,7 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
   };
 
   const handleSaveToSelectedRoutine = () => {
+    if (!ensureDraftApplicable()) return;
     if (!state.draftMetcon || !canSaveToRoutine || !selectedRoutineId) return;
     setAdapterError(null);
     const fallbackId = resolvePlannedFallbackId({
@@ -631,6 +646,7 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
   };
 
   const handleApplyPlanned = () => {
+    if (!ensureDraftApplicable()) return;
     if (!state.draftMetcon || !canSaveToRoutine) return;
     const targetRoutineId = routine?.id || selectedRoutineId;
     setAdapterError(null);
@@ -663,6 +679,7 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
   };
 
   const executeApplyToSession = (confirmOverwriteExecutionEvidence: boolean) => {
+    if (!ensureDraftApplicable()) return;
     if (!state.draftMetcon) return;
     setAdapterError(null);
     const currentSessionMetcon = existingMetcon ?? undefined;
@@ -699,6 +716,7 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
   };
 
   const handleApplyExecuted = () => {
+    if (!ensureDraftApplicable()) return;
     if (!state.draftMetcon || !hasValidDraft) return;
     const currentSessionMetcon = existingMetcon ?? undefined;
     const isReplacing =
@@ -913,11 +931,11 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
           canApply={canApplyPrimary}
           canSaveToRoutine={canSaveToRoutine}
           applyDisabledReason={
-            editorTimingError ??
+            footerDraftDisabledReason ??
             (contextMode === 'planned' ? intervalPersistenceBlockedReason : null)
           }
           saveToRoutineDisabledReason={
-            editorTimingError ?? intervalPersistenceBlockedReason
+            footerDraftDisabledReason ?? intervalPersistenceBlockedReason
           }
           appliedFeedback={appliedFeedback}
           onStartStandaloneSession={handleStartStandaloneSession}

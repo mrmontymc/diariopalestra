@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -9,14 +10,18 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
+import { MetconEditorMovementRow } from '../components/metconWorkspace/MetconEditorMovementRow';
 import {
+  EMPTY_METCON_MOVEMENTS_MESSAGE,
   buildEmptyProtocolDraft,
   computeDraftForProtocolChange,
   computeUpdatedMovement,
   createMovementFromVariant,
   getMovementCoherenceWarning,
   inferMovementPrescriptionUnit,
+  parsePrescribedValueForUnit,
   reconcileMovementForUnitChange,
+  validateEditorDraftApplicability,
   validateEditorDraftTiming
 } from '../components/metconWorkspace/metconEditorUtils';
 import { ToastProvider } from '../context/ToastContext';
@@ -545,10 +550,11 @@ describe('UX-2D — MetconWorkspaceModal: Editor manuale Crea / Modifica', () =>
     expect(repsMov.distanceMeters).toBeUndefined();
     expect(repsMov.caloriesKcal).toBeUndefined();
 
-    // Distance (meters) — never sets durationSec
+    // Distance (meters) — never converts reps and never sets fabricated defaults or durationSec
     const distMov = reconcileMovementForUnitChange(repsMov, 'metri');
     expect(distMov.prescriptionUnit).toBe('metri');
-    expect(distMov.distanceMeters).toBe(200);
+    expect(distMov.distanceMeters).toBeUndefined();
+    expect(distMov.repsOrDist).toBe('');
     expect(distMov.repsNum).toBeUndefined();
     expect(distMov.durationSec).toBeUndefined();
     expect(distMov.caloriesKcal).toBeUndefined();
@@ -561,10 +567,11 @@ describe('UX-2D — MetconWorkspaceModal: Editor manuale Crea / Modifica', () =>
     expect(distUpdated.distanceMeters).toBe(400);
     expect(distUpdated.repsOrDist).toBe('400 m');
 
-    // Calories — never sets durationSec
+    // Calories — never converts meters and never sets fabricated defaults or durationSec
     const calMov = reconcileMovementForUnitChange(distUpdated, 'calorie');
     expect(calMov.prescriptionUnit).toBe('calorie');
-    expect(calMov.caloriesKcal).toBe(15);
+    expect(calMov.caloriesKcal).toBeUndefined();
+    expect(calMov.repsOrDist).toBe('');
     expect(calMov.distanceMeters).toBeUndefined();
     expect(calMov.durationSec).toBeUndefined();
 
@@ -576,12 +583,12 @@ describe('UX-2D — MetconWorkspaceModal: Editor manuale Crea / Modifica', () =>
     expect(calUpdated.caloriesKcal).toBe(25);
     expect(calUpdated.repsOrDist).toBe('25 cal');
 
-    // Seconds — coherent durationSec
+    // Seconds — coherent durationSec, no fabricated default
     const secMov = reconcileMovementForUnitChange(calUpdated, 'secondi');
     expect(secMov.prescriptionUnit).toBe('secondi');
-    expect(secMov.durationSec).toBe(30);
+    expect(secMov.durationSec).toBeUndefined();
     expect(secMov.caloriesKcal).toBeUndefined();
-    expect(secMov.repsOrDist).toBe('30 s');
+    expect(secMov.repsOrDist).toBe('');
 
     const secUpdated = computeUpdatedMovement(
       secMov,
@@ -902,9 +909,18 @@ describe('UX-2D — MetconWorkspaceModal: Editor manuale Crea / Modifica', () =>
     fireEvent.change(screen.getByTestId('workspace-editor-title'), {
       target: { value: 'Standalone Manuale' }
     });
+    // UX-2D-R1 P0: add at least one movement before starting standalone session
+    fireEvent.click(screen.getByTestId('workspace-editor-add-movement'));
+    let picker = screen.getByRole('dialog', { name: /Aggiungi esercizio al Metcon/i });
+    fireEvent.change(within(picker).getByPlaceholderText(/Cerca/i), {
+      target: { value: 'Air Squat' }
+    });
+    fireEvent.click(within(picker).getAllByRole('button', { name: /Air Squat/i })[0]);
+
     fireEvent.click(screen.getByRole('button', { name: 'Avvia sessione' }));
     expect(onStartStandalone).toHaveBeenCalledTimes(1);
     expect((onStartStandalone.mock.calls[0][0] as MetconResultLog).title).toBe('Standalone Manuale');
+    expect((onStartStandalone.mock.calls[0][0] as MetconResultLog).movements.length).toBe(1);
 
     cleanup();
 
@@ -924,6 +940,14 @@ describe('UX-2D — MetconWorkspaceModal: Editor manuale Crea / Modifica', () =>
     fireEvent.change(screen.getByTestId('workspace-editor-title'), {
       target: { value: 'Planned Manuale' }
     });
+    // UX-2D-R1 P0: add at least one movement before applying to routine
+    fireEvent.click(screen.getByTestId('workspace-editor-add-movement'));
+    picker = screen.getByRole('dialog', { name: /Aggiungi esercizio al Metcon/i });
+    fireEvent.change(within(picker).getByPlaceholderText(/Cerca/i), {
+      target: { value: 'Air Squat' }
+    });
+    fireEvent.click(within(picker).getAllByRole('button', { name: /Air Squat/i })[0]);
+
     fireEvent.click(screen.getByRole('button', { name: 'Applica alla scheda' }));
     expect(onApplyPlanned).toHaveBeenCalledTimes(1);
     expect(onApplyPlanned.mock.calls[0][0]).toBe('r-plan-1');
@@ -969,5 +993,398 @@ describe('UX-2D — MetconWorkspaceModal: Editor manuale Crea / Modifica', () =>
     });
     expect(blocked.lastBlockedReason).toBe('execution_evidence_protected');
     expect(blocked.draftMetcon?.title).toBe('AMRAP Eseguito');
+  });
+});
+
+function pickAirSquatInEditor() {
+  fireEvent.click(screen.getByTestId('workspace-editor-add-movement'));
+  const picker = screen.getByRole('dialog', { name: /Aggiungi esercizio al Metcon/i });
+  fireEvent.change(within(picker).getByPlaceholderText(/Cerca/i), {
+    target: { value: 'Air Squat' }
+  });
+  fireEvent.click(within(picker).getAllByRole('button', { name: /Air Squat/i })[0]);
+}
+
+function invokeReactOnClickBypassingDisabled(button: HTMLButtonElement) {
+  const propsKey = Object.keys(button).find(k => k.startsWith('__reactProps$'));
+  if (!propsKey) {
+    throw new Error('Impossibile trovare __reactProps$ sul pulsante per testare il bypass handler.');
+  }
+  const reactProps = (button as unknown as Record<string, { onClick?: () => void }>)[propsKey];
+  if (typeof reactProps?.onClick !== 'function') {
+    throw new Error('Handler onClick assente sul pulsante.');
+  }
+  act(() => {
+    reactProps.onClick!();
+  });
+}
+
+describe('UX-2D-R1 — Validità bozza (P0) e coerenza prescrizioni (P1)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        dispatchEvent: () => false
+      }))
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    document.body.style.overflow = '';
+  });
+
+  it('P0.1–P0.2: validateEditorDraftApplicability separa assenza bozza/movimenti dal timing e preserva INTERVAL validi', () => {
+    expect(validateEditorDraftApplicability(null)).toEqual({
+      ok: false,
+      code: 'no_draft',
+      error: EMPTY_METCON_MOVEMENTS_MESSAGE
+    });
+
+    const emptyAmrap = buildEmptyProtocolDraft('amrap', 'Vuoto');
+    expect(validateEditorDraftApplicability(emptyAmrap)).toEqual({
+      ok: false,
+      code: 'empty_movements',
+      error: EMPTY_METCON_MOVEMENTS_MESSAGE
+    });
+    // Timing itself remains separate from empty-movements guard
+    expect(validateEditorDraftTiming(emptyAmrap).ok).toBe(true);
+
+    // Station-based INTERVAL with empty top-level movements stays applicable
+    const stationBasedInterval = makeEvaluatedIntervalMetcon();
+    stationBasedInterval.movements = [];
+    expect(validateEditorDraftApplicability(stationBasedInterval).ok).toBe(true);
+
+    // Truly empty INTERVAL (no top-level and no station movements) is blocked
+    const emptyInterval = makeEvaluatedIntervalMetcon();
+    emptyInterval.movements = [];
+    emptyInterval.intervalSequence = {
+      ...emptyInterval.intervalSequence!,
+      stations: [
+        {
+          ...emptyInterval.intervalSequence!.stations[0],
+          movements: []
+        }
+      ]
+    };
+    expect(validateEditorDraftApplicability(emptyInterval)).toEqual({
+      ok: false,
+      code: 'empty_movements',
+      error: EMPTY_METCON_MOVEMENTS_MESSAGE
+    });
+  });
+
+  it('P0.3–P0.5: standalone blocca bozza vuota (new_empty e 0 movimenti), si sblocca con 1 esercizio e si riblocca rimuovendolo', () => {
+    const onStart = vi.fn();
+    const onApplyRoutine = vi.fn();
+
+    renderWithProviders(
+      <MetconWorkspaceModal
+        isOpen={true}
+        onClose={() => undefined}
+        contextMode="standalone"
+        initialTab="edit"
+        onStartStandaloneSession={onStart}
+        onApplyToRoutine={onApplyRoutine}
+      />
+    );
+
+    const startBtn = screen.getByRole('button', { name: 'Avvia sessione' }) as HTMLButtonElement;
+    const saveBtn = screen.getByRole('button', { name: 'Salva in scheda' }) as HTMLButtonElement;
+
+    // new_empty state
+    expect(startBtn.disabled).toBe(true);
+    expect(saveBtn.disabled).toBe(true);
+    expect(screen.getAllByText(EMPTY_METCON_MOVEMENTS_MESSAGE).length).toBeGreaterThanOrEqual(1);
+
+    // Protocol draft created with 0 movements
+    fireEvent.click(screen.getByTestId('workspace-editor-create-draft'));
+    expect(startBtn.disabled).toBe(true);
+    expect(saveBtn.disabled).toBe(true);
+    expect(screen.getAllByText(EMPTY_METCON_MOVEMENTS_MESSAGE).length).toBeGreaterThanOrEqual(2);
+
+    // Direct handler bypass attempt (even bypassing disabled button check in React 19)
+    invokeReactOnClickBypassingDisabled(startBtn);
+    expect(onStart).not.toHaveBeenCalled();
+    expect(screen.getByTestId('workspace-adapter-error').textContent).toBe(
+      EMPTY_METCON_MOVEMENTS_MESSAGE
+    );
+
+    invokeReactOnClickBypassingDisabled(saveBtn);
+    expect(onApplyRoutine).not.toHaveBeenCalled();
+    expect(screen.getByTestId('workspace-adapter-error').textContent).toBe(
+      EMPTY_METCON_MOVEMENTS_MESSAGE
+    );
+
+    // Adding 1 movement enables actions
+    pickAirSquatInEditor();
+    expect(startBtn.disabled).toBe(false);
+    expect(saveBtn.disabled).toBe(false);
+
+    // Removing the last movement disables actions again
+    fireEvent.click(screen.getByRole('button', { name: 'Rimuovi movimento 1' }));
+    expect(startBtn.disabled).toBe(true);
+    expect(saveBtn.disabled).toBe(true);
+    expect(screen.getAllByText(EMPTY_METCON_MOVEMENTS_MESSAGE).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('P0.6–P0.7: planned ed executed bloccano bozza senza movimenti anche invocando direttamente gli handler', () => {
+    // Planned
+    const onApplyPlanned = vi.fn();
+    renderWithProviders(
+      <MetconWorkspaceModal
+        isOpen={true}
+        onClose={() => undefined}
+        contextMode="planned"
+        routine={makeSampleRoutine('r-empty-plan')}
+        initialTab="edit"
+        onApplyToRoutine={onApplyPlanned}
+      />
+    );
+    fireEvent.click(screen.getByTestId('workspace-editor-create-draft'));
+    const applyPlanBtn = screen.getByRole('button', {
+      name: 'Applica alla scheda'
+    }) as HTMLButtonElement;
+    expect(applyPlanBtn.disabled).toBe(true);
+    invokeReactOnClickBypassingDisabled(applyPlanBtn);
+    expect(onApplyPlanned).not.toHaveBeenCalled();
+    expect(screen.getByTestId('workspace-adapter-error').textContent).toBe(
+      EMPTY_METCON_MOVEMENTS_MESSAGE
+    );
+
+    cleanup();
+
+    // Executed
+    const onUpdateExecuted = vi.fn();
+    const emptyExecuted: MetconResultLog = {
+      title: 'Sessione Vuota',
+      type: 'amrap',
+      timeCapSec: 480,
+      movements: [],
+      roundsCompleted: 0,
+      partialReps: 0,
+      elapsedTimeSec: 0,
+      sensations: ''
+    };
+    renderWithProviders(
+      <MetconWorkspaceModal
+        isOpen={true}
+        onClose={() => undefined}
+        contextMode="executed"
+        session={makeSampleSession(emptyExecuted)}
+        existingMetcon={emptyExecuted}
+        onUpdateActiveSessionMetcon={onUpdateExecuted}
+      />
+    );
+    const applyExecBtn = screen.getByRole('button', {
+      name: 'Applica alla sessione'
+    }) as HTMLButtonElement;
+    expect(applyExecBtn.disabled).toBe(true);
+    invokeReactOnClickBypassingDisabled(applyExecBtn);
+    expect(onUpdateExecuted).not.toHaveBeenCalled();
+    expect(screen.getByTestId('workspace-adapter-error').textContent).toBe(
+      EMPTY_METCON_MOVEMENTS_MESSAGE
+    );
+  });
+
+  it('P1.10–P1.14: sincronizza testo target e campo numerico in modo bidirezionale e pulisce i numeri su testo libero', () => {
+    const airSquat = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'air_squat')!;
+    const fresh = createMovementFromVariant(airSquat, INITIAL_EXERCISE_VARIANTS);
+
+    // Zero fabricated defaults on creation
+    expect(fresh.repsOrDist).toBe('');
+    expect(fresh.repsNum).toBeUndefined();
+    expect(fresh.distanceMeters).toBeUndefined();
+    expect(fresh.caloriesKcal).toBeUndefined();
+    expect(fresh.durationSec).toBeUndefined();
+
+    // Text -> structured number for all 4 units
+    const repsFromText = computeUpdatedMovement(
+      { ...fresh, prescriptionUnit: 'ripetizioni' },
+      { repsOrDist: '15 rip' },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(repsFromText.repsNum).toBe(15);
+
+    const metersFromText = computeUpdatedMovement(
+      { ...fresh, prescriptionUnit: 'metri' },
+      { repsOrDist: '400 m' },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(metersFromText.distanceMeters).toBe(400);
+
+    const metersWithWeight = computeUpdatedMovement(
+      { ...fresh, prescriptionUnit: 'metri', weightKg: 20 },
+      { repsOrDist: '400 m (20 kg)' },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(metersWithWeight.distanceMeters).toBe(400);
+
+    const calFromText = computeUpdatedMovement(
+      { ...fresh, prescriptionUnit: 'calorie' },
+      { repsOrDist: '20 cal' },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(calFromText.caloriesKcal).toBe(20);
+
+    const secFromText = computeUpdatedMovement(
+      { ...fresh, prescriptionUnit: 'secondi' },
+      { repsOrDist: '45 s' },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(secFromText.durationSec).toBe(45);
+
+    // Strict B3 check: weight suffix rejected for `secondi`
+    expect(parsePrescribedValueForUnit('45 s (10 kg)', 'secondi')).toBeNull();
+    const secWithWeightSuffix = computeUpdatedMovement(
+      secFromText,
+      { repsOrDist: '45 s (10 kg)' },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(secWithWeightSuffix.durationSec).toBeUndefined();
+
+    // Custom / non-parseable texts clear stale structured numbers
+    for (const customText of ['max ripetizioni', '10-12 rip', '21-15-9']) {
+      const updated = computeUpdatedMovement(
+        repsFromText,
+        { repsOrDist: customText },
+        INITIAL_EXERCISE_VARIANTS
+      );
+      expect(updated.repsOrDist).toBe(customText);
+      expect(updated.repsNum).toBeUndefined();
+    }
+
+    const customCal = computeUpdatedMovement(
+      calFromText,
+      { repsOrDist: 'max cal' },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(customCal.repsOrDist).toBe('max cal');
+    expect(customCal.caloriesKcal).toBeUndefined();
+
+    // Clearing numeric field clears parseable text, but NEVER wipes custom text
+    const clearedParseable = computeUpdatedMovement(
+      repsFromText,
+      { repsNum: undefined },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(clearedParseable.repsNum).toBeUndefined();
+    expect(clearedParseable.repsOrDist).toBe('');
+
+    const customReps = computeUpdatedMovement(
+      repsFromText,
+      { repsOrDist: 'max ripetizioni' },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    const preservedCustom = computeUpdatedMovement(
+      customReps,
+      { repsNum: undefined },
+      INITIAL_EXERCISE_VARIANTS
+    );
+    expect(preservedCustom.repsOrDist).toBe('max ripetizioni');
+    expect(preservedCustom.repsNum).toBeUndefined();
+
+    // Coherence warnings work across all 4 units
+    expect(
+      getMovementCoherenceWarning({
+        name: 'Run',
+        prescriptionUnit: 'metri',
+        distanceMeters: 400,
+        repsOrDist: '800 m'
+      })
+    ).toBeTruthy();
+    expect(
+      getMovementCoherenceWarning({
+        name: 'Row',
+        prescriptionUnit: 'calorie',
+        caloriesKcal: 20,
+        repsOrDist: '15 cal'
+      })
+    ).toBeTruthy();
+    expect(
+      getMovementCoherenceWarning({
+        name: 'Squat',
+        prescriptionUnit: 'ripetizioni',
+        repsNum: 10,
+        repsOrDist: '20 rip'
+      })
+    ).toBeTruthy();
+    expect(
+      getMovementCoherenceWarning({
+        name: 'Plank',
+        prescriptionUnit: 'secondi',
+        durationSec: 30,
+        repsOrDist: '45 s'
+      })
+    ).toBeTruthy();
+  });
+
+  it('P1.15–P1.19: UI mostra hint "Da definire" per nuovo esercizio e blur su input vuoto non cancella testo personalizzato né invalida D1', () => {
+    seedSpecifiedInventory();
+    renderWithProviders(
+      <MetconWorkspaceModal
+        isOpen={true}
+        onClose={() => undefined}
+        contextMode="standalone"
+        initialTab="edit"
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('workspace-editor-create-draft'));
+    pickAirSquatInEditor();
+
+    // Newly added movement has honest empty prescription + non-blocking hint
+    expect(screen.getByTestId('workspace-editor-mov-0-empty-hint')).toBeTruthy();
+    const targetInput = screen.getByTestId('workspace-editor-mov-0-target') as HTMLInputElement;
+    const repsInput = screen.getByLabelText('Ripetizioni movimento 1') as HTMLInputElement;
+    expect(targetInput.value).toBe('');
+    expect(repsInput.value).toBe('');
+
+    // Type custom text -> numeric box stays empty, hint disappears
+    fireEvent.change(targetInput, { target: { value: 'max ripetizioni' } });
+    expect(screen.queryByTestId('workspace-editor-mov-0-empty-hint')).toBeNull();
+    expect(targetInput.value).toBe('max ripetizioni');
+    expect(repsInput.value).toBe('');
+
+    // Focus and blur empty numeric input -> custom text MUST remain intact
+    fireEvent.focus(repsInput);
+    fireEvent.blur(repsInput);
+    expect(targetInput.value).toBe('max ripetizioni');
+
+    // Direct spy on MetconEditorMovementRow verifies ZERO spurious onUpdate calls on empty blur
+    cleanup();
+    const onUpdateSpy = vi.fn();
+    render(
+      <MetconEditorMovementRow
+        movement={{
+          name: 'Air Squat',
+          prescriptionUnit: 'ripetizioni',
+          repsOrDist: '10-12 rip'
+        }}
+        index={0}
+        totalCount={1}
+        variants={INITIAL_EXERCISE_VARIANTS}
+        onUpdate={onUpdateSpy}
+        onMoveUp={() => undefined}
+        onMoveDown={() => undefined}
+        onRemove={() => undefined}
+      />
+    );
+    const rowRepsInput = screen.getByLabelText('Ripetizioni movimento 1') as HTMLInputElement;
+    const rowTargetInput = screen.getByTestId('workspace-editor-mov-0-target') as HTMLInputElement;
+    expect(rowRepsInput.value).toBe('');
+    expect(rowTargetInput.value).toBe('10-12 rip');
+    fireEvent.focus(rowRepsInput);
+    fireEvent.blur(rowRepsInput);
+    expect(onUpdateSpy).not.toHaveBeenCalled();
+    expect(rowTargetInput.value).toBe('10-12 rip');
   });
 });

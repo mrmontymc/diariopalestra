@@ -7,13 +7,12 @@ import type {
 } from '../../types/workout';
 import { isVariantArchived } from '../../utils/exerciseSemantics';
 import { METRIC_LIMITS } from '../../utils/numericInputRules';
-import { parsePrescribedSecondsValue } from '../../utils/metconTiming';
 import { EditableNumberInput } from '../EditableNumberInput';
 import {
   PRESCRIPTION_UNIT_OPTIONS,
   getMovementCoherenceWarning,
   inferMovementPrescriptionUnit,
-  parseLeadingPositiveInteger
+  parsePrescribedValueForUnit
 } from './metconEditorUtils';
 
 export interface MetconEditorMovementRowProps {
@@ -55,15 +54,15 @@ export const MetconEditorMovementRow: React.FC<MetconEditorMovementRowProps> = (
 
   const primaryNumericValue = (() => {
     if (unit === 'metri') {
-      return movement.distanceMeters ?? 0;
+      return movement.distanceMeters ?? parsePrescribedValueForUnit(movement.repsOrDist, 'metri') ?? 0;
     }
     if (unit === 'calorie') {
-      return movement.caloriesKcal ?? 0;
+      return movement.caloriesKcal ?? parsePrescribedValueForUnit(movement.repsOrDist, 'calorie') ?? 0;
     }
     if (unit === 'secondi') {
-      return movement.durationSec ?? parsePrescribedSecondsValue(movement.repsOrDist) ?? 0;
+      return movement.durationSec ?? parsePrescribedValueForUnit(movement.repsOrDist, 'secondi') ?? 0;
     }
-    return movement.repsNum ?? parseLeadingPositiveInteger(movement.repsOrDist) ?? 0;
+    return movement.repsNum ?? parsePrescribedValueForUnit(movement.repsOrDist, 'ripetizioni') ?? 0;
   })();
 
   const primaryNumericConfig = (() => {
@@ -104,20 +103,26 @@ export const MetconEditorMovementRow: React.FC<MetconEditorMovementRowProps> = (
   })();
 
   const handlePrimaryNumberChange = (val: number) => {
+    const normalized = val > 0 ? val : undefined;
+    const current = primaryNumericValue > 0 ? primaryNumericValue : undefined;
+    // Prevent empty blur on custom/non-numeric prescriptions from emitting a redundant patch
+    if (normalized === current) return;
     if (unit === 'metri') {
-      onUpdate(index, { distanceMeters: val > 0 ? val : undefined });
+      onUpdate(index, { distanceMeters: normalized });
       return;
     }
     if (unit === 'calorie') {
-      onUpdate(index, { caloriesKcal: val > 0 ? val : undefined });
+      onUpdate(index, { caloriesKcal: normalized });
       return;
     }
     if (unit === 'secondi') {
-      onUpdate(index, { durationSec: val > 0 ? val : undefined });
+      onUpdate(index, { durationSec: normalized });
       return;
     }
-    onUpdate(index, { repsNum: val > 0 ? val : undefined });
+    onUpdate(index, { repsNum: normalized });
   };
+
+  const isPrescriptionEmpty = !movement.repsOrDist.trim() && primaryNumericValue === 0;
 
   return (
     <div
@@ -293,6 +298,15 @@ export const MetconEditorMovementRow: React.FC<MetconEditorMovementRowProps> = (
           />
         </div>
       </div>
+
+      {isPrescriptionEmpty && !readOnly && (
+        <p
+          data-testid={`workspace-editor-mov-${index}-empty-hint`}
+          className="sm:pl-8 text-[11px] text-zinc-400 italic"
+        >
+          Da definire: inserisci un valore numerico o un testo target.
+        </p>
+      )}
 
       {/* Optional note */}
       <div className="sm:pl-8">

@@ -36,6 +36,7 @@ import { MetconGenerationDiagnosticsBanner } from '../MetconGenerationOptionsPan
 import { MetconEditorMovementRow } from './MetconEditorMovementRow';
 import {
   EDITABLE_PROTOCOL_OPTIONS,
+  EMPTY_METCON_MOVEMENTS_MESSAGE,
   buildEmptyProtocolDraft,
   computeDraftForProtocolChange,
   computeUpdatedMovement,
@@ -862,8 +863,8 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
               data-testid="workspace-editor-no-movements"
               className="p-5 rounded-xl bg-zinc-900/50 border border-dashed border-zinc-700 text-center space-y-3"
             >
-              <p className="text-xs text-zinc-400">
-                Nessun movimento presente nella bozza.
+              <p className="text-xs font-medium text-amber-200">
+                {EMPTY_METCON_MOVEMENTS_MESSAGE}
               </p>
               <button
                 type="button"
