@@ -119,65 +119,17 @@ function deriveInitialCustomizerGenOptions(
   };
 }
 
-function normalizeEffectivePositiveMetric(value: number | undefined): number | undefined {
-  return typeof value === 'number' && value > 0 ? value : undefined;
-}
+import {
+  hasMetconExecutionEvidence,
+  hasStructuralMovementChange,
+  resolveIntervalTimeCapSecForEdit
+} from '../utils/metconContextLifecycle';
 
-export function hasStructuralMovementChange(
-  prevMov: MetconMovementItem,
-  nextMov: MetconMovementItem
-): boolean {
-  return (
-    !Object.is(prevMov.name, nextMov.name) ||
-    !Object.is(prevMov.repsOrDist, nextMov.repsOrDist) ||
-    !Object.is(prevMov.durationSec, nextMov.durationSec) ||
-    !Object.is(prevMov.weightKg, nextMov.weightKg) ||
-    !Object.is(prevMov.caloriesKcal, nextMov.caloriesKcal) ||
-    !Object.is(
-      normalizeEffectivePositiveMetric(prevMov.distanceMeters),
-      normalizeEffectivePositiveMetric(nextMov.distanceMeters)
-    )
-  );
-}
-
-function hasMetconExecutionEvidence(metcon?: MetconResultLog): boolean {
-  if (!metcon) return false;
-  if (metcon.executionStatus === 'started' || metcon.executionStatus === 'completed') {
-    return true;
-  }
-  if (
-    typeof metcon.roundsCompleted === 'number' &&
-    Number.isFinite(metcon.roundsCompleted) &&
-    metcon.roundsCompleted > 0
-  ) {
-    return true;
-  }
-  if (
-    typeof metcon.partialReps === 'number' &&
-    Number.isFinite(metcon.partialReps) &&
-    metcon.partialReps > 0
-  ) {
-    return true;
-  }
-  if (
-    typeof metcon.elapsedTimeSec === 'number' &&
-    Number.isFinite(metcon.elapsedTimeSec) &&
-    metcon.elapsedTimeSec > 0
-  ) {
-    return true;
-  }
-  if (metcon.finishedBeforeCap === true) {
-    return true;
-  }
-  if (
-    typeof metcon.activeTimerStartedAt === 'number' &&
-    Number.isFinite(metcon.activeTimerStartedAt) &&
-    metcon.activeTimerStartedAt > 0
-  ) {
-    return true;
-  }
-  return false;
-}
+export {
+  hasMetconExecutionEvidence,
+  hasStructuralMovementChange,
+  resolveIntervalTimeCapSecForEdit
+};
 
 export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
   isOpen,
@@ -729,12 +681,7 @@ export const MetconCustomizerModal: React.FC<MetconCustomizerModalProps> = ({
       finishedBeforeCap: isSwitchingProtocolWithInterval ? false : preservedFinishedBeforeCap,
       timeCapSec:
         type === 'interval'
-          ? currentMetcon?.type === 'interval' &&
-            typeof currentMetcon.timeCapSec === 'number' &&
-            Number.isFinite(currentMetcon.timeCapSec) &&
-            currentMetcon.timeCapSec > 0
-            ? currentMetcon.timeCapSec
-            : undefined
+          ? resolveIntervalTimeCapSecForEdit(currentMetcon)
           : timeCapSec,
       targetRounds: type === 'interval' ? undefined : nextTargetRounds,
       emomIntervalSec: type === 'emom' ? emomIntervalSec : undefined,
