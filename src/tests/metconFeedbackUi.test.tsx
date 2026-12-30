@@ -167,7 +167,11 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test M\.3\.2\.7\.2/i });
       fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      fireEvent.click(within(dialog).getByTestId('routine-edit-metcon-workspace'));
+
+      const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Genera/i }));
+      fireEvent.click(within(workspace).getByRole('button', { name: /Genera proposta/i }));
 
       const expected = formatMetconGenerationFeedback(status);
 
@@ -175,13 +179,14 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
       expect(within(dialog).queryByTestId('routine-editor-banner')).not.toBeInTheDocument();
       expect(screen.getAllByText(expected.message)).toHaveLength(1);
 
-      const inlineBlock = within(dialog).getByTestId('routine-metcon-feedback');
+      const inlineBlock = within(workspace).getByTestId('workspace-generation-error');
       expect(inlineBlock).toHaveAttribute('data-feedback-tone', expected.tone);
+      expect(inlineBlock).toHaveAttribute(
+        'role',
+        expected.tone === 'error' ? 'alert' : 'status'
+      );
       expect(within(inlineBlock).getByText(expected.title)).toBeInTheDocument();
       expect(within(inlineBlock).getByText(expected.message)).toBeInTheDocument();
-      expect(
-        within(inlineBlock).getByRole(expected.tone === 'error' ? 'alert' : 'status')
-      ).toHaveTextContent(expected.message);
 
       if (expected.requiresInventoryConfiguration) {
         const cta = within(inlineBlock).getByRole('button', { name: 'Configura inventario' });
@@ -193,8 +198,8 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
       }
 
       // Stato sottostante preservato e nessuna diagnostica grezza
-      expect(within(dialog).getByDisplayValue('AMRAP Protetto T4')).toBeInTheDocument();
-      expect(within(dialog).queryByText(/INTERNAL_RAW_/)).not.toBeInTheDocument();
+      expect(within(workspace).getByText('AMRAP Protetto T4')).toBeInTheDocument();
+      expect(within(workspace).queryByText(/INTERNAL_RAW_/)).not.toBeInTheDocument();
 
       genSpy.mockRestore();
     }
@@ -218,28 +223,32 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
     expect(pairSuccessBanner.className).toContain('emerald');
     expect(pairSuccessBanner).toHaveTextContent(/Nuova Super Serie/i);
 
-    // 2. Carica WOD CrossFit/SEAL -> banner verde success
+    // 2. Carica WOD dal Catalogo WOD nel Workspace -> applica e verifica summary in RoutineEditorModal
     fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Carica' }));
-    const wodSuccessBanner = within(dialog).getByTestId('routine-editor-banner');
-    expect(wodSuccessBanner).toHaveAttribute('data-banner-tone', 'success');
-    expect(wodSuccessBanner.className).toContain('emerald');
-    expect(wodSuccessBanner).toHaveTextContent(/Caricato WOD/i);
+    fireEvent.click(within(dialog).getByTestId('routine-open-metcon-workspace'));
+    let workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+    fireEvent.click(within(workspace).getByRole('tab', { name: /Catalogo WOD/i }));
+    fireEvent.click(within(workspace).getByTestId('catalog-wod-card-cf_fran'));
+    fireEvent.click(within(workspace).getByRole('button', { name: /Usa questo WOD/i }));
+    fireEvent.click(within(workspace).getByRole('button', { name: /Applica alla scheda/i }));
+    expect(within(dialog).getByTestId('routine-metcon-summary')).toHaveTextContent(/Fran/i);
 
-    // 3. Genera Metcon (9-15') valido -> banner verde success
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
-    const genSuccessBanner = within(dialog).getByTestId('routine-editor-banner');
-    expect(genSuccessBanner).toHaveAttribute('data-banner-tone', 'success');
-    expect(genSuccessBanner.className).toContain('emerald');
-    expect(genSuccessBanner).toHaveTextContent(/Nuovo Metcon casuale:/i);
+    // 3. Genera Metcon valido nel Workspace -> applica alla scheda
+    fireEvent.click(within(dialog).getByTestId('routine-edit-metcon-workspace'));
+    workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+    fireEvent.click(within(workspace).getByRole('tab', { name: /Genera/i }));
+    fireEvent.click(within(workspace).getByRole('button', { name: /Genera proposta/i }));
+    expect(within(workspace).getByTestId('workspace-proposal-card')).toBeInTheDocument();
 
-    // 4. Successivo errore Metcon -> rimuove lo stale success banner e mostra solo routine-metcon-feedback
+    // 4. Successivo errore Metcon -> mostrato solo in workspace-generation-error senza duplicazione nel banner di RoutineEditorModal
     const failSpy = vi
       .spyOn(metconGeneratorModule, 'generateRandomMetcon')
       .mockReturnValue(makeFailedGeneration('missing_cardio'));
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
-    expect(within(dialog).queryByTestId('routine-editor-banner')).not.toBeInTheDocument();
-    expect(within(dialog).getByTestId('routine-metcon-feedback')).toBeInTheDocument();
+    fireEvent.click(within(workspace).getByRole('button', { name: /Rigenera proposta/i }));
+    const missingCardioMsg = formatMetconGenerationFeedback('missing_cardio').message;
+    expect(screen.getAllByText(missingCardioMsg)).toHaveLength(1);
+    expect(within(dialog).queryByText(missingCardioMsg)).not.toBeInTheDocument();
+    expect(within(workspace).getByTestId('workspace-generation-error')).toBeInTheDocument();
     failSpy.mockRestore();
   });
 

@@ -116,29 +116,27 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
       expect(screen.queryByText('Catalogo WOD')).not.toBeInTheDocument();
       expect(screen.queryByText('Genera Metcon')).not.toBeInTheDocument();
 
-      // Torna su Allenati e apri Hub
+      // Torna su Allenati e apri Workspace unificato
       fireEvent.click(screen.getByRole('button', { name: 'Allenati' }));
       fireEvent.click(screen.getByRole('button', { name: 'Apri Metcon & WOD' }));
 
-      const hubDialog = screen.getByRole('dialog', { name: 'Metcon & WOD' });
-      expect(within(hubDialog).getByText('Catalogo WOD')).toBeInTheDocument();
-      expect(within(hubDialog).getByText('Generatore Metcon')).toBeInTheDocument();
-      expect(within(hubDialog).getByText('Editor personalizzato')).toBeInTheDocument();
+      const workspace = screen.getByRole('dialog', { name: 'Metcon & WOD' });
+      expect(within(workspace).getByRole('tab', { name: /Genera/i })).toBeInTheDocument();
+      expect(within(workspace).getByRole('tab', { name: /Catalogo WOD/i })).toBeInTheDocument();
+      expect(within(workspace).getByRole('tab', { name: /Crea \/ Modifica/i })).toBeInTheDocument();
+      expect(getActiveModalStack()).toHaveLength(1);
 
-      // Flusso annulla / Escape dalla sottovista torna pulito allo stack sottostante
-      fireEvent.click(within(hubDialog).getByText('Generatore Metcon'));
+      // Apertura Inventario METCON spinge un layer LIFO e Escape ritorna pulito al Workspace
+      fireEvent.click(within(workspace).getByRole('button', { name: /Modifica/i }));
       expect(getActiveModalStack()).toHaveLength(2);
-      fireEvent.click(screen.getByRole('button', { name: 'Personalizza' }));
-      expect(getActiveModalStack()).toHaveLength(3);
-
-      // Escape chiude solo MetconCustomizerModal tornando al Generatore
       fireEvent.keyDown(document, { key: 'Escape' });
-      expect(getActiveModalStack()).toHaveLength(2);
+      expect(getActiveModalStack()).toHaveLength(1);
 
-      // Riapri Customizer e applica -> chiusura coordinata di tutto lo stack e avvio sessione
-      fireEvent.click(screen.getByRole('button', { name: 'Personalizza' }));
-      expect(getActiveModalStack()).toHaveLength(3);
-      fireEvent.click(screen.getByRole('button', { name: 'Applica alla Seduta' }));
+      // Genera una proposta, passa in Crea / Modifica e avvia sessione -> chiusura pulita
+      fireEvent.click(within(workspace).getByRole('button', { name: /Genera proposta/i }));
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      expect(getActiveModalStack()).toHaveLength(1);
+      fireEvent.click(within(workspace).getByRole('button', { name: /Avvia sessione/i }));
 
       expect(getActiveModalStack()).toHaveLength(0);
       expect(getAllBackdrops()).toHaveLength(0);
@@ -148,26 +146,32 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
       expect(screen.getByText('Termina')).toBeInTheDocument();
     });
 
-    it('avvia dal Catalogo WOD dentro MetconHubModal chiudendo tutto lo stack in modo pulito e senza mutazioni parziali su annulla', () => {
+    it('avvia dal Catalogo WOD dentro MetconWorkspaceModal chiudendo tutto lo stack in modo pulito e senza mutazioni parziali su annulla', () => {
       renderWithProviders(<App />);
 
-      // Flusso Catalogo -> Modifica (Personalizza) -> Annulla -> ritorno a Catalogo -> Avvia WOD
+      // Flusso Catalogo -> Usa WOD -> Crea / Modifica -> Chiudi senza avviare
       fireEvent.click(screen.getByRole('button', { name: 'Apri Metcon & WOD' }));
-      fireEvent.click(screen.getByText('Catalogo WOD'));
-      expect(getActiveModalStack()).toHaveLength(2);
+      let workspace = screen.getByRole('dialog', { name: 'Metcon & WOD' });
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Catalogo WOD/i }));
+      expect(getActiveModalStack()).toHaveLength(1);
 
-      const customizeBtns = screen.getAllByTitle('Personalizza movimenti o carichi');
-      fireEvent.click(customizeBtns[0]);
-      expect(getActiveModalStack()).toHaveLength(3);
+      fireEvent.click(within(workspace).getByTestId('catalog-wod-card-cf_fran'));
+      fireEvent.click(within(workspace).getByRole('button', { name: /Usa questo WOD/i }));
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      expect(within(workspace).getByTestId('workspace-editor-title')).toHaveValue('CrossFit: Fran');
 
-      // Annulla Customizer: torna al Catalogo senza avviare sedute
-      fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
-      expect(getActiveModalStack()).toHaveLength(2);
+      // Chiudi prima di avviare: nessuna seduta creata
+      fireEvent.click(within(workspace).getByRole('button', { name: 'Chiudi Metcon' }));
+      expect(getActiveModalStack()).toHaveLength(0);
       expect(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION)).toBeNull();
 
-      // Avvia un WOD direttamente dal Catalogo
-      const avviaBtns = screen.getAllByRole('button', { name: /Avvia WOD/i });
-      fireEvent.click(avviaBtns[0]);
+      // Riapri, seleziona un WOD dal Catalogo e avvia sessione
+      fireEvent.click(screen.getByRole('button', { name: 'Apri Metcon & WOD' }));
+      workspace = screen.getByRole('dialog', { name: 'Metcon & WOD' });
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Catalogo WOD/i }));
+      fireEvent.click(within(workspace).getByTestId('catalog-wod-card-cf_cindy'));
+      fireEvent.click(within(workspace).getByRole('button', { name: /Usa questo WOD/i }));
+      fireEvent.click(within(workspace).getByRole('button', { name: /Avvia sessione/i }));
 
       expect(getActiveModalStack()).toHaveLength(0);
       expect(getAllBackdrops()).toHaveLength(0);
@@ -195,11 +199,11 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
       fireEvent.click(screen.getByText('Metcon'));
       fireEvent.click(screen.getByText('Crea o Configura Metcon'));
 
-      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(screen.getByRole('dialog', { name: 'Metcon della Sessione' })).toBeInTheDocument();
       expect(workoutRef!.activeSession?.metconLog).toBeUndefined();
 
-      // Annulla senza applicare -> metconLog resta undefined
-      fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
+      // Chiudi senza applicare -> metconLog resta undefined
+      fireEvent.click(screen.getByRole('button', { name: 'Chiudi Metcon' }));
       expect(workoutRef!.activeSession?.metconLog).toBeUndefined();
     });
   });
@@ -208,10 +212,21 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
     it('continua a scorrere attraversando Allenati -> Schede -> Pesi & PR -> Storico -> Guida -> Allenati senza scritture al secondo in localStorage', () => {
       renderWithProviders(<App />);
 
-      // Avvia un AMRAP 10' dall'hub
+      // Avvia un AMRAP 10' dal Workspace -> Crea / Modifica
       fireEvent.click(screen.getByRole('button', { name: 'Apri Metcon & WOD' }));
-      fireEvent.click(screen.getByText('Editor personalizzato'));
-      fireEvent.click(screen.getByRole('button', { name: 'Applica alla Seduta' }));
+      const workspace = screen.getByRole('dialog', { name: 'Metcon & WOD' });
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      fireEvent.click(within(workspace).getByTestId('workspace-editor-create-draft'));
+      fireEvent.change(within(workspace).getByLabelText('Durata in minuti'), {
+        target: { value: '10' }
+      });
+      fireEvent.click(within(workspace).getByTestId('workspace-editor-add-movement'));
+      const picker = screen.getByRole('dialog', { name: /Aggiungi esercizio al Metcon/i });
+      const firstExercise = within(picker).getAllByRole('button').find(b =>
+        /Squat|Push|Burpee|Panca|Trazioni|Rematore/i.test(b.textContent || '')
+      );
+      fireEvent.click(firstExercise!);
+      fireEvent.click(within(workspace).getByRole('button', { name: /Avvia sessione/i }));
 
       // Vai al sub-tab Metcon e avvia AMRAP
       fireEvent.click(screen.getByText('Metcon'));
@@ -274,13 +289,21 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
     it('completa automaticamente il timer al raggiungimento del time cap anche mentre utente è su un altro tab principale e termina pulito', () => {
       renderWithProviders(<App />);
 
-      // Avvia un AMRAP da 5 minuti
+      // Avvia un AMRAP da 5 minuti dal Workspace
       fireEvent.click(screen.getByRole('button', { name: 'Apri Metcon & WOD' }));
-      fireEvent.click(screen.getByText('Editor personalizzato'));
-      fireEvent.change(screen.getByLabelText('Durata o Time Cap in minuti'), {
+      const workspace = screen.getByRole('dialog', { name: 'Metcon & WOD' });
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      fireEvent.click(within(workspace).getByTestId('workspace-editor-create-draft'));
+      fireEvent.change(within(workspace).getByLabelText('Durata in minuti'), {
         target: { value: '5' }
       });
-      fireEvent.click(screen.getByRole('button', { name: 'Applica alla Seduta' }));
+      fireEvent.click(within(workspace).getByTestId('workspace-editor-add-movement'));
+      const picker = screen.getByRole('dialog', { name: /Aggiungi esercizio al Metcon/i });
+      const firstExercise = within(picker).getAllByRole('button').find(b =>
+        /Squat|Push|Burpee|Panca|Trazioni|Rematore/i.test(b.textContent || '')
+      );
+      fireEvent.click(firstExercise!);
+      fireEvent.click(within(workspace).getByRole('button', { name: /Avvia sessione/i }));
 
       fireEvent.click(screen.getByText('Metcon'));
       fireEvent.click(screen.getByText('Avvia AMRAP'));
@@ -451,13 +474,15 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
         workoutRef!.addRoutine(baseRoutine);
       });
 
-      // Nel RoutineEditorModal tab Metcon, emomIntervalSec non valorizzato resta '' (Predefinito (60s))
-      fireEvent.click(screen.getByRole('button', { name: /Metcon/i }));
-      const editorSelect = screen.getByLabelText('Intervallo EMOM scheda') as HTMLSelectElement;
-      expect(editorSelect.value).toBe('');
+      // Nel RoutineEditorModal -> MetconWorkspaceModal, imposta frazione 90s, applica e salva scheda
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
+      const workspace = screen.getByRole('dialog', { name: 'Metcon della Scheda' });
+      const editorSelect = within(workspace).getByLabelText('Frazione intervallo EMOM') as HTMLSelectElement;
+      expect(editorSelect.value).toBe('60');
 
-      // Imposta 90s e salva scheda
       fireEvent.change(editorSelect, { target: { value: '90' } });
+      fireEvent.click(within(workspace).getByRole('button', { name: 'Applica alla scheda' }));
       fireEvent.click(screen.getByRole('button', { name: 'Salva Modifiche' }));
 
       expect(workoutRef!.routines.find(r => r.id === 'routine_emom_test')?.metcon?.emomIntervalSec).toBe(90);

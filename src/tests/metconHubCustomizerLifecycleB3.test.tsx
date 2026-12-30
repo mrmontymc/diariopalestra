@@ -398,7 +398,7 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
       ).not.toBeInTheDocument();
     });
 
-    it('ActiveWorkoutView apre MetconCustomizerModal senza diagnostiche né D3 residui', () => {
+    it('ActiveWorkoutView apre MetconWorkspaceModal senza diagnostiche né D3 residui', () => {
       const session: WorkoutSessionLog = {
         id: 'sess_b3_awv',
         routineId: 'r_b3',
@@ -419,13 +419,16 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
       renderWithProviders(<ActiveWorkoutView />);
 
       fireEvent.click(screen.getByRole('button', { name: /^Metcon \/ WOD/i }));
-      const dialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
+      const dialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
       expect(dialog).toBeInTheDocument();
       expect(
-        within(dialog).queryByTestId('customizer-metcon-generation-diagnostics')
+        within(dialog).queryByTestId('workspace-generation-diagnostics')
       ).not.toBeInTheDocument();
       expect(
-        within(dialog).queryByTestId('customizer-metcon-stale-options-notice')
+        within(dialog).queryByTestId('workspace-editor-generation-diagnostics')
+      ).not.toBeInTheDocument();
+      expect(
+        within(dialog).queryByTestId('workspace-stale-banner')
       ).not.toBeInTheDocument();
     });
   });

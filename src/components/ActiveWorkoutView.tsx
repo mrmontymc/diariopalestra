@@ -5,7 +5,7 @@ import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { ExercisePickerModal, StandaloneSetsPreset } from './ExercisePickerModal';
 import { ExerciseFormModal, ExerciseFormPayload } from './ExerciseFormModal';
-import { MetconCustomizerModal } from './MetconCustomizerModal';
+import { MetconWorkspaceModal } from './MetconWorkspaceModal';
 import { MetconSection } from './MetconSection';
 import { WarmupModal } from './WarmupModal';
 import { HeartRateModal } from './HeartRateModal';
@@ -3745,13 +3745,16 @@ export const ActiveWorkoutView: React.FC = () => {
         }}
       />
 
-      {/* Custom Metcon Creator Modal */}
-      <MetconCustomizerModal
+      {/* Unified Metcon Workspace Modal (executed) */}
+      <MetconWorkspaceModal
         isOpen={showMetconModal}
-        currentMetcon={activeSession.metconLog}
-        session={activeSession}
         onClose={() => setShowMetconModal(false)}
-        onApply={handleApplyCustomMetcon}
+        contextMode="executed"
+        session={activeSession}
+        existingMetcon={activeSession.metconLog ?? null}
+        existingMetconId={activeSession.id}
+        initialTab={activeSession.metconLog ? 'edit' : 'generate'}
+        onUpdateActiveSessionMetcon={handleApplyCustomMetcon}
       />
 
       {/* Finish Confirmation Modal */}

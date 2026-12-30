@@ -167,17 +167,45 @@ function makeFailedGeneration(
   };
 }
 
-function expectStaleNoticeVisible(dialog: HTMLElement) {
-  const notice = within(dialog).getByTestId('routine-metcon-stale-options-notice');
+function expectStaleNoticeVisible(ws: HTMLElement, prefix: 'workspace' | 'workspace-editor' = 'workspace') {
+  const notice = within(ws).getByTestId(`${prefix}-stale-options-notice`);
   expect(notice).toBeInTheDocument();
   expect(notice).toHaveAttribute('role', 'note');
   expect(notice).toHaveTextContent(METCON_STALE_OPTIONS_MESSAGE);
 }
 
-function expectStaleNoticeAbsent(dialog: HTMLElement) {
+function expectStaleNoticeAbsent(ws: HTMLElement, prefix: 'workspace' | 'workspace-editor' = 'workspace') {
   expect(
-    within(dialog).queryByTestId('routine-metcon-stale-options-notice')
+    within(ws).queryByTestId(`${prefix}-stale-options-notice`)
   ).not.toBeInTheDocument();
+}
+
+function openMetconWorkspaceFromRoutineDialog(dialog: HTMLElement, hasExisting = false): HTMLElement {
+  fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
+  fireEvent.click(
+    within(dialog).getByTestId(
+      hasExisting ? 'routine-edit-metcon-workspace' : 'routine-open-metcon-workspace'
+    )
+  );
+  return screen.getByRole('dialog', { name: 'Metcon della Scheda' });
+}
+
+function ensureAdvancedOptionsOpen(ws: HTMLElement) {
+  const toggle = within(ws).queryByRole('button', { name: /Opzioni avanzate/i });
+  if (toggle && toggle.getAttribute('aria-expanded') !== 'true') {
+    fireEvent.click(toggle);
+  }
+}
+
+function pickFirstMovementInWorkspace(ws: HTMLElement): string {
+  fireEvent.click(within(ws).getByTestId('workspace-editor-add-movement'));
+  const pickerDialog = screen.getByRole('dialog', { name: /Aggiungi esercizio al Metcon/i });
+  const firstExerciseBtn = within(pickerDialog)
+    .getAllByRole('button')
+    .find(b => /Squat|Push|Burpee|Panca|Trazioni|Rematore/i.test(b.textContent || ''));
+  expect(firstExerciseBtn).toBeDefined();
+  fireEvent.click(firstExerciseBtn!);
+  return firstExerciseBtn!.textContent?.trim() || '';
 }
 
 describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () => {
@@ -526,17 +554,17 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       );
 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test B4/i });
+      const ws = openMetconWorkspaceFromRoutineDialog(dialog);
 
-      // Genera in tab Metcon
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      // Genera in tab Genera del workspace
+      fireEvent.click(within(ws).getByRole('button', { name: /^Genera proposta$/i }));
 
       const generated = genSpy.mock.results[0]?.value as metconGeneratorModule.GeneratedMetcon;
-      expect(within(dialog).getByTestId('routine-metcon-profile-source')).toBeInTheDocument();
-      expectStaleNoticeAbsent(dialog);
+      expect(within(ws).getByTestId('workspace-profile-source')).toBeInTheDocument();
+      expectStaleNoticeAbsent(ws);
 
       // Modifiche descrittive su Struttura NON devono attivare D3
-      fireEvent.click(within(dialog).getByRole('button', { name: /Struttura/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Struttura/i, hidden: true }));
       fireEvent.change(within(dialog).getByDisplayValue('Scheda Test B4'), {
         target: { value: 'Scheda Rinominata' }
       });
@@ -548,7 +576,7 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       });
 
       // Modifiche descrittive su Cardio NON devono attivare D3
-      fireEvent.click(within(dialog).getByRole('button', { name: /Cardio & Info/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Cardio & Info/i, hidden: true }));
       fireEvent.change(within(dialog).getByDisplayValue('Vogatore Base'), {
         target: { value: 'Vogatore Rinominato' }
       });
@@ -559,61 +587,62 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
         target: { value: 'Nuova descrizione seduta' }
       });
 
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      expectStaleNoticeAbsent(dialog);
+      expectStaleNoticeAbsent(ws);
 
-      // Modifica del Metcon stesso NON è contesto -> niente D3
-      fireEvent.change(within(dialog).getByDisplayValue(generated.title), {
+      // Modifica non strutturale del Metcon (titolo) in Crea / Modifica NON è contesto -> niente D3
+      fireEvent.click(within(ws).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      fireEvent.change(within(ws).getByDisplayValue(generated.title), {
         target: { value: 'Titolo Metcon modificato' }
       });
-      expectStaleNoticeAbsent(dialog);
+      expectStaleNoticeAbsent(ws, 'workspace-editor');
+
+      // Torna su Genera per testare opzioni e contesto
+      fireEvent.click(within(ws).getByRole('tab', { name: /Genera/i }));
+      ensureAdvancedOptionsOpen(ws);
 
       // 1. Cambio opzione profilo -> D3 appare e diagnostica originale resta visibile
-      fireEvent.change(within(dialog).getByLabelText('Profilo di condizionamento'), {
+      fireEvent.change(within(ws).getByLabelText('Profilo di condizionamento'), {
         target: { value: 'strength_endurance' }
       });
-      expectStaleNoticeVisible(dialog);
-      expect(within(dialog).getByTestId('routine-metcon-profile-source')).toBeInTheDocument();
+      expectStaleNoticeVisible(ws);
+      expect(within(ws).getByTestId('workspace-profile-source')).toBeInTheDocument();
 
       // Ripristino profilo -> D3 scompare
-      fireEvent.change(within(dialog).getByLabelText('Profilo di condizionamento'), {
+      fireEvent.change(within(ws).getByLabelText('Profilo di condizionamento'), {
         target: { value: '' }
       });
-      expectStaleNoticeAbsent(dialog);
+      expectStaleNoticeAbsent(ws);
 
       // 2. Cambio playedVolleyballFriday -> D3 appare; ripristino -> scompare
       act(() => {
         mutator.setPlayedVolleyballFriday(true);
       });
-      expectStaleNoticeVisible(dialog);
+      expectStaleNoticeVisible(ws);
       act(() => {
         mutator.setPlayedVolleyballFriday(false);
       });
-      expectStaleNoticeAbsent(dialog);
+      expectStaleNoticeAbsent(ws);
 
       // 3. Cambio inventario semantico -> D3 appare; ripristino -> scompare
       act(() => {
         mutator.setMetconInventoryPreset('home_gym_essential');
       });
-      expectStaleNoticeVisible(dialog);
+      expectStaleNoticeVisible(ws);
       act(() => {
         mutator.setMetconInventoryPreset('full_gym');
       });
-      expectStaleNoticeAbsent(dialog);
+      expectStaleNoticeAbsent(ws);
 
       // 4. Cambio attrezzatura cardio -> D3 appare; ripristino -> scompare
-      fireEvent.click(within(dialog).getByRole('button', { name: /Cardio & Info/i }));
-      const cardioSelect = within(dialog).getByDisplayValue('Vogatore') as HTMLSelectElement;
-      fireEvent.change(cardioSelect, { target: { value: 'air_bike' } });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      expectStaleNoticeVisible(dialog);
+      fireEvent.change(within(dialog).getByDisplayValue('Vogatore'), {
+        target: { value: 'air_bike' }
+      });
+      expectStaleNoticeVisible(ws);
 
-      fireEvent.click(within(dialog).getByRole('button', { name: /Cardio & Info/i }));
       fireEvent.change(within(dialog).getByDisplayValue('Air Bike'), {
         target: { value: 'vogatore' }
       });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      expectStaleNoticeAbsent(dialog);
+      expectStaleNoticeAbsent(ws);
     });
 
     it('mostra D3 anche quando diagnostics === null se il contesto diverge dallo snapshot', () => {
@@ -631,22 +660,23 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       );
 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test B4/i });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      const ws = openMetconWorkspaceFromRoutineDialog(dialog);
+      fireEvent.click(within(ws).getByRole('button', { name: /^Genera proposta$/i }));
 
       expect(genSpy).toHaveBeenCalledTimes(1);
       expect(
-        within(dialog).queryByTestId('routine-metcon-generation-diagnostics')
+        within(ws).queryByTestId('workspace-generation-diagnostics')
       ).not.toBeInTheDocument();
 
       // Cambio intensità -> D3 appare anche senza altre diagnostiche
-      fireEvent.change(within(dialog).getByLabelText('Intensità generatore'), {
+      ensureAdvancedOptionsOpen(ws);
+      fireEvent.change(within(ws).getByLabelText('Intensità generatore'), {
         target: { value: 'challenging' }
       });
       expect(
-        within(dialog).getByTestId('routine-metcon-generation-diagnostics')
+        within(ws).getByTestId('workspace-generation-diagnostics')
       ).toBeInTheDocument();
-      expectStaleNoticeVisible(dialog);
+      expectStaleNoticeVisible(ws);
     });
 
     it('attiva D3 quando una variante referenziata archiviata viene ripristinata dalla scheda', () => {
@@ -733,16 +763,15 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       expect(mutator).toBeDefined();
 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test B4/i });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
-      expectStaleNoticeAbsent(dialog);
+      const ws = openMetconWorkspaceFromRoutineDialog(dialog);
+      fireEvent.click(within(ws).getByRole('button', { name: /^Genera proposta$/i }));
+      expectStaleNoticeAbsent(ws);
 
       // Ripristina la variante custom archiviata direttamente nella tab Struttura
-      fireEvent.click(within(dialog).getByRole('button', { name: /Struttura/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Ripristina/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Struttura/i, hidden: true }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Ripristina/i, hidden: true }));
 
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      expectStaleNoticeVisible(dialog);
+      expectStaleNoticeVisible(ws);
     });
   });
 
@@ -760,57 +789,63 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       );
 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test B4/i });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.change(within(dialog).getByLabelText('Profilo di condizionamento'), {
+      const ws = openMetconWorkspaceFromRoutineDialog(dialog);
+      ensureAdvancedOptionsOpen(ws);
+      fireEvent.change(within(ws).getByLabelText('Profilo di condizionamento'), {
         target: { value: 'strength_endurance' }
       });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      fireEvent.click(within(ws).getByRole('button', { name: /^Genera proposta$/i }));
 
       const firstRes = genSpy.mock.results[0]?.value as metconGeneratorModule.GeneratedMetcon;
       expect(firstRes.status).toBe('complete');
 
       // Apri pannello L3
-      const l3Toggle = within(dialog).getByTestId('routine-metcon-diagnostics-details-toggle');
+      const l3Toggle = within(ws).getByTestId('workspace-diagnostics-details-toggle');
       fireEvent.click(l3Toggle);
       expect(l3Toggle).toHaveAttribute('aria-expanded', 'true');
 
       // Modifica opzione -> D3 attivo, L3 ancora aperto
-      fireEvent.change(within(dialog).getByLabelText('Livello utente generatore'), {
+      fireEvent.change(within(ws).getByLabelText('Livello utente generatore'), {
         target: { value: 'advanced' }
       });
-      expectStaleNoticeVisible(dialog);
+      expectStaleNoticeVisible(ws);
       expect(l3Toggle).toHaveAttribute('aria-expanded', 'true');
 
       // Fallimento generazione -> preserva proposta, diagnostica, D3 e stato L3
       genSpy.mockReturnValueOnce(makeFailedGeneration('insufficient_candidates'));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      fireEvent.click(within(ws).getByRole('button', { name: /^Rigenera proposta$/i }));
 
-      expect(within(dialog).getByTestId('routine-metcon-feedback')).toBeInTheDocument();
-      expect(within(dialog).getByDisplayValue(firstRes.title)).toBeInTheDocument();
-      expect(within(dialog).getByTestId('routine-metcon-profile-source')).toHaveTextContent(
+      expect(within(ws).getByTestId('workspace-generation-error')).toBeInTheDocument();
+      expect(within(ws).getByTestId('workspace-proposal-card')).toHaveTextContent(firstRes.title);
+      expect(within(ws).getByTestId('workspace-profile-source')).toHaveTextContent(
         CONDITIONING_PROFILE_REGISTRY.strength_endurance.label
       );
-      expectStaleNoticeVisible(dialog);
+      expectStaleNoticeVisible(ws);
       expect(
-        within(dialog).getByTestId('routine-metcon-diagnostics-details-toggle')
+        within(ws).getByTestId('workspace-diagnostics-details-toggle')
       ).toHaveAttribute('aria-expanded', 'true');
 
       // Successo rigenerazione -> chiude L3, rimuove D3 e rimuove errore
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
-      expect(within(dialog).queryByTestId('routine-metcon-feedback')).not.toBeInTheDocument();
-      expectStaleNoticeAbsent(dialog);
+      fireEvent.click(within(ws).getByRole('button', { name: /^Rigenera proposta$/i }));
+      expect(within(ws).queryByTestId('workspace-generation-error')).not.toBeInTheDocument();
+      expectStaleNoticeAbsent(ws);
       expect(
-        within(dialog).getByTestId('routine-metcon-diagnostics-details-toggle')
+        within(ws).getByTestId('workspace-diagnostics-details-toggle')
       ).toHaveAttribute('aria-expanded', 'false');
 
-      // Caricamento WOD SEAL -> azzera diagnostica e snapshot
-      fireEvent.change(within(dialog).getByLabelText('Intensità generatore'), {
+      // Caricamento WOD da Catalogo WOD -> azzera diagnostica e snapshot
+      fireEvent.change(within(ws).getByLabelText('Intensità generatore'), {
         target: { value: 'peak' }
       });
-      expectStaleNoticeVisible(dialog);
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Carica' }));
+      expectStaleNoticeVisible(ws);
+      fireEvent.click(within(ws).getByRole('tab', { name: /Catalogo WOD/i }));
+      const firstCard = within(ws)
+        .getByTestId('workspace-catalog-list')
+        .querySelector('[data-testid^="catalog-wod-card-"]')!;
+      fireEvent.click(firstCard);
+      fireEvent.click(within(ws).getByRole('button', { name: /Usa questo WOD/i }));
       expect(
-        within(dialog).queryByTestId('routine-metcon-generation-diagnostics')
+        within(ws).queryByTestId('workspace-generation-diagnostics')
       ).not.toBeInTheDocument();
     });
   });
@@ -832,26 +867,33 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       );
 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test B4/i });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.change(within(dialog).getByLabelText('Profilo di condizionamento'), {
+      const ws = openMetconWorkspaceFromRoutineDialog(dialog);
+      ensureAdvancedOptionsOpen(ws);
+      fireEvent.change(within(ws).getByLabelText('Profilo di condizionamento'), {
         target: { value: 'strength_endurance' }
       });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      fireEvent.click(within(ws).getByRole('button', { name: /^Genera proposta$/i }));
 
       const generated = genSpy.mock.results[0]?.value as metconGeneratorModule.GeneratedMetcon;
-      expectStaleNoticeAbsent(dialog);
+      expectStaleNoticeAbsent(ws);
 
-      // Carica template senza metcon -> esercizi cambiano, prev.metcon e diagnostica preservati
-      fireEvent.click(within(dialog).getByRole('button', { name: /Struttura/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Carica Format Standard/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: new RegExp(escapeRegExp(tplWithoutMetcon!.name)) }));
+      // Carica template senza metcon -> esercizi cambiano, bozza e diagnostica preservati, D3 attivo sul nuovo contesto
+      fireEvent.click(within(dialog).getByRole('button', { name: /Struttura/i, hidden: true }));
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: /Carica Format Standard/i, hidden: true })
+      );
+      fireEvent.click(
+        within(dialog).getByRole('button', {
+          name: new RegExp(escapeRegExp(tplWithoutMetcon!.name)),
+          hidden: true
+        })
+      );
 
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      expect(within(dialog).getByDisplayValue(generated.title)).toBeInTheDocument();
-      expect(within(dialog).getByTestId('routine-metcon-profile-source')).toHaveTextContent(
+      expect(within(ws).getByTestId('workspace-proposal-card')).toHaveTextContent(generated.title);
+      expect(within(ws).getByTestId('workspace-profile-source')).toHaveTextContent(
         CONDITIONING_PROFILE_REGISTRY.strength_endurance.label
       );
-      expectStaleNoticeVisible(dialog);
+      expectStaleNoticeVisible(ws);
     });
 
     it('senza tpl.metcon e con diagnostics === null preserva prev.metcon e mostra D3 sul nuovo contesto', () => {
@@ -872,19 +914,25 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       );
 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test B4/i });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      const ws = openMetconWorkspaceFromRoutineDialog(dialog);
+      fireEvent.click(within(ws).getByRole('button', { name: /^Genera proposta$/i }));
       expect(
-        within(dialog).queryByTestId('routine-metcon-generation-diagnostics')
+        within(ws).queryByTestId('workspace-generation-diagnostics')
       ).not.toBeInTheDocument();
 
-      fireEvent.click(within(dialog).getByRole('button', { name: /Struttura/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Carica Format Standard/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: new RegExp(escapeRegExp(tplWithoutMetcon!.name)) }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Struttura/i, hidden: true }));
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: /Carica Format Standard/i, hidden: true })
+      );
+      fireEvent.click(
+        within(dialog).getByRole('button', {
+          name: new RegExp(escapeRegExp(tplWithoutMetcon!.name)),
+          hidden: true
+        })
+      );
 
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      expect(within(dialog).getByDisplayValue('AMRAP Zero Diag')).toBeInTheDocument();
-      expectStaleNoticeVisible(dialog);
+      expect(within(ws).getByTestId('workspace-proposal-card')).toHaveTextContent('AMRAP Zero Diag');
+      expectStaleNoticeVisible(ws);
     });
 
     it('con tpl.metcon sostituisce la proposta, azzera diagnostica e snapshot e non mostra D3 né diagnostiche inventate', () => {
@@ -901,24 +949,37 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       );
 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test B4/i });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.change(within(dialog).getByLabelText('Profilo di condizionamento'), {
+      const ws = openMetconWorkspaceFromRoutineDialog(dialog);
+      ensureAdvancedOptionsOpen(ws);
+      fireEvent.change(within(ws).getByLabelText('Profilo di condizionamento'), {
         target: { value: 'strength_endurance' }
       });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
-      expect(within(dialog).getByTestId('routine-metcon-profile-source')).toBeInTheDocument();
+      fireEvent.click(within(ws).getByRole('button', { name: /^Genera proposta$/i }));
+      expect(within(ws).getByTestId('workspace-profile-source')).toBeInTheDocument();
+      fireEvent.click(within(ws).getByRole('button', { name: 'Applica alla scheda' }));
 
       // Carica template con metcon
       fireEvent.click(within(dialog).getByRole('button', { name: /Struttura/i }));
       fireEvent.click(within(dialog).getByRole('button', { name: /Carica Format Standard/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: new RegExp(tplWithMetcon!.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }));
+      fireEvent.click(
+        within(dialog).getByRole('button', {
+          name: new RegExp(escapeRegExp(tplWithMetcon!.name))
+        })
+      );
 
       fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      expect(within(dialog).getByDisplayValue(tplWithMetcon!.metcon!.title)).toBeInTheDocument();
+      expect(within(dialog).getByTestId('routine-metcon-summary')).toHaveTextContent(
+        tplWithMetcon!.metcon!.title
+      );
+
+      const wsReopened = openMetconWorkspaceFromRoutineDialog(dialog, true);
+      expect(within(wsReopened).getByTestId('workspace-editor-title')).toHaveValue(
+        tplWithMetcon!.metcon!.title
+      );
       expect(
-        within(dialog).queryByTestId('routine-metcon-generation-diagnostics')
+        within(wsReopened).queryByTestId('workspace-editor-generation-diagnostics')
       ).not.toBeInTheDocument();
-      expectStaleNoticeAbsent(dialog);
+      expectStaleNoticeAbsent(wsReopened, 'workspace-editor');
     });
   });
 
@@ -941,8 +1002,9 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       );
 
       const dialog = screen.getByRole('dialog', { name: new RegExp(escapeRegExp(routine.title), 'i') });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      const ws = openMetconWorkspaceFromRoutineDialog(dialog, Boolean(routine.metcon));
+      fireEvent.click(within(ws).getByRole('tab', { name: /^Genera$/i }));
+      fireEvent.click(within(ws).getByRole('button', { name: /^(Genera|Rigenera) proposta$/i }));
 
       expect(analyzeSpy).toHaveBeenCalledTimes(1);
       const passedInput = analyzeSpy.mock.calls[0]?.[0];
@@ -951,12 +1013,13 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
         expect(passedInput.routine.metcon).toBeUndefined();
       }
 
-      // Attiva D3 e salva
-      fireEvent.change(within(dialog).getByLabelText('Intensità generatore'), {
+      // Attiva D3, applica e salva
+      ensureAdvancedOptionsOpen(ws);
+      fireEvent.change(within(ws).getByLabelText('Intensità generatore'), {
         target: { value: 'peak' }
       });
-      expectStaleNoticeVisible(dialog);
-
+      expectStaleNoticeVisible(ws);
+      fireEvent.click(within(ws).getByRole('button', { name: 'Applica alla scheda' }));
       fireEvent.click(within(dialog).getByRole('button', { name: /Salva Modifiche/i }));
 
       const saved = mutator.getRoutineById(routine.id);
@@ -1062,182 +1125,198 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
     );
 
     const dialog = screen.getByRole('dialog', { name: /Scheda Test B4/i });
-    fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-    fireEvent.change(within(dialog).getByLabelText('Profilo di condizionamento'), {
+    const ws = openMetconWorkspaceFromRoutineDialog(dialog);
+    ensureAdvancedOptionsOpen(ws);
+    fireEvent.change(within(ws).getByLabelText('Profilo di condizionamento'), {
       target: { value: 'strength_endurance' }
     });
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+    fireEvent.click(within(ws).getByRole('button', { name: /^Genera proposta$/i }));
 
     expect(
-      within(dialog).getByTestId('routine-metcon-generation-diagnostics')
+      within(ws).getByTestId('workspace-generation-diagnostics')
     ).toBeInTheDocument();
 
     // Attiva anche D3 prima della modifica manuale per verificare azzeramento snapshot + diagnostica
-    fireEvent.change(within(dialog).getByLabelText('Intensità generatore'), {
+    fireEvent.change(within(ws).getByLabelText('Intensità generatore'), {
       target: { value: 'peak' }
     });
-    expectStaleNoticeVisible(dialog);
+    expectStaleNoticeVisible(ws);
 
-    return dialog;
+    fireEvent.click(within(ws).getByRole('tab', { name: /Crea \/ Modifica/i }));
+    expect(
+      within(ws).getByTestId('workspace-editor-generation-diagnostics')
+    ).toBeInTheDocument();
+    expectStaleNoticeVisible(ws, 'workspace-editor');
+
+    return { dialog, ws };
   }
 
-  function expectDiagnosticsAndSnapshotInvalidated(dialog: HTMLElement) {
+  function expectDiagnosticsAndSnapshotInvalidated(ws: HTMLElement) {
     expect(
-      within(dialog).queryByTestId('routine-metcon-generation-diagnostics')
+      within(ws).queryByTestId('workspace-editor-generation-diagnostics')
     ).not.toBeInTheDocument();
-    expectStaleNoticeAbsent(dialog);
+    expectStaleNoticeAbsent(ws, 'workspace-editor');
 
     // Ulteriore cambio opzione di generazione NON deve riattivare D3 (snapshot azzerato)
-    fireEvent.change(within(dialog).getByLabelText('Livello utente generatore'), {
+    fireEvent.click(within(ws).getByRole('tab', { name: /^Genera$/i }));
+    ensureAdvancedOptionsOpen(ws);
+    fireEvent.change(within(ws).getByLabelText('Livello utente generatore'), {
       target: { value: 'advanced' }
     });
-    expectStaleNoticeAbsent(dialog);
+    expectStaleNoticeAbsent(ws);
     expect(
-      within(dialog).queryByTestId('routine-metcon-generation-diagnostics')
+      within(ws).queryByTestId('workspace-generation-diagnostics')
     ).not.toBeInTheDocument();
+    fireEvent.click(within(ws).getByRole('tab', { name: /Crea \/ Modifica/i }));
   }
 
   describe('A. Invalidazione per modifiche strutturali al METCON', () => {
     it('invalida diagnostiche e snapshot quando cambia il protocollo (Tipo Metcon scheda)', () => {
-      const dialog = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
+      const { ws } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
 
-      fireEvent.change(within(dialog).getByLabelText('Tipo Metcon scheda'), {
+      fireEvent.change(within(ws).getByTestId('workspace-editor-protocol-select'), {
         target: { value: 'for_time' }
       });
 
-      expectDiagnosticsAndSnapshotInvalidated(dialog);
-      expect(within(dialog).getByLabelText('Tipo Metcon scheda')).toHaveValue('for_time');
+      expectDiagnosticsAndSnapshotInvalidated(ws);
+      expect(within(ws).getByTestId('workspace-editor-protocol-select')).toHaveValue('for_time');
     });
 
     it('invalida diagnostiche e snapshot su cambio durata AMRAP e finestra/giri Rounds Cap', () => {
-      const dialogAmrap = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
-      const amrapInput = within(dialogAmrap).getByLabelText('Durata AMRAP minuti scheda');
+      const { ws: wsAmrap } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
+      const amrapInput = within(wsAmrap).getByLabelText('Durata in minuti');
       fireEvent.change(amrapInput, { target: { value: '14' } });
       fireEvent.blur(amrapInput);
-      expectDiagnosticsAndSnapshotInvalidated(dialogAmrap);
-      expect(amrapInput).toHaveValue('14');
+      expectDiagnosticsAndSnapshotInvalidated(wsAmrap);
+      expect(within(wsAmrap).getByLabelText('Durata in minuti')).toHaveValue('14');
       cleanup();
 
-      const dialogCap = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('rounds_cap'));
-      const capWindowInput = within(dialogCap).getByLabelText('Finestra Rounds Cap minuti scheda');
+      const { ws: wsCap } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('rounds_cap'));
+      const capWindowInput = within(wsCap).getByLabelText('Durata in minuti');
       fireEvent.change(capWindowInput, { target: { value: '12' } });
       fireEvent.blur(capWindowInput);
-      expectDiagnosticsAndSnapshotInvalidated(dialogCap);
-      expect(capWindowInput).toHaveValue('12');
+      expectDiagnosticsAndSnapshotInvalidated(wsCap);
+      expect(within(wsCap).getByLabelText('Durata in minuti')).toHaveValue('12');
       cleanup();
 
-      const dialogCapRef = setupRoutineWithGeneratedMetcon(
+      const { ws: wsCapRef } = setupRoutineWithGeneratedMetcon(
         makeCompleteGeneratedForType('rounds_cap')
       );
-      const refRoundsInput = within(dialogCapRef).getByLabelText(
-        'Giri riferimento Rounds Cap scheda'
+      const refRoundsInput = within(wsCapRef).getByLabelText(
+        'Giri di riferimento Rounds Cap'
       );
       fireEvent.change(refRoundsInput, { target: { value: '4' } });
       fireEvent.blur(refRoundsInput);
-      expectDiagnosticsAndSnapshotInvalidated(dialogCapRef);
-      expect(refRoundsInput).toHaveValue('4');
+      expectDiagnosticsAndSnapshotInvalidated(wsCapRef);
+      expect(within(wsCapRef).getByLabelText('Giri di riferimento Rounds Cap')).toHaveValue('4');
     });
 
     it('invalida diagnostiche e snapshot su attivazione/cambio Cap e giri target For Time', () => {
-      const dialogCapToggle = setupRoutineWithGeneratedMetcon(
+      const { ws: wsCapToggle } = setupRoutineWithGeneratedMetcon(
         makeCompleteGeneratedForType('for_time', { timeCapSec: undefined, durationMin: 0 })
       );
-      fireEvent.click(within(dialogCapToggle).getByLabelText('Attiva Cap For Time scheda'));
-      expectDiagnosticsAndSnapshotInvalidated(dialogCapToggle);
-      expect(within(dialogCapToggle).getByLabelText('Cap For Time minuti scheda')).toHaveValue('10');
+      fireEvent.click(within(wsCapToggle).getByTestId('workspace-editor-fortime-cap-toggle'));
+      expectDiagnosticsAndSnapshotInvalidated(wsCapToggle);
+      expect(
+        within(wsCapToggle).getByLabelText('Limite di tempo For Time in minuti')
+      ).toHaveValue('15');
       cleanup();
 
-      const dialogCapMin = setupRoutineWithGeneratedMetcon(
+      const { ws: wsCapMin } = setupRoutineWithGeneratedMetcon(
         makeCompleteGeneratedForType('for_time', { timeCapSec: 600 })
       );
-      const capMinInput = within(dialogCapMin).getByLabelText('Cap For Time minuti scheda');
+      const capMinInput = within(wsCapMin).getByLabelText('Limite di tempo For Time in minuti');
       fireEvent.change(capMinInput, { target: { value: '15' } });
       fireEvent.blur(capMinInput);
-      expectDiagnosticsAndSnapshotInvalidated(dialogCapMin);
-      expect(capMinInput).toHaveValue('15');
+      expectDiagnosticsAndSnapshotInvalidated(wsCapMin);
+      expect(
+        within(wsCapMin).getByLabelText('Limite di tempo For Time in minuti')
+      ).toHaveValue('15');
       cleanup();
 
-      const dialogRounds = setupRoutineWithGeneratedMetcon(
+      const { ws: wsRounds } = setupRoutineWithGeneratedMetcon(
         makeCompleteGeneratedForType('for_time', { targetRounds: 3 })
       );
-      const ftRoundsInput = within(dialogRounds).getByLabelText('Giri Target For Time scheda');
+      const ftRoundsInput = within(wsRounds).getByLabelText('Giri target For Time');
       fireEvent.change(ftRoundsInput, { target: { value: '5' } });
       fireEvent.blur(ftRoundsInput);
-      expectDiagnosticsAndSnapshotInvalidated(dialogRounds);
-      expect(ftRoundsInput).toHaveValue('5');
+      expectDiagnosticsAndSnapshotInvalidated(wsRounds);
+      expect(within(wsRounds).getByLabelText('Giri target For Time')).toHaveValue('5');
     });
 
     it('invalida diagnostiche e snapshot su cambio parametri EMOM e Tabata', () => {
-      const dialogEmomInt = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('emom'));
-      fireEvent.change(within(dialogEmomInt).getByLabelText('Intervallo EMOM scheda'), {
+      const { ws: wsEmomInt } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('emom'));
+      fireEvent.change(within(wsEmomInt).getByLabelText('Frazione intervallo EMOM'), {
         target: { value: '45' }
       });
-      expectDiagnosticsAndSnapshotInvalidated(dialogEmomInt);
-      expect(within(dialogEmomInt).getByLabelText('Intervallo EMOM scheda')).toHaveValue('45');
+      expectDiagnosticsAndSnapshotInvalidated(wsEmomInt);
+      expect(within(wsEmomInt).getByLabelText('Frazione intervallo EMOM')).toHaveValue('45');
       cleanup();
 
-      const dialogEmomRounds = setupRoutineWithGeneratedMetcon(
+      const { ws: wsEmomRounds } = setupRoutineWithGeneratedMetcon(
         makeCompleteGeneratedForType('emom')
       );
-      const emomRoundsInput = within(dialogEmomRounds).getByLabelText('Giri Target EMOM scheda');
+      const emomRoundsInput = within(wsEmomRounds).getByLabelText('Rotazioni complete EMOM');
       fireEvent.change(emomRoundsInput, { target: { value: '8' } });
       fireEvent.blur(emomRoundsInput);
-      expectDiagnosticsAndSnapshotInvalidated(dialogEmomRounds);
-      expect(emomRoundsInput).toHaveValue('8');
+      expectDiagnosticsAndSnapshotInvalidated(wsEmomRounds);
+      expect(within(wsEmomRounds).getByLabelText('Rotazioni complete EMOM')).toHaveValue('8');
       cleanup();
 
-      const dialogTabata = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('tabata'));
-      const tabataInput = within(dialogTabata).getByLabelText('Round Tabata scheda');
+      const { ws: wsTabata } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('tabata'));
+      const tabataInput = within(wsTabata).getByLabelText('Round Tabata');
       fireEvent.change(tabataInput, { target: { value: '10' } });
       fireEvent.blur(tabataInput);
-      expectDiagnosticsAndSnapshotInvalidated(dialogTabata);
-      expect(tabataInput).toHaveValue('10');
-      expect(within(dialogTabata).getByText('5 min')).toBeInTheDocument();
+      expectDiagnosticsAndSnapshotInvalidated(wsTabata);
+      expect(within(wsTabata).getByLabelText('Round Tabata')).toHaveValue('10');
+      expect(within(wsTabata).getByTestId('workspace-editor-tabata-summary')).toHaveTextContent(
+        '5 min'
+      );
     });
 
     it('invalida diagnostiche e snapshot su aggiunta, rimozione e modifica movimenti', () => {
-      const dialogAdd = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
-      fireEvent.click(within(dialogAdd).getByRole('button', { name: /Aggiungi/i }));
-      expectDiagnosticsAndSnapshotInvalidated(dialogAdd);
-      expect(within(dialogAdd).getByText('Movimenti (3)')).toBeInTheDocument();
+      const { ws: wsAdd } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
+      pickFirstMovementInWorkspace(wsAdd);
+      expectDiagnosticsAndSnapshotInvalidated(wsAdd);
+      expect(within(wsAdd).getByText('Movimenti (3)')).toBeInTheDocument();
       cleanup();
 
-      const dialogRemove = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
-      fireEvent.click(within(dialogRemove).getByLabelText('Rimuovi movimento 1'));
-      expectDiagnosticsAndSnapshotInvalidated(dialogRemove);
-      expect(within(dialogRemove).getByText('Movimenti (1)')).toBeInTheDocument();
+      const { ws: wsRemove } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
+      fireEvent.click(within(wsRemove).getByLabelText('Rimuovi movimento 1'));
+      expectDiagnosticsAndSnapshotInvalidated(wsRemove);
+      expect(within(wsRemove).getByText('Movimenti (1)')).toBeInTheDocument();
       cleanup();
 
-      const dialogName = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
-      fireEvent.change(within(dialogName).getByDisplayValue('Goblet squat con KB'), {
+      const { ws: wsName } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
+      fireEvent.change(within(wsName).getByDisplayValue('Goblet squat con KB'), {
         target: { value: 'Front Squat' }
       });
-      expectDiagnosticsAndSnapshotInvalidated(dialogName);
-      expect(within(dialogName).getByDisplayValue('Front Squat')).toBeInTheDocument();
+      expectDiagnosticsAndSnapshotInvalidated(wsName);
+      expect(within(wsName).getByDisplayValue('Front Squat')).toBeInTheDocument();
       cleanup();
 
-      const dialogReps = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
-      fireEvent.change(within(dialogReps).getByDisplayValue('10 ripetizioni (16kg)'), {
+      const { ws: wsReps } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
+      fireEvent.change(within(wsReps).getByDisplayValue('10 ripetizioni (16kg)'), {
         target: { value: '15 ripetizioni' }
       });
-      expectDiagnosticsAndSnapshotInvalidated(dialogReps);
-      expect(within(dialogReps).getByDisplayValue('15 ripetizioni')).toBeInTheDocument();
+      expectDiagnosticsAndSnapshotInvalidated(wsReps);
+      expect(within(wsReps).getByDisplayValue('15 ripetizioni')).toBeInTheDocument();
       cleanup();
 
-      const dialogWeight = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
-      const zeroInputsWeight = within(dialogWeight).getAllByPlaceholderText('0');
-      fireEvent.change(zeroInputsWeight[0], { target: { value: '24' } });
-      fireEvent.blur(zeroInputsWeight[0]);
-      expectDiagnosticsAndSnapshotInvalidated(dialogWeight);
-      expect(zeroInputsWeight[0]).toHaveValue('24');
+      const { ws: wsWeight } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
+      const weightInput = within(wsWeight).getByLabelText('Carico movimento 1');
+      fireEvent.change(weightInput, { target: { value: '24' } });
+      fireEvent.blur(weightInput);
+      expectDiagnosticsAndSnapshotInvalidated(wsWeight);
+      expect(within(wsWeight).getByLabelText('Carico movimento 1')).toHaveValue('24');
       cleanup();
 
-      const dialogCal = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
-      const zeroInputsCal = within(dialogCal).getAllByPlaceholderText('0');
-      fireEvent.change(zeroInputsCal[3], { target: { value: '18' } });
-      fireEvent.blur(zeroInputsCal[3]);
-      expectDiagnosticsAndSnapshotInvalidated(dialogCal);
-      expect(zeroInputsCal[3]).toHaveValue('18');
+      const { ws: wsCal } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
+      const calInput = within(wsCal).getByLabelText('Calorie movimento 2');
+      fireEvent.change(calInput, { target: { value: '18' } });
+      fireEvent.blur(calInput);
+      expectDiagnosticsAndSnapshotInvalidated(wsCal);
+      expect(within(wsCal).getByLabelText('Calorie movimento 2')).toHaveValue('18');
     });
 
     it('azzera lo snapshot anche quando diagnostics era null ma D3 era attivo', () => {
@@ -1255,20 +1334,22 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
       );
 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test B4/i });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      const ws = openMetconWorkspaceFromRoutineDialog(dialog);
+      fireEvent.click(within(ws).getByRole('button', { name: /^Genera proposta$/i }));
 
-      fireEvent.change(within(dialog).getByLabelText('Intensità generatore'), {
+      ensureAdvancedOptionsOpen(ws);
+      fireEvent.change(within(ws).getByLabelText('Intensità generatore'), {
         target: { value: 'peak' }
       });
-      expectStaleNoticeVisible(dialog);
+      expectStaleNoticeVisible(ws);
 
-      const amrapInput = within(dialog).getByLabelText('Durata AMRAP minuti scheda');
+      fireEvent.click(within(ws).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      const amrapInput = within(ws).getByLabelText('Durata in minuti');
       fireEvent.change(amrapInput, { target: { value: '12' } });
       fireEvent.blur(amrapInput);
 
-      expectDiagnosticsAndSnapshotInvalidated(dialog);
-      expect(amrapInput).toHaveValue('12');
+      expectDiagnosticsAndSnapshotInvalidated(ws);
+      expect(within(ws).getByLabelText('Durata in minuti')).toHaveValue('12');
     });
   });
 
@@ -1296,27 +1377,30 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
       const dialog = screen.getByRole('dialog', {
         name: new RegExp(escapeRegExp(routine.title), 'i')
       });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      const ws = openMetconWorkspaceFromRoutineDialog(dialog, Boolean(routine.metcon));
+      fireEvent.click(within(ws).getByRole('tab', { name: /^Genera$/i }));
+      fireEvent.click(within(ws).getByRole('button', { name: /^(Genera|Rigenera) proposta$/i }));
       expect(genSpy).toHaveBeenCalledTimes(1);
 
-      fireEvent.change(within(dialog).getByLabelText('Tipo Metcon scheda'), {
+      fireEvent.click(within(ws).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      fireEvent.change(within(ws).getByTestId('workspace-editor-protocol-select'), {
         target: { value: 'for_time' }
       });
-      fireEvent.click(within(dialog).getByLabelText('Attiva Cap For Time scheda'));
-      const capMin = within(dialog).getByLabelText('Cap For Time minuti scheda');
+      fireEvent.click(within(ws).getByTestId('workspace-editor-fortime-cap-toggle'));
+      const capMin = within(ws).getByLabelText('Limite di tempo For Time in minuti');
       fireEvent.change(capMin, { target: { value: '16' } });
       fireEvent.blur(capMin);
-      const ftRounds = within(dialog).getByLabelText('Giri Target For Time scheda');
+      const ftRounds = within(ws).getByLabelText('Giri target For Time');
       fireEvent.change(ftRounds, { target: { value: '4' } });
       fireEvent.blur(ftRounds);
-      fireEvent.click(within(dialog).getByRole('button', { name: /Aggiungi/i }));
+      pickFirstMovementInWorkspace(ws);
 
       expect(genSpy).toHaveBeenCalledTimes(1);
       expect(
-        within(dialog).queryByTestId('routine-metcon-generation-diagnostics')
+        within(ws).queryByTestId('workspace-editor-generation-diagnostics')
       ).not.toBeInTheDocument();
 
+      fireEvent.click(within(ws).getByRole('button', { name: 'Applica alla scheda' }));
       fireEvent.click(within(dialog).getByRole('button', { name: /Salva Modifiche/i }));
 
       const saved = mutator.getRoutineById(routine.id);
@@ -1324,141 +1408,143 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
       expect(saved?.metcon?.timeCapSec).toBe(960);
       expect(saved?.metcon?.targetRounds).toBe(4);
       expect(saved?.metcon?.movements).toHaveLength(3);
-      expect(saved?.metcon?.movements[2]?.name).toBe('Nuovo esercizio circuito');
+      expect(saved?.metcon?.movements[2]?.name.trim().length).toBeGreaterThan(0);
     });
   });
 
   describe('C. Preservazione su modifiche non strutturali e no-op', () => {
     it('preserva diagnostiche, snapshot/D3 e L3 aperto quando cambiano solo titolo, istruzioni o si verificano no-op/blur invariati', () => {
-      const dialog = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
+      const { ws } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
 
       // Apri L3 prima delle operazioni non strutturali / no-op
-      const l3Toggle = within(dialog).getByTestId('routine-metcon-diagnostics-details-toggle');
+      const l3Toggle = within(ws).getByTestId('workspace-editor-diagnostics-details-toggle');
       fireEvent.click(l3Toggle);
       expect(l3Toggle).toHaveAttribute('aria-expanded', 'true');
 
       // 1. Modifiche non strutturali: titolo e istruzioni
-      fireEvent.change(within(dialog).getByDisplayValue('Proposta AMRAP'), {
+      fireEvent.change(within(ws).getByDisplayValue('Proposta AMRAP'), {
         target: { value: 'Titolo Custom Routine' }
       });
       fireEvent.change(
-        within(dialog).getByDisplayValue('Istruzioni originali della proposta.'),
+        within(ws).getByDisplayValue('Istruzioni originali della proposta.'),
         { target: { value: 'Note personali ritmo moderato.' } }
       );
 
-      expect(within(dialog).getByTestId('routine-metcon-profile-source')).toBeInTheDocument();
-      expectStaleNoticeVisible(dialog);
+      expect(within(ws).getByTestId('workspace-editor-profile-source')).toBeInTheDocument();
+      expectStaleNoticeVisible(ws, 'workspace-editor');
       expect(l3Toggle).toHaveAttribute('aria-expanded', 'true');
 
       // 2. No-op select (stesso tipo)
-      fireEvent.change(within(dialog).getByLabelText('Tipo Metcon scheda'), {
+      fireEvent.change(within(ws).getByTestId('workspace-editor-protocol-select'), {
         target: { value: 'amrap' }
       });
-      expect(within(dialog).getByTestId('routine-metcon-profile-source')).toBeInTheDocument();
-      expectStaleNoticeVisible(dialog);
+      expect(within(ws).getByTestId('workspace-editor-profile-source')).toBeInTheDocument();
+      expectStaleNoticeVisible(ws, 'workspace-editor');
       expect(l3Toggle).toHaveAttribute('aria-expanded', 'true');
 
       // 3. Focus/blur no-op su durata AMRAP, Kg (anche con reps "(16kg)") e Cal
-      const amrapInput = within(dialog).getByLabelText('Durata AMRAP minuti scheda');
+      const amrapInput = within(ws).getByLabelText('Durata in minuti');
       fireEvent.focus(amrapInput);
       fireEvent.blur(amrapInput);
 
-      const zeroInputs = within(dialog).getAllByPlaceholderText('0');
-      fireEvent.focus(zeroInputs[0]); // 16kg su Goblet squat
-      fireEvent.blur(zeroInputs[0]);
-      fireEvent.focus(zeroInputs[1]); // cal vuoto su Goblet squat
-      fireEvent.blur(zeroInputs[1]);
-      fireEvent.focus(zeroInputs[2]); // kg vuoto su Air bike
-      fireEvent.blur(zeroInputs[2]);
-      fireEvent.focus(zeroInputs[3]); // 12 cal su Air bike
-      fireEvent.blur(zeroInputs[3]);
+      const weight1 = within(ws).getByLabelText('Carico movimento 1');
+      const reps1 = within(ws).getByLabelText('Ripetizioni movimento 1');
+      const weight2 = within(ws).getByLabelText('Carico movimento 2');
+      const cal2 = within(ws).getByLabelText('Calorie movimento 2');
+      for (const el of [weight1, reps1, weight2, cal2]) {
+        fireEvent.focus(el);
+        fireEvent.blur(el);
+      }
 
       // Testo repsOrDist "(16kg)" non deve essere alterato dal blur no-op
-      expect(within(dialog).getByDisplayValue('10 ripetizioni (16kg)')).toBeInTheDocument();
+      expect(within(ws).getByDisplayValue('10 ripetizioni (16kg)')).toBeInTheDocument();
 
       // 4. No-op su nome e reps movimento identici
-      fireEvent.change(within(dialog).getByDisplayValue('Goblet squat con KB'), {
+      fireEvent.change(within(ws).getByDisplayValue('Goblet squat con KB'), {
         target: { value: 'Goblet squat con KB' }
       });
-      fireEvent.change(within(dialog).getByDisplayValue('10 ripetizioni (16kg)'), {
+      fireEvent.change(within(ws).getByDisplayValue('10 ripetizioni (16kg)'), {
         target: { value: '10 ripetizioni (16kg)' }
       });
 
-      expect(within(dialog).getByTestId('routine-metcon-profile-source')).toBeInTheDocument();
-      expectStaleNoticeVisible(dialog);
+      expect(within(ws).getByTestId('workspace-editor-profile-source')).toBeInTheDocument();
+      expectStaleNoticeVisible(ws, 'workspace-editor');
       expect(
-        within(dialog).getByTestId('routine-metcon-diagnostics-details-toggle')
+        within(ws).getByTestId('workspace-editor-diagnostics-details-toggle')
       ).toHaveAttribute('aria-expanded', 'true');
     });
 
     it('non invalida al focus/blur su For Time con targetRounds undefined, Rounds Cap, EMOM e Tabata', () => {
-      const dialogFt = setupRoutineWithGeneratedMetcon(
+      const { ws: wsFt } = setupRoutineWithGeneratedMetcon(
         makeCompleteGeneratedForType('for_time', { targetRounds: undefined, timeCapSec: 600 })
       );
-      const ftCap = within(dialogFt).getByLabelText('Cap For Time minuti scheda');
-      const ftRounds = within(dialogFt).getByLabelText('Giri Target For Time scheda');
+      const ftCap = within(wsFt).getByLabelText('Limite di tempo For Time in minuti');
+      const ftRounds = within(wsFt).getByLabelText('Giri target For Time');
       fireEvent.focus(ftCap);
       fireEvent.blur(ftCap);
       fireEvent.focus(ftRounds);
       fireEvent.blur(ftRounds);
-      expect(within(dialogFt).getByTestId('routine-metcon-profile-source')).toBeInTheDocument();
-      expectStaleNoticeVisible(dialogFt);
+      expect(within(wsFt).getByTestId('workspace-editor-profile-source')).toBeInTheDocument();
+      expectStaleNoticeVisible(wsFt, 'workspace-editor');
       cleanup();
 
-      const dialogEmom = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('emom'));
-      fireEvent.change(within(dialogEmom).getByLabelText('Intervallo EMOM scheda'), {
+      const { ws: wsEmom } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('emom'));
+      fireEvent.change(within(wsEmom).getByLabelText('Frazione intervallo EMOM'), {
         target: { value: '60' }
       });
-      const emomRounds = within(dialogEmom).getByLabelText('Giri Target EMOM scheda');
+      const emomRounds = within(wsEmom).getByLabelText('Rotazioni complete EMOM');
       fireEvent.focus(emomRounds);
       fireEvent.blur(emomRounds);
-      expect(within(dialogEmom).getByTestId('routine-metcon-profile-source')).toBeInTheDocument();
-      expectStaleNoticeVisible(dialogEmom);
+      expect(within(wsEmom).getByTestId('workspace-editor-profile-source')).toBeInTheDocument();
+      expectStaleNoticeVisible(wsEmom, 'workspace-editor');
       cleanup();
 
-      const dialogTabata = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('tabata'));
-      const tabataRounds = within(dialogTabata).getByLabelText('Round Tabata scheda');
+      const { ws: wsTabata } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('tabata'));
+      const tabataRounds = within(wsTabata).getByLabelText('Round Tabata');
       fireEvent.focus(tabataRounds);
       fireEvent.blur(tabataRounds);
-      expect(within(dialogTabata).getByTestId('routine-metcon-profile-source')).toBeInTheDocument();
-      expectStaleNoticeVisible(dialogTabata);
+      expect(within(wsTabata).getByTestId('workspace-editor-profile-source')).toBeInTheDocument();
+      expectStaleNoticeVisible(wsTabata, 'workspace-editor');
       cleanup();
 
-      const dialogRc = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('rounds_cap'));
-      const rcWindow = within(dialogRc).getByLabelText('Finestra Rounds Cap minuti scheda');
-      const rcRef = within(dialogRc).getByLabelText('Giri riferimento Rounds Cap scheda');
+      const { ws: wsRc } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('rounds_cap'));
+      const rcWindow = within(wsRc).getByLabelText('Durata in minuti');
+      const rcRef = within(wsRc).getByLabelText('Giri di riferimento Rounds Cap');
       fireEvent.focus(rcWindow);
       fireEvent.blur(rcWindow);
       fireEvent.focus(rcRef);
       fireEvent.blur(rcRef);
-      expect(within(dialogRc).getByTestId('routine-metcon-profile-source')).toBeInTheDocument();
-      expectStaleNoticeVisible(dialogRc);
+      expect(within(wsRc).getByTestId('workspace-editor-profile-source')).toBeInTheDocument();
+      expectStaleNoticeVisible(wsRc, 'workspace-editor');
     });
   });
 
   describe('D. Coerenza revisione e L3 dopo invalidazione e nuova generazione', () => {
     it('chiude e smonta L3 su invalidazione strutturale e mantiene L3 chiuso alla generazione successiva', () => {
-      const dialog = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
+      const { ws } = setupRoutineWithGeneratedMetcon(makeCompleteGeneratedForType('amrap'));
 
-      const l3Toggle = within(dialog).getByTestId('routine-metcon-diagnostics-details-toggle');
+      const l3Toggle = within(ws).getByTestId('workspace-editor-diagnostics-details-toggle');
       fireEvent.click(l3Toggle);
       expect(l3Toggle).toHaveAttribute('aria-expanded', 'true');
 
       // Modifica strutturale effettiva -> chiude/smonta diagnostica e L3
-      fireEvent.click(within(dialog).getByRole('button', { name: /Aggiungi/i }));
+      pickFirstMovementInWorkspace(ws);
       expect(
-        within(dialog).queryByTestId('routine-metcon-generation-diagnostics')
+        within(ws).queryByTestId('workspace-editor-generation-diagnostics')
       ).not.toBeInTheDocument();
       expect(
-        within(dialog).queryByTestId('routine-metcon-diagnostics-details-toggle')
+        within(ws).queryByTestId('workspace-editor-diagnostics-details-toggle')
       ).not.toBeInTheDocument();
-      expectStaleNoticeAbsent(dialog);
+      expectStaleNoticeAbsent(ws, 'workspace-editor');
 
-      // Nuova generazione -> diagnostiche presenti, D3 assente, L3 inizialmente chiuso
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
-      expectStaleNoticeAbsent(dialog);
+      // Nuova generazione -> conferma sovrascrittura modifiche manuali, diagnostiche presenti, D3 assente, L3 inizialmente chiuso
+      fireEvent.click(within(ws).getByRole('tab', { name: /^Genera$/i }));
+      fireEvent.click(within(ws).getByRole('button', { name: /^Rigenera proposta$/i }));
+      expect(within(ws).getByTestId('workspace-overwrite-confirm')).toBeInTheDocument();
+      fireEvent.click(within(ws).getByRole('button', { name: 'Conferma sostituzione' }));
+      expectStaleNoticeAbsent(ws);
       expect(
-        within(dialog).getByTestId('routine-metcon-diagnostics-details-toggle')
+        within(ws).getByTestId('workspace-diagnostics-details-toggle')
       ).toHaveAttribute('aria-expanded', 'false');
     });
   });
@@ -1485,11 +1571,14 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
       const realDialog = screen.getByRole('dialog', {
         name: new RegExp(escapeRegExp(routine.title), 'i')
       });
-      fireEvent.click(within(realDialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(within(realDialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
-      fireEvent.change(within(realDialog).getByLabelText('Tipo Metcon scheda'), {
+      const ws = openMetconWorkspaceFromRoutineDialog(realDialog, Boolean(routine.metcon));
+      fireEvent.click(within(ws).getByRole('tab', { name: /^Genera$/i }));
+      fireEvent.click(within(ws).getByRole('button', { name: /^(Genera|Rigenera) proposta$/i }));
+      fireEvent.click(within(ws).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      fireEvent.change(within(ws).getByTestId('workspace-editor-protocol-select'), {
         target: { value: 'emom' }
       });
+      fireEvent.click(within(ws).getByRole('button', { name: 'Applica alla scheda' }));
       fireEvent.click(within(realDialog).getByRole('button', { name: /Salva Modifiche/i }));
 
       const saved = mutator.getRoutineById(routine.id);
@@ -1587,19 +1676,22 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
       const dialog = screen.getByRole('dialog', {
         name: new RegExp(escapeRegExp(routine.title), 'i')
       });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      const ws = openMetconWorkspaceFromRoutineDialog(dialog, Boolean(routine.metcon));
+      fireEvent.click(within(ws).getByRole('tab', { name: /^Genera$/i }));
+      fireEvent.click(within(ws).getByRole('button', { name: /^(Genera|Rigenera) proposta$/i }));
       expect(
-        within(dialog).getByTestId('routine-metcon-generation-diagnostics')
+        within(ws).getByTestId('workspace-generation-diagnostics')
       ).toBeInTheDocument();
 
-      const targetInput = within(dialog).getByDisplayValue('30 sec');
+      fireEvent.click(within(ws).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      const targetInput = within(ws).getByDisplayValue('30 sec');
       fireEvent.change(targetInput, { target: { value: '45 sec' } });
 
       expect(
-        within(dialog).queryByTestId('routine-metcon-generation-diagnostics')
+        within(ws).queryByTestId('workspace-editor-generation-diagnostics')
       ).not.toBeInTheDocument();
 
+      fireEvent.click(within(ws).getByRole('button', { name: 'Applica alla scheda' }));
       fireEvent.click(within(dialog).getByRole('button', { name: /Salva Modifiche/i }));
       const saved = mutator.getRoutineById(routine.id)!;
       expect(saved.metcon!.movements[0].repsOrDist).toBe('45 sec');
@@ -1660,19 +1752,22 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
       const dialog = screen.getByRole('dialog', {
         name: new RegExp(escapeRegExp(routine.title), 'i')
       });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      const ws = openMetconWorkspaceFromRoutineDialog(dialog, Boolean(routine.metcon));
+      fireEvent.click(within(ws).getByRole('tab', { name: /^Genera$/i }));
+      fireEvent.click(within(ws).getByRole('button', { name: /^(Genera|Rigenera) proposta$/i }));
       expect(
-        within(dialog).getByTestId('routine-metcon-generation-diagnostics')
+        within(ws).getByTestId('workspace-generation-diagnostics')
       ).toBeInTheDocument();
 
-      const targetInput = within(dialog).getByDisplayValue('30 sec');
+      fireEvent.click(within(ws).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      const targetInput = within(ws).getByDisplayValue('30 sec');
       fireEvent.change(targetInput, { target: { value: '15 rip' } });
 
       expect(
-        within(dialog).queryByTestId('routine-metcon-generation-diagnostics')
+        within(ws).queryByTestId('workspace-editor-generation-diagnostics')
       ).not.toBeInTheDocument();
 
+      fireEvent.click(within(ws).getByRole('button', { name: 'Applica alla scheda' }));
       fireEvent.click(within(dialog).getByRole('button', { name: /Salva Modifiche/i }));
       const saved = mutator.getRoutineById(routine.id)!;
       expect(saved.metcon!.movements[0].repsOrDist).toBe('15 rip');
@@ -1704,7 +1799,7 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
       );
     });
 
-    it('non aggiunge durationSec modificando un movimento legacy privo di durationSec', () => {
+    it('sincronizza durationSec su testo secondi valido ed evita durationSec su testo libero legacy privo di durationSec', () => {
       const legacyRoutine: WorkoutRoutine = {
         ...DEFAULT_WEEKLY_ROUTINES[0],
         metcon: {
@@ -1737,14 +1832,15 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
       const dialog = screen.getByRole('dialog', {
         name: new RegExp(escapeRegExp(legacyRoutine.title), 'i')
       });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.change(within(dialog).getByDisplayValue('30 sec'), {
-        target: { value: '45 sec' }
+      const ws = openMetconWorkspaceFromRoutineDialog(dialog, true);
+      fireEvent.change(within(ws).getByDisplayValue('30 sec'), {
+        target: { value: 'max hold' }
       });
+      fireEvent.click(within(ws).getByRole('button', { name: 'Applica alla scheda' }));
       fireEvent.click(within(dialog).getByRole('button', { name: /Salva Modifiche/i }));
 
       const saved = mutator.getRoutineById(legacyRoutine.id)!;
-      expect(saved.metcon!.movements[0].repsOrDist).toBe('45 sec');
+      expect(saved.metcon!.movements[0].repsOrDist).toBe('max hold');
       expect('durationSec' in saved.metcon!.movements[0]).toBe(false);
     });
   });

@@ -548,17 +548,17 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
                       Giri target
                     </label>
                     <EditableNumberInput
-                      min={1}
+                      min={0}
                       max={METRIC_LIMITS.METCON_ROUNDS_MAX}
-                      fallbackValue={3}
-                      value={draftMetcon.targetRounds ?? 3}
-                      onChange={val => {
-                        if (val < 1) return;
+                      allowEmptyZero={true}
+                      placeholder="Nessuno"
+                      value={draftMetcon.targetRounds ?? 0}
+                      onChange={val =>
                         onUpdateStructure({
                           ...draftMetcon,
-                          targetRounds: Math.round(val)
-                        });
-                      }}
+                          targetRounds: val > 0 ? Math.round(val) : undefined
+                        })
+                      }
                       ariaLabel="Giri target For Time"
                       className="w-full min-h-[44px] bg-zinc-950 border border-zinc-700/80 rounded-xl px-3 py-2 text-xs font-mono font-bold text-white text-center tabular-nums focus:outline-none focus:border-orange-500"
                     />

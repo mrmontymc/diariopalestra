@@ -949,9 +949,13 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       );
 
       fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(screen.getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
-      expect(screen.getByDisplayValue('AMRAP Protetto')).toBeInTheDocument();
-      expect(screen.getAllByText(/Inventario attrezzatura e ambiente non configurato/i).length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByTestId('routine-metcon-summary')).toHaveTextContent('AMRAP Protetto');
+      fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
+      const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Genera/i }));
+      expect(within(workspace).getByTestId('workspace-inventory-block')).toBeInTheDocument();
+      expect(within(workspace).getByRole('button', { name: /Genera proposta/i })).toBeDisabled();
+      expect(within(workspace).getByText('AMRAP Protetto')).toBeInTheDocument();
     });
 
     it('RoutineEditorModal con home_gym_essential genera usando contesto planned senza attrezzi mancanti', () => {
@@ -975,8 +979,11 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
 
       renderWithProviders(React.createElement(Harness));
       fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
-      const toggle = screen.getByRole('checkbox');
-      fireEvent.click(toggle);
+      fireEvent.click(screen.getByTestId('routine-open-metcon-workspace'));
+      const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+      fireEvent.click(within(workspace).getByRole('button', { name: /Genera proposta/i }));
+      expect(within(workspace).getByTestId('workspace-proposal-card')).toBeInTheDocument();
+      fireEvent.click(within(workspace).getByRole('button', { name: /Applica alla scheda/i }));
 
       fireEvent.click(screen.getByRole('button', { name: /Salva Modifiche/i }));
       expect(onClose).toHaveBeenCalledTimes(1);

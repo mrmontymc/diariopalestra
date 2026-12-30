@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useId } from 'react';
 import {
   STANDARD_PROGRAM_TEMPLATES,
   ProgramFormatCategory,
@@ -9,8 +9,8 @@ import {
 } from '../data/programTemplates';
 import { WorkoutRoutine } from '../types/workout';
 import { useWorkout } from '../context/WorkoutContext';
+import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import {
-  X,
   Plus,
   Layers,
   Dumbbell,
@@ -26,7 +26,11 @@ import {
 interface RoutineCreatorModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onCreated: (routine: WorkoutRoutine, openEditor: boolean) => void;
+  onCreated: (
+    routine: WorkoutRoutine,
+    openEditor: boolean,
+    options?: { blankMode?: 'standalone' | 'superset' | 'metcon_only' }
+  ) => void;
 }
 
 export const RoutineCreatorModal: React.FC<RoutineCreatorModalProps> = ({
@@ -34,6 +38,7 @@ export const RoutineCreatorModal: React.FC<RoutineCreatorModalProps> = ({
   onClose,
   onCreated
 }) => {
+  const titleId = useId();
   const { addRoutine } = useWorkout();
 
   const [creationTab, setCreationTab] = useState<'templates' | 'blank'>('templates');
@@ -76,13 +81,23 @@ export const RoutineCreatorModal: React.FC<RoutineCreatorModalProps> = ({
   const handleCreateBlank = (openEditor: boolean) => {
     const newRoutine = createBlankRoutine(blankTitle, selectedDayKey, blankMode);
     newRoutine.subtitle = blankSubtitle.trim() || newRoutine.subtitle;
+    if (blankMode === 'metcon_only') {
+      // UX-2E: start genuinely empty so the user composes/generates inside MetconWorkspaceModal
+      newRoutine.metcon = undefined;
+    }
     addRoutine(newRoutine);
-    onCreated(newRoutine, openEditor);
+    onCreated(newRoutine, openEditor, { blankMode });
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150">
-      <div className="bg-zinc-950 border-t sm:border border-zinc-800 rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabelledBy={titleId}
+      size="lg"
+      placement="bottom-sm-center"
+      panelClassName="bg-zinc-950 border-t sm:border border-zinc-800 rounded-t-3xl sm:rounded-3xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden"
+    >
         {/* Header */}
         <div className="p-4 border-b border-zinc-800 bg-zinc-900/95 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
@@ -93,20 +108,13 @@ export const RoutineCreatorModal: React.FC<RoutineCreatorModalProps> = ({
               <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400">
                 Costruttore Scheda Completo
               </span>
-              <h2 className="text-base font-bold text-white">
+              <h2 id={titleId} className="text-base font-bold text-white">
                 Crea Nuova Scheda
               </h2>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-full bg-zinc-800 text-zinc-400 hover:text-white transition-colors"
-            aria-label="Chiudi"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <ModalCloseButton onClick={onClose} />
         </div>
 
         {/* Creation Mode Switcher */}
@@ -396,7 +404,6 @@ export const RoutineCreatorModal: React.FC<RoutineCreatorModalProps> = ({
             </button>
           )}
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 };

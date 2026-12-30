@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createMulberry32Prng,
@@ -34,6 +34,7 @@ import { TabUiStateProvider } from '../context/TabUiStateContext';
 import { WorkoutProvider } from '../context/WorkoutContext';
 import { HeartRateProvider } from '../context/HeartRateContext';
 import { createMetconInventoryFromPreset } from '../utils/metconInventory';
+import { writePersistedMetconInventory } from '../utils/metconInventoryStorage';
 
 const fullGymInventory = createMetconInventoryFromPreset('full_gym');
 
@@ -549,6 +550,7 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
         catalogFingerprint: 'fnv1a_00000000'
       });
 
+      writePersistedMetconInventory(fullGymInventory);
       renderWithProviders(
         React.createElement(RoutineEditorModal, {
           routine: baseRoutine,
@@ -558,15 +560,18 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
       );
 
       fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
-      expect(screen.getByDisplayValue('AMRAP Esistente Intatto')).toBeInTheDocument();
+      expect(screen.getByTestId('routine-metcon-summary')).toHaveTextContent('AMRAP Esistente Intatto');
 
-      fireEvent.click(screen.getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
+      const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Genera/i }));
+      fireEvent.click(within(workspace).getByRole('button', { name: /Genera proposta/i }));
 
       expect(genSpy).toHaveBeenCalledTimes(1);
       expect(toConfigSpy).not.toHaveBeenCalled();
-      expect(screen.getByDisplayValue('AMRAP Esistente Intatto')).toBeInTheDocument();
+      expect(within(workspace).getByText('AMRAP Esistente Intatto')).toBeInTheDocument();
       expect(
-        screen.getAllByText(
+        within(workspace).getAllByText(
           'Non è stato trovato un movimento cardio compatibile con i requisiti della generazione.'
         ).length
       ).toBeGreaterThanOrEqual(1);

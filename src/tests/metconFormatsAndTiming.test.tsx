@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '../context/ThemeContext';
 import { ToastProvider } from '../context/ToastContext';
@@ -754,18 +754,23 @@ describe('FASE M.1.1b.4 — Consolidamento Tabata e separazione semantica For Ti
       renderWithProviders(<RoutineHarness routine={baseRoutine} />);
 
       fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
-      const typeSelect = screen.getByLabelText('Tipo Metcon scheda');
+      fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
+      const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+      const typeSelect = within(workspace).getByTestId('workspace-editor-protocol-select');
 
       // 1. Tabata 6 round -> durationSec = 180, timeCapSec = 180
       fireEvent.change(typeSelect, { target: { value: 'tabata' } });
-      fireEvent.change(screen.getByLabelText('Round Tabata scheda'), { target: { value: '6' } });
-      expect(screen.getByText('3 min')).toBeTruthy();
+      fireEvent.change(within(workspace).getByLabelText('Round Tabata'), { target: { value: '6' } });
+      expect(within(workspace).getByTestId('workspace-editor-tabata-summary').textContent).toContain('3 min');
 
       // 2. For Time senza cap -> durationSec = 0, timeCapSec = undefined
       fireEvent.change(typeSelect, { target: { value: 'for_time' } });
-      expect((screen.getByLabelText('Attiva Cap For Time scheda') as HTMLInputElement).checked).toBe(false);
+      expect(
+        (within(workspace).getByTestId('workspace-editor-fortime-cap-toggle') as HTMLInputElement).checked
+      ).toBe(false);
 
-      // 3. Salva scheda For Time senza cap
+      // 3. Applica alla scheda e salva scheda For Time senza cap
+      fireEvent.click(within(workspace).getByRole('button', { name: /Applica alla scheda/i }));
       fireEvent.click(screen.getByRole('button', { name: /Salva Modifiche/i }));
       const savedRoutine = ctxApi.routines.find(r => r.id === baseRoutine.id);
       expect(savedRoutine?.metcon?.type).toBe('for_time');

@@ -13,7 +13,7 @@ import { WorkoutHistoryView } from './components/WorkoutHistoryView';
 import { PdfGuideView } from './components/PdfGuideView';
 import { RestTimerOverlay } from './components/RestTimerOverlay';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { MetconHubModal } from './components/MetconHubModal';
+import { MetconWorkspaceModal } from './components/MetconWorkspaceModal';
 import { ProgressionModal } from './components/ProgressionModal';
 import { UserBiometricsModal } from './components/UserBiometricsModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -79,7 +79,7 @@ const MainNavigation: React.FC = () => {
   } = useWorkout();
   const [activeTab, setActiveTab] = useState<TabType>('allenati');
   const [showCardioSetupModal, setShowCardioSetupModal] = useState<boolean>(false);
-  const [showMetconHubModal, setShowMetconHubModal] = useState<boolean>(false);
+  const [showMetconWorkspaceModal, setShowMetconWorkspaceModal] = useState<boolean>(false);
   const [progressionModalState, setProgressionModalState] = useState<{
     isOpen: boolean;
     mode: 'setup' | 'overview' | 'restart';
@@ -697,7 +697,7 @@ const MainNavigation: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => setShowMetconHubModal(true)}
+                    onClick={() => setShowMetconWorkspaceModal(true)}
                     className="w-full min-h-[44px] py-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 active:scale-[0.99] text-zinc-950 font-black rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 transition-all"
                   >
                     <Flame className="w-4 h-4 shrink-0" />
@@ -744,11 +744,18 @@ const MainNavigation: React.FC = () => {
         onClose={() => setShowCardioSetupModal(false)}
       />
 
-      {/* Unified Metcon & WOD Hub Modal */}
-      <MetconHubModal
-        isOpen={showMetconHubModal}
-        onClose={() => setShowMetconHubModal(false)}
-        onStartSession={openWorkoutTabAtTop}
+      {/* Unified Metcon Workspace Modal (standalone) */}
+      <MetconWorkspaceModal
+        isOpen={showMetconWorkspaceModal}
+        onClose={() => setShowMetconWorkspaceModal(false)}
+        contextMode="standalone"
+        initialTab="generate"
+        existingMetcon={null}
+        onApplied={result => {
+          if (result.action === 'start_standalone') {
+            openWorkoutTabAtTop();
+          }
+        }}
       />
 
       {/* Progression Setup / Roadmap Modal */}

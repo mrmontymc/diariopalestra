@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MetconGeneratorModal } from '../components/MetconGeneratorModal';
 import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
@@ -483,22 +483,25 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
     });
 
     fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+    fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
+    const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
 
     // Modifica solo target del movimento 2 (Push-up) -> deve restare S1-R
-    fireEvent.change(screen.getByDisplayValue('10 rip'), {
+    fireEvent.change(within(workspace).getByDisplayValue('10 rip'), {
       target: { value: '14 rip' }
     });
 
     // Rinomina movimento 1 (Air squat -> Sit-up a terra) -> deve diventare S1-U
-    fireEvent.change(screen.getByDisplayValue('Air squat'), {
+    fireEvent.change(within(workspace).getByDisplayValue('Air squat'), {
       target: { value: 'Sit-up a terra' }
     });
 
     // Rinomina movimento 3 (S2 legacy) -> deve restare S2 senza snapshot sintetico
-    fireEvent.change(screen.getByDisplayValue('Sit-up S2 legacy'), {
+    fireEvent.change(within(workspace).getByDisplayValue('Sit-up S2 legacy'), {
       target: { value: 'V-up libero' }
     });
 
+    fireEvent.click(within(workspace).getByRole('button', { name: /Applica alla scheda/i }));
     fireEvent.click(screen.getByRole('button', { name: /Salva Modifiche/i }));
 
     const saved = ctxApi.routines.find(r => r.id === routineUnderTest.id);
@@ -688,6 +691,7 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
       );
     };
 
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
     renderWithProviders(<Harness />);
     let createdVariant!: ExerciseVariant;
     act(() => {
@@ -745,7 +749,11 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
     const toConfigSpy = vi.spyOn(metconGenerator, 'toMetconConfig');
 
     fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+    fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
+    const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+    fireEvent.click(within(workspace).getByRole('tab', { name: /Genera/i }));
+    fireEvent.click(within(workspace).getByRole('button', { name: /Genera proposta/i }));
+    fireEvent.click(within(workspace).getByRole('button', { name: /Applica alla scheda/i }));
 
     expect(toConfigSpy).toHaveBeenCalledTimes(1);
     expect(toConfigSpy.mock.calls[0][1]).toEqual(

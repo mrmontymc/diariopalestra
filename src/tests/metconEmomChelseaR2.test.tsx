@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '../context/ThemeContext';
 import { ToastProvider } from '../context/ToastContext';
@@ -188,36 +188,40 @@ describe('FASE M.4.3.4-R2 — Stabilizzazione EMOM, Chelsea, Navy SEAL live & Li
         </>
       );
 
-      // Apri tab Metcon
-      fireEvent.click(screen.getByRole('button', { name: /Metcon/i }));
+      // Apri tab Metcon e verifica assenza EMOM su AMRAP
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      expect(screen.queryByTestId('emom-routine-summary')).toBeNull();
 
-      // Su AMRAP il selettore Modalità EMOM non deve comparire
-      expect(screen.queryByText(/Modalità EMOM/i)).toBeNull();
+      // Apri Workspace Metcon -> Catalogo WOD -> Chelsea -> Usa questo WOD
+      fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
+      const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Catalogo WOD/i }));
+      fireEvent.click(within(workspace).getByTestId('catalog-wod-card-cf_chelsea'));
+      fireEvent.click(within(workspace).getByRole('button', { name: /Usa questo WOD/i }));
 
-      // Carica cf_chelsea dal catalogo
-      fireEvent.change(screen.getByLabelText('Seleziona WOD CrossFit o Navy SEAL'), {
-        target: { value: 'cf_chelsea' }
-      });
-      fireEvent.click(screen.getByRole('button', { name: /^Carica$/i }));
-
-      // Modalità EMOM visibile con All Movements selezionato e durata 30 min (1800s)
-      const allBtn = screen.getByRole('button', { name: /All Movements/i });
-      const altBtn = screen.getByRole('button', { name: /Alternating Station/i });
+      // Vai in Crea / Modifica -> verifica Modalità EMOM All Movements selezionato e 30 min (1800s)
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      const allBtn = within(workspace).getByRole('button', { name: /Tutti i movimenti/i });
+      const altBtn = within(workspace).getByRole('button', { name: /A rotazione/i });
       expect(allBtn.getAttribute('aria-pressed')).toBe('true');
       expect(altBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(within(workspace).getByTestId('workspace-editor-emom-summary').textContent).toContain(
+        '30 intervalli · 30 min totali'
+      );
+
+      // Passaggio ad A rotazione aggiorna durata a 90 intervalli (1 h 30 min)
+      fireEvent.click(altBtn);
+      expect(altBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(within(workspace).getByTestId('workspace-editor-emom-summary').textContent).toContain(
+        '90 intervalli · 90 min totali'
+      );
+
+      // Ripristina Tutti i movimenti, applica alla scheda e salva -> persiste emomMode='all_movements' e 1800s
+      fireEvent.click(allBtn);
+      fireEvent.click(within(workspace).getByRole('button', { name: /Applica alla scheda/i }));
       expect(screen.getByTestId('emom-routine-summary').textContent).toContain(
         '30 intervalli (tutti i 3 mov.) · 30 min (1800s)'
       );
-
-      // Passaggio ad Alternating Station aggiorna durata a 90 min (5400s)
-      fireEvent.click(altBtn);
-      expect(altBtn.getAttribute('aria-pressed')).toBe('true');
-      expect(screen.getByTestId('emom-routine-summary').textContent).toContain(
-        '3 mov. × 30 rotazioni = 90 intervalli · 90 min (5400s)'
-      );
-
-      // Ripristina All Movements e salva -> persiste emomMode='all_movements' e 1800s
-      fireEvent.click(allBtn);
       fireEvent.click(screen.getByRole('button', { name: /Salva Modifiche/i }));
 
       const savedRoutine = api.routines.find(r => r.id === 'r2_routine_test');
@@ -228,7 +232,7 @@ describe('FASE M.4.3.4-R2 — Stabilizzazione EMOM, Chelsea, Navy SEAL live & Li
       expect(savedRoutine?.metcon?.targetRounds).toBe(30);
     });
 
-    it('mostra badge di fallback legacy su EMOM privo di emomMode e pulisce stati EMOM passando a for_time', () => {
+    it('risolve fallback legacy alternating_station su EMOM privo di emomMode e pulisce stati EMOM passando a for_time', () => {
       let api!: ReturnType<typeof useWorkout>;
       const CaptureApi: React.FC = () => {
         api = useWorkout();
@@ -263,15 +267,24 @@ describe('FASE M.4.3.4-R2 — Stabilizzazione EMOM, Chelsea, Navy SEAL live & Li
         </>
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /Metcon/i }));
-      expect(screen.getByText(/Fallback legacy: Alternating Station/i)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      expect(screen.getByTestId('emom-routine-summary').textContent).toContain(
+        '2 mov. × 5 rotazioni = 10 intervalli · 10 min (600s)'
+      );
 
-      // Cambia protocollo da EMOM a For Time -> selettore nascosto e campi EMOM rimossi
-      fireEvent.change(screen.getByLabelText('Tipo Metcon scheda'), {
+      // Apri workspace -> verifica fallback effettivo alternating_station ("A rotazione"), poi passa a For Time
+      fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
+      const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+      expect(
+        within(workspace).getByRole('button', { name: /A rotazione/i }).getAttribute('aria-pressed')
+      ).toBe('true');
+
+      fireEvent.change(within(workspace).getByTestId('workspace-editor-protocol-select'), {
         target: { value: 'for_time' }
       });
-      expect(screen.queryByText(/Modalità EMOM/i)).toBeNull();
+      expect(within(workspace).queryByTestId('workspace-editor-emom-summary')).toBeNull();
 
+      fireEvent.click(within(workspace).getByRole('button', { name: /Applica alla scheda/i }));
       fireEvent.click(screen.getByRole('button', { name: /Salva Modifiche/i }));
       const saved = api.routines.find(r => r.id === 'r2_legacy_emom');
       expect(saved?.metcon?.type).toBe('for_time');

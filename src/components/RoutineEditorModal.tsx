@@ -6,6 +6,7 @@ import {
   MetconMovementItem,
   ExerciseVariant,
   MetconConfig,
+  MetconResultLog,
   MetconEquipmentToken,
   MetconEnvironmentRequirement,
   MetconInventoryAvailabilityState,
@@ -19,61 +20,20 @@ import {
 import { isVariantArchived } from '../utils/exerciseSemantics';
 import { useWorkout } from '../context/WorkoutContext';
 import { useToast } from '../context/ToastContext';
-import {
-  AnyGeneratedMetcon,
-  generateRandomMetcon,
-  isIntervalGeneratedMetcon,
-  toMetconConfig
-} from '../utils/metconGenerator';
-import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
-import {
-  formatMetconGenerationFeedback,
-  type MetconGeneratorStatus
-} from '../utils/metconFeedback';
-import { normalizeMetconUserInventory } from '../utils/metconInventory';
-import {
-  buildMetconMovementSemanticSnapshot,
-  buildUnresolvedMetconMovementSnapshot,
-  classifyMetconMovementSemanticSnapshot
-} from '../utils/metconSemanticSnapshot';
-import {
-  ALL_CROSSFIT_WODS,
-  NAVY_SEAL_WORKOUTS,
-  isBodyweightWod,
-  toNavySealMetconConfig
-} from '../data/navySealWorkouts';
 import { STANDARD_PROGRAM_TEMPLATES, DAY_OPTIONS } from '../data/programTemplates';
 import { EditableNumberInput } from './EditableNumberInput';
 import { ExercisePickerModal, StandaloneSetsPreset } from './ExercisePickerModal';
 import { ExerciseFormModal, ExerciseFormPayload } from './ExerciseFormModal';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import { ConfirmDialog } from './ui/ConfirmDialog';
-import { MetconInventoryModal } from './MetconInventoryModal';
-import {
-  MetconGenerationDiagnosticsBanner,
-  MetconGenerationOptionsPanel
-} from './MetconGenerationOptionsPanel';
-import {
-  areMetconGenerationOptionsSnapshotsEqual,
-  createDefaultMetconUiOptions,
-  createMetconGenerationOptionsSnapshot,
-  extractMetconUiDiagnostics,
-  type MetconGenerationOptionsSnapshot,
-  type MetconGenerationUiOptions,
-  type MetconUiDiagnosticsState
-} from '../utils/metconUiOptions';
+import { MetconWorkspaceModal } from './MetconWorkspaceModal';
 import { METRIC_LIMITS } from '../utils/numericInputRules';
 import {
-  TABATA_CYCLE_SEC,
-  TABATA_DEFAULT_ROUNDS,
   formatEmomDurationLabel,
-  parsePrescribedSecondsValue,
-  resolveEffectiveEmomMode,
-  syncMovementWeightInRepsText,
   tryComputeEmomTiming
 } from '../utils/metconTiming';
 import { buildIntervalExecutionPlan } from '../utils/intervalEngine';
-import type { MetconIntervalSequenceSpec } from '../types/metconDomain';
+import type { MetconWorkspaceTab } from '../utils/metconWorkspaceState';
 import {
   Save,
   Trash2,
@@ -85,8 +45,6 @@ import {
   Activity,
   CheckCircle2,
   Flame,
-  Dices,
-  Shield,
   Copy,
   Coffee,
   Trophy,
@@ -100,6 +58,8 @@ interface RoutineEditorModalProps {
   routine: WorkoutRoutine;
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: 'structure' | 'metcon' | 'cardio';
+  autoOpenMetconWorkspaceTab?: MetconWorkspaceTab;
 }
 
 type PendingCreateTarget =
@@ -116,8 +76,7 @@ import {
   createRoutineMetconContextSnapshot,
   hasStructuralMetconConfigChange,
   hasStructuralMetconMovementChange,
-  normalizeOptionalPositiveMetric,
-  syncRoutineEmomTiming,
+  sanitizeExplicitPositiveTimeCapSec,
   type RoutineMetconContextSnapshot
 } from '../utils/metconContextLifecycle';
 
@@ -131,10 +90,85 @@ export {
   type RoutineMetconContextSnapshot
 };
 
+function cloneMetconMovementItem(item: MetconMovementItem): MetconMovementItem {
+  return {
+    ...item,
+    ...(item.semanticSnapshot !== undefined && item.semanticSnapshot !== null
+      ? { semanticSnapshot: { ...item.semanticSnapshot } }
+      : {})
+  };
+}
+
+/**
+ * Pure converter from planned `MetconConfig` to workspace `MetconResultLog` draft.
+ * Strictly honors MCP-3-F temporal separation:
+ * - `interval` never copies `durationSec` into `timeCapSec`
+ * - `for_time` never copies sentinel `durationSec: 0` into `timeCapSec`
+ * - `free` always keeps `timeCapSec: undefined`
+ */
+function metconConfigToResultLog(mc: MetconConfig): MetconResultLog {
+  const timeCapSec =
+    mc.type === 'interval' || mc.type === 'for_time'
+      ? sanitizeExplicitPositiveTimeCapSec(mc.timeCapSec)
+      : mc.type === 'free'
+      ? undefined
+      : sanitizeExplicitPositiveTimeCapSec(mc.timeCapSec) ??
+        sanitizeExplicitPositiveTimeCapSec(mc.durationSec);
+
+  return {
+    title: mc.title,
+    type: mc.type,
+    ...(timeCapSec !== undefined ? { timeCapSec } : {}),
+    ...(mc.targetRounds !== undefined ? { targetRounds: mc.targetRounds } : {}),
+    ...(mc.emomIntervalSec !== undefined ? { emomIntervalSec: mc.emomIntervalSec } : {}),
+    ...(mc.emomMode !== undefined ? { emomMode: mc.emomMode } : {}),
+    ...(mc.intervalSequence
+      ? {
+          intervalSequence: {
+            ...mc.intervalSequence,
+            stations: mc.intervalSequence.stations.map(st => ({
+              ...st,
+              movements: st.movements.map(cloneMetconMovementItem)
+            }))
+          }
+        }
+      : {}),
+    movements: Array.isArray(mc.movements) ? mc.movements.map(cloneMetconMovementItem) : [],
+    roundsCompleted: 0,
+    partialReps: 0,
+    elapsedTimeSec: 0,
+    sensations: '',
+    instructions: mc.instructions,
+    ...(mc.generationMetadata ? { generationMetadata: { ...mc.generationMetadata } } : {})
+  };
+}
+
+function getMetconProtocolLabel(type: MetconConfig['type']): string {
+  switch (type) {
+    case 'amrap':
+      return 'AMRAP';
+    case 'for_time':
+      return 'For Time';
+    case 'rounds_cap':
+      return 'Rounds Cap';
+    case 'emom':
+      return 'EMOM';
+    case 'tabata':
+      return 'Tabata';
+    case 'interval':
+      return 'INTERVAL';
+    case 'free':
+    default:
+      return 'Libero';
+  }
+}
+
 export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
   routine,
   isOpen,
-  onClose
+  onClose,
+  initialTab,
+  autoOpenMetconWorkspaceTab
 }) => {
   const titleId = useId();
   const {
@@ -146,29 +180,25 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     prsResetAt,
     addVariant,
     restoreVariant,
-    routines,
-    metconInventory,
-    playedVolleyballFriday
+    routines
   } = useWorkout();
   const { showToast } = useToast();
   const [editedRoutine, setEditedRoutine] = useState<WorkoutRoutine>(() => ({ ...routine }));
-  const [editorTab, setEditorTab] = useState<'structure' | 'metcon' | 'cardio'>('structure');
+  const [editorTab, setEditorTab] = useState<'structure' | 'metcon' | 'cardio'>(
+    initialTab ?? 'structure'
+  );
   const [showTemplateReplacePicker, setShowTemplateReplacePicker] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [wodFilter, setWodFilter] = useState<'all' | 'corpo_libero'>('all');
-  const [selectedSealWodId, setSelectedSealWodId] = useState<string>(ALL_CROSSFIT_WODS[0].id);
-  const [showInventoryModal, setShowInventoryModal] = useState(false);
-  const [metconFeedbackStatus, setMetconFeedbackStatus] =
-    useState<MetconGeneratorStatus | null>(null);
-  const [metconGenOptions, setMetconGenOptions] = useState<MetconGenerationUiOptions>(() =>
-    createDefaultMetconUiOptions()
-  );
-  const [metconUiDiagnostics, setMetconUiDiagnostics] =
-    useState<MetconUiDiagnosticsState | null>(null);
-  const [metconContextSnapshot, setMetconContextSnapshot] =
-    useState<RoutineMetconContextSnapshot | null>(null);
-  const [metconProposalRevision, setMetconProposalRevision] = useState<number>(0);
-  const prevMetconInventoryRef = useRef(metconInventory);
+  const [showMetconWorkspace, setShowMetconWorkspace] = useState(false);
+  const [metconWorkspaceLaunch, setMetconWorkspaceLaunch] = useState<{
+    initialTab: MetconWorkspaceTab;
+    existingMetcon: MetconResultLog | null;
+    existingMetconId?: string;
+  }>({
+    initialTab: 'generate',
+    existingMetcon: null,
+    existingMetconId: undefined
+  });
   const [exercisePickerTarget, setExercisePickerTarget] = useState<{
     isOpen: boolean;
     targetType: 'add_standalone' | 'replace_standalone' | 'pair_primary' | 'pair_secondary';
@@ -186,31 +216,20 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
       ...routine,
       standaloneExercises: routine.standaloneExercises ? [...routine.standaloneExercises] : []
     });
-    setEditorTab('structure');
+    setEditorTab(initialTab ?? 'structure');
     setShowDeleteConfirm(false);
     setShowTemplateReplacePicker(false);
-    setShowInventoryModal(false);
-    setMetconFeedbackStatus(null);
-    setMetconGenOptions(createDefaultMetconUiOptions());
-    setMetconUiDiagnostics(null);
-    setMetconContextSnapshot(null);
-    setMetconProposalRevision(prev => prev + 1);
-  }, [routine, isOpen]);
-
-  useEffect(() => {
-    if (prevMetconInventoryRef.current !== metconInventory) {
-      prevMetconInventoryRef.current = metconInventory;
-      if (
-        metconFeedbackStatus !== null &&
-        formatMetconGenerationFeedback(metconFeedbackStatus).requiresInventoryConfiguration &&
-        metconInventory?.availabilityState === 'specified' &&
-        !normalizeMetconUserInventory(metconInventory).hadInvalidFields
-      ) {
-        setMetconFeedbackStatus(null);
-        setBannerState(prev => (prev && prev.tone !== 'success' ? null : prev));
-      }
+    if (isOpen && autoOpenMetconWorkspaceTab) {
+      setMetconWorkspaceLaunch({
+        initialTab: autoOpenMetconWorkspaceTab,
+        existingMetcon: routine.metcon ? metconConfigToResultLog(routine.metcon) : null,
+        existingMetconId: routine.metcon?.id
+      });
+      setShowMetconWorkspace(true);
+    } else {
+      setShowMetconWorkspace(false);
     }
-  }, [metconInventory, metconFeedbackStatus]);
+  }, [routine, isOpen, initialTab, autoOpenMetconWorkspaceTab]);
 
   // Shared ExerciseFormModal creation state
   const [createFormState, setCreateFormState] = useState<{
@@ -331,12 +350,6 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     }));
 
     setShowTemplateReplacePicker(false);
-    if (tpl.metcon) {
-      setMetconFeedbackStatus(null);
-      setMetconUiDiagnostics(null);
-      setMetconContextSnapshot(null);
-      setMetconProposalRevision(prev => prev + 1);
-    }
     notifyBanner(`Struttura "${tpl.name}" caricata! Personalizzala liberamente.`);
   };
 
@@ -706,314 +719,18 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
     });
   };
 
-  // --- Metcon Editing Helpers ---
-  const currentContextSnapshot = useMemo(
-    () =>
-      createRoutineMetconContextSnapshot({
-        routine: editedRoutine,
-        genOptions: metconGenOptions,
-        inventory: metconInventory,
-        playedVolleyballFriday,
-        variants
-      }),
-    [
-      editedRoutine.superSets,
-      editedRoutine.standaloneExercises,
-      editedRoutine.cardio,
-      metconGenOptions,
-      metconInventory,
-      playedVolleyballFriday,
-      variants
-    ]
-  );
-
-  const hasStaleGenerationOptions = Boolean(
-    editedRoutine.metcon &&
-      metconContextSnapshot !== null &&
-      !areRoutineMetconContextSnapshotsEqual(metconContextSnapshot, currentContextSnapshot)
-  );
-
-  const generateRoutineMetcon = () => {
-    const routineWithoutMetcon: WorkoutRoutine = {
-      ...editedRoutine,
-      metcon: undefined
-    };
-    const snapshot = createRoutineMetconContextSnapshot({
-      routine: routineWithoutMetcon,
-      genOptions: metconGenOptions,
-      inventory: metconInventory,
-      playedVolleyballFriday,
-      variants
+  // --- Metcon Workspace Launcher Helpers ---
+  const openMetconWorkspace = (tab: MetconWorkspaceTab) => {
+    setMetconWorkspaceLaunch({
+      initialTab: tab,
+      existingMetcon: editedRoutine.metcon ? metconConfigToResultLog(editedRoutine.metcon) : null,
+      existingMetconId: editedRoutine.metcon?.id
     });
-    const contextAnalysis = analyzeMetconContext(
-      {
-        mode: 'planned',
-        routine: routineWithoutMetcon,
-        context: { inventory: metconInventory, playedVolleyballFriday }
-      },
-      variants
-    );
-    const result: AnyGeneratedMetcon = generateRandomMetcon({
-      mode: 'planned',
-      variants,
-      inventory: metconInventory,
-      contextAnalysis,
-      profileId: metconGenOptions.profileId,
-      intensity: metconGenOptions.intensity,
-      userLevel: metconGenOptions.userLevel
-    });
-    return { result, snapshot };
+    setShowMetconWorkspace(true);
   };
 
-  const handleMetconGenerationFailure = (status: MetconGeneratorStatus) => {
-    setMetconFeedbackStatus(status);
-    setBannerState(null);
-  };
-
-  const commitGeneratedMetcon = (
-    gen: AnyGeneratedMetcon,
-    snapshot: RoutineMetconContextSnapshot,
-    options?: { clearWarningBanner?: boolean; successMessage?: string }
-  ) => {
-    if (isIntervalGeneratedMetcon(gen)) {
-      handleMetconGenerationFailure('invalid_options');
-      return;
-    }
-    if (gen.status !== 'complete') {
-      handleMetconGenerationFailure(gen.status);
-      return;
-    }
-    setMetconFeedbackStatus(null);
-    setMetconUiDiagnostics(extractMetconUiDiagnostics(gen));
-    setMetconContextSnapshot(snapshot);
-    setMetconProposalRevision(prev => prev + 1);
-    if (options?.clearWarningBanner) {
-      setBannerState(prev => (prev && prev.tone !== 'success' ? null : prev));
-    }
-    setEditedRoutine(prev => ({
-      ...prev,
-      isRestDay: false,
-      metcon: toMetconConfig(gen, variants)
-    }));
-    if (options?.successMessage) {
-      notifyBanner(options.successMessage);
-    }
-  };
-
-  const handleToggleMetcon = (enabled: boolean) => {
-    if (enabled && !editedRoutine.metcon) {
-      const { result, snapshot } = generateRoutineMetcon();
-      commitGeneratedMetcon(result, snapshot, { clearWarningBanner: true });
-    } else if (!enabled) {
-      setMetconFeedbackStatus(null);
-      setMetconUiDiagnostics(null);
-      setMetconContextSnapshot(null);
-      setMetconProposalRevision(prev => prev + 1);
-      setBannerState(prev => (prev && prev.tone !== 'success' ? null : prev));
-      setEditedRoutine(prev => ({ ...prev, metcon: undefined }));
-    }
-  };
-
-  const filteredEditorWods =
-    wodFilter === 'corpo_libero'
-      ? ALL_CROSSFIT_WODS.filter(isBodyweightWod)
-      : ALL_CROSSFIT_WODS;
-  const activeEditorWodId = filteredEditorWods.some(w => w.id === selectedSealWodId)
-    ? selectedSealWodId
-    : filteredEditorWods[0]?.id || '';
-
-  const invalidateMetconDiagnostics = () => {
-    if (metconUiDiagnostics === null && metconContextSnapshot === null) {
-      return;
-    }
-    setMetconUiDiagnostics(null);
-    setMetconContextSnapshot(null);
-    setMetconProposalRevision(prev => prev + 1);
-  };
-
-  const updateMetconStructurally = (buildNext: (mc: MetconConfig) => MetconConfig) => {
-    const currentMetcon = editedRoutine.metcon;
-    if (!currentMetcon) return;
-    const computedNext = buildNext(currentMetcon);
-    if (!hasStructuralMetconConfigChange(currentMetcon, computedNext)) {
-      return;
-    }
-    invalidateMetconDiagnostics();
-    setEditedRoutine(prev => {
-      if (!prev.metcon) return prev;
-      return {
-        ...prev,
-        metcon: buildNext(prev.metcon)
-      };
-    });
-  };
-
-  const handleLoadNavySealPreset = () => {
-    const wod = ALL_CROSSFIT_WODS.find(w => w.id === activeEditorWodId);
-    if (!wod) return;
-    setMetconFeedbackStatus(null);
-    setMetconUiDiagnostics(null);
-    setMetconContextSnapshot(null);
-    setMetconProposalRevision(prev => prev + 1);
-    setEditedRoutine(prev => ({
-      ...prev,
-      isRestDay: false,
-      metcon: toNavySealMetconConfig(wod, variants)
-    }));
-    notifyBanner(`Caricato WOD "${wod.name}"!`);
-  };
-
-  const computeNextRoutineMetconMovement = (
-    m: MetconMovementItem,
-    patch: Partial<MetconMovementItem>
-  ): MetconMovementItem => {
-    const next: MetconMovementItem = { ...m, ...patch };
-    if (
-      'weightKg' in patch &&
-      !('repsOrDist' in patch) &&
-      !Object.is(
-        normalizeOptionalPositiveMetric(m.weightKg),
-        normalizeOptionalPositiveMetric(patch.weightKg)
-      )
-    ) {
-      next.repsOrDist = syncMovementWeightInRepsText(m, patch.weightKg);
-    }
-
-    const hasExplicitDurationSecPatch = 'durationSec' in patch;
-    const repsOrDistChanged =
-      'repsOrDist' in patch && !Object.is(m.repsOrDist, patch.repsOrDist);
-
-    if (hasExplicitDurationSecPatch) {
-      const patchedDuration = patch.durationSec;
-      if (patchedDuration === undefined) {
-        delete next.durationSec;
-      } else {
-        const isValidDuration =
-          typeof patchedDuration === 'number' &&
-          Number.isFinite(patchedDuration) &&
-          patchedDuration > 0;
-        const parsedNewSec = parsePrescribedSecondsValue(next.repsOrDist);
-        const isCoherentWithReps =
-          parsedNewSec === null || Math.abs(patchedDuration - parsedNewSec) <= 1e-6;
-        if (
-          !isValidDuration ||
-          next.prescriptionUnit !== 'secondi' ||
-          !isCoherentWithReps
-        ) {
-          return m;
-        }
-        next.durationSec = patchedDuration;
-      }
-    } else if (repsOrDistChanged && m.durationSec !== undefined) {
-      const parsedNewSec = parsePrescribedSecondsValue(next.repsOrDist);
-      if (parsedNewSec !== null) {
-        next.durationSec = parsedNewSec;
-      } else {
-        delete next.durationSec;
-      }
-    }
-    if (patch.name !== undefined) {
-      const classification = classifyMetconMovementSemanticSnapshot(m.semanticSnapshot);
-      const normalizedNewName = patch.name.trim().toLowerCase();
-      if (classification.status === 'resolved') {
-        const linkedVariant = m.variantId
-          ? variants.find(v => v.id === m.variantId)
-          : undefined;
-        const expectedName = (
-          linkedVariant?.name ??
-          classification.snapshot.originalName ??
-          m.name
-        )
-          .trim()
-          .toLowerCase();
-        if (normalizedNewName !== expectedName) {
-          next.variantId = undefined;
-          next.semanticSnapshot = buildUnresolvedMetconMovementSnapshot({
-            originalVariantId: m.variantId ?? classification.snapshot.resolvedVariantId,
-            originalName: patch.name.trim() || undefined
-          });
-        }
-      } else if (classification.status === 'unresolved') {
-        next.variantId = undefined;
-        if (normalizedNewName !== m.name.trim().toLowerCase()) {
-          next.semanticSnapshot = buildUnresolvedMetconMovementSnapshot({
-            originalVariantId: classification.snapshot.originalVariantId ?? m.variantId,
-            originalName: patch.name.trim() || undefined
-          });
-        }
-      } else {
-        if (m.variantId) {
-          const linkedVariant = variants.find(v => v.id === m.variantId);
-          const expectedName = (linkedVariant?.name ?? m.name).trim().toLowerCase();
-          if (normalizedNewName !== expectedName) {
-            next.variantId = undefined;
-          }
-        }
-      }
-    }
-    return next;
-  };
-
-  const handleUpdateMetconMovement = (idx: number, patch: Partial<MetconMovementItem>) => {
-    const currentMetcon = editedRoutine.metcon;
-    if (!currentMetcon || currentMetcon.type === 'interval') return;
-    const prevMov = currentMetcon.movements[idx];
-    if (!prevMov) return;
-    const computedNext = computeNextRoutineMetconMovement(prevMov, patch);
-    if (!hasStructuralMetconMovementChange(prevMov, computedNext)) {
-      return;
-    }
-    invalidateMetconDiagnostics();
-    setEditedRoutine(prev => {
-      if (!prev.metcon || prev.metcon.type === 'interval') return prev;
-      const movements = prev.metcon.movements.map((m, i) =>
-        i !== idx ? m : computeNextRoutineMetconMovement(m, patch)
-      );
-      return { ...prev, metcon: { ...prev.metcon, movements } };
-    });
-  };
-
-  const handleAddMetconMovement = () => {
-    if (!editedRoutine.metcon || editedRoutine.metcon.type === 'interval') return;
-    invalidateMetconDiagnostics();
-    setEditedRoutine(prev => {
-      if (!prev.metcon || prev.metcon.type === 'interval') return prev;
-      return {
-        ...prev,
-        metcon: syncRoutineEmomTiming({
-          ...prev.metcon,
-          movements: [
-            ...prev.metcon.movements,
-            {
-              name: 'Nuovo esercizio circuito',
-              repsOrDist: '15 ripetizioni',
-              repsNum: 15,
-              semanticSnapshot: buildMetconMovementSemanticSnapshot({
-                name: 'Nuovo esercizio circuito',
-                variants
-              })
-            }
-          ]
-        })
-      };
-    });
-  };
-
-  const handleRemoveMetconMovement = (idx: number) => {
-    const currentMetcon = editedRoutine.metcon;
-    if (!currentMetcon || currentMetcon.type === 'interval') return;
-    if (idx < 0 || idx >= currentMetcon.movements.length) return;
-    invalidateMetconDiagnostics();
-    setEditedRoutine(prev => {
-      if (!prev.metcon || prev.metcon.type === 'interval') return prev;
-      return {
-        ...prev,
-        metcon: syncRoutineEmomTiming({
-          ...prev.metcon,
-          movements: prev.metcon.movements.filter((_, i) => i !== idx)
-        })
-      };
-    });
+  const handleRemoveMetconFromRoutine = () => {
+    setEditedRoutine(prev => ({ ...prev, metcon: undefined }));
   };
 
   // --- Cardio Editing Helpers ---
@@ -1743,739 +1460,218 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
             </>
           )}
 
-          {/* TAB 2: METCON / NAVY SEAL */}
+          {/* TAB 2: METCON / NAVY SEAL (Synthetic Read-Only Summary + Workspace Launcher) */}
           {editorTab === 'metcon' && (
             <div className="space-y-3">
-              {/* Enable/Disable Metcon + Quick Generators */}
-              <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-3 space-y-2.5">
-                <label className="min-h-[44px] flex items-center justify-between gap-2 cursor-pointer">
-                  <span className="text-xs font-bold text-orange-400 uppercase tracking-wider flex items-center gap-1.5 min-w-0">
-                    <Flame className="w-4 h-4 fill-current shrink-0" />
-                    <span className="truncate">Circuito Metcon / Conditioning</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={!!editedRoutine.metcon}
-                    onChange={e => handleToggleMetcon(e.target.checked)}
-                    className="w-5 h-5 rounded text-orange-500 bg-zinc-800 border-zinc-700 shrink-0"
-                  />
-                </label>
-
-                <MetconGenerationOptionsPanel
-                  value={metconGenOptions}
-                  onChange={setMetconGenOptions}
-                  modeContext="planned"
-                  compact
-                />
-
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const { result, snapshot } = generateRoutineMetcon();
-                      commitGeneratedMetcon(result, snapshot, {
-                        successMessage:
-                          result.status === 'complete'
-                            ? `Nuovo Metcon casuale: ${result.title}!`
-                            : undefined
-                      });
-                    }}
-                    className="flex-1 min-h-[44px] py-2.5 px-3 bg-orange-500/20 hover:bg-orange-500/30 text-orange-300 border border-orange-500/40 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5"
-                  >
-                    <Dices className="w-3.5 h-3.5 shrink-0" />
-                    <span>Genera Metcon (9-15')</span>
-                  </button>
-                </div>
-
-                {(() => {
-                  const metconFeedback = metconFeedbackStatus
-                    ? formatMetconGenerationFeedback(metconFeedbackStatus)
-                    : null;
-                  if (!metconFeedback || !metconFeedback.isError) return null;
-                  const isErrorTone = metconFeedback.tone === 'error';
-                  return (
-                    <div
-                      data-testid="routine-metcon-feedback"
-                      data-feedback-tone={metconFeedback.tone}
-                      className={`p-2.5 border rounded-xl space-y-2 ${
-                        isErrorTone
-                          ? 'bg-red-500/10 border-red-500/35'
-                          : 'bg-amber-500/10 border-amber-500/35'
-                      }`}
-                    >
-                      <div
-                        className={`flex items-start gap-2 text-xs ${
-                          isErrorTone ? 'text-red-200' : 'text-amber-200'
-                        }`}
-                      >
-                        {isErrorTone ? (
-                          <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                        ) : (
-                          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                        )}
-                        <div className="space-y-0.5 min-w-0">
-                          <div
-                            className={`font-bold uppercase tracking-wider text-[11px] ${
-                              isErrorTone ? 'text-red-300' : 'text-amber-300'
-                            }`}
-                          >
-                            {metconFeedback.title}
-                          </div>
-                          <p role={isErrorTone ? 'alert' : 'status'}>
-                            {metconFeedback.message}
-                          </p>
-                        </div>
-                      </div>
-                      {metconFeedback.requiresInventoryConfiguration && (
-                        <button
-                          type="button"
-                          onClick={() => setShowInventoryModal(true)}
-                          className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-zinc-950 font-bold text-xs uppercase tracking-wider flex items-center justify-center transition-colors"
-                        >
-                          Configura inventario
-                        </button>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                {/* CrossFit & Navy SEAL quick loader */}
-                <div className="pt-2 border-t border-zinc-800 space-y-2">
-                  <div className="flex items-center justify-between flex-wrap gap-2">
-                    <label className="text-[10px] font-bold text-amber-400 uppercase flex items-center gap-1">
-                      <Shield className="w-3.5 h-3.5 shrink-0" />
-                      <span>WOD CrossFit / SEAL ({filteredEditorWods.length})</span>
-                    </label>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setWodFilter('all')}
-                        className={`min-h-[36px] px-2.5 py-1 rounded-md text-[10px] font-bold border transition-colors ${
-                          wodFilter === 'all'
-                            ? 'bg-amber-500 text-zinc-950 border-amber-400'
-                            : 'bg-zinc-900 text-zinc-400 border-zinc-700/80 hover:text-white'
-                        }`}
-                      >
-                        Tutti
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setWodFilter('corpo_libero')}
-                        className={`min-h-[36px] px-2.5 py-1 rounded-md text-[10px] font-bold border transition-colors ${
-                          wodFilter === 'corpo_libero'
-                            ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
-                            : 'bg-zinc-900 text-zinc-400 border-zinc-700/80 hover:text-white'
-                        }`}
-                      >
-                        Corpo libero
-                      </button>
-                    </div>
+              {!editedRoutine.metcon ? (
+                <div
+                  data-testid="routine-metcon-empty"
+                  className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-5 text-center space-y-3"
+                >
+                  <div className="w-11 h-11 rounded-2xl bg-orange-500/15 border border-orange-500/30 text-orange-400 flex items-center justify-center mx-auto">
+                    <Flame className="w-5 h-5" />
                   </div>
-                  <div className="flex gap-2">
-                    <select
-                      value={activeEditorWodId}
-                      onChange={e => setSelectedSealWodId(e.target.value)}
-                      aria-label="Seleziona WOD CrossFit o Navy SEAL"
-                      className="flex-1 min-w-0 min-h-[44px] bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white truncate"
-                    >
-                      <optgroup label="The Girls (CrossFit Benchmark)">
-                        {filteredEditorWods.filter(w => w.category === 'the_girls').map(w => (
-                          <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="Navy SEAL & Special Ops">
-                        {NAVY_SEAL_WORKOUTS.filter(w => filteredEditorWods.some(fw => fw.id === w.id)).map(w => (
-                          <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="Hero WOD CrossFit">
-                        {filteredEditorWods.filter(w => w.category === 'cf_hero').map(w => (
-                          <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="Benchmark & Chipper">
-                        {filteredEditorWods.filter(w => w.category === 'benchmark_chipper').map(w => (
-                          <option key={w.id} value={w.id}>{w.name} ({w.durationMin}')</option>
-                        ))}
-                      </optgroup>
-                    </select>
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-bold text-white">
+                      Nessun Metcon configurato in questa scheda
+                    </h3>
+                    <p className="text-xs text-zinc-400 leading-relaxed max-w-xs mx-auto">
+                      Genera un circuito, scegli un WOD dal catalogo o crea un Metcon manuale nel Workspace unificato.
+                    </p>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2 justify-center pt-1">
                     <button
                       type="button"
-                      onClick={handleLoadNavySealPreset}
-                      className="min-h-[44px] px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black text-xs rounded-xl shrink-0"
+                      data-testid="routine-open-metcon-workspace"
+                      onClick={() => openMetconWorkspace('generate')}
+                      className="min-h-[44px] px-4 py-2.5 bg-orange-500 hover:bg-orange-400 text-zinc-950 font-black text-xs rounded-xl inline-flex items-center justify-center gap-1.5 shadow-md shadow-orange-500/20 transition-colors"
                     >
-                      Carica
+                      <Flame className="w-4 h-4" />
+                      <span>Apri Workspace Metcon</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="routine-create-manual-metcon"
+                      onClick={() => openMetconWorkspace('edit')}
+                      className="min-h-[44px] px-4 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold text-xs rounded-xl inline-flex items-center justify-center gap-1.5 border border-zinc-700 transition-colors"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Crea manualmente</span>
                     </button>
                   </div>
                 </div>
-              </div>
+              ) : (() => {
+                const mc = editedRoutine.metcon;
+                const emomTiming =
+                  mc.type === 'emom'
+                    ? tryComputeEmomTiming({
+                        movementsCount: mc.movements.length,
+                        targetRounds: mc.targetRounds ?? 1,
+                        emomIntervalSec: mc.emomIntervalSec,
+                        emomMode: mc.emomMode
+                      })
+                    : null;
+                const explicitCapSec =
+                  mc.type === 'interval' || mc.type === 'for_time'
+                    ? sanitizeExplicitPositiveTimeCapSec(mc.timeCapSec)
+                    : mc.type === 'free'
+                    ? undefined
+                    : sanitizeExplicitPositiveTimeCapSec(mc.timeCapSec) ??
+                      sanitizeExplicitPositiveTimeCapSec(mc.durationSec);
 
-              {editedRoutine.metcon ? (
-                <div className="bg-zinc-800/50 border border-zinc-700/60 rounded-2xl p-3 space-y-3">
-                  <MetconGenerationDiagnosticsBanner
-                    diagnostics={metconUiDiagnostics}
-                    hasStaleGenerationOptions={hasStaleGenerationOptions}
-                    proposalRevision={metconProposalRevision}
-                    testIdPrefix="routine-metcon"
-                  />
-                  <div>
-                    <label className="block text-[10px] text-zinc-400 mb-0.5">Titolo Metcon</label>
-                    <input
-                      type="text"
-                      value={editedRoutine.metcon.title}
-                      onFocus={e => e.currentTarget.select()}
-                      onChange={e =>
-                        setEditedRoutine(prev => ({
-                          ...prev,
-                          metcon: prev.metcon ? { ...prev.metcon, title: e.target.value } : undefined
-                        }))
-                      }
-                      className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs font-bold text-white"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <div>
-                      <label className="block text-[10px] text-zinc-400 mb-0.5">Tipo</label>
-                      <select
-                        value={editedRoutine.metcon.type}
-                        aria-label="Tipo Metcon scheda"
-                        onChange={e => {
-                          const nextType = e.target.value as NonNullable<
-                            WorkoutRoutine['metcon']
-                          >['type'];
-                          updateMetconStructurally(prevMc =>
-                            computeNextRoutineMetconForTypeChange(prevMc, nextType)
-                          );
-                        }}
-                        className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs text-white"
-                      >
-                        {editedRoutine.metcon.type === 'interval' && (
-                          <option value="interval">Interval (Sequenza strutturata)</option>
-                        )}
-                        <option value="amrap">AMRAP</option>
-                        <option value="for_time">For Time</option>
-                        <option value="rounds_cap">Giri Cap</option>
-                        <option value="emom">EMOM</option>
-                        <option value="tabata">Tabata</option>
-                        <option value="free">Libero</option>
-                      </select>
-                    </div>
-
-                    {editedRoutine.metcon.type === 'emom' ? (
-                      <>
-                        <div>
-                          <label className="block text-[10px] text-zinc-400 mb-0.5">Intervallo EMOM</label>
-                          <select
-                            value={editedRoutine.metcon.emomIntervalSec ?? ''}
-                            onChange={e => {
-                              const nextInterval = e.target.value
-                                ? Number(e.target.value)
-                                : undefined;
-                              updateMetconStructurally(mc =>
-                                syncRoutineEmomTiming({
-                                  ...mc,
-                                  emomIntervalSec: nextInterval
-                                })
-                              );
-                            }}
-                            aria-label="Intervallo EMOM scheda"
-                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono text-white"
-                          >
-                            <option value="">Predefinito (60s)</option>
-                            <option value={30}>30s</option>
-                            <option value={45}>45s</option>
-                            <option value={60}>60s</option>
-                            <option value={90}>90s</option>
-                            <option value={120}>120s</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[10px] text-zinc-400 mb-0.5">
-                            {resolveEffectiveEmomMode(editedRoutine.metcon.emomMode) ===
-                            'alternating_station'
-                              ? 'Rotazioni Target'
-                              : 'Intervalli Target'}
-                          </label>
-                          <EditableNumberInput
-                            min={1}
-                            max={METRIC_LIMITS.METCON_ROUNDS_MAX}
-                            value={editedRoutine.metcon.targetRounds || 3}
-                            onChange={rounds => {
-                              const displayedRounds = editedRoutine.metcon?.targetRounds || 3;
-                              if (Object.is(rounds, displayedRounds)) return;
-                              updateMetconStructurally(mc =>
-                                syncRoutineEmomTiming({
-                                  ...mc,
-                                  targetRounds: rounds
-                                })
-                              );
-                            }}
-                            ariaLabel="Giri Target EMOM scheda"
-                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
-                          />
-                        </div>
-                        <div className="sm:col-span-3 bg-zinc-950/70 border border-zinc-800 rounded-xl p-2 space-y-1.5">
-                          <div className="flex items-center justify-between gap-2 flex-wrap">
-                            <span className="text-[10px] font-bold text-zinc-300 uppercase tracking-wider">
-                              Modalità EMOM
+                return (
+                  <div
+                    data-testid="routine-metcon-summary"
+                    className="bg-zinc-950/70 border border-orange-500/30 rounded-2xl p-3.5 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="px-2 py-0.5 rounded-md bg-orange-500/20 border border-orange-500/30 text-[10px] font-black uppercase tracking-wider text-orange-300">
+                            {getMetconProtocolLabel(mc.type)}
+                          </span>
+                          {explicitCapSec !== undefined && (
+                            <span className="text-[11px] font-mono text-zinc-300 tabular-nums">
+                              Cap {Math.floor(explicitCapSec / 60)}&apos;{explicitCapSec % 60 > 0 ? ` ${explicitCapSec % 60}s` : ''}
                             </span>
-                            {editedRoutine.metcon.emomMode === undefined && (
-                              <span className="text-[10px] font-semibold text-amber-300 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 rounded-md">
-                                Fallback legacy: Alternating Station
+                          )}
+                          {mc.targetRounds !== undefined &&
+                            mc.targetRounds > 0 &&
+                            mc.type !== 'emom' &&
+                            mc.type !== 'interval' && (
+                              <span className="text-[11px] font-mono text-zinc-300 tabular-nums">
+                                {mc.targetRounds} giri
                               </span>
                             )}
-                          </div>
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <button
-                              type="button"
-                              aria-pressed={
-                                resolveEffectiveEmomMode(editedRoutine.metcon.emomMode) ===
-                                'alternating_station'
-                              }
-                              onClick={() => {
-                                const currentMode = resolveEffectiveEmomMode(
-                                  editedRoutine.metcon?.emomMode
-                                );
-                                if (currentMode === 'alternating_station') return;
-                                updateMetconStructurally(mc =>
-                                  syncRoutineEmomTiming({
-                                    ...mc,
-                                    emomMode: 'alternating_station'
-                                  })
-                                );
-                              }}
-                              className={`min-h-[44px] px-2.5 py-1.5 rounded-xl border text-left transition-all ${
-                                resolveEffectiveEmomMode(editedRoutine.metcon.emomMode) ===
-                                'alternating_station'
-                                  ? 'bg-orange-500/20 border-orange-500/50 text-orange-200'
-                                  : 'bg-zinc-900 border-zinc-700/70 text-zinc-400 hover:text-white'
-                              }`}
-                            >
-                              <div className="text-[11px] font-bold">Alternating Station</div>
-                              <div className="text-[10px] opacity-80 leading-tight">
-                                1 movimento per intervallo
-                              </div>
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={
-                                resolveEffectiveEmomMode(editedRoutine.metcon.emomMode) ===
-                                'all_movements'
-                              }
-                              onClick={() => {
-                                const currentMode = resolveEffectiveEmomMode(
-                                  editedRoutine.metcon?.emomMode
-                                );
-                                if (currentMode === 'all_movements') return;
-                                updateMetconStructurally(mc =>
-                                  syncRoutineEmomTiming({
-                                    ...mc,
-                                    emomMode: 'all_movements'
-                                  })
-                                );
-                              }}
-                              className={`min-h-[44px] px-2.5 py-1.5 rounded-xl border text-left transition-all ${
-                                resolveEffectiveEmomMode(editedRoutine.metcon.emomMode) ===
-                                'all_movements'
-                                  ? 'bg-orange-500/20 border-orange-500/50 text-orange-200'
-                                  : 'bg-zinc-900 border-zinc-700/70 text-zinc-400 hover:text-white'
-                              }`}
-                            >
-                              <div className="text-[11px] font-bold">All Movements</div>
-                              <div className="text-[10px] opacity-80 leading-tight">
-                                Tutti i movimenti in ogni intervallo
-                              </div>
-                            </button>
-                          </div>
-                          {(() => {
-                            const timing = tryComputeEmomTiming({
-                              movementsCount: editedRoutine.metcon.movements.length,
-                              targetRounds: editedRoutine.metcon.targetRounds || 3,
-                              emomIntervalSec: editedRoutine.metcon.emomIntervalSec,
-                              emomMode: editedRoutine.metcon.emomMode
-                            });
-                            if (!timing.ok) {
-                              return (
-                                <p className="text-[10px] font-semibold text-amber-300">
-                                  {timing.error}
-                                </p>
-                              );
-                            }
-                            return (
-                              <p
-                                data-testid="emom-routine-summary"
-                                className="text-[10px] font-mono text-orange-300"
-                              >
-                                {timing.value.effectiveMode === 'alternating_station'
-                                  ? `${editedRoutine.metcon.movements.length} mov. × ${timing.value.targetRounds} rotazioni = ${timing.value.totalIntervals} intervalli · ${formatEmomDurationLabel(timing.value.totalDurationSec)} (${timing.value.totalDurationSec}s)`
-                                  : `${timing.value.totalIntervals} intervalli (tutti i ${editedRoutine.metcon.movements.length} mov.) · ${formatEmomDurationLabel(timing.value.totalDurationSec)} (${timing.value.totalDurationSec}s)`}
-                              </p>
-                            );
-                          })()}
-                        </div>
-                      </>
-                    ) : editedRoutine.metcon.type === 'tabata' ? (
-                      <>
-                        <div>
-                          <label className="block text-[10px] text-zinc-400 mb-0.5">Round (20s/10s)</label>
-                          <EditableNumberInput
-                            min={1}
-                            max={METRIC_LIMITS.METCON_ROUNDS_MAX}
-                            fallbackValue={TABATA_DEFAULT_ROUNDS}
-                            value={
-                              editedRoutine.metcon.targetRounds ??
-                              (editedRoutine.metcon.timeCapSec && editedRoutine.metcon.timeCapSec > 0
-                                ? Math.max(
-                                    1,
-                                    Math.ceil(editedRoutine.metcon.timeCapSec / TABATA_CYCLE_SEC)
-                                  )
-                                : TABATA_DEFAULT_ROUNDS)
-                            }
-                            onChange={rounds => {
-                              const mcCurrent = editedRoutine.metcon;
-                              if (!mcCurrent) return;
-                              const displayedTabataRounds =
-                                mcCurrent.targetRounds ??
-                                (mcCurrent.timeCapSec && mcCurrent.timeCapSec > 0
-                                  ? Math.max(
-                                      1,
-                                      Math.ceil(mcCurrent.timeCapSec / TABATA_CYCLE_SEC)
-                                    )
-                                  : TABATA_DEFAULT_ROUNDS);
-                              if (Object.is(rounds, displayedTabataRounds)) return;
-                              updateMetconStructurally(mc => ({
-                                ...mc,
-                                targetRounds: rounds,
-                                durationSec: rounds * TABATA_CYCLE_SEC,
-                                timeCapSec: rounds * TABATA_CYCLE_SEC
-                              }));
-                            }}
-                            ariaLabel="Round Tabata scheda"
-                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
-                          />
-                        </div>
-                        <div className="flex flex-col justify-end pb-1">
-                          <span className="text-[10px] text-zinc-400">Durata totale</span>
-                          <span className="text-xs font-mono font-bold text-orange-300">
-                            {formatEmomDurationLabel(
-                              (editedRoutine.metcon.targetRounds ?? TABATA_DEFAULT_ROUNDS) *
-                                TABATA_CYCLE_SEC
-                            )}
-                          </span>
-                        </div>
-                      </>
-                    ) : editedRoutine.metcon.type === 'for_time' ? (
-                      <>
-                        <div>
-                          <div className="flex items-center justify-between mb-0.5">
-                            <label className="text-[10px] text-zinc-400">Cap (opz.)</label>
-                            <input
-                              type="checkbox"
-                              checked={Boolean(
-                                editedRoutine.metcon.timeCapSec &&
-                                  editedRoutine.metcon.timeCapSec > 0
-                              )}
-                              onChange={e => {
-                                const enabled = e.target.checked;
-                                updateMetconStructurally(mc => ({
-                                  ...mc,
-                                  timeCapSec: enabled ? 600 : undefined,
-                                  durationSec: enabled ? 600 : 0
-                                }));
-                              }}
-                              aria-label="Attiva Cap For Time scheda"
-                              className="rounded text-orange-500 bg-zinc-800 border-zinc-700"
-                            />
-                          </div>
-                          {editedRoutine.metcon.timeCapSec && editedRoutine.metcon.timeCapSec > 0 ? (
-                            <EditableNumberInput
-                              min={1}
-                              max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
-                              value={Math.max(1, Math.round(editedRoutine.metcon.timeCapSec / 60))}
-                              onChange={mins => {
-                                const capSec = editedRoutine.metcon?.timeCapSec;
-                                if (!capSec || capSec <= 0) return;
-                                const displayedCapMin = Math.max(1, Math.round(capSec / 60));
-                                if (Object.is(mins, displayedCapMin)) return;
-                                updateMetconStructurally(mc => ({
-                                  ...mc,
-                                  durationSec: mins * 60,
-                                  timeCapSec: mins * 60
-                                }));
-                              }}
-                              ariaLabel="Cap For Time minuti scheda"
-                              className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
-                            />
-                          ) : (
-                            <div className="w-full bg-zinc-950/70 border border-zinc-800 rounded-xl px-2 py-1.5 text-[10px] text-zinc-500 text-center">
-                              Senza Cap
-                            </div>
+                          {mc.type === 'free' && (
+                            <span className="text-[11px] text-zinc-400 italic">
+                              Timer libero
+                            </span>
                           )}
                         </div>
-                        <div>
-                          <label className="block text-[10px] text-zinc-400 mb-0.5">Giri Target</label>
-                          <EditableNumberInput
-                            min={1}
-                            max={METRIC_LIMITS.METCON_ROUNDS_MAX}
-                            value={editedRoutine.metcon.targetRounds || 3}
-                            onChange={rounds => {
-                              const displayedRounds = editedRoutine.metcon?.targetRounds || 3;
-                              if (Object.is(rounds, displayedRounds)) return;
-                              updateMetconStructurally(mc => ({
-                                ...mc,
-                                targetRounds: rounds
-                              }));
-                            }}
-                            ariaLabel="Giri Target For Time scheda"
-                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
-                          />
-                        </div>
-                      </>
-                    ) : editedRoutine.metcon.type === 'amrap' ? (
-                      <div className="sm:col-span-2">
-                        <label className="block text-[10px] text-zinc-400 mb-0.5">Durata AMRAP (min)</label>
-                        <EditableNumberInput
-                          min={1}
-                          max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
-                          value={Math.max(
-                            1,
-                            Math.round(
-                              (editedRoutine.metcon.timeCapSec ||
-                                editedRoutine.metcon.durationSec ||
-                                480) / 60
-                            )
-                          )}
-                          onChange={mins => {
-                            const mcCurrent = editedRoutine.metcon;
-                            if (!mcCurrent) return;
-                            const displayedMins = Math.max(
-                              1,
-                              Math.round((mcCurrent.timeCapSec || mcCurrent.durationSec || 480) / 60)
-                            );
-                            if (Object.is(mins, displayedMins)) return;
-                            updateMetconStructurally(mc => ({
-                              ...mc,
-                              durationSec: mins * 60,
-                              timeCapSec: mins * 60
-                            }));
-                          }}
-                          ariaLabel="Durata AMRAP minuti scheda"
-                          className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
-                        />
+                        <h3 className="text-sm font-bold text-white break-words">
+                          {mc.title || 'Metcon senza titolo'}
+                        </h3>
                       </div>
-                    ) : editedRoutine.metcon.type === 'rounds_cap' ? (
-                      <>
-                        <div>
-                          <label className="block text-[10px] text-zinc-400 mb-0.5">Finestra (min)</label>
-                          <EditableNumberInput
-                            min={1}
-                            max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
-                            value={Math.max(
-                              1,
-                              Math.round(
-                                (editedRoutine.metcon.timeCapSec ||
-                                  editedRoutine.metcon.durationSec ||
-                                  600) / 60
-                              )
-                            )}
-                            onChange={mins => {
-                              const mcCurrent = editedRoutine.metcon;
-                              if (!mcCurrent) return;
-                              const displayedMins = Math.max(
-                                1,
-                                Math.round(
-                                  (mcCurrent.timeCapSec || mcCurrent.durationSec || 600) / 60
-                                )
-                              );
-                              if (Object.is(mins, displayedMins)) return;
-                              updateMetconStructurally(mc => ({
-                                ...mc,
-                                durationSec: mins * 60,
-                                timeCapSec: mins * 60
-                              }));
-                            }}
-                            ariaLabel="Finestra Rounds Cap minuti scheda"
-                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10px] text-zinc-400 mb-0.5">Giri rif. (opz.)</label>
-                          <EditableNumberInput
-                            min={0}
-                            max={METRIC_LIMITS.METCON_ROUNDS_MAX}
-                            allowEmptyZero
-                            value={editedRoutine.metcon.targetRounds || 0}
-                            onChange={rounds => {
-                              const displayedRefRounds = editedRoutine.metcon?.targetRounds || 0;
-                              if (Object.is(rounds, displayedRefRounds)) return;
-                              updateMetconStructurally(mc => ({
-                                ...mc,
-                                targetRounds: rounds > 0 ? rounds : undefined
-                              }));
-                            }}
-                            placeholder="-"
-                            ariaLabel="Giri riferimento Rounds Cap scheda"
-                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-mono font-bold text-white text-center"
-                          />
-                        </div>
-                      </>
-                    ) : editedRoutine.metcon.type === 'interval' ? (
-                      <div className="sm:col-span-2 flex flex-col justify-end gap-1 pb-1">
+                      <Flame className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
+                    </div>
+
+                    {mc.type === 'emom' && (
+                      <div
+                        data-testid="emom-routine-summary"
+                        className="p-2.5 rounded-xl bg-zinc-900/90 border border-zinc-800 text-[11px] font-mono text-orange-300"
+                      >
+                        {emomTiming?.ok ? (
+                          <span>
+                            {emomTiming.value.effectiveMode === 'alternating_station'
+                              ? `${mc.movements.length} mov. × ${emomTiming.value.targetRounds} rotazioni = ${emomTiming.value.totalIntervals} intervalli · ${formatEmomDurationLabel(emomTiming.value.totalDurationSec)} (${emomTiming.value.totalDurationSec}s)`
+                              : `${emomTiming.value.totalIntervals} intervalli (tutti i ${mc.movements.length} mov.) · ${formatEmomDurationLabel(emomTiming.value.totalDurationSec)} (${emomTiming.value.totalDurationSec}s)`}
+                          </span>
+                        ) : (
+                          <span className="text-amber-300 font-sans">
+                            {emomTiming && !emomTiming.ok
+                              ? emomTiming.error
+                              : 'Configurazione EMOM incompleta.'}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {mc.type === 'interval' && (
+                      <div className="space-y-2">
                         {routineIntervalPlanState?.ok ? (
-                          <span
+                          <div
                             data-testid="routine-interval-summary"
-                            className="text-[11px] font-mono text-orange-300"
+                            className="p-2.5 rounded-xl bg-zinc-900/90 border border-zinc-800 text-[11px] font-mono text-orange-300"
                           >
-                            {editedRoutine.metcon.intervalSequence?.stations.length ?? 0} stazioni ·{' '}
+                            {mc.intervalSequence?.stations.length ?? 0} stazioni ·{' '}
                             {routineIntervalPlanState.value.stationSlots.length} slot (
-                            {editedRoutine.metcon.intervalSequence?.rounds ?? 1} giri) ·{' '}
+                            {mc.intervalSequence?.rounds ?? 1} giri) ·{' '}
                             {routineIntervalPlanState.value.durationSummary.prescribedDurationSec !== null
                               ? formatEmomDurationLabel(
                                   routineIntervalPlanState.value.durationSummary.prescribedDurationSec
                                 )
                               : 'misto/prescrizione'}
-                          </span>
+                          </div>
                         ) : (
                           <div
                             data-testid="routine-interval-invalid-alert"
                             role="alert"
-                            className="p-2 rounded-lg bg-red-500/15 border border-red-500/40 text-[11px] text-red-200 font-semibold"
+                            className="p-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-[11px] text-red-200 font-semibold"
                           >
                             Sequenza INTERVAL non valida: {routineIntervalPlanState?.errors[0] || 'configurazione incompleta'}.
                           </div>
                         )}
-                      </div>
-                    ) : (
-                      <div className="sm:col-span-2 flex items-end pb-1">
-                        <span className="text-[11px] text-zinc-400 italic">
-                          Timer libero ascendente · Nessun Cap o target
-                        </span>
+                        <p
+                          data-testid="routine-interval-locked-notice"
+                          className="text-[11px] text-zinc-400 italic bg-zinc-900/60 border border-zinc-800 rounded-xl px-2.5 py-2"
+                        >
+                          La struttura delle stazioni INTERVAL in scheda è bloccata per preservare sequenza, tempi e recuperi.
+                        </p>
                       </div>
                     )}
-                  </div>
 
-                  {/* Editable Movements */}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-bold text-zinc-300 uppercase">
-                        Movimenti ({editedRoutine.metcon.movements.length})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleAddMetconMovement}
-                        disabled={editedRoutine.metcon.type === 'interval'}
-                        className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-orange-500/20 text-orange-300 text-[10px] font-bold flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
-                      >
-                        <Plus className="w-3 h-3" />
-                        <span>Aggiungi</span>
-                      </button>
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                        Movimenti ({mc.movements.length})
+                      </div>
+                      {mc.movements.length === 0 ? (
+                        <p className="text-xs text-zinc-500 italic">
+                          Nessun movimento elencato.
+                        </p>
+                      ) : (
+                        <ul className="space-y-1">
+                          {mc.movements.map((mov, mIdx) => (
+                            <li
+                              key={`${mov.variantId ?? mov.name}-${mIdx}`}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-zinc-900/80 border border-zinc-800/80 text-xs"
+                            >
+                              <span className="text-zinc-100 font-medium truncate">
+                                {mov.name}
+                              </span>
+                              <span className="text-orange-300 font-mono text-[11px] shrink-0">
+                                {mov.repsOrDist}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
 
-                    {editedRoutine.metcon.type === 'interval' && (
-                      <p
-                        data-testid="routine-interval-locked-notice"
-                        className="text-[11px] text-zinc-400 italic bg-zinc-950/60 border border-zinc-800 rounded-xl px-2.5 py-2"
-                      >
-                        La struttura delle stazioni INTERVAL in scheda è bloccata per preservare sequenza, tempi e recuperi (puoi comunque modificare titolo, note o cambiare formato).
-                      </p>
+                    {mc.instructions && mc.instructions.trim().length > 0 && (
+                      <div className="pt-2 border-t border-zinc-800/80 space-y-0.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                          Istruzioni
+                        </div>
+                        <p className="text-xs text-zinc-300 leading-relaxed whitespace-pre-wrap">
+                          {mc.instructions}
+                        </p>
+                      </div>
                     )}
 
-                    {editedRoutine.metcon.movements.map((mov, mIdx) => {
-                      const isIntervalLocked = editedRoutine.metcon?.type === 'interval';
-                      return (
-                      <div key={mIdx} className="bg-zinc-950/70 border border-zinc-800 rounded-xl p-2 space-y-1.5">
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            value={mov.name}
-                            disabled={isIntervalLocked}
-                            onFocus={e => e.currentTarget.select()}
-                            onChange={e => handleUpdateMetconMovement(mIdx, { name: e.target.value })}
-                            placeholder="Nome esercizio"
-                            className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs font-bold text-white disabled:opacity-60 disabled:cursor-not-allowed"
-                          />
-                          <button
-                            type="button"
-                            disabled={isIntervalLocked}
-                            onClick={() => handleRemoveMetconMovement(mIdx)}
-                            aria-label={`Rimuovi movimento ${mIdx + 1}`}
-                            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-zinc-500 hover:text-red-400 hover:bg-zinc-800 shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-1.5">
-                          <div>
-                            <label className="block text-[9px] text-zinc-500">Target</label>
-                            <input
-                              type="text"
-                              value={mov.repsOrDist}
-                              disabled={isIntervalLocked}
-                              onFocus={e => e.currentTarget.select()}
-                              onChange={e => handleUpdateMetconMovement(mIdx, { repsOrDist: e.target.value })}
-                              placeholder="15 reps"
-                              className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-[11px] text-orange-300 font-mono disabled:opacity-60 disabled:cursor-not-allowed"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[9px] text-zinc-500">Kg (opz.)</label>
-                            <EditableNumberInput
-                              allowDecimal
-                              allowEmptyZero
-                              disabled={isIntervalLocked}
-                              min={0}
-                              max={METRIC_LIMITS.METCON_WEIGHT_KG_MAX}
-                              value={mov.weightKg || 0}
-                              onChange={val =>
-                                handleUpdateMetconMovement(mIdx, { weightKg: val > 0 ? val : undefined })
-                              }
-                              placeholder="0"
-                              className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono text-center disabled:opacity-60 disabled:cursor-not-allowed"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[9px] text-zinc-500">Cal (opz.)</label>
-                            <EditableNumberInput
-                              allowEmptyZero
-                              disabled={isIntervalLocked}
-                              min={0}
-                              max={METRIC_LIMITS.CALORIES_MAX}
-                              value={mov.caloriesKcal || 0}
-                              onChange={val =>
-                                handleUpdateMetconMovement(mIdx, { caloriesKcal: val > 0 ? val : undefined })
-                              }
-                              placeholder="0"
-                              className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono text-center disabled:opacity-60 disabled:cursor-not-allowed"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                      );
-                    })}
+                    <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-zinc-800/80">
+                      <button
+                        type="button"
+                        data-testid="routine-edit-metcon-workspace"
+                        onClick={() => openMetconWorkspace('edit')}
+                        className="flex-1 min-h-[44px] px-3.5 py-2.5 bg-orange-500 hover:bg-orange-400 text-zinc-950 font-black text-xs rounded-xl inline-flex items-center justify-center gap-1.5 shadow-md shadow-orange-500/20 transition-colors"
+                      >
+                        <Flame className="w-4 h-4" />
+                        <span>Modifica nel Workspace Metcon</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="routine-remove-metcon"
+                        onClick={handleRemoveMetconFromRoutine}
+                        className="min-h-[44px] px-3.5 py-2.5 bg-zinc-900 hover:bg-red-500/15 text-zinc-300 hover:text-red-300 border border-zinc-800 hover:border-red-500/40 font-bold text-xs rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        <span>Rimuovi Metcon dalla scheda</span>
+                      </button>
+                    </div>
                   </div>
-
-                  <div>
-                    <label className="block text-[10px] text-zinc-400 mb-0.5">Istruzioni & Note</label>
-                    <textarea
-                      rows={2}
-                      value={editedRoutine.metcon.instructions}
-                      onChange={e =>
-                        setEditedRoutine(prev => ({
-                          ...prev,
-                          metcon: prev.metcon ? { ...prev.metcon, instructions: e.target.value } : undefined
-                        }))
-                      }
-                      className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-white resize-none"
-                    />
-                  </div>
-                </div>
-              ) : (
-                <div className="p-5 bg-zinc-950/60 border border-zinc-800 rounded-2xl text-center text-xs text-zinc-400">
-                  Attiva l'interruttore sopra oppure carica un circuito casuale o un Hero WOD Navy SEAL.
-                </div>
-              )}
+                );
+              })()}
             </div>
           )}
 
@@ -2722,9 +1918,25 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
         }
         onSubmit={handleCreateCustomExerciseSubmit}
       />
-      <MetconInventoryModal
-        isOpen={isOpen && showInventoryModal}
-        onClose={() => setShowInventoryModal(false)}
+      <MetconWorkspaceModal
+        isOpen={isOpen && showMetconWorkspace}
+        onClose={() => setShowMetconWorkspace(false)}
+        contextMode="planned"
+        routine={editedRoutine}
+        existingMetcon={metconWorkspaceLaunch.existingMetcon}
+        existingMetconId={metconWorkspaceLaunch.existingMetconId}
+        initialTab={metconWorkspaceLaunch.initialTab}
+        onApplyToRoutine={(_routineId, metconConfig) => {
+          setEditedRoutine(prev => ({
+            ...prev,
+            isRestDay: false,
+            metcon: metconConfig
+          }));
+          setShowMetconWorkspace(false);
+          notifyBanner(
+            `Metcon "${metconConfig.title}" aggiornato nella bozza. Premi "Salva Modifiche" per confermare.`
+          );
+        }}
       />
     </>
   );

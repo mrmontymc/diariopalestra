@@ -647,10 +647,10 @@ describe('IRONTRACK U.4-B — Consolidamento modali, conferme e biometria draft'
 
       // Switch to Metcon tab, click header trash, cancel with Escape -> stays on Metcon
       fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
-      expect(screen.getByText(/Circuito Metcon \/ Conditioning/i)).toBeInTheDocument();
+      expect(screen.getByTestId('routine-metcon-summary')).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Elimina scheda' }));
       fireEvent.keyDown(window, { key: 'Escape' });
-      expect(screen.getByText(/Circuito Metcon \/ Conditioning/i)).toBeInTheDocument();
+      expect(screen.getByTestId('routine-metcon-summary')).toBeInTheDocument();
 
       // Confirm deletion actually deletes routine and closes editor
       fireEvent.click(screen.getByRole('button', { name: 'Elimina scheda' }));

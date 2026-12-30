@@ -36,6 +36,10 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
   } = useWorkout();
 
   const [editingRoutine, setEditingRoutine] = useState<WorkoutRoutine | null>(null);
+  const [editorLaunchOptions, setEditorLaunchOptions] = useState<{
+    initialTab?: 'structure' | 'metcon' | 'cardio';
+    autoOpenMetconWorkspaceTab?: 'generate' | 'catalog' | 'edit';
+  } | null>(null);
   const [confirmDeleteRoutineId, setConfirmDeleteRoutineId] = useState<string | null>(null);
   const [showRoutineCreator, setShowRoutineCreator] = useState(false);
   const [selectedWarmupDayKey, setSelectedWarmupDayKey] = useState<string | null>(null);
@@ -290,9 +294,14 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
       <RoutineCreatorModal
         isOpen={showRoutineCreator}
         onClose={() => setShowRoutineCreator(false)}
-        onCreated={(newRoutine, openEditor) => {
+        onCreated={(newRoutine, openEditor, options) => {
           setShowRoutineCreator(false);
           if (openEditor) {
+            setEditorLaunchOptions(
+              options?.blankMode === 'metcon_only'
+                ? { initialTab: 'metcon', autoOpenMetconWorkspaceTab: 'edit' }
+                : null
+            );
             setEditingRoutine(newRoutine);
           }
         }}
@@ -303,7 +312,12 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({ onStartSession }) =>
         <RoutineEditorModal
           routine={editingRoutine}
           isOpen={true}
-          onClose={() => setEditingRoutine(null)}
+          initialTab={editorLaunchOptions?.initialTab}
+          autoOpenMetconWorkspaceTab={editorLaunchOptions?.autoOpenMetconWorkspaceTab}
+          onClose={() => {
+            setEditingRoutine(null);
+            setEditorLaunchOptions(null);
+          }}
         />
       )}
 

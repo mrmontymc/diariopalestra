@@ -143,8 +143,8 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     fireEvent.click(screen.getByRole('button', { name: /Metcon/i }));
     fireEvent.click(screen.getByRole('button', { name: /Crea o Configura Metcon/i }));
 
-    const dialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Casuale/i }));
+    const dialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Genera proposta/i }));
 
     expect(analyzeSpy).toHaveBeenCalledTimes(1);
     const [contextInput] = analyzeSpy.mock.calls[0];
@@ -164,7 +164,7 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     const genResult = genSpy.mock.results[0]?.value as metconGeneratorModule.GeneratedMetcon;
     expect(genResult.status).toBe('complete');
 
-    fireEvent.click(within(dialog).getByRole('button', { name: /Applica alla Seduta/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Applica alla sessione/i }));
     const updatedSession = latestSession as WorkoutSessionLog | null;
     expect(updatedSession?.metconLog?.title).toBe(genResult.title);
     expect(updatedSession?.exerciseLogs[0]?.sets[0]?.completed).toBe(true);
@@ -200,8 +200,8 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
 
     fireEvent.click(screen.getByRole('button', { name: /Metcon/i }));
     fireEvent.click(screen.getByRole('button', { name: /Crea o Configura Metcon/i }));
-    const dialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Casuale/i }));
+    const dialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Genera proposta/i }));
 
     expect(analyzeSpy).toHaveBeenCalledTimes(1);
     const analysisA = analyzeSpy.mock.results[0]?.value as MetconContextAnalysis;
@@ -338,7 +338,9 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
 
     const dialog = screen.getByRole('dialog', { name: /Scheda Test M\.3\.2\.7\.3/i });
     fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+    fireEvent.click(within(dialog).getByTestId('routine-open-metcon-workspace'));
+    const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+    fireEvent.click(within(workspace).getByRole('button', { name: /Genera proposta/i }));
 
     expect(analyzeSpy).toHaveBeenCalledTimes(1);
     expect(analyzeSpy.mock.calls[0]?.[0]?.mode).toBe('planned');
@@ -387,13 +389,15 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     fireEvent.click(screen.getAllByRole('button', { name: /^Metcon$/i })[0]);
     fireEvent.click(screen.getByRole('button', { name: /Modifica/i }));
 
-    const dialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
+    const dialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
     const titleInput = within(dialog).getByDisplayValue('AMRAP Live Pianificato');
     fireEvent.change(titleInput, { target: { value: 'Titolo In Modifica Non Applicato' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Casuale/i }));
+    fireEvent.click(within(dialog).getByRole('tab', { name: /Genera/i }));
 
-    const feedbackBox = within(dialog).getByTestId('customizer-metcon-feedback');
-    expect(within(feedbackBox).getByRole('button', { name: 'Configura inventario' })).toBeInTheDocument();
+    const invBlock = within(dialog).getByTestId('workspace-inventory-block');
+    expect(within(invBlock).getByRole('button', { name: 'Configura inventario' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Genera proposta/i })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole('tab', { name: /Crea \/ Modifica/i }));
     expect(within(dialog).getByDisplayValue('Titolo In Modifica Non Applicato')).toBeInTheDocument();
     const preservedSession = latestSession as WorkoutSessionLog | null;
     expect(preservedSession?.metconLog?.title).toBe('AMRAP Live Pianificato');
@@ -419,31 +423,36 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     renderWithProviders(<Harness />);
     fireEvent.click(screen.getAllByRole('button', { name: /^Metcon$/i })[0]);
     fireEvent.click(screen.getByRole('button', { name: /Modifica/i }));
-    const dialog2 = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-    fireEvent.click(within(dialog2).getByRole('button', { name: /Genera Casuale/i }));
+    const dialog2 = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+    fireEvent.click(within(dialog2).getByRole('tab', { name: /Genera/i }));
+    fireEvent.click(within(dialog2).getByRole('button', { name: /Genera proposta/i }));
 
-    const alertBox = within(dialog2).getByRole('alert');
+    const alertBox = within(dialog2).getByTestId('workspace-generation-error');
     expect(alertBox).toHaveTextContent(/movimento cardio compatibile/i);
-    expect(within(dialog2).queryByRole('button', { name: 'Configura inventario' })).not.toBeInTheDocument();
-    expect(within(dialog2).getByDisplayValue('AMRAP Live Pianificato')).toBeInTheDocument();
+    expect(within(alertBox).queryByRole('button', { name: 'Configura inventario' })).not.toBeInTheDocument();
+    expect(within(dialog2).getByText('AMRAP Live Pianificato')).toBeInTheDocument();
     genSpy.mockRestore();
 
-    // Caso 3: METCON già avviato -> blocca la rigenerazione prima ancora di invocare il generatore
+    // Caso 3: METCON già avviato -> richiede conferma esplicita prima di sovrascrivere bozza/evidenze
     cleanup();
     writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
     writeActiveSessionToStorage(makeActiveSessionFixture({ metconLog: startedMetcon }));
-    const genProtectedSpy = vi.spyOn(metconGeneratorModule, 'generateRandomMetcon');
 
     renderWithProviders(<Harness />);
     fireEvent.click(screen.getAllByRole('button', { name: /^Metcon$/i })[0]);
     fireEvent.click(screen.getByRole('button', { name: /Modifica/i }));
-    const dialog3 = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-    fireEvent.click(within(dialog3).getByRole('button', { name: /Genera Casuale/i }));
+    const dialog3 = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+    fireEvent.click(within(dialog3).getByRole('tab', { name: /Genera/i }));
+    fireEvent.click(within(dialog3).getByRole('button', { name: /Genera proposta/i }));
 
-    expect(genProtectedSpy).not.toHaveBeenCalled();
-    expect(within(dialog3).getByRole('alert')).toHaveTextContent(/già progressi o risultati registrati/i);
-    expect(within(dialog3).getByDisplayValue('AMRAP Live Protetto')).toBeInTheDocument();
-    genProtectedSpy.mockRestore();
+    const overwriteConfirm = within(dialog3).getByTestId('workspace-overwrite-confirm');
+    expect(overwriteConfirm).toHaveTextContent(/dati di esecuzione/i);
+    expect((latestSession as WorkoutSessionLog | null)?.metconLog?.title).toBe('AMRAP Live Protetto');
+    expect((latestSession as WorkoutSessionLog | null)?.metconLog?.roundsCompleted).toBe(2);
+    expect((latestSession as WorkoutSessionLog | null)?.metconLog?.elapsedTimeSec).toBe(120);
+
+    fireEvent.click(within(overwriteConfirm).getByRole('button', { name: 'Annulla' }));
+    expect(within(dialog3).getByText('AMRAP Live Protetto')).toBeInTheDocument();
   });
 
   it('T7: Controlli principali rispettano target touch mobile (>=44px), wrapping sicuro, a11y e stack LIFO delle modali', () => {
@@ -521,7 +530,7 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     expect(within(routineDialog).getByRole('button', { name: /Metcon \/ SEAL/i }).className).toContain('min-h-[44px]');
     expect(within(routineDialog).getByRole('button', { name: /Cardio & Info/i }).className).toContain('min-h-[44px]');
     fireEvent.click(within(routineDialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-    expect(within(routineDialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }).className).toContain('min-h-[44px]');
-    expect(within(routineDialog).getByRole('button', { name: 'Carica' }).className).toContain('min-h-[44px]');
+    expect(within(routineDialog).getByTestId('routine-edit-metcon-workspace').className).toContain('min-h-[44px]');
+    expect(within(routineDialog).getByTestId('routine-remove-metcon').className).toContain('min-h-[44px]');
   });
 });

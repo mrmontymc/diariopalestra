@@ -440,14 +440,14 @@ describe('FASE M.4.3.4-R4.2 — Integration Integrity & Regression Closure', () 
   // =========================================================================
   describe('F-02: RoutineEditorModal INTERVAL integrity', () => {
     it('mostra INTERVAL selezionato con riepilogo stazioni, blocca movimenti, salva edit descrittivi e rimuove intervalSequence su cambio tipo', () => {
-      const seq = makeMixedSequence();
+      const seq = makeTimedOnlySequence();
       const routineWithInterval: WorkoutRoutine = {
         ...DEFAULT_WEEKLY_ROUTINES[0],
         metcon: {
           id: 'mc_routine_interval',
           title: 'Interval Scheda Test',
           type: 'interval',
-          durationSec: 65,
+          durationSec: 110,
           intervalSequence: seq,
           movements: seq.stations.flatMap(s => s.movements),
           instructions: 'Segui le stazioni.',
@@ -481,23 +481,21 @@ describe('FASE M.4.3.4-R4.2 — Integration Integrity & Regression Closure', () 
       renderWithAllProviders(<Harness />);
       fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
 
-      const select = screen.getByLabelText('Tipo Metcon scheda') as HTMLSelectElement;
-      expect(select.value).toBe('interval');
-      expect(screen.getByTestId('routine-interval-summary')).toHaveTextContent('3 stazioni');
+      expect(screen.getByTestId('routine-interval-summary')).toHaveTextContent('2 stazioni');
       expect(screen.getByTestId('routine-interval-locked-notice')).toBeInTheDocument();
 
-      const addBtn = screen.getByRole('button', { name: /^Aggiungi$/i });
-      expect(addBtn).toBeDisabled();
-      screen
-        .getAllByPlaceholderText('Nome esercizio')
-        .forEach(input => expect(input).toBeDisabled());
-      screen
-        .getAllByRole('button', { name: /Rimuovi movimento/i })
-        .forEach(btn => expect(btn).toBeDisabled());
+      fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
+      const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+      expect(within(workspace).getByTestId('workspace-editor-readonly-badge')).toBeInTheDocument();
+      expect(within(workspace).getByTestId('workspace-editor-interval-readonly-notice')).toBeInTheDocument();
+      expect(within(workspace).getByTestId('workspace-editor-interval-summary')).toHaveTextContent('2 stazioni');
+      expect(within(workspace).queryByTestId('workspace-editor-add-movement')).not.toBeInTheDocument();
+      expect(within(workspace).queryByTestId('workspace-editor-protocol-select')).not.toBeInTheDocument();
 
       // Descriptive edit preserves intervalSequence cleanly on save
-      const titleInput = screen.getByDisplayValue('Interval Scheda Test');
+      const titleInput = within(workspace).getByTestId('workspace-editor-title');
       fireEvent.change(titleInput, { target: { value: 'Interval Scheda Aggiornata' } });
+      fireEvent.click(within(workspace).getByRole('button', { name: /Applica alla scheda/i }));
       fireEvent.click(screen.getByRole('button', { name: /Salva Modifiche/i }));
 
       expect(screen.getByTestId('saved-type')).toHaveTextContent('interval');
@@ -505,7 +503,7 @@ describe('FASE M.4.3.4-R4.2 — Integration Integrity & Regression Closure', () 
       expect(screen.getByTestId('saved-title')).toHaveTextContent('Interval Scheda Aggiornata');
     });
 
-    it('rimuove intervalSequence su cambio formato da interval -> amrap e consente esportazione backup V2 valida', () => {
+    it('rimuove intervalSequence su sostituzione formato da interval -> amrap e consente esportazione backup V2 valida', () => {
       const seq = makeMixedSequence();
       const routineWithInterval: WorkoutRoutine = {
         ...DEFAULT_WEEKLY_ROUTINES[0],
@@ -539,14 +537,18 @@ describe('FASE M.4.3.4-R4.2 — Integration Integrity & Regression Closure', () 
 
       renderWithAllProviders(<Harness />);
       fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
 
-      fireEvent.change(screen.getByLabelText('Tipo Metcon scheda'), {
-        target: { value: 'amrap' },
-      });
+      const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Catalogo WOD/i }));
+      fireEvent.click(within(workspace).getByTestId('catalog-wod-card-cf_cindy'));
+      fireEvent.click(within(workspace).getByRole('button', { name: /Usa questo WOD/i }));
 
-      // Movements are now unlocked
-      expect(screen.getByRole('button', { name: /^Aggiungi$/i })).not.toBeDisabled();
+      // Movements are now unlocked in Crea / Modifica
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      expect(within(workspace).getByTestId('workspace-editor-add-movement')).not.toBeDisabled();
 
+      fireEvent.click(within(workspace).getByRole('button', { name: /Applica alla scheda/i }));
       fireEvent.click(screen.getByRole('button', { name: /Salva Modifiche/i }));
 
       expect(capturedRoutines[0].metcon?.type).toBe('amrap');

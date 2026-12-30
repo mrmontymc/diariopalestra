@@ -459,7 +459,7 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
           ? analyzeMetconContext(
               {
                 mode: 'planned',
-                routine,
+                routine: { ...routine, metcon: undefined },
                 context: { inventory: metconInventory, playedVolleyballFriday }
               },
               variants

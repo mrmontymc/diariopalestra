@@ -261,9 +261,11 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
     );
     const dialog = screen.getByRole('dialog', { name: /Scheda Test M\.4\.2/i });
     fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
+    fireEvent.click(within(dialog).getByTestId('routine-open-metcon-workspace'));
+    const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
 
     // 1. Default in planned -> profileId: undefined -> profileSource === 'unspecified'
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+    fireEvent.click(within(workspace).getByRole('button', { name: /Genera proposta/i }));
 
     expect(genSpy).toHaveBeenCalledTimes(1);
     const plannedOpts = genSpy.mock.calls[0]?.[0];
@@ -277,22 +279,23 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
     expect(plannedRes.profileSource).toBe('unspecified');
     expect(plannedRes.profileId).toBeNull();
 
-    const unspecifiedBanner = within(dialog).getByTestId('routine-metcon-profile-source');
+    const unspecifiedBanner = within(workspace).getByTestId('workspace-profile-source');
     expect(unspecifiedBanner).toHaveAttribute('data-profile-source', 'unspecified');
     expect(unspecifiedBanner).toHaveTextContent(/Nessun profilo esplicito/i);
 
     // 2. Selezione profilo strength_endurance + intensity challenging + userLevel advanced
-    fireEvent.change(within(dialog).getByLabelText('Profilo di condizionamento'), {
+    fireEvent.click(within(workspace).getByRole('button', { name: /Opzioni avanzate/i }));
+    fireEvent.change(within(workspace).getByLabelText('Profilo di condizionamento'), {
       target: { value: 'strength_endurance' }
     });
-    fireEvent.change(within(dialog).getByLabelText('Intensità generatore'), {
+    fireEvent.change(within(workspace).getByLabelText('Intensità generatore'), {
       target: { value: 'challenging' }
     });
-    fireEvent.change(within(dialog).getByLabelText('Livello utente generatore'), {
+    fireEvent.change(within(workspace).getByLabelText('Livello utente generatore'), {
       target: { value: 'advanced' }
     });
 
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+    fireEvent.click(within(workspace).getByRole('button', { name: /Rigenera proposta/i }));
     expect(genSpy).toHaveBeenCalledTimes(2);
     expect(genSpy.mock.calls[1]?.[0]).toMatchObject({
       mode: 'planned',
@@ -305,7 +308,7 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
     expect(explicitRes.status).toBe('complete');
     expect(explicitRes.profileSource).toBe('explicit_user');
 
-    const explicitBanner = within(dialog).getByTestId('routine-metcon-profile-source');
+    const explicitBanner = within(workspace).getByTestId('workspace-profile-source');
     expect(explicitBanner).toHaveAttribute('data-profile-source', 'explicit_user');
     expect(explicitBanner).toHaveTextContent(
       CONDITIONING_PROFILE_REGISTRY.strength_endurance.label
@@ -323,23 +326,28 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
       instructions: '',
       status: 'insufficient_candidates'
     });
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+    fireEvent.click(within(workspace).getByRole('button', { name: /Rigenera proposta/i }));
 
-    expect(within(dialog).getByTestId('routine-metcon-feedback')).toBeInTheDocument();
-    expect(within(dialog).getByDisplayValue(explicitRes.title)).toBeInTheDocument();
-    expect(within(dialog).getByTestId('routine-metcon-profile-source')).toHaveTextContent(
+    expect(within(workspace).getByTestId('workspace-generation-error')).toBeInTheDocument();
+    expect(within(workspace).getByText(explicitRes.title)).toBeInTheDocument();
+    expect(within(workspace).getByTestId('workspace-profile-source')).toHaveTextContent(
       CONDITIONING_PROFILE_REGISTRY.strength_endurance.label
     );
 
-    // 4. Caricamento WOD Navy SEAL azzera la diagnostica transiente
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Carica' }));
-    expect(within(dialog).queryByTestId('routine-metcon-generation-diagnostics')).not.toBeInTheDocument();
+    // 4. Caricamento WOD dal Catalogo azzera la diagnostica transiente
+    fireEvent.click(within(workspace).getByRole('tab', { name: /Catalogo WOD/i }));
+    fireEvent.click(within(workspace).getByTestId('catalog-wod-card-cf_fran'));
+    fireEvent.click(within(workspace).getByRole('button', { name: /Usa questo WOD/i }));
+    fireEvent.click(within(workspace).getByRole('tab', { name: /Genera/i }));
+    expect(within(workspace).queryByTestId('workspace-generation-diagnostics')).not.toBeInTheDocument();
 
-    // 5. Nuova generazione poi disattivazione Metcon azzera la diagnostica transiente
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
-    expect(within(dialog).getByTestId('routine-metcon-generation-diagnostics')).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByLabelText(/Circuito Metcon \/ Conditioning/i));
-    expect(within(dialog).queryByTestId('routine-metcon-generation-diagnostics')).not.toBeInTheDocument();
+    // 5. Nuova generazione poi applicazione + rimozione Metcon dalla scheda azzera la bozza
+    fireEvent.click(within(workspace).getByRole('button', { name: /Genera proposta/i }));
+    expect(within(workspace).getByTestId('workspace-generation-diagnostics')).toBeInTheDocument();
+    fireEvent.click(within(workspace).getByRole('button', { name: /Applica alla scheda/i }));
+    expect(within(dialog).getByTestId('routine-metcon-summary')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByTestId('routine-remove-metcon'));
+    expect(within(dialog).getByTestId('routine-metcon-empty')).toBeInTheDocument();
   });
 
   it('6 & 9 & 10 & 12 & 15. MetconCustomizerModal: executed unspecified, propagazione opzioni, zero RPE 8 statico (init + applyPreset + gen), reset su preset/SEAL e blocco evidenza esecuzione', () => {

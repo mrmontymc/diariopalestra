@@ -612,23 +612,27 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
       fireEvent.change(titleInput, { target: { value: 'Scheda Modificata Non Salvata' } });
 
       fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(screen.getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      expect(screen.getByTestId('routine-metcon-summary')).toHaveTextContent('AMRAP Protetto Test');
 
-      expect(screen.getByDisplayValue('AMRAP Protetto Test')).toBeInTheDocument();
-      expect(screen.queryByText(/\(unspecified\)/i)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
+      const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Genera/i }));
 
-      const cta = screen.getByRole('button', { name: 'Configura inventario' });
+      expect(within(workspace).getByText('AMRAP Protetto Test')).toBeInTheDocument();
+      expect(within(workspace).queryByText(/\(unspecified\)/i)).not.toBeInTheDocument();
+
+      const invBlock = within(workspace).getByTestId('workspace-inventory-block');
+      const cta = within(invBlock).getByRole('button', { name: 'Configura inventario' });
       fireEvent.click(cta);
 
       const invDialog = screen.getByRole('dialog', { name: 'Inventario METCON' });
       fireEvent.click(within(invDialog).getByRole('button', { name: /Home gym essenziale/i }));
       fireEvent.click(within(invDialog).getByRole('button', { name: 'Salva inventario' }));
 
-      // Editor ancora aperto con tab, modifiche titolo e Metcon preservati, e blocco rimosso
-      expect(
-        screen.queryByRole('button', { name: 'Configura inventario' })
-      ).not.toBeInTheDocument();
-      expect(screen.getByDisplayValue('AMRAP Protetto Test')).toBeInTheDocument();
+      // Workspace e RoutineEditor ancora aperti con modifiche titolo, Metcon preservati e blocco rimosso
+      expect(within(workspace).queryByTestId('workspace-inventory-block')).not.toBeInTheDocument();
+      expect(within(workspace).getByText('AMRAP Protetto Test')).toBeInTheDocument();
+      fireEvent.click(within(workspace).getByRole('button', { name: 'Chiudi Metcon' }));
       fireEvent.click(screen.getByRole('button', { name: /Struttura/i }));
       expect(screen.getByDisplayValue('Scheda Modificata Non Salvata')).toBeInTheDocument();
 
@@ -656,18 +660,19 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
       );
       const routineDialog = screen.getByRole('dialog', { name: /Scheda Test M\.3\.2\.7\.1/i });
       fireEvent.click(within(routineDialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(within(routineDialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      fireEvent.click(within(routineDialog).getByTestId('routine-open-metcon-workspace'));
+      const workspace2 = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+      fireEvent.click(within(workspace2).getByRole('button', { name: /Genera proposta/i }));
+      const errBlock = within(workspace2).getByTestId('workspace-generation-error');
       expect(
-        within(within(routineDialog).getByTestId('routine-metcon-feedback')).getByText(
-          /Non è stato trovato un movimento cardio compatibile/i
-        )
+        within(errBlock).getByText(/Non è stato trovato un movimento cardio compatibile/i)
       ).toBeInTheDocument();
       expect(within(routineDialog).queryByTestId('routine-editor-banner')).not.toBeInTheDocument();
       expect(
-        within(routineDialog).getAllByText(/Non è stato trovato un movimento cardio compatibile/i)
+        within(workspace2).getAllByText(/Non è stato trovato un movimento cardio compatibile/i)
       ).toHaveLength(1);
       expect(
-        within(routineDialog).queryByRole('button', { name: 'Configura inventario' })
+        within(errBlock).queryByRole('button', { name: 'Configura inventario' })
       ).not.toBeInTheDocument();
       routineGenSpy.mockRestore();
     });

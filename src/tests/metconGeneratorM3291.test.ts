@@ -794,7 +794,11 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test M\.3\.2\.9\.1/i });
       fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Metcon \(9-15'\)/i }));
+      fireEvent.click(within(dialog).getByTestId('routine-edit-metcon-workspace'));
+
+      const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+      fireEvent.click(within(workspace).getByRole('tab', { name: /Genera/i }));
+      fireEvent.click(within(workspace).getByRole('button', { name: /Genera proposta/i }));
 
       expect(analyzeSpy).toHaveBeenCalledTimes(1);
       const passedInput = analyzeSpy.mock.calls[0]?.[0];
@@ -809,7 +813,7 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
         expect(passedInput.context?.playedVolleyballFriday).toBe(true);
       }
 
-      // Also verify handleToggleMetcon(true) uses the exact same planned context without metcon
+      // Also verify generation on a routine without metcon uses the exact same planned context
       cleanup();
       analyzeSpy.mockClear();
       const routineWithoutMetcon = makeRoutineFixture({ metcon: undefined });
@@ -822,7 +826,9 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
       );
       const dialog2 = screen.getByRole('dialog', { name: /Scheda Test M\.3\.2\.9\.1/i });
       fireEvent.click(within(dialog2).getByRole('button', { name: /Metcon \/ SEAL/i }));
-      fireEvent.click(within(dialog2).getByRole('checkbox'));
+      fireEvent.click(within(dialog2).getByTestId('routine-open-metcon-workspace'));
+      const workspace2 = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
+      fireEvent.click(within(workspace2).getByRole('button', { name: /Genera proposta/i }));
       expect(analyzeSpy).toHaveBeenCalledTimes(1);
       expect(analyzeSpy.mock.calls[0]?.[0]?.mode).toBe('planned');
       expect(analyzeSpy.mock.calls[0]?.[0]?.context?.playedVolleyballFriday).toBe(true);
