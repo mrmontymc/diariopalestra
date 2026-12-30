@@ -385,9 +385,9 @@ describe('UX-2B — MetconWorkspaceModal (Shell UI & modalità Genera)', () => {
     expect(screen.getByTestId('workspace-catalog-list')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Crea / Modifica' }));
-    expect(screen.getByTestId('workspace-edit-placeholder')).toBeTruthy();
+    expect(screen.getByTestId('workspace-editor-panel')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Torna a Genera' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Genera' }));
     expect(screen.getByRole('button', { name: 'AMRAP' }).getAttribute('aria-pressed')).toBe('true');
     expect(
       within(screen.getByTestId('workspace-proposal-card')).getByRole('heading').textContent

@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
-import { AlertTriangle, PenLine } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 import { useWorkout } from '../context/WorkoutContext';
 import {
   toNavySealMetconResultLog,
@@ -49,6 +49,8 @@ import {
 } from '../utils/metconWorkspaceState';
 import { MetconInventoryModal } from './MetconInventoryModal';
 import { MetconCatalogPanel } from './metconWorkspace/MetconCatalogPanel';
+import { MetconEditorPanel } from './metconWorkspace/MetconEditorPanel';
+import { validateEditorDraftTiming } from './metconWorkspace/metconEditorUtils';
 import { MetconGeneratePanel } from './metconWorkspace/MetconGeneratePanel';
 import { MetconWorkspaceFooter } from './metconWorkspace/MetconWorkspaceFooter';
 import { MetconWorkspaceHeader } from './metconWorkspace/MetconWorkspaceHeader';
@@ -198,8 +200,12 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
   const {
     routines,
     variants,
+    variantWeights,
+    userProfile,
+    prsResetAt,
     metconInventory,
     playedVolleyballFriday,
+    addVariant,
     applyMetconToRoutine,
     startMetconWorkout
   } = useWorkout();
@@ -550,9 +556,21 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
     [state.draftMetcon]
   );
 
-  const canSaveToRoutine = hasValidDraft && intervalPersistenceBlockedReason === null;
+  const editorTimingValidation = useMemo(
+    () => validateEditorDraftTiming(state.draftMetcon),
+    [state.draftMetcon]
+  );
+  const editorTimingError = editorTimingValidation.ok
+    ? null
+    : editorTimingValidation.error;
+
+  const canSaveToRoutine =
+    hasValidDraft &&
+    intervalPersistenceBlockedReason === null &&
+    editorTimingError === null;
   const canApplyPrimary =
-    contextMode === 'planned' ? canSaveToRoutine : hasValidDraft;
+    (contextMode === 'planned' ? canSaveToRoutine : hasValidDraft) &&
+    editorTimingError === null;
 
   const handleStartStandaloneSession = () => {
     if (!state.draftMetcon || !hasValidDraft) return;
@@ -722,10 +740,6 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
     }
   };
 
-  const returnToGenerate = () => {
-    dispatch({ type: 'SWITCH_TAB', tab: 'generate' });
-  };
-
   return (
     <>
       <ModalShell
@@ -863,25 +877,30 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
               id={`${navIdPrefix}-panel-edit`}
               role="tabpanel"
               aria-labelledby={`${navIdPrefix}-tab-edit`}
-              data-testid="workspace-edit-placeholder"
-              className="py-10 px-4 text-center space-y-3"
             >
-              <PenLine className="w-8 h-8 text-zinc-500 mx-auto" aria-hidden="true" />
-              <div className="space-y-1 max-w-xs mx-auto">
-                <h3 className="text-sm font-semibold text-white">
-                  Creazione e modifica manuale non ancora integrate in questa vista
-                </h3>
-                <p className="text-xs text-zinc-400 leading-relaxed">
-                  Puoi tornare alla generazione o al catalogo in qualsiasi momento: la tua selezione e i tuoi filtri restano conservati.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={returnToGenerate}
-                className="min-h-[44px] px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700 text-xs font-semibold transition-colors"
-              >
-                Torna a Genera
-              </button>
+              <MetconEditorPanel
+                draftMetcon={state.draftMetcon}
+                draftOrigin={state.draftOrigin}
+                hasStructuralManualEdits={state.hasStructuralManualEdits}
+                diagnostics={state.diagnostics}
+                proposalRevision={state.proposalRevision}
+                isProposalStale={state.isProposalStale}
+                variants={variants}
+                variantWeights={variantWeights}
+                userProfile={userProfile}
+                prsResetAt={prsResetAt}
+                onAddCustomVariant={addVariant}
+                onUpdateMetadata={patch => {
+                  setAdapterError(null);
+                  setAppliedFeedback(null);
+                  dispatch({ type: 'UPDATE_DRAFT_METADATA', patch });
+                }}
+                onUpdateStructure={nextDraft => {
+                  setAdapterError(null);
+                  setAppliedFeedback(null);
+                  dispatch({ type: 'UPDATE_DRAFT_STRUCTURE', nextDraft });
+                }}
+              />
             </div>
           )}
         </div>
@@ -894,9 +913,12 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
           canApply={canApplyPrimary}
           canSaveToRoutine={canSaveToRoutine}
           applyDisabledReason={
-            contextMode === 'planned' ? intervalPersistenceBlockedReason : null
+            editorTimingError ??
+            (contextMode === 'planned' ? intervalPersistenceBlockedReason : null)
           }
-          saveToRoutineDisabledReason={intervalPersistenceBlockedReason}
+          saveToRoutineDisabledReason={
+            editorTimingError ?? intervalPersistenceBlockedReason
+          }
           appliedFeedback={appliedFeedback}
           onStartStandaloneSession={handleStartStandaloneSession}
           onSaveToSelectedRoutine={handleSaveToSelectedRoutine}

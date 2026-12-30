@@ -355,7 +355,8 @@ describe('UX-2C — MetconWorkspaceModal: Integrazione Catalogo WOD e verifiche 
     expect(screen.getByTestId('workspace-proposal-meta').textContent).toContain('Dal catalogo WOD');
 
     fireEvent.click(screen.getByRole('tab', { name: 'Crea / Modifica' }));
-    expect(screen.getByTestId('workspace-edit-placeholder')).toBeTruthy();
+    expect(screen.getByTestId('workspace-editor-panel')).toBeTruthy();
+    expect((screen.getByTestId('workspace-editor-title') as HTMLInputElement).value).toBe('CrossFit: Fran');
   });
 
   it('10. preserva la struttura originale senza limiti generatore (> 6 movimenti e > 35 min)', () => {
@@ -437,7 +438,8 @@ describe('UX-2C — MetconWorkspaceModal: Integrazione Catalogo WOD e verifiche 
     expect(within(screen.getByTestId('workspace-proposal-card')).getByRole('heading').textContent).toBe('CrossFit: Chelsea');
 
     fireEvent.click(screen.getByRole('tab', { name: 'Crea / Modifica' }));
-    expect(screen.getByTestId('workspace-edit-placeholder')).toBeTruthy();
+    expect(screen.getByTestId('workspace-editor-panel')).toBeTruthy();
+    expect((screen.getByTestId('workspace-editor-title') as HTMLInputElement).value).toBe('CrossFit: Chelsea');
 
     fireEvent.click(screen.getByRole('tab', { name: 'Catalogo WOD' }));
     expect(screen.getByTestId('workspace-catalog-loaded-banner').textContent).toContain('CrossFit: Chelsea');
