@@ -382,7 +382,7 @@ describe('UX-2B — MetconWorkspaceModal (Shell UI & modalità Genera)', () => {
       .textContent;
 
     fireEvent.click(screen.getByRole('tab', { name: 'Catalogo WOD' }));
-    expect(screen.getByTestId('workspace-catalog-placeholder')).toBeTruthy();
+    expect(screen.getByTestId('workspace-catalog-list')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Crea / Modifica' }));
     expect(screen.getByTestId('workspace-edit-placeholder')).toBeTruthy();

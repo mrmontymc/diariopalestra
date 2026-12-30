@@ -1,6 +1,10 @@
 import React, { useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
-import { AlertTriangle, BookOpen, PenLine } from 'lucide-react';
+import { AlertTriangle, PenLine } from 'lucide-react';
 import { useWorkout } from '../context/WorkoutContext';
+import {
+  toNavySealMetconResultLog,
+  type NavySealWorkout
+} from '../data/navySealWorkouts';
 import type {
   ExerciseVariant,
   MetconConfig,
@@ -9,6 +13,7 @@ import type {
   WorkoutRoutine,
   WorkoutSessionLog
 } from '../types/workout';
+import { computeMetconReferenceCatalogFingerprint } from '../utils/metconCandidateAdapter';
 import { analyzeMetconContext } from '../utils/metconContextAnalyzer';
 import {
   createRoutineMetconContextSnapshot,
@@ -43,6 +48,7 @@ import {
   type MetconWorkspaceTab
 } from '../utils/metconWorkspaceState';
 import { MetconInventoryModal } from './MetconInventoryModal';
+import { MetconCatalogPanel } from './metconWorkspace/MetconCatalogPanel';
 import { MetconGeneratePanel } from './metconWorkspace/MetconGeneratePanel';
 import { MetconWorkspaceFooter } from './metconWorkspace/MetconWorkspaceFooter';
 import { MetconWorkspaceHeader } from './metconWorkspace/MetconWorkspaceHeader';
@@ -70,6 +76,32 @@ export interface MetconWorkspaceModalProps {
   onUpdateActiveSessionMetcon?: (metcon: MetconResultLog) => void;
 }
 
+function buildExistingMetconIdentityKey(metcon: MetconResultLog | null | undefined): string {
+  if (!metcon) return 'none';
+  const movementsSig = Array.isArray(metcon.movements)
+    ? metcon.movements
+        .map(m => `${m.variantId ?? ''}:${m.name}:${m.repsOrDist}:${m.durationSec ?? ''}`)
+        .join(',')
+    : '';
+  const intervalSig = metcon.intervalSequence
+    ? `${metcon.intervalSequence.rounds}:${metcon.intervalSequence.repeatMode}:${metcon.intervalSequence.restMode}:${metcon.intervalSequence.stations.length}`
+    : '';
+  return [
+    metcon.title,
+    metcon.type,
+    metcon.timeCapSec ?? '',
+    metcon.targetRounds ?? '',
+    metcon.emomIntervalSec ?? '',
+    metcon.emomMode ?? '',
+    metcon.elapsedTimeSec ?? '',
+    metcon.roundsCompleted ?? '',
+    metcon.partialReps ?? '',
+    metcon.executionStatus ?? '',
+    movementsSig,
+    intervalSig
+  ].join('|');
+}
+
 function buildDeterministicContextKey(params: {
   contextMode: MetconWorkspaceContextMode;
   inventory: MetconUserInventory | undefined;
@@ -87,12 +119,14 @@ function buildDeterministicContextKey(params: {
         env: [...(inventory.availableEnvironment ?? [])].sort()
       })
     : 'none';
-  const variantSig = `${variants.length}:${variants.reduce((acc, v) => acc + (v.isArchived ? 0 : 1), 0)}`;
+  // Reuse the canonical FNV-1a catalog fingerprint so substantial metadata edits
+  // (equipment, patterns, muscles, prescriptions, archive state) trigger D3 staleness.
+  const catalogFingerprint = computeMetconReferenceCatalogFingerprint(variants);
   const sessionSig =
     contextMode === 'executed' && session
       ? `${session.id}:${session.exerciseLogs?.length ?? 0}:${session.cardioLog ? 1 : 0}`
       : 'no-session';
-  return `${contextMode}|${invPart}|vb:${playedVolleyballFriday ? 1 : 0}|v:${variantSig}|ses:${sessionSig}`;
+  return `${contextMode}|${invPart}|vb:${playedVolleyballFriday ? 1 : 0}|cat:${catalogFingerprint}|ses:${sessionSig}`;
 }
 
 function resolvePlannedFallbackId(params: {
@@ -102,7 +136,11 @@ function resolvePlannedFallbackId(params: {
   if (typeof params.existingMetconId === 'string' && params.existingMetconId.trim().length > 0) {
     return params.existingMetconId.trim();
   }
-  if (params.lastGeneratedResult && typeof params.lastGeneratedResult.id === 'string' && params.lastGeneratedResult.id.trim().length > 0) {
+  if (
+    params.lastGeneratedResult &&
+    typeof params.lastGeneratedResult.id === 'string' &&
+    params.lastGeneratedResult.id.trim().length > 0
+  ) {
     return `metcon_${params.lastGeneratedResult.id.trim()}`;
   }
   const randomSuffix = Math.random().toString(36).slice(2, 8);
@@ -130,7 +168,18 @@ function getIntervalPersistenceBlockedReason(draft: MetconResultLog | null): str
   return null;
 }
 
-export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
+const INTERVAL_RANDOM_UNSUPPORTED_MESSAGE =
+  'Il motore ha restituito un formato a intervalli non ancora gestito dalla generazione guidata. Seleziona AMRAP, For Time o EMOM.';
+
+interface PendingOverwriteConfirmState {
+  readonly kind: 'generate' | 'select_wod' | 'apply_executed';
+  readonly reason: 'execution_evidence' | 'structural_edits';
+  readonly generated?: AnyGeneratedMetcon;
+  readonly draftMetcon?: MetconResultLog;
+  readonly diagnostics?: ReturnType<typeof extractMetconUiDiagnostics> | null;
+}
+
+const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
   isOpen,
   onClose,
   contextMode = 'standalone',
@@ -187,6 +236,7 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
 
   const [customDurationError, setCustomDurationError] = useState<string | null>(null);
   const [generationErrorStatus, setGenerationErrorStatus] = useState<string | null>(null);
+  const [generationErrorMessage, setGenerationErrorMessage] = useState<string | null>(null);
   const [adapterError, setAdapterError] = useState<string | null>(null);
   const [appliedFeedback, setAppliedFeedback] = useState<string | null>(null);
   const [showInventoryModal, setShowInventoryModal] = useState(false);
@@ -194,15 +244,10 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
   const [selectedRoutineId, setSelectedRoutineId] = useState<string>(
     () => routines.find(r => !r.isRestDay)?.id || routines[0]?.id || ''
   );
-  const [pendingOverwriteConfirm, setPendingOverwriteConfirm] = useState<{
-    kind: 'generate' | 'apply_executed';
-    generated?: AnyGeneratedMetcon;
-    draftMetcon?: MetconResultLog;
-    diagnostics?: ReturnType<typeof extractMetconUiDiagnostics> | null;
-  } | null>(null);
+  const [pendingOverwriteConfirm, setPendingOverwriteConfirm] =
+    useState<PendingOverwriteConfirmState | null>(null);
 
   const proposalContextKeyRef = useRef<string | null>(null);
-  const wasOpenRef = useRef<boolean>(false);
 
   const currentContextKey = useMemo(
     () =>
@@ -234,26 +279,13 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
   const isInventoryBlocked =
     inventorySummary.stateKind === 'unspecified' || inventorySummary.stateKind === 'invalid';
 
-  // Reset transient UI feedback when closing/re-opening
+  // Ensure default routine selection stays valid if routines list loads asynchronously
   useEffect(() => {
-    if (isOpen && !wasOpenRef.current) {
-      wasOpenRef.current = true;
-      setAdapterError(null);
-      setGenerationErrorStatus(null);
-      setAppliedFeedback(null);
-      setPendingOverwriteConfirm(null);
-      if (!selectedRoutineId) {
-        const defaultId = routines.find(r => !r.isRestDay)?.id || routines[0]?.id || '';
-        if (defaultId) setSelectedRoutineId(defaultId);
-      }
-    } else if (!isOpen && wasOpenRef.current) {
-      wasOpenRef.current = false;
-      setShowInventoryModal(false);
-      setPendingOverwriteConfirm(null);
-      setAppliedFeedback(null);
-      setAdapterError(null);
+    if (!selectedRoutineId && routines.length > 0) {
+      const defaultId = routines.find(r => !r.isRestDay)?.id || routines[0]?.id || '';
+      if (defaultId) setSelectedRoutineId(defaultId);
     }
-  }, [isOpen, routines, selectedRoutineId]);
+  }, [routines, selectedRoutineId]);
 
   // Mark proposal stale (D3) on context changes WITHOUT auto-regenerating
   useEffect(() => {
@@ -265,7 +297,8 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
       return;
     }
 
-    const hasProposal = proposalContextKeyRef.current !== null && state.draftOrigin === 'generated';
+    const hasProposal =
+      proposalContextKeyRef.current !== null && state.draftOrigin === 'generated';
     if (!hasProposal) return;
 
     const changed = proposalContextKeyRef.current !== currentContextKey;
@@ -345,15 +378,60 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
       confirmOverwriteExecutionEvidence
     });
     setGenerationErrorStatus(null);
+    setGenerationErrorMessage(null);
     setAdapterError(null);
     setAppliedFeedback(null);
     setPendingOverwriteConfirm(null);
+  };
+
+  const commitCatalogWod = (
+    draftMetcon: MetconResultLog,
+    confirmOverwriteExecutionEvidence: boolean
+  ) => {
+    proposalContextKeyRef.current = null;
+    dispatch({
+      type: 'SELECT_WOD_CATALOG_METCON',
+      metcon: draftMetcon,
+      confirmOverwriteExecutionEvidence
+    });
+    setGenerationErrorStatus(null);
+    setGenerationErrorMessage(null);
+    setAdapterError(null);
+    setAppliedFeedback(null);
+    setPendingOverwriteConfirm(null);
+  };
+
+  const handleUseCatalogWod = (wod: NavySealWorkout) => {
+    setAdapterError(null);
+    setAppliedFeedback(null);
+    const convertedLog = toNavySealMetconResultLog(wod, variants);
+
+    if (contextMode === 'executed' && state.initialHadExecutionEvidence) {
+      setPendingOverwriteConfirm({
+        kind: 'select_wod',
+        reason: 'execution_evidence',
+        draftMetcon: convertedLog
+      });
+      return;
+    }
+
+    if (state.hasStructuralManualEdits) {
+      setPendingOverwriteConfirm({
+        kind: 'select_wod',
+        reason: 'structural_edits',
+        draftMetcon: convertedLog
+      });
+      return;
+    }
+
+    commitCatalogWod(convertedLog, false);
   };
 
   const handleGenerate = () => {
     if (isGenerating) return;
     setAdapterError(null);
     setAppliedFeedback(null);
+    setGenerationErrorMessage(null);
 
     if (isInventoryBlocked) {
       setGenerationErrorStatus(
@@ -418,7 +496,8 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
       });
 
       if (isIntervalGeneratedMetcon(generated)) {
-        setGenerationErrorStatus('invalid_options');
+        setGenerationErrorStatus(null);
+        setGenerationErrorMessage(INTERVAL_RANDOM_UNSUPPORTED_MESSAGE);
         return;
       }
 
@@ -433,6 +512,18 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
       if (contextMode === 'executed' && state.initialHadExecutionEvidence) {
         setPendingOverwriteConfirm({
           kind: 'generate',
+          reason: 'execution_evidence',
+          generated,
+          draftMetcon,
+          diagnostics
+        });
+        return;
+      }
+
+      if (state.hasStructuralManualEdits) {
+        setPendingOverwriteConfirm({
+          kind: 'generate',
+          reason: 'structural_edits',
           generated,
           draftMetcon,
           diagnostics
@@ -450,7 +541,9 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
 
   const hasValidDraft =
     state.draftMetcon !== null &&
-    (state.lastGeneratedResult === null || state.lastGeneratedResult.status === 'complete');
+    (state.draftOrigin !== 'generated' ||
+      state.lastGeneratedResult === null ||
+      state.lastGeneratedResult.status === 'complete');
 
   const intervalPersistenceBlockedReason = useMemo(
     () => getIntervalPersistenceBlockedReason(state.draftMetcon),
@@ -555,7 +648,8 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
     if (!state.draftMetcon) return;
     setAdapterError(null);
     const currentSessionMetcon = existingMetcon ?? undefined;
-    const isReplacing = state.draftOrigin === 'generated';
+    const isReplacing =
+      state.draftOrigin === 'generated' || state.draftOrigin === 'wod_catalog';
     const res = applyExecutedSessionMetcon({
       currentSessionMetcon,
       draft: state.draftMetcon,
@@ -572,7 +666,10 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
     });
     if (!res.ok) {
       if (res.code === 'execution_evidence_protected') {
-        setPendingOverwriteConfirm({ kind: 'apply_executed' });
+        setPendingOverwriteConfirm({
+          kind: 'apply_executed',
+          reason: 'execution_evidence'
+        });
         return;
       }
       setAdapterError(res.message);
@@ -586,9 +683,13 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
   const handleApplyExecuted = () => {
     if (!state.draftMetcon || !hasValidDraft) return;
     const currentSessionMetcon = existingMetcon ?? undefined;
-    const isReplacing = state.draftOrigin === 'generated';
+    const isReplacing =
+      state.draftOrigin === 'generated' || state.draftOrigin === 'wod_catalog';
     if (isReplacing && hasMetconExecutionEvidence(currentSessionMetcon)) {
-      setPendingOverwriteConfirm({ kind: 'apply_executed' });
+      setPendingOverwriteConfirm({
+        kind: 'apply_executed',
+        reason: 'execution_evidence'
+      });
       return;
     }
     executeApplyToSession(false);
@@ -607,6 +708,13 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
         pendingOverwriteConfirm.diagnostics ?? null,
         true
       );
+      return;
+    }
+    if (
+      pendingOverwriteConfirm.kind === 'select_wod' &&
+      pendingOverwriteConfirm.draftMetcon
+    ) {
+      commitCatalogWod(pendingOverwriteConfirm.draftMetcon, true);
       return;
     }
     if (pendingOverwriteConfirm.kind === 'apply_executed') {
@@ -667,10 +775,14 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
                 <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
                 <div className="space-y-1 min-w-0">
                   <p className="text-xs font-semibold text-amber-200">
-                    La seduta contiene già dati di esecuzione
+                    {pendingOverwriteConfirm.reason === 'structural_edits'
+                      ? 'La bozza corrente contiene modifiche manuali'
+                      : 'La seduta contiene già dati di esecuzione'}
                   </p>
                   <p className="text-xs text-zinc-200 leading-snug">
-                    Confermando sostituirai il Metcon corrente della seduta attiva. I tuoi filtri resteranno invariati.
+                    {pendingOverwriteConfirm.reason === 'structural_edits'
+                      ? 'Confermando sostituirai la bozza modificata con il nuovo Metcon selezionato.'
+                      : 'Confermando sostituirai il Metcon corrente della seduta attiva. I tuoi filtri resteranno invariati.'}
                   </p>
                 </div>
               </div>
@@ -712,6 +824,8 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
                 proposalRevision={state.proposalRevision}
                 isProposalStale={state.isProposalStale}
                 generationErrorStatus={generationErrorStatus}
+                generationErrorMessage={generationErrorMessage}
+                draftOrigin={state.draftOrigin}
                 isInventoryBlocked={isInventoryBlocked}
                 isGenerating={isGenerating}
                 onOpenInventory={() => setShowInventoryModal(true)}
@@ -735,25 +849,12 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
               id={`${navIdPrefix}-panel-catalog`}
               role="tabpanel"
               aria-labelledby={`${navIdPrefix}-tab-catalog`}
-              data-testid="workspace-catalog-placeholder"
-              className="py-10 px-4 text-center space-y-3"
             >
-              <BookOpen className="w-8 h-8 text-zinc-500 mx-auto" aria-hidden="true" />
-              <div className="space-y-1 max-w-xs mx-auto">
-                <h3 className="text-sm font-semibold text-white">
-                  Catalogo WOD non ancora integrato in questa vista
-                </h3>
-                <p className="text-xs text-zinc-400 leading-relaxed">
-                  Puoi tornare alla generazione in qualsiasi momento: la tua proposta e i tuoi filtri restano conservati.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={returnToGenerate}
-                className="min-h-[44px] px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700 text-xs font-semibold transition-colors"
-              >
-                Torna a Genera
-              </button>
+              <MetconCatalogPanel
+                draftMetcon={state.draftMetcon}
+                draftOrigin={state.draftOrigin}
+                onUseWod={handleUseCatalogWod}
+              />
             </div>
           )}
 
@@ -771,7 +872,7 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
                   Creazione e modifica manuale non ancora integrate in questa vista
                 </h3>
                 <p className="text-xs text-zinc-400 leading-relaxed">
-                  Puoi tornare alla generazione in qualsiasi momento: la tua proposta e i tuoi filtri restano conservati.
+                  Puoi tornare alla generazione o al catalogo in qualsiasi momento: la tua selezione e i tuoi filtri restano conservati.
                 </p>
               </div>
               <button
@@ -809,5 +910,44 @@ export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = ({
         onClose={() => setShowInventoryModal(false)}
       />
     </>
+  );
+};
+
+/**
+ * Outer lifecycle wrapper ensuring reducer state, refs, and confirmations reset cleanly
+ * when reopening the modal (`false -> true`) or switching external context identity
+ * (`contextMode`, `routine.id`, `session.id`, `existingMetconId`, `existingMetcon`, `initialTab`),
+ * without resetting during normal tab switches, filter/option edits, or inventory updates.
+ */
+export const MetconWorkspaceModal: React.FC<MetconWorkspaceModalProps> = props => {
+  const {
+    isOpen,
+    contextMode = 'standalone',
+    routine,
+    session,
+    existingMetcon = null,
+    existingMetconId,
+    initialTab
+  } = props;
+
+  const existingMetconKey = useMemo(
+    () => buildExistingMetconIdentityKey(existingMetcon),
+    [existingMetcon]
+  );
+
+  const workspaceScopeKey = `${contextMode}|r:${routine?.id ?? ''}|s:${session?.id ?? ''}|em:${existingMetconId ?? ''}|tab:${initialTab ?? ''}|ex:${existingMetconKey}`;
+
+  const openCycleRef = useRef(0);
+  const prevIsOpenRef = useRef(false);
+  if (isOpen && !prevIsOpenRef.current) {
+    openCycleRef.current += 1;
+  }
+  prevIsOpenRef.current = isOpen;
+
+  return (
+    <MetconWorkspaceModalContent
+      key={`${openCycleRef.current}::${workspaceScopeKey}`}
+      {...props}
+    />
   );
 };

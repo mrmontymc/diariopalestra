@@ -52,6 +52,8 @@ export interface MetconGeneratePanelProps {
   proposalRevision: number;
   isProposalStale: boolean;
   generationErrorStatus: string | null;
+  generationErrorMessage?: string | null;
+  draftOrigin?: string;
   isInventoryBlocked: boolean;
   isGenerating: boolean;
   onOpenInventory: () => void;
@@ -244,6 +246,8 @@ export const MetconGeneratePanel: React.FC<MetconGeneratePanelProps> = ({
   proposalRevision,
   isProposalStale,
   generationErrorStatus,
+  generationErrorMessage = null,
+  draftOrigin,
   isInventoryBlocked,
   isGenerating,
   onOpenInventory,
@@ -272,9 +276,18 @@ export const MetconGeneratePanel: React.FC<MetconGeneratePanelProps> = ({
   );
 
   const maxDurationMin = resolveInitialMaxMetconDurationMin();
-  const errorFeedback = generationErrorStatus
-    ? formatMetconGenerationFeedback(generationErrorStatus)
-    : null;
+  const errorFeedback = generationErrorMessage
+    ? {
+        status: 'invalid_options' as const,
+        isError: true,
+        title: 'Formato non gestito in questa vista',
+        message: generationErrorMessage,
+        tone: 'warning' as const,
+        requiresInventoryConfiguration: false
+      }
+    : generationErrorStatus
+      ? formatMetconGenerationFeedback(generationErrorStatus)
+      : null;
 
   const hasCompleteProposal =
     draftMetcon !== null &&
@@ -659,7 +672,10 @@ export const MetconGeneratePanel: React.FC<MetconGeneratePanelProps> = ({
               data-testid="workspace-proposal-meta"
               className="text-xs font-medium text-zinc-400 tabular-nums"
             >
-              {proposalMeta.metaParts.join(' · ')}
+              {[
+                ...(draftOrigin === 'wod_catalog' ? ['Dal catalogo WOD'] : []),
+                ...proposalMeta.metaParts
+              ].join(' · ')}
             </div>
             <h3 className="text-base font-bold text-white leading-snug">
               {draftMetcon.title}
