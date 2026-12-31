@@ -18,7 +18,7 @@
 
 import type {
   ExerciseVariant,
-  LegacyMetconProtocolType,
+  MetconCatalogAllowedFormat,
   MetconConfig,
   MetconEligibilityRestriction,
   MetconEnvironmentRequirement,
@@ -86,7 +86,7 @@ interface RoutineMetconMetadataSnapshot {
   readonly technicalComplexity: MetconExerciseMetadata['technicalComplexity'];
   readonly eligibility: MetconExerciseMetadata['eligibility'];
   readonly eligibilityRestrictions: readonly MetconEligibilityRestriction[] | undefined;
-  readonly allowedFormats: readonly LegacyMetconProtocolType[] | undefined;
+  readonly allowedFormats: readonly MetconCatalogAllowedFormat[] | undefined;
   readonly prescriptions: readonly Readonly<MetconPrescriptionRange>[] | undefined;
   readonly loadMode: MetconExerciseMetadata['loadMode'] | undefined;
   readonly equipmentRequirements: readonly (readonly MetconEquipmentToken[])[] | undefined;

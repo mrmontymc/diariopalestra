@@ -2676,7 +2676,7 @@ describe('M.4.3.4-B1B — Hard Filter Policy Unification & Direct-Caller Integri
     });
     expect(explicitFalse.tuples).toEqual([]);
 
-    // Opt-in con target 0 e formato interval: solo le 3 cardio ammesse da D1-A, nessuna tupla vuota
+    // Opt-in con target 0 e formato interval: le 7 cardio ammesse da D1-A + METCON-CATALOG-1B, nessuna tupla vuota
     const monoCardioOptional = generateCandidateSpaceWithDiagnostics({
       functionalCandidates: pools.functionalCandidates,
       cardioCandidates: pools.cardioCandidates,
@@ -2688,17 +2688,21 @@ describe('M.4.3.4-B1B — Hard Filter Policy Unification & Direct-Caller Integri
         seed: 'mono_cardio_opt_in',
       },
     });
-    expect(monoCardioOptional.tuples).toHaveLength(3);
+    expect(monoCardioOptional.tuples).toHaveLength(7);
     expect(monoCardioOptional.diagnostics.boundedFunctionalPoolCount).toBe(0);
-    expect(monoCardioOptional.diagnostics.boundedCardioPoolCount).toBe(3);
+    expect(monoCardioOptional.diagnostics.boundedCardioPoolCount).toBe(7);
     for (const tuple of monoCardioOptional.tuples) {
       expect(tuple.functionals).toEqual([]);
       expect(tuple.cardio?.isCardio).toBe(true);
     }
     expect(monoCardioOptional.tuples.map(t => t.cardio?.variantId).sort()).toEqual([
       'air_bike',
+      'curved_treadmill',
       'jump_rope_du',
       'shuttle_run_metcon',
+      'skierg',
+      'tapis_salita_camminata',
+      'vogatore_metcon',
     ]);
 
     // prohibited blocca sempre mono-cardio

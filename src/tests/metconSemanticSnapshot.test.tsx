@@ -1028,3 +1028,130 @@ describe('C.8.2-D.3.2: Consolidamento della classificazione S1/S2/S3 e validazio
     }
   });
 });
+
+describe('METCON-CATALOG-1B — Snapshot S1-R Strategy S-A (proiezione allowedFormats legacy)', () => {
+  const GROUP_A_IDS = [
+    'vogatore_metcon',
+    'skierg',
+    'tapis_salita_camminata',
+    'curved_treadmill',
+    'dball_carry',
+    'farmer_walk',
+  ] as const;
+
+  it('1. variante con allowedFormats solo legacy produce snapshot identico senza alterazioni', () => {
+    const legacyOnly = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'tapis_roulant')!;
+    expect(legacyOnly.metconMetadata?.allowedFormats).toEqual([
+      'amrap',
+      'for_time',
+      'rounds_cap',
+      'emom',
+    ]);
+
+    const snap = buildMetconMovementSemanticSnapshot({
+      variantId: legacyOnly.id,
+      name: legacyOnly.name,
+      variants: INITIAL_EXERCISE_VARIANTS,
+    });
+
+    expect(snap.variantResolved).toBe(true);
+    expect(snap.formulaVersion).toBe(1);
+    if (snap.variantResolved) {
+      expect(snap.allowedFormats).toEqual(['amrap', 'for_time', 'rounds_cap', 'emom']);
+    }
+    expect(validateMetconMovementSemanticSnapshot(snap, 'legacy_only')).toBeNull();
+    expect(classifyMetconMovementSemanticSnapshot(snap).category).toBe('S1-R');
+  });
+
+  it('2. variante con allowedFormats legacy + interval proietta solo i formati legacy nello snapshot S1-R', () => {
+    for (const id of GROUP_A_IDS) {
+      const variant = INITIAL_EXERCISE_VARIANTS.find(v => v.id === id)!;
+      expect(variant.metconMetadata?.allowedFormats).toContain('interval');
+
+      const snap = buildMetconMovementSemanticSnapshot({
+        variantId: variant.id,
+        name: variant.name,
+        variants: INITIAL_EXERCISE_VARIANTS,
+      });
+
+      expect(snap.formulaVersion).toBe(1);
+      expect(snap.variantResolved).toBe(true);
+      if (snap.variantResolved) {
+        expect(snap.allowedFormats).toEqual(['amrap', 'for_time', 'rounds_cap', 'emom']);
+        expect(snap.allowedFormats).not.toContain('interval');
+      }
+      expect(validateMetconMovementSemanticSnapshot(snap, `snap_${id}`)).toBeNull();
+      const cls = classifyMetconMovementSemanticSnapshot(snap);
+      expect(cls.status).toBe('resolved');
+      expect(cls.category).toBe('S1-R');
+    }
+  });
+
+  it('3. variante con allowedFormats = ["interval"]-only emette allowedFormats undefined nello snapshot S1-R', () => {
+    const base = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'vogatore_metcon')!;
+    const intervalOnlyVariant: ExerciseVariant = {
+      ...base,
+      id: 'custom_interval_only_rowing',
+      name: 'Custom Interval Only Row',
+      metconMetadata: {
+        ...base.metconMetadata!,
+        allowedFormats: ['interval'],
+      },
+    };
+
+    const snap = buildMetconMovementSemanticSnapshot({
+      variantId: intervalOnlyVariant.id,
+      name: intervalOnlyVariant.name,
+      variants: [intervalOnlyVariant],
+    });
+
+    expect(snap.formulaVersion).toBe(1);
+    expect(snap.variantResolved).toBe(true);
+    if (snap.variantResolved) {
+      expect(snap.allowedFormats).toBeUndefined();
+    }
+    expect(validateMetconMovementSemanticSnapshot(snap, 'interval_only')).toBeNull();
+    expect(classifyMetconMovementSemanticSnapshot(snap).category).toBe('S1-R');
+  });
+
+  it('4. S1-U e S2 restano invariati e gli snapshot legacy non vengono reinterpretati retroattivamente né il catalogo viene mutato', () => {
+    const catalogSnapshotBefore = JSON.stringify(
+      GROUP_A_IDS.map(id => INITIAL_EXERCISE_VARIANTS.find(v => v.id === id))
+    );
+
+    // S1-U preservato
+    const unresolved = buildUnresolvedMetconMovementSnapshot({
+      originalVariantId: 'missing_custom_id',
+      originalName: 'Custom Mancante',
+    });
+    expect(validateMetconMovementSemanticSnapshot(unresolved, 's1u')).toBeNull();
+    expect(classifyMetconMovementSemanticSnapshot(unresolved).category).toBe('S1-U');
+
+    // S2 preservato
+    expect(classifyMetconMovementSemanticSnapshot(undefined).category).toBe('S2');
+
+    // Snapshot S1-R legacy preesistente non viene alterato retroattivamente
+    const legacySnapshot: ResolvedMetconMovementSemanticSnapshot = {
+      formulaVersion: 1,
+      variantResolved: true,
+      resolvedVariantId: 'vogatore_metcon',
+      originalName: 'Vogatore (storico)',
+      category: 'cardio',
+      equipment: 'vogatore',
+      primaryMuscleGroup: 'full',
+      allowedFormats: ['amrap', 'for_time'],
+    };
+    const clsLegacy = classifyMetconMovementSemanticSnapshot(legacySnapshot);
+    expect(clsLegacy.category).toBe('S1-R');
+    if (clsLegacy.status === 'resolved') {
+      expect(clsLegacy.snapshot.allowedFormats).toEqual(['amrap', 'for_time']);
+    }
+
+    // Nessuna mutazione sul catalogo INITIAL_EXERCISE_VARIANTS
+    const catalogSnapshotAfter = JSON.stringify(
+      GROUP_A_IDS.map(id => INITIAL_EXERCISE_VARIANTS.find(v => v.id === id))
+    );
+    expect(catalogSnapshotAfter).toBe(catalogSnapshotBefore);
+  });
+});
+

@@ -18,6 +18,7 @@ import type {
   MetconEngineContext,
   MetconEngineDiagnostic,
 } from '../types/metconEngine';
+import type { LegacyMetconProtocolType } from '../types/workout';
 import {
   VALID_METCON_FORMAT_SET,
   VALID_MOVEMENT_PATTERN_SET,
@@ -494,7 +495,9 @@ function isValidMetconSection(value: unknown): boolean {
     value.movements.every(isValidMetconMovement) &&
     isNullableString(value.title) &&
     (value.type === null ||
-      (typeof value.type === 'string' && VALID_METCON_FORMAT_SET.has(value.type as never))) &&
+      (typeof value.type === 'string' &&
+        (VALID_METCON_FORMAT_SET.has(value.type as LegacyMetconProtocolType) ||
+          value.type === 'interval'))) &&
     isFiniteNumber(value.movementsCount) &&
     isNullableFiniteNumber(value.roundsCompleted) &&
     isNullableFiniteNumber(value.partialReps) &&

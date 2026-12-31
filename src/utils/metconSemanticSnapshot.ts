@@ -173,10 +173,15 @@ export function buildMetconMovementSemanticSnapshot(params: {
       normalized.metadata?.eligibilityRestrictions && normalized.metadata.eligibilityRestrictions.length > 0
         ? [...normalized.metadata.eligibilityRestrictions]
         : undefined,
-    allowedFormats:
-      normalized.metadata?.allowedFormats && normalized.metadata.allowedFormats.length > 0
-        ? [...normalized.metadata.allowedFormats]
-        : undefined,
+    allowedFormats: (() => {
+      const legacyFormats = normalized.metadata?.allowedFormats?.filter(
+        (fmt): fmt is LegacyMetconProtocolType =>
+          VALID_ALLOWED_FORMATS.has(fmt as LegacyMetconProtocolType)
+      );
+      return legacyFormats && legacyFormats.length > 0
+        ? [...legacyFormats]
+        : undefined;
+    })(),
     eligibilityNotes: normalized.metadata?.eligibilityNotes ? normalized.metadata.eligibilityNotes : undefined,
     prescriptions:
       normalized.metadata?.prescriptions && normalized.metadata.prescriptions.length > 0

@@ -17,6 +17,7 @@ import {
 import { buildIntervalExecutionPlan } from '../utils/intervalEngine';
 import {
   generateRandomMetcon,
+  isIntervalGeneratedMetcon,
   toMetconConfig,
   toMetconResultLog,
   type AnyGeneratedMetcon,
@@ -821,3 +822,168 @@ describe('M.4.3.4-R5.2.2-E1 — INTERVAL Persistence Adapters & Backup V2 Round-
     }
   });
 });
+
+describe('METCON-CATALOG-1B — §5.4 Backup V2 roundtrip con varianti INTERVAL e snapshot S1-R Strategy S-A', () => {
+  it('esporta e re-importa in BACKUP_SCHEMA_VERSION = 2 varianti con interval + routine/sessione INTERVAL con snapshot S1-R proiettati e record legacy invariati', () => {
+    expect(BACKUP_SCHEMA_VERSION).toBe(2);
+
+    const fullGym = createMetconInventoryFromPreset('full_gym');
+    const vogatore = getVariant('vogatore_metcon');
+    const farmerWalk = getVariant('farmer_walk');
+    const airSquat = getVariant('air_squat');
+
+    // Costruzione configurazione e log INTERVAL deterministico sulle nuove varianti Gruppo A
+    const gen = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'interval',
+      functionalCount: 1,
+      cardioPolicy: 'required',
+      seed: 'cat1b-backup-v2-roundtrip',
+      inventory: fullGym,
+      variants: [vogatore, farmerWalk, airSquat],
+      intervalOptions: {
+        rounds: 3,
+        repeatMode: 'full_sequence',
+        restMode: 'after_sequence',
+        restAfterSequenceSec: 15,
+        prescriptionUnitMode: 'timed_only'
+      }
+    });
+    expect(gen.status).toBe('complete');
+    if (gen.status !== 'complete' || !isIntervalGeneratedMetcon(gen)) return;
+
+    const cfg = toMetconConfig(gen, [vogatore, farmerWalk, airSquat]);
+    expect(cfg.type).toBe('interval');
+    for (const mov of cfg.movements) {
+      expect(mov.semanticSnapshot?.variantResolved).toBe(true);
+      if (mov.semanticSnapshot?.variantResolved && mov.semanticSnapshot.allowedFormats) {
+        expect(mov.semanticSnapshot.allowedFormats).not.toContain('interval');
+      }
+    }
+
+    const resultLog = toMetconResultLog(gen, [vogatore, farmerWalk, airSquat]);
+    resultLog.roundsCompleted = 3;
+    resultLog.elapsedTimeSec = cfg.durationSec;
+    resultLog.executionStatus = 'completed';
+
+    const intervalRoutine: WorkoutRoutine = {
+      ...DEFAULT_WEEKLY_ROUTINES[0],
+      id: 'routine_cat1b_interval',
+      title: 'Routine CAT-1B Interval',
+      metcon: cfg
+    };
+
+    const sessionWithIntervalAndLegacy: WorkoutSessionLog[] = [
+      {
+        id: 'session_cat1b_interval',
+        routineId: intervalRoutine.id,
+        routineTitle: intervalRoutine.title,
+        dayKey: 'lun',
+        date: '2026-12-31T10:00:00.000Z',
+        startTime: 1_800_000_000_000,
+        endTime: 1_800_001_000_000,
+        durationSec: 1000,
+        completed: true,
+        exerciseLogs: [],
+        totalActualRestSec: 0,
+        averageRestSec: 0,
+        restPeriods: [],
+        metconLog: resultLog
+      },
+      {
+        id: 'session_cat1b_legacy_s2',
+        routineId: DEFAULT_WEEKLY_ROUTINES[0].id,
+        routineTitle: DEFAULT_WEEKLY_ROUTINES[0].title,
+        dayKey: 'mar',
+        date: '2026-11-15T10:00:00.000Z',
+        startTime: 1_795_000_000_000,
+        endTime: 1_795_000_900_000,
+        durationSec: 900,
+        completed: true,
+        exerciseLogs: [],
+        totalActualRestSec: 0,
+        averageRestSec: 0,
+        restPeriods: [],
+        metconLog: {
+          title: 'Legacy AMRAP S2',
+          type: 'amrap',
+          roundsCompleted: 4,
+          partialReps: 0,
+          elapsedTimeSec: 600,
+          sensations: '',
+          executionStatus: 'completed',
+          movements: [
+            {
+              variantId: 'vogatore_metcon',
+              name: 'Vogatore Storico',
+              repsOrDist: '250 m'
+            }
+          ]
+        }
+      }
+    ];
+
+    const exported = createBackupExport({
+      routines: [intervalRoutine, ...DEFAULT_WEEKLY_ROUTINES.slice(1)],
+      variants: INITIAL_EXERCISE_VARIANTS,
+      variantWeights: {},
+      sessionLogs: sessionWithIntervalAndLegacy,
+      activeSession: null,
+      userProfile: defaultFallbacks.userProfile,
+      preferences: {
+        uiTheme: 'dark',
+        playedVolleyballFriday: false,
+        prsResetAt: null,
+        metconInventory: fullGym
+      },
+      progressions: { activeProgression: null }
+    });
+    expect(exported.ok).toBe(true);
+    if (!exported.ok) return;
+
+    const parsed = validateAndParseBackup(exported.json, defaultFallbacks);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    // Varianti esportate/re-importate mantengono allowedFormats con 'interval' e tutti gli altri metadati intatti
+    const restoredVogatore = parsed.payload.backup.data.variants.find(v => v.id === 'vogatore_metcon')!;
+    expect(restoredVogatore.metconMetadata?.allowedFormats).toEqual([
+      'amrap',
+      'for_time',
+      'rounds_cap',
+      'emom',
+      'interval'
+    ]);
+    expect(restoredVogatore.metconMetadata?.laterality).toBe('bilateral');
+    expect(restoredVogatore.metconMetadata?.equipmentRequirements).toEqual([['vogatore']]);
+
+    const restoredFarmer = parsed.payload.backup.data.variants.find(v => v.id === 'farmer_walk')!;
+    expect(restoredFarmer.metconMetadata?.allowedFormats).toContain('interval');
+    expect(restoredFarmer.metconMetadata?.environmentRequirements).toEqual(['linear_space']);
+
+    // Snapshot S1-R della routine e della sessione restano S1-R validi con allowedFormats proiettati
+    const restoredMovs = parsed.payload.backup.data.routines[0].metcon?.movements ?? [];
+    expect(restoredMovs.length).toBeGreaterThan(0);
+    for (const mov of restoredMovs) {
+      const cls = classifyMetconMovementSemanticSnapshot(mov.semanticSnapshot);
+      expect(cls.category).toBe('S1-R');
+    }
+
+    // Record legacy S2 non viene alterato
+    const restoredLegacySession = parsed.payload.backup.data.sessionLogs.find(
+      s => s.id === 'session_cat1b_legacy_s2'
+    )!;
+    expect(restoredLegacySession.metconLog?.movements[0].semanticSnapshot).toBeUndefined();
+    expect(
+      classifyMetconMovementSemanticSnapshot(restoredLegacySession.metconLog?.movements[0].semanticSnapshot)
+        .category
+    ).toBe('S2');
+
+    // Esecuzione restore su storage in memoria
+    const memStorage = createMemStorage();
+    const restoreRes = executeBackupRestore(parsed.payload, memStorage);
+    expect(restoreRes.ok).toBe(true);
+    expect(memStorage.getItem(STORAGE_KEYS.VARIANTS)).toBeTruthy();
+  });
+});
+

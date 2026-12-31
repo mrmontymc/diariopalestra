@@ -704,28 +704,49 @@ describe('FASE M.1 — Arricchimento catalogo esercizi e modellazione dominio ME
     expect(`${jumpRope.name} ${jumpRope.notes || ''} ${jumpRope.metconMetadata?.eligibilityNotes || ''}`).toMatch(/corda/i);
     expect(`${jumpRope.name} ${jumpRope.notes || ''} ${jumpRope.metconMetadata?.eligibilityNotes || ''}`).not.toMatch(/single under|singol/i);
 
-    // CAT-005: compatibilità esplicita con Tabata sulle sole varianti eligible incompatibili
-    const expectedTabataExcludedIds = [
-      // Carries
+    // CAT-005 + METCON-CATALOG-1B: compatibilità esplicita con Tabata sulle sole varianti eligible incompatibili
+    const expectedIntervalAdmittedTabataExcludedIds = [
+      // Carries ammessi a INTERVAL (METCON-CATALOG-1B Gruppo A)
       'farmer_walk',
-      'farmer_walk_suitcase',
-      'farmer_walk_rack',
       'dball_carry',
-      // Ciclici lunghi / prescrizioni minime incompatibili con 20s
+      // Ciclici ammessi a INTERVAL (METCON-CATALOG-1B Gruppo A)
       'vogatore_metcon',
       'skierg',
-      'tapis_roulant',
       'tapis_salita_camminata',
       'curved_treadmill',
+    ];
+
+    const expectedIntervalAndTabataExcludedIds = [
+      // Carries esclusi da INTERVAL (Gruppo B)
+      'farmer_walk_suitcase',
+      'farmer_walk_rack',
+      // Ciclici esclusi da INTERVAL (Gruppo B)
+      'tapis_roulant',
       'air_runner',
       'corsa_libera',
-      // Movimenti composti lenti / bilanciere pesante in ciclaggio
+      // Movimenti composti lenti / bilanciere pesante in ciclaggio (Gruppo B)
       'man_makers_db',
       'devil_press',
       'thruster_bilanciere',
     ];
 
-    for (const id of expectedTabataExcludedIds) {
+    for (const id of expectedIntervalAdmittedTabataExcludedIds) {
+      const v = byId(id);
+      expect(v.metconMetadata?.eligibility, `${id} resta eligible`).toBe('eligible');
+      expect(v.metconMetadata?.allowedFormats, `${id} allowedFormats`).toEqual([
+        'amrap',
+        'for_time',
+        'rounds_cap',
+        'emom',
+        'interval',
+      ]);
+      expect(isVariantMetconAutoEligible(v, { format: 'tabata' }), `${id} escluso da tabata`).toBe(false);
+      for (const fmt of ['amrap', 'for_time', 'rounds_cap', 'emom', 'interval'] as const) {
+        expect(isVariantMetconAutoEligible(v, { format: fmt }), `${id} ammesso in ${fmt}`).toBe(true);
+      }
+    }
+
+    for (const id of expectedIntervalAndTabataExcludedIds) {
       const v = byId(id);
       expect(v.metconMetadata?.eligibility, `${id} resta eligible`).toBe('eligible');
       expect(v.metconMetadata?.allowedFormats, `${id} allowedFormats`).toEqual([
@@ -735,6 +756,7 @@ describe('FASE M.1 — Arricchimento catalogo esercizi e modellazione dominio ME
         'emom',
       ]);
       expect(isVariantMetconAutoEligible(v, { format: 'tabata' }), `${id} escluso da tabata`).toBe(false);
+      expect(isVariantMetconAutoEligible(v, { format: 'interval' }), `${id} escluso da interval`).toBe(false);
       for (const fmt of ['amrap', 'for_time', 'rounds_cap', 'emom'] as const) {
         expect(isVariantMetconAutoEligible(v, { format: fmt }), `${id} ammesso in ${fmt}`).toBe(true);
       }

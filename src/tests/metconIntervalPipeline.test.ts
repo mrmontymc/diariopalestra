@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
+import { ALL_CROSSFIT_WODS, NAVY_SEAL_WORKOUTS } from '../data/navySealWorkouts';
 import type { MetconIntervalSequenceSpec } from '../types/metconDomain';
 import type { MetconIntervalOptions } from '../types/metconEngine';
 import type { ExerciseVariant, MetconMovementItem } from '../types/workout';
@@ -574,11 +575,11 @@ describe('M.4.3.4-R5.2.2-C — Interval Validation, Cache Key, Global Budget 64 
         seed: 'd1a-check'
       });
 
-      // Inject legacy-only vogatore_metcon (allowedFormats excludes 'interval')
-      const legacyRowVariant = getVariant('vogatore_metcon');
-      const legacyRowMov: MetconMovementItem = {
-        variantId: 'vogatore_metcon',
-        name: legacyRowVariant.name,
+      // Inject legacy-only tapis_roulant (Gruppo B: allowedFormats excludes 'interval')
+      const legacyTreadmillVariant = getVariant('tapis_roulant');
+      const legacyTreadmillMov: MetconMovementItem = {
+        variantId: 'tapis_roulant',
+        name: legacyTreadmillVariant.name,
         repsOrDist: '30 sec',
         prescriptionUnit: 'secondi',
         durationSec: 30
@@ -587,11 +588,11 @@ describe('M.4.3.4-R5.2.2-C — Interval Validation, Cache Key, Global Budget 64 
         ...base.composed.intervalSequence,
         stations: [
           {
-            id: 'st_bad_row',
+            id: 'st_bad_treadmill',
             order: 0,
             completionTrigger: 'duration',
             workSec: 30,
-            movements: [legacyRowMov]
+            movements: [legacyTreadmillMov]
           },
           {
             ...base.composed.intervalSequence.stations[1],
@@ -606,15 +607,15 @@ describe('M.4.3.4-R5.2.2-C — Interval Validation, Cache Key, Global Budget 64 
       const injectedLegacyRow = validateGeneratedMetcon(
         {
           ...base.candidate,
-          cardioMovement: legacyRowMov,
-          allMovements: [legacyRowMov, ...base.candidate.functionalMovements],
+          cardioMovement: legacyTreadmillMov,
+          allMovements: [legacyTreadmillMov, ...base.candidate.functionalMovements],
           intervalSequence: badSeq,
           intervalDurationSummary: badPlan.value.durationSummary
         },
         {
           expectedFormat: 'interval',
           hardFilterContext: { inventory: fullGym, format: 'interval', allowConditional: false },
-          sourceVariants: [legacyRowVariant, getVariant('air_squat')],
+          sourceVariants: [legacyTreadmillVariant, getVariant('air_squat')],
           intervalOptions: options,
           precomputedIntervalPlan: badPlan.value
         }
@@ -2221,3 +2222,173 @@ describe('M.4.3.4-R5.2.2-C — Interval Validation, Cache Key, Global Budget 64 
     });
   });
 });
+
+describe('METCON-CATALOG-1B — §5.6 Generatore e Composer INTERVAL con le 6 nuove varianti Gruppo A', () => {
+  const GROUP_A_IDS = [
+    'vogatore_metcon',
+    'skierg',
+    'tapis_salita_camminata',
+    'curved_treadmill',
+    'dball_carry',
+    'farmer_walk'
+  ] as const;
+
+  const FORBIDDEN_IDS = new Set([
+    'air_runner',
+    'tapis_roulant',
+    'corsa_libera',
+    'farmer_walk_suitcase',
+    'farmer_walk_rack',
+    'thruster_bilanciere',
+    'devil_press',
+    'man_makers_db',
+    'thruster_kettlebell',
+    'kettlebell_clean_jerk',
+    'sandbag_clean',
+    ...INITIAL_EXERCISE_VARIANTS.filter(v => v.metconMetadata?.eligibility === 'conditional').map(v => v.id)
+  ]);
+
+  it('generateRandomMetcon(preferredType: "interval") su catalogo completo seleziona anche le nuove varianti Gruppo A, rispetta determinismo, limiti, D2 e zero kg prescritti', () => {
+    const selectedGroupAIds = new Set<string>();
+
+    for (let i = 1; i <= 10; i++) {
+      const seed = `cat1b-gen-full-${i}`;
+      const resA = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        cardioPolicy: 'optional',
+        seed,
+        inventory: fullGym,
+        variants: INITIAL_EXERCISE_VARIANTS,
+        intervalOptions: {
+          rounds: 3,
+          repeatMode: 'full_sequence',
+          restMode: 'after_sequence',
+          restAfterSequenceSec: 15,
+          prescriptionUnitMode: 'timed_if_available'
+        }
+      });
+      expect(resA.status).toBe('complete');
+      if (resA.status !== 'complete' || !isIntervalGeneratedMetcon(resA)) continue;
+
+      if (i <= 3) {
+        const resB = generateRandomMetcon({
+          mode: 'standalone',
+          preferredType: 'interval',
+          cardioPolicy: 'optional',
+          seed,
+          inventory: fullGym,
+          variants: INITIAL_EXERCISE_VARIANTS,
+          intervalOptions: {
+            rounds: 3,
+            repeatMode: 'full_sequence',
+            restMode: 'after_sequence',
+            restAfterSequenceSec: 15,
+            prescriptionUnitMode: 'timed_if_available'
+          }
+        });
+        expect(resB.status).toBe('complete');
+        if (resB.status === 'complete' && isIntervalGeneratedMetcon(resB)) {
+          expect({ ...resA, id: 'deterministic' }).toEqual({ ...resB, id: 'deterministic' });
+        }
+      }
+
+      expect(resA.allMovements.length).toBeLessThanOrEqual(6);
+      if (resA.durationMin !== null) {
+        expect(resA.durationMin).toBeLessThanOrEqual(35);
+      }
+      if (resA.intervalDurationSummary?.durationEvaluability === 'evaluable') {
+        expect(resA.isPersistableToRoutine).toBe(true);
+      }
+
+      for (const mov of resA.allMovements) {
+        expect(mov.weightKg).toBeUndefined();
+        if (mov.variantId) {
+          expect(FORBIDDEN_IDS.has(mov.variantId)).toBe(false);
+          if ((GROUP_A_IDS as readonly string[]).includes(mov.variantId)) {
+            selectedGroupAIds.add(mov.variantId);
+          }
+        }
+      }
+    }
+
+    // Almeno due varianti del Gruppo A vengono effettivamente selezionate nel pool completo
+    expect(selectedGroupAIds.size).toBeGreaterThanOrEqual(2);
+
+    // Verifica generazione timed_only valutabile & persistibile D2 sulle 6 varianti Gruppo A
+    const groupAVariants = GROUP_A_IDS.map(id => getVariant(id));
+    const timedGen = generateRandomMetcon({
+      mode: 'standalone',
+      preferredType: 'interval',
+      functionalCount: 2,
+      cardioPolicy: 'required',
+      seed: 'cat1b-timed-group-a-d2',
+      inventory: fullGym,
+      variants: groupAVariants,
+      intervalOptions: {
+        rounds: 3,
+        repeatMode: 'full_sequence',
+        restMode: 'after_sequence',
+        restAfterSequenceSec: 15,
+        prescriptionUnitMode: 'timed_only'
+      }
+    });
+    expect(timedGen.status).toBe('complete');
+    if (timedGen.status === 'complete' && isIntervalGeneratedMetcon(timedGen)) {
+      expect(timedGen.intervalDurationSummary?.durationEvaluability).toBe('evaluable');
+      expect(timedGen.isPersistableToRoutine).toBe(true);
+      expect(timedGen.durationMin ?? 0).toBeLessThanOrEqual(35);
+      expect(timedGen.allMovements.length).toBeLessThanOrEqual(6);
+      for (const mov of timedGen.allMovements) {
+        expect(mov.weightKg).toBeUndefined();
+      }
+    }
+
+    // Verifica benchmark WODs intatti
+    for (const wod of [...NAVY_SEAL_WORKOUTS, ...ALL_CROSSFIT_WODS]) {
+      expect(wod.type).not.toBe('interval');
+    }
+  });
+
+  it('metconIntervalComposer accetta direttamente gli IntervalComposerCandidate adattati delle 6 varianti Gruppo A senza bypass', () => {
+    const pools = adaptMetconCandidatePools(INITIAL_EXERCISE_VARIANTS, {
+      format: 'interval'
+    });
+
+    const carries = ['dball_carry', 'farmer_walk'].map(id => {
+      const c = pools.functionalCandidates.find(cand => cand.variantId === id)!;
+      expect(c).toBeDefined();
+      return toIntervalComposerCandidate(c);
+    });
+    const cardios = ['vogatore_metcon', 'skierg', 'tapis_salita_camminata', 'curved_treadmill'].map(id => {
+      const c = pools.cardioCandidates.find(cand => cand.variantId === id)!;
+      expect(c).toBeDefined();
+      return toIntervalComposerCandidate(c);
+    });
+
+    const composed = composeIntervalSequence({
+      functionalCandidates: carries,
+      cardioCandidates: cardios,
+      seed: 'cat1b-composer-direct',
+      options: {
+        rounds: 3,
+        repeatMode: 'full_sequence',
+        restMode: 'after_sequence',
+        restAfterSequenceSec: 15,
+        prescriptionUnitMode: 'timed_only'
+      },
+      sourceVariants: INITIAL_EXERCISE_VARIANTS
+    });
+
+    expect(composed.ok).toBe(true);
+    if (!composed.ok) return;
+    expect(composed.durationSummary.durationEvaluability).toBe('evaluable');
+    expect(composed.intervalSequence.stations.length).toBeGreaterThanOrEqual(2);
+    for (const st of composed.intervalSequence.stations) {
+      for (const mov of st.movements) {
+        expect(mov.weightKg).toBeUndefined();
+      }
+    }
+  });
+});
+

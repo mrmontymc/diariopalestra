@@ -1002,7 +1002,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       axialLoad: 'none',
       technicalComplexity: 'beginner',
       eligibility: 'eligible',
-      allowedFormats: ['amrap', 'for_time', 'rounds_cap', 'emom'],
+      allowedFormats: ['amrap', 'for_time', 'rounds_cap', 'emom', 'interval'],
       prescriptions: [
         { unit: 'metri', min: 200, max: 1000 },
         { unit: 'calorie', min: 10, max: 30 },
@@ -1062,7 +1062,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       axialLoad: 'none',
       technicalComplexity: 'beginner',
       eligibility: 'eligible',
-      allowedFormats: ['amrap', 'for_time', 'rounds_cap', 'emom'],
+      allowedFormats: ['amrap', 'for_time', 'rounds_cap', 'emom', 'interval'],
       prescriptions: [
         { unit: 'metri', min: 150, max: 800 },
         { unit: 'calorie', min: 8, max: 25 },
@@ -1128,7 +1128,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       technicalComplexity: 'beginner',
       eligibility: 'eligible',
       eligibilityRestrictions: ['high_impact_excluded_post_fatigue'],
-      allowedFormats: ['amrap', 'for_time', 'rounds_cap', 'emom'],
+      allowedFormats: ['amrap', 'for_time', 'rounds_cap', 'emom', 'interval'],
       prescriptions: [
         { unit: 'calorie', min: 10, max: 25 },
         { unit: 'metri', min: 150, max: 600 },
@@ -1845,7 +1845,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       axialLoad: 'moderate',
       technicalComplexity: 'beginner',
       eligibility: 'eligible',
-      allowedFormats: ['amrap', 'for_time', 'rounds_cap', 'emom'],
+      allowedFormats: ['amrap', 'for_time', 'rounds_cap', 'emom', 'interval'],
       prescriptions: [
         { unit: 'metri', min: 20, max: 60 },
         { unit: 'secondi', min: 20, max: 60 },
@@ -2159,7 +2159,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       axialLoad: 'moderate',
       technicalComplexity: 'beginner',
       eligibility: 'eligible',
-      allowedFormats: ['amrap', 'for_time', 'rounds_cap', 'emom'],
+      allowedFormats: ['amrap', 'for_time', 'rounds_cap', 'emom', 'interval'],
       prescriptions: [
         { unit: 'metri', min: 20, max: 80 },
         { unit: 'secondi', min: 20, max: 60 },
@@ -2431,7 +2431,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       axialLoad: 'none',
       technicalComplexity: 'beginner',
       eligibility: 'eligible',
-      allowedFormats: ['amrap', 'for_time', 'rounds_cap', 'emom'],
+      allowedFormats: ['amrap', 'for_time', 'rounds_cap', 'emom', 'interval'],
       prescriptions: [
         { unit: 'calorie', min: 8, max: 25 },
         { unit: 'metri', min: 150, max: 500 },

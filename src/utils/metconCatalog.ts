@@ -2,6 +2,7 @@ import {
   ExerciseVariant,
   JointImpactLevel,
   LegacyMetconProtocolType,
+  MetconCatalogAllowedFormat,
   MetconEligibilityRestriction,
   MetconEligibilityStatus,
   MetconEnvironmentRequirement,
@@ -129,6 +130,11 @@ export const METCON_FORMAT_TYPES: readonly LegacyMetconProtocolType[] = [
   'free',
 ] as const;
 
+export const METCON_CATALOG_FORMAT_TYPES: readonly MetconCatalogAllowedFormat[] = [
+  ...METCON_FORMAT_TYPES,
+  'interval',
+] as const;
+
 export const MUSCLE_GROUP_VALUES: readonly MuscleGroup[] = [
   'gambe',
   'petto',
@@ -157,6 +163,9 @@ export const VALID_METCON_PRESCRIPTION_UNIT_SET = new Set<MetconPrescriptionUnit
   METCON_PRESCRIPTION_UNITS
 );
 export const VALID_METCON_FORMAT_SET = new Set<LegacyMetconProtocolType>(METCON_FORMAT_TYPES);
+export const VALID_METCON_CATALOG_FORMAT_SET = new Set<MetconCatalogAllowedFormat>(
+  METCON_CATALOG_FORMAT_TYPES
+);
 export const VALID_MUSCLE_GROUP_SET = new Set<MuscleGroup>(MUSCLE_GROUP_VALUES);
 export const VALID_LOAD_MODE_SET = new Set<MetconLoadMode>(METCON_LOAD_MODES);
 export const VALID_METCON_EQUIPMENT_TOKEN_SET = new Set<MetconEquipmentToken>(
@@ -428,7 +437,7 @@ export function validateMetconExerciseMetadata(
         const fmt = value.allowedFormats[i];
         if (
           typeof fmt !== 'string' ||
-          !VALID_METCON_FORMAT_SET.has(fmt as LegacyMetconProtocolType)
+          !VALID_METCON_CATALOG_FORMAT_SET.has(fmt as MetconCatalogAllowedFormat)
         ) {
           errors.push(`${pathPrefix}.allowedFormats[${i}]: formato Metcon non valido`);
         } else if (seen.has(fmt)) {
@@ -921,7 +930,7 @@ export function isVariantMetconAutoEligible(
   }
 
   if (options.format && allowedFormats && allowedFormats.length > 0) {
-    return options.format !== 'interval' && allowedFormats.includes(options.format);
+    return allowedFormats.includes(options.format);
   }
 
   return true;

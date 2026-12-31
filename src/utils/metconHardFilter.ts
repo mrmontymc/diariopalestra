@@ -1,6 +1,6 @@
 import type {
   ExerciseVariant,
-  LegacyMetconProtocolType,
+  MetconCatalogAllowedFormat,
   MetconEligibilityRestriction,
   MetconEligibilityStatus,
   MetconEnvironmentRequirement,
@@ -21,8 +21,8 @@ import {
   isValidMetconEquipmentToken,
   normalizeRedundancyGroup,
   normalizeVariantMetconMetadata,
+  VALID_METCON_CATALOG_FORMAT_SET,
   VALID_METCON_ELIGIBILITY_SET,
-  VALID_METCON_FORMAT_SET,
   VALID_METCON_RESTRICTION_SET,
   type NormalizedVariantMetconProfile,
 } from './metconCatalog';
@@ -611,7 +611,7 @@ export interface MetconHardPolicyCandidateInput {
   readonly variantId: string;
   readonly variant?: ExerciseVariant | null;
   readonly metadata?: Partial<MetconExerciseMetadata> | null;
-  readonly allowedFormats?: readonly LegacyMetconProtocolType[] | null;
+  readonly allowedFormats?: readonly MetconCatalogAllowedFormat[] | null;
   readonly prescriptions?: readonly MetconPrescriptionRange[] | null;
 }
 
@@ -780,8 +780,7 @@ export function resolveHardFilterPolicyFromConstraints(
     for (const fi of formatItems) {
       if (
         typeof fi.value === 'string' &&
-        (VALID_METCON_FORMAT_SET.has(fi.value as LegacyMetconProtocolType) ||
-          fi.value === 'interval')
+        VALID_METCON_CATALOG_FORMAT_SET.has(fi.value as MetconCatalogAllowedFormat)
       ) {
         parsedFormats.add(fi.value as MetconProtocolType);
       } else {
@@ -889,7 +888,7 @@ function evaluateMetadataAgainstHardPolicy(
   metadata: MetconExerciseMetadata,
   policy: ResolvedMetconHardPolicy,
   reasons: HardFilterExclusionReason[],
-  overrideAllowedFormats?: readonly LegacyMetconProtocolType[] | null,
+  overrideAllowedFormats?: readonly MetconCatalogAllowedFormat[] | null,
   overridePrescriptions?: readonly MetconPrescriptionRange[] | null
 ): void {
   if (
@@ -933,7 +932,7 @@ function evaluateMetadataAgainstHardPolicy(
   if (
     policy.format &&
     hasAllowedFormats &&
-    (policy.format === 'interval' || !effectiveAllowedFormats!.includes(policy.format))
+    !effectiveAllowedFormats!.includes(policy.format)
   ) {
     reasons.push('format_incompatible');
   }

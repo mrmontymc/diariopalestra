@@ -981,3 +981,79 @@ describe('M.3.2.9.2 — ContextBridge', () => {
     }
   });
 });
+
+describe('METCON-CATALOG-1B — Context Bridge metcon.type === "interval" e compatibilità formati', () => {
+  it('accetta analyzedMetcon.type === "interval" e tutti i 6 tipi legacy, rifiuta tipi sconosciuti e rileva comunque altri campi invalidi', () => {
+    const baseAnalysis = analyzeMetconContext(
+      {
+        mode: 'executed',
+        session: makeExecutedSession({
+          exerciseLogs: [],
+          metconLog: {
+            title: 'Interval Bridge Test',
+            type: 'interval',
+            roundsCompleted: 4,
+            partialReps: 0,
+            elapsedTimeSec: 480,
+            sensations: '',
+            executionStatus: 'completed',
+            movements: [
+              {
+                variantId: 'vogatore_metcon',
+                name: 'Vogatore Concept2 (RowErg)',
+                repsOrDist: '30 sec',
+                prescriptionUnit: 'secondi',
+                durationSec: 30,
+                semanticSnapshot: buildMetconMovementSemanticSnapshot({
+                  variantId: 'vogatore_metcon',
+                  name: 'Vogatore Concept2 (RowErg)',
+                  variants: INITIAL_EXERCISE_VARIANTS,
+                }),
+              },
+            ],
+          },
+        }),
+      },
+      INITIAL_EXERCISE_VARIANTS
+    );
+
+    const bridgedInterval = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: baseAnalysis,
+    });
+    expect(bridgedInterval.status).toBe('ready');
+    expect(bridgedInterval.metcon?.type).toBe('interval');
+
+    for (const legacyType of ['amrap', 'for_time', 'rounds_cap', 'emom', 'tabata', 'free'] as const) {
+      const clone = JSON.parse(JSON.stringify(baseAnalysis)) as Record<string, unknown>;
+      (clone.metcon as Record<string, unknown>).type = legacyType;
+      const bridgedLegacy = bridgeMetconContextAnalysis({
+        requestedMode: 'executed',
+        contextAnalysis: clone as unknown as MetconContextAnalysis,
+      });
+      expect(bridgedLegacy.status, `type=${legacyType}`).toBe('ready');
+      expect(bridgedLegacy.metcon?.type).toBe(legacyType);
+    }
+
+    // Tipo sconosciuto deve restare rifiutato
+    const unknownTypeClone = JSON.parse(JSON.stringify(baseAnalysis)) as Record<string, unknown>;
+    (unknownTypeClone.metcon as Record<string, unknown>).type = 'tabata_custom';
+    const bridgedUnknown = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: unknownTypeClone as unknown as MetconContextAnalysis,
+    });
+    expect(bridgedUnknown.status).toBe('invalid_analysis');
+    expect(bridgedUnknown.metcon).toBeNull();
+
+    // Altri campi invalidi con type === 'interval' vengono comunque rifiutati
+    const invalidOtherFieldClone = JSON.parse(JSON.stringify(baseAnalysis)) as Record<string, unknown>;
+    delete (invalidOtherFieldClone.metcon as Record<string, unknown>).classificationSummary;
+    const bridgedBadCount = bridgeMetconContextAnalysis({
+      requestedMode: 'executed',
+      contextAnalysis: invalidOtherFieldClone as unknown as MetconContextAnalysis,
+    });
+    expect(bridgedBadCount.status).toBe('invalid_analysis');
+    expect(bridgedBadCount.metcon).toBeNull();
+  });
+});
+

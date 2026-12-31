@@ -188,7 +188,7 @@ export interface MetconExerciseMetadata {
   technicalComplexity: TechnicalComplexityLevel;
   eligibility: MetconEligibilityStatus;
   eligibilityRestrictions?: MetconEligibilityRestriction[];
-  allowedFormats?: LegacyMetconProtocolType[];
+  allowedFormats?: MetconCatalogAllowedFormat[];
   eligibilityNotes?: string;
   prescriptions?: MetconPrescriptionRange[];
   loadMode?: MetconLoadMode;
@@ -365,6 +365,12 @@ export type LegacyMetconProtocolType =
  * Persisted METCON protocol union extended with generic `'interval'` (D5).
  */
 export type MetconProtocolType = LegacyMetconProtocolType | 'interval';
+
+/**
+ * Explicit format domain allowed in exercise catalog metadata (`allowedFormats`),
+ * including `'interval'` while keeping S1-R snapshot format sets strictly legacy.
+ */
+export type MetconCatalogAllowedFormat = MetconProtocolType;
 
 export interface MetconConfig {
   id: string;

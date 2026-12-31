@@ -851,7 +851,7 @@ describe('FASE M.3.2.6.1.2 — Catalog Fingerprint indipendente dall auto-eleggi
 });
 
 describe('R5.2.2-B — D1-A format="interval" & toIntervalComposerCandidate', () => {
-  it('adatta esattamente 40 candidati (37 funzionali + 3 cardio) per format="interval" anche con allowConditional=true senza alterare catalogFingerprint', () => {
+  it('adatta esattamente 46 candidati (39 funzionali + 7 cardio) per format="interval" anche con allowConditional=true senza alterare catalogFingerprint', () => {
     const baseFp = computeMetconReferenceCatalogFingerprint(INITIAL_EXERCISE_VARIANTS);
     const poolsDefault = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS, {
       format: 'interval'
@@ -863,14 +863,21 @@ describe('R5.2.2-B — D1-A format="interval" & toIntervalComposerCandidate', ()
 
     expect(poolsDefault.catalogFingerprint).toBe(baseFp);
     expect(poolsAllowCond.catalogFingerprint).toBe(baseFp);
-    expect(poolsDefault.allEligibleCandidates).toHaveLength(40);
-    expect(poolsDefault.functionalCandidates).toHaveLength(37);
-    expect(poolsDefault.cardioCandidates).toHaveLength(3);
+    expect(poolsDefault.allEligibleCandidates).toHaveLength(46);
+    expect(poolsDefault.functionalCandidates).toHaveLength(39);
+    expect(poolsDefault.cardioCandidates).toHaveLength(7);
     expect(poolsDefault.cardioCandidates.map(c => c.variantId).sort()).toEqual([
       'air_bike',
+      'curved_treadmill',
       'jump_rope_du',
-      'shuttle_run_metcon'
+      'shuttle_run_metcon',
+      'skierg',
+      'tapis_salita_camminata',
+      'vogatore_metcon'
     ]);
+    expect(poolsDefault.functionalCandidates.map(c => c.variantId)).toEqual(
+      expect.arrayContaining(['dball_carry', 'farmer_walk'])
+    );
     expect(poolsAllowCond.allEligibleCandidates.map(c => c.variantId)).toEqual(
       poolsDefault.allEligibleCandidates.map(c => c.variantId)
     );
@@ -885,6 +892,7 @@ describe('R5.2.2-B — D1-A format="interval" & toIntervalComposerCandidate', ()
     const pools = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS);
     const airBike = pools.cardioCandidates.find(c => c.variantId === 'air_bike')!;
     const rower = pools.cardioCandidates.find(c => c.variantId === 'vogatore_metcon')!;
+    const treadmill = pools.cardioCandidates.find(c => c.variantId === 'tapis_roulant')!;
     const pushUp = pools.functionalCandidates.find(c => c.variantId === 'push_up')!;
 
     const mappedAirBike1 = toIntervalComposerCandidate(airBike);
@@ -904,21 +912,26 @@ describe('R5.2.2-B — D1-A format="interval" & toIntervalComposerCandidate', ()
     expect(mappedPushUp.isCardio).toBe(false);
     expect(mappedPushUp.primaryPattern).toBe(pushUp.primaryPattern);
 
-    // Preserva allowedFormats legacy senza inventare 'interval'
+    // Preserva allowedFormats inclusivo di 'interval' per Gruppo A (vogatore_metcon)
     const mappedRower = toIntervalComposerCandidate(rower);
     expect(mappedRower.allowedFormats).toEqual(rower.allowedFormats);
-    expect(mappedRower.allowedFormats).not.toContain('interval');
+    expect(mappedRower.allowedFormats).toContain('interval');
+
+    // Preserva allowedFormats legacy senza inventare 'interval' per Gruppo B (tapis_roulant)
+    const mappedTreadmill = toIntervalComposerCandidate(treadmill);
+    expect(mappedTreadmill.allowedFormats).toEqual(treadmill.allowedFormats);
+    expect(mappedTreadmill.allowedFormats).not.toContain('interval');
 
     // Immutabilità: mutare l'output non modifica il candidato sorgente
-    const origPrescriptionMin = rower.prescriptions[0].min;
-    const origAllowedCount = rower.allowedFormats!.length;
-    const mutablePrescriptions = mappedRower.prescriptions as unknown as Array<{ min: number }>;
-    const mutableAllowedFormats = mappedRower.allowedFormats as unknown as string[];
+    const origPrescriptionMin = treadmill.prescriptions[0].min;
+    const origAllowedCount = treadmill.allowedFormats!.length;
+    const mutablePrescriptions = mappedTreadmill.prescriptions as unknown as Array<{ min: number }>;
+    const mutableAllowedFormats = mappedTreadmill.allowedFormats as unknown as string[];
     mutablePrescriptions[0].min = 9999;
     mutableAllowedFormats.push('interval');
-    expect(rower.prescriptions[0].min).toBe(origPrescriptionMin);
-    expect(rower.allowedFormats).toHaveLength(origAllowedCount);
-    expect(rower.allowedFormats).not.toContain('interval');
+    expect(treadmill.prescriptions[0].min).toBe(origPrescriptionMin);
+    expect(treadmill.allowedFormats).toHaveLength(origAllowedCount);
+    expect(treadmill.allowedFormats).not.toContain('interval');
 
     // Fallback a metadata.allowedFormats se top-level allowedFormats è assente
     const metaAllowedFormats: MetconCandidate['metadata']['allowedFormats'] = ['emom', 'amrap'];

@@ -31,7 +31,8 @@ import {
 } from '../utils/metconHardFilter';
 import {
   METCON_EQUIPMENT_TOKENS,
-  METCON_ENVIRONMENT_REQUIREMENTS
+  METCON_ENVIRONMENT_REQUIREMENTS,
+  validateVariantMetconClassification
 } from '../utils/metconCatalog';
 import {
   generateRandomMetcon,
@@ -1515,7 +1516,7 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       updatedAt: 1000
     };
 
-    it('applica D1-A su tutto il catalogo: 40 ammesse (37 funzionali + 3 cardio), 14 eligible escluse, 16 conditional escluse, 31 not_eligible/incomplete senza doppi conteggi', () => {
+    it('applica D1-A + METCON-CATALOG-1B su tutto il catalogo: 46 ammesse (39 funzionali + 7 cardio), 8 eligible escluse, 16 conditional escluse, 31 not_eligible/incomplete senza doppi conteggi', () => {
       const resDefault = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
         inventory: completeInventory,
         format: 'interval',
@@ -1530,17 +1531,24 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       });
 
       expect(resDefault.report.totalEvaluated).toBe(101);
-      expect(resDefault.report.admittedCount).toBe(40);
-      expect(resDefault.report.admittedFunctionalCount).toBe(37);
-      expect(resDefault.report.admittedCardioCount).toBe(3);
+      expect(resDefault.report.admittedCount).toBe(46);
+      expect(resDefault.report.admittedFunctionalCount).toBe(39);
+      expect(resDefault.report.admittedCardioCount).toBe(7);
       expect(resDefault.admittedCardioVariants.map(v => v.id).sort()).toEqual([
         'air_bike',
+        'curved_treadmill',
         'jump_rope_du',
-        'shuttle_run_metcon'
+        'shuttle_run_metcon',
+        'skierg',
+        'tapis_salita_camminata',
+        'vogatore_metcon'
       ]);
+      expect(resDefault.admittedFunctionalVariants.map(v => v.id)).toEqual(
+        expect.arrayContaining(['dball_carry', 'farmer_walk'])
+      );
 
       // allowConditional: true non sblocca nessuna delle 16 varianti conditional in D1-A
-      expect(resAllowCond.report.admittedCount).toBe(40);
+      expect(resAllowCond.report.admittedCount).toBe(46);
       expect(resAllowCond.admittedVariants.map(v => v.id).sort()).toEqual(
         resDefault.admittedVariants.map(v => v.id).sort()
       );
@@ -1573,7 +1581,7 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       }
 
       expect(conditionalExcludedIds).toHaveLength(16);
-      expect(eligibleFormatExcludedIds).toHaveLength(14);
+      expect(eligibleFormatExcludedIds).toHaveLength(8);
       expect(incompleteOrOtherIds).toHaveLength(31);
       expect(
         admittedIds.size +
@@ -1583,7 +1591,7 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       ).toBe(101);
     });
 
-    it('risolve allowed_format="interval" nei vincoli e mantiene invariati i formati legacy', () => {
+    it('risolve allowed_format="interval" nei vincoli, ammette Gruppo A e mantiene escluso Gruppo B', () => {
       const policy = resolveHardFilterPolicyFromConstraints({
         mode: 'standalone',
         contextStatus: 'ready',
@@ -1633,20 +1641,235 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       });
       expect(airBikeEval.admitted).toBe(true);
 
-      // Variante eligible con allowedFormats legacy esplicito resta esclusa per interval ma ammessa per amrap
+      // Variante Gruppo A (vogatore_metcon) ora è ammessa per interval
       const rowerIntervalEval = evaluateCandidateHardConstraints(getVariant('vogatore_metcon'), {
         inventory: completeInventory,
         format: 'interval'
       });
-      expect(rowerIntervalEval.admitted).toBe(false);
-      expect(rowerIntervalEval.reasons).toContain('format_incompatible');
+      expect(rowerIntervalEval.admitted).toBe(true);
 
-      const rowerAmrapEval = evaluateCandidateHardConstraints(getVariant('vogatore_metcon'), {
+      // Variante Gruppo B (tapis_roulant) resta esclusa per interval ma ammessa per amrap
+      const treadmillIntervalEval = evaluateCandidateHardConstraints(getVariant('tapis_roulant'), {
+        inventory: completeInventory,
+        format: 'interval'
+      });
+      expect(treadmillIntervalEval.admitted).toBe(false);
+      expect(treadmillIntervalEval.reasons).toContain('format_incompatible');
+
+      const treadmillAmrapEval = evaluateCandidateHardConstraints(getVariant('tapis_roulant'), {
         inventory: completeInventory,
         format: 'amrap'
       });
-      expect(rowerAmrapEval.admitted).toBe(true);
+      expect(treadmillAmrapEval.admitted).toBe(true);
+    });
+  });
+
+  describe('METCON-CATALOG-1B — Ammissibilità INTERVAL (Gruppo A vs Gruppo B, invarianti e preset inventario)', () => {
+    const GROUP_A_IDS = [
+      'vogatore_metcon',
+      'skierg',
+      'tapis_salita_camminata',
+      'curved_treadmill',
+      'dball_carry',
+      'farmer_walk'
+    ] as const;
+
+    const GROUP_B_IDS = [
+      'air_runner',
+      'tapis_roulant',
+      'corsa_libera',
+      'farmer_walk_suitcase',
+      'farmer_walk_rack',
+      'thruster_bilanciere',
+      'devil_press',
+      'man_makers_db'
+    ] as const;
+
+    const AMBIGUOUS_IDS = [
+      'thruster_kettlebell',
+      'kettlebell_clean_jerk',
+      'sandbag_clean'
+    ] as const;
+
+    it('§5.1: ammette tutte le 6 varianti Gruppo A, esclude le 8 Gruppo B, 16 conditional e 3 ambigue, preserva specific_formats_only e valida allowedFormats', () => {
+      const fullGymInv = createMetconInventoryFromPreset('full_gym');
+      const res = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
+        inventory: fullGymInv,
+        format: 'interval',
+        userLevel: 'advanced',
+        allowConditional: true
+      });
+
+      expect(res.report.admittedCount).toBe(46);
+      expect(res.report.admittedFunctionalCount).toBe(39);
+      expect(res.report.admittedCardioCount).toBe(7);
+
+      const evalById = new Map(res.evaluations.map(e => [e.variantId, e]));
+
+      for (const id of GROUP_A_IDS) {
+        const ev = evalById.get(id)!;
+        expect(ev.admitted, `${id} deve essere ammessa in interval`).toBe(true);
+        expect(ev.reasons).toEqual([]);
+      }
+
+      for (const id of GROUP_B_IDS) {
+        const ev = evalById.get(id)!;
+        expect(ev.admitted, `${id} Gruppo B deve restare esclusa`).toBe(false);
+        expect(ev.reasons).toContain('format_incompatible');
+      }
+
+      const conditionalVariants = INITIAL_EXERCISE_VARIANTS.filter(
+        v => v.metconMetadata?.eligibility === 'conditional'
+      );
+      expect(conditionalVariants).toHaveLength(16);
+      for (const condVar of conditionalVariants) {
+        const ev = evalById.get(condVar.id)!;
+        expect(ev.admitted, `${condVar.id} conditional deve restare esclusa`).toBe(false);
+        expect(ev.reasons).toContain('format_incompatible');
+      }
+
+      for (const id of AMBIGUOUS_IDS) {
+        const ev = evalById.get(id)!;
+        expect(ev.admitted, `${id} ambigua deve restare esclusa`).toBe(false);
+        expect(ev.reasons).toContain('incomplete_metadata');
+      }
+
+      // specific_formats_only senza 'interval' in allowedFormats continua a bloccare interval
+      const baseVogatore = getVariant('vogatore_metcon');
+      const specificWithoutInterval: ExerciseVariant = {
+        ...baseVogatore,
+        id: 'specific_no_interval',
+        metconMetadata: {
+          ...baseVogatore.metconMetadata!,
+          eligibilityRestrictions: ['specific_formats_only'],
+          allowedFormats: ['amrap', 'emom']
+        }
+      };
+      const specificEval = evaluateCandidateHardConstraints(specificWithoutInterval, {
+        inventory: fullGymInv,
+        format: 'interval'
+      });
+      expect(specificEval.admitted).toBe(false);
+      expect(specificEval.reasons).toContain('format_incompatible');
+
+      // allowedFormats esplicito privo di 'interval' resta escluso
+      const explicitNoInterval: ExerciseVariant = {
+        ...getVariant('push_up'),
+        id: 'explicit_no_interval',
+        metconMetadata: {
+          ...getVariant('push_up').metconMetadata!,
+          allowedFormats: ['amrap', 'for_time']
+        }
+      };
+      const explicitEval = evaluateCandidateHardConstraints(explicitNoInterval, {
+        inventory: fullGymInv,
+        format: 'interval'
+      });
+      expect(explicitEval.admitted).toBe(false);
+      expect(explicitEval.reasons).toContain('format_incompatible');
+
+      // validateVariantMetconClassification accetta 'interval', rifiuta valori invalidi e duplicati
+      for (const id of GROUP_A_IDS) {
+        const val = validateVariantMetconClassification(getVariant(id), id);
+        expect(val.valid, `${id} validazione catalogo`).toBe(true);
+        expect(val.errors).toEqual([]);
+      }
+
+      const invalidFormatVariant: ExerciseVariant = {
+        ...baseVogatore,
+        metconMetadata: {
+          ...baseVogatore.metconMetadata!,
+          allowedFormats: ['amrap', 'unknown_format' as any]
+        }
+      };
+      const invalidVal = validateVariantMetconClassification(invalidFormatVariant, 'bad_fmt');
+      expect(invalidVal.valid).toBe(false);
+      expect(invalidVal.errors.length).toBeGreaterThan(0);
+
+      const dupFormatVariant: ExerciseVariant = {
+        ...baseVogatore,
+        metconMetadata: {
+          ...baseVogatore.metconMetadata!,
+          allowedFormats: ['amrap', 'interval', 'interval']
+        }
+      };
+      const dupVal = validateVariantMetconClassification(dupFormatVariant, 'dup_fmt');
+      expect(dupVal.valid).toBe(false);
+      expect(dupVal.errors.length).toBeGreaterThan(0);
+    });
+
+    it('§5.2: preset inventario bodyweight_only, home_gym_essential, full_gym e custom rispettano attrezzatura e linear_space', () => {
+      const bwRes = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
+        inventory: createMetconInventoryFromPreset('bodyweight_only'),
+        format: 'interval',
+        userLevel: 'advanced'
+      });
+      expect(bwRes.report.admittedCount).toBe(7);
+      expect(bwRes.report.admittedFunctionalCount).toBe(7);
+      expect(bwRes.report.admittedCardioCount).toBe(0);
+      for (const id of GROUP_A_IDS) {
+        expect(bwRes.admittedVariants.some(v => v.id === id)).toBe(false);
+      }
+
+      const homeRes = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
+        inventory: createMetconInventoryFromPreset('home_gym_essential'),
+        format: 'interval',
+        userLevel: 'advanced'
+      });
+      expect(homeRes.report.admittedCount).toBe(22);
+      expect(homeRes.report.admittedFunctionalCount).toBe(22);
+      expect(homeRes.report.admittedCardioCount).toBe(0);
+      // farmer_walk richiede linear_space assente in home_gym_essential
+      const homeFarmerEval = homeRes.evaluations.find(e => e.variantId === 'farmer_walk')!;
+      expect(homeFarmerEval.admitted).toBe(false);
+      expect(homeFarmerEval.reasons).toContain('environment_incompatible');
+
+      const fullRes = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
+        inventory: createMetconInventoryFromPreset('full_gym'),
+        format: 'interval',
+        userLevel: 'advanced'
+      });
+      expect(fullRes.report.admittedCount).toBe(46);
+      expect(fullRes.report.admittedFunctionalCount).toBe(39);
+      expect(fullRes.report.admittedCardioCount).toBe(7);
+
+      // Inventario custom con solo vogatore -> ammette vogatore_metcon
+      const rowerOnlyInv: MetconUserInventory = {
+        availabilityState: 'specified',
+        availableEquipment: ['vogatore'],
+        availableEnvironment: [],
+        presetId: 'custom',
+        isCustomized: true,
+        updatedAt: 1000
+      };
+      const rowerOnlyRes = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
+        inventory: rowerOnlyInv,
+        format: 'interval',
+        userLevel: 'advanced'
+      });
+      expect(rowerOnlyRes.admittedVariants.some(v => v.id === 'vogatore_metcon')).toBe(true);
+      expect(rowerOnlyRes.admittedVariants.some(v => v.id === 'skierg')).toBe(false);
+      expect(rowerOnlyRes.admittedVariants.some(v => v.id === 'farmer_walk')).toBe(false);
+
+      // Inventario custom con manubri + linear_space -> ammette farmer_walk ma esclude Gruppo B (suitcase/rack)
+      const farmerInv: MetconUserInventory = {
+        availabilityState: 'specified',
+        availableEquipment: ['manubri'],
+        availableEnvironment: ['linear_space'],
+        presetId: 'custom',
+        isCustomized: true,
+        updatedAt: 1000
+      };
+      const farmerRes = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
+        inventory: farmerInv,
+        format: 'interval',
+        userLevel: 'advanced'
+      });
+      expect(farmerRes.admittedVariants.some(v => v.id === 'farmer_walk')).toBe(true);
+      expect(farmerRes.admittedVariants.some(v => v.id === 'farmer_walk_suitcase')).toBe(false);
+      expect(farmerRes.admittedVariants.some(v => v.id === 'farmer_walk_rack')).toBe(false);
     });
   });
 });
+
 

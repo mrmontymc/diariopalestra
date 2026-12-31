@@ -404,8 +404,8 @@ describe('MCP-2-C — Multi-Movement Generator, Validation & UI Integration', ()
       }
     );
 
-    it('fails with missing_cardio for INTERVAL (0, 4) under D1-A without admitting conditional cardio (DA-3)', () => {
-      const res = generateRandomMetcon({
+    it('completes INTERVAL (0, 4) under D1-A + METCON-CATALOG-1B (7 cardio) and fails with missing_cardio when inventory restricts interval cardio to 3 without admitting conditional cardio (DA-3)', () => {
+      const fullRes = generateRandomMetcon({
         mode: 'standalone',
         preferredType: 'interval',
         functionalCount: 0,
@@ -416,6 +416,45 @@ describe('MCP-2-C — Multi-Movement Generator, Validation & UI Integration', ()
         allowConditional: true,
         inventory: FULL_GYM,
         contextAnalysis: makeContext(),
+        seed: 'mcp2c_int_0_4_d1a_full',
+      });
+
+      expect(fullRes.status).toBe('complete');
+      if (fullRes.status === 'complete' && isIntervalGeneratedMetcon(fullRes)) {
+        expect(fullRes.cardioMovements).toHaveLength(4);
+        const condOrGroupB = new Set([
+          'air_runner',
+          'tapis_roulant',
+          'corsa_libera',
+          ...INITIAL_EXERCISE_VARIANTS.filter(v => v.metconMetadata?.eligibility === 'conditional').map(v => v.id),
+        ]);
+        for (const m of fullRes.cardioMovements ?? []) {
+          expect(condOrGroupB.has(m.variantId ?? '')).toBe(false);
+        }
+      }
+
+      const restrictedInventory = {
+        ...FULL_GYM,
+        presetId: 'custom' as const,
+        isCustomized: true,
+        availableEquipment: (FULL_GYM.availableEquipment ?? []).filter(
+          e => !['vogatore', 'skierg', 'tapis_roulant', 'curved_treadmill'].includes(e)
+        ),
+      };
+      const res = generateRandomMetcon({
+        mode: 'standalone',
+        preferredType: 'interval',
+        functionalCount: 0,
+        cardioCount: 4,
+        intervalOptions: { rounds: 3 },
+        allowZeroFunctionals: true,
+        allowCardioOnly: true,
+        allowConditional: true,
+        inventory: restrictedInventory,
+        contextAnalysis: analyzeMetconContext(
+          { mode: 'standalone', context: { inventory: restrictedInventory } },
+          INITIAL_EXERCISE_VARIANTS
+        ),
         seed: 'mcp2c_int_0_4_d1a',
       });
 

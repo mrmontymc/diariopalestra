@@ -4,6 +4,7 @@ import {
   ExerciseVariant,
   JointImpactLevel,
   LegacyMetconProtocolType,
+  MetconCatalogAllowedFormat,
   MetconEligibilityRestriction,
   MetconEligibilityStatus,
   MetconEmomMode,
@@ -46,7 +47,7 @@ export interface MetconCandidate {
   prescriptions: MetconPrescriptionRange[];
   isBodyweight: boolean;
   isCardio: boolean;
-  allowedFormats?: LegacyMetconProtocolType[];
+  allowedFormats?: MetconCatalogAllowedFormat[];
   metadata: MetconExerciseMetadata;
   variant: ExerciseVariant;
   defaultWeightKg?: number;
@@ -375,7 +376,7 @@ interface CanonicalCatalogFingerprintEntry {
   enr: MetconEnvironmentRequirement[] | null;
   rg: string | null;
   er: MetconEligibilityRestriction[] | null;
-  af: LegacyMetconProtocolType[] | null;
+  af: MetconCatalogAllowedFormat[] | null;
   lat: MetconMovementLaterality | null;
   rx: Array<{ u: MetconPrescriptionUnit; min: number; max: number }> | null;
 }
