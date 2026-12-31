@@ -444,16 +444,30 @@ describe('METCON-CATALOG-1A — Laterality & Rep Parity Contract', () => {
       expect(observedOddBilateralOrComposite).toBeGreaterThan(0);
     });
 
-    it('composeIntervalSequence draws strictly even integers from [min, max] for unilateral/alternating and rejects [5, 5]', () => {
+    it('composeIntervalSequence (240 deterministic seeds) draws strictly even integers >= 2 within bounds for unilateral/alternating, preserves bilateral odds, is reproducible, and rejects [5, 5]', () => {
       const candRealAlt = toIntervalComposerCandidate(
         adaptMetconCandidates([variantById('affondi_corpo_libero')], { format: 'interval' })
           .functionalCandidates[0]
       );
       expect(candRealAlt.laterality).toBe('alternating');
 
+      const candRealUni = toIntervalComposerCandidate(
+        adaptMetconCandidates([variantById('kb_snatch')], { allowConditional: true })
+          .functionalCandidates[0]
+      );
+      expect(candRealUni.laterality).toBe('unilateral');
+
       const candAltOddBounds = {
         ...candRealAlt,
         variantId: 'affondi_odd_bounds_test',
+        prescriptions: [{ unit: 'ripetizioni' as const, min: 5, max: 15 }],
+      };
+      const candUniOddBounds = {
+        ...candRealUni,
+        variantId: 'kb_snatch_odd_bounds_test',
+        allowedFormats: undefined,
+        eligibility: 'eligible' as const,
+        eligibilityRestrictions: undefined,
         prescriptions: [{ unit: 'ripetizioni' as const, min: 5, max: 15 }],
       };
       const candBilatOddBounds = {
@@ -465,51 +479,115 @@ describe('METCON-CATALOG-1A — Laterality & Rep Parity Contract', () => {
         prescriptions: [{ unit: 'ripetizioni' as const, min: 5, max: 9 }],
       };
 
+      const SEED_COUNT = 240;
+      const usedSeeds = new Set<string>();
       const seenAltReps = new Set<number>();
+      const seenUniReps = new Set<number>();
       const seenBilatReps = new Set<number>();
-      for (let i = 0; i < 60; i++) {
-        const res = composeIntervalSequence({
-          functionalCandidates: [candAltOddBounds, candBilatOddBounds],
-          seed: `interval_parity_${i}`,
+
+      for (let i = 0; i < SEED_COUNT; i++) {
+        const seed = `interval_parity_r1_${i}`;
+        usedSeeds.add(seed);
+
+        const input = {
+          functionalCandidates: [candAltOddBounds, candUniOddBounds, candBilatOddBounds],
+          seed,
           options: {
             rounds: 3,
-            prescriptionUnitMode: 'prescription_only',
+            prescriptionUnitMode: 'prescription_only' as const,
           },
-        });
+        };
+
+        const res = composeIntervalSequence(input);
         expect(res.ok).toBe(true);
         if (!res.ok) continue;
 
+        // Reproducibility: exact same seed produces identical stations and prescriptions
+        const resRepeat = composeIntervalSequence(input);
+        expect(resRepeat.ok).toBe(true);
+        if (resRepeat.ok) {
+          expect(resRepeat.intervalSequence.stations).toEqual(res.intervalSequence.stations);
+          expect(resRepeat.stationOrderingApplied).toBe(res.stationOrderingApplied);
+        }
+
         const allMovements = res.intervalSequence.stations.flatMap(s => s.movements);
         const altMov = allMovements.find(m => m.variantId === 'affondi_odd_bounds_test')!;
+        const uniMov = allMovements.find(m => m.variantId === 'kb_snatch_odd_bounds_test')!;
         const bilatMov = allMovements.find(m => m.variantId === 'air_squat_odd_bounds_test')!;
 
         expect(altMov.repsNum).toBeDefined();
+        expect(Number.isInteger(altMov.repsNum!)).toBe(true);
+        expect(altMov.repsNum!).toBeGreaterThanOrEqual(5);
+        expect(altMov.repsNum!).toBeLessThanOrEqual(15);
+        expect(isPrescriptionParityValid('ripetizioni', altMov.repsNum!, 'alternating')).toBe(true);
         expect([6, 8, 10, 12, 14]).toContain(altMov.repsNum!);
         seenAltReps.add(altMov.repsNum!);
 
+        expect(uniMov.repsNum).toBeDefined();
+        expect(Number.isInteger(uniMov.repsNum!)).toBe(true);
+        expect(uniMov.repsNum!).toBeGreaterThanOrEqual(5);
+        expect(uniMov.repsNum!).toBeLessThanOrEqual(15);
+        expect(isPrescriptionParityValid('ripetizioni', uniMov.repsNum!, 'unilateral')).toBe(true);
+        expect([6, 8, 10, 12, 14]).toContain(uniMov.repsNum!);
+        seenUniReps.add(uniMov.repsNum!);
+
         expect(bilatMov.repsNum).toBeDefined();
+        expect(Number.isInteger(bilatMov.repsNum!)).toBe(true);
+        expect(bilatMov.repsNum!).toBeGreaterThanOrEqual(5);
+        expect(bilatMov.repsNum!).toBeLessThanOrEqual(9);
         seenBilatReps.add(bilatMov.repsNum!);
       }
 
-      // Every even integer in [5, 15] is reachable without snapping artifacts
-      expect(seenAltReps.size).toBe(5);
-      // Bilateral movements still draw odd integers normally
+      expect(usedSeeds.size).toBe(240);
+      // Every even integer in [5, 15] is reachable for both alternating and unilateral
+      expect([...seenAltReps].sort((a, b) => a - b)).toEqual([6, 8, 10, 12, 14]);
+      expect([...seenUniReps].sort((a, b) => a - b)).toEqual([6, 8, 10, 12, 14]);
+      // Bilateral movements still draw odd integers normally within [5, 9]
       expect([...seenBilatReps].some(r => r % 2 === 1)).toBe(true);
 
-      // Zero even integers in range -> explicit prescription_unit_unavailable failure
-      const impossibleIntervalCand = {
-        ...candAltOddBounds,
-        variantId: 'impossible_alt_5_5',
-        prescriptions: [{ unit: 'ripetizioni' as const, min: 5, max: 5 }],
+      // Lower bound edge [1, 7]: only [2, 4, 6] are valid (>= 2, even, and within bounds)
+      const candUniLowerEdge = {
+        ...candUniOddBounds,
+        variantId: 'kb_snatch_lower_edge_1_7',
+        prescriptions: [{ unit: 'ripetizioni' as const, min: 1, max: 7 }],
       };
-      const failRes = composeIntervalSequence({
-        functionalCandidates: [impossibleIntervalCand],
-        seed: 'interval_impossible',
-        options: { rounds: 3, prescriptionUnitMode: 'prescription_only' },
-      });
-      expect(failRes.ok).toBe(false);
-      if (!failRes.ok) {
-        expect(failRes.code).toBe('prescription_unit_unavailable');
+      const seenEdgeReps = new Set<number>();
+      for (let i = 0; i < 60; i++) {
+        const edgeRes = composeIntervalSequence({
+          functionalCandidates: [candUniLowerEdge],
+          seed: `interval_lower_edge_${i}`,
+          options: { rounds: 3, prescriptionUnitMode: 'prescription_only' },
+        });
+        expect(edgeRes.ok).toBe(true);
+        if (!edgeRes.ok) continue;
+        const mov = edgeRes.intervalSequence.stations[0].movements[0];
+        expect([2, 4, 6]).toContain(mov.repsNum!);
+        seenEdgeReps.add(mov.repsNum!);
+      }
+      expect([...seenEdgeReps].sort((a, b) => a - b)).toEqual([2, 4, 6]);
+
+      // Zero even integers in range [5, 5] -> explicit prescription_unit_unavailable failure for both alternating and unilateral
+      for (const impossibleCand of [
+        {
+          ...candAltOddBounds,
+          variantId: 'impossible_alt_5_5',
+          prescriptions: [{ unit: 'ripetizioni' as const, min: 5, max: 5 }],
+        },
+        {
+          ...candUniOddBounds,
+          variantId: 'impossible_uni_5_5',
+          prescriptions: [{ unit: 'ripetizioni' as const, min: 5, max: 5 }],
+        },
+      ]) {
+        const failRes = composeIntervalSequence({
+          functionalCandidates: [impossibleCand],
+          seed: `interval_impossible_${impossibleCand.variantId}`,
+          options: { rounds: 3, prescriptionUnitMode: 'prescription_only' },
+        });
+        expect(failRes.ok).toBe(false);
+        if (!failRes.ok) {
+          expect(failRes.code).toBe('prescription_unit_unavailable');
+        }
       }
     });
 
