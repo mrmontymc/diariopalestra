@@ -1,18 +1,14 @@
 import React from 'react';
 import {
-  Check,
   Database,
   Download,
   Info,
-  Layers,
-  Moon,
   PackageCheck,
   Settings,
   Smartphone,
   Sparkles,
   User
 } from 'lucide-react';
-import { useTheme } from '../context/ThemeContext';
 import { useWorkout } from '../context/WorkoutContext';
 import { useToast } from '../context/ToastContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -37,7 +33,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onNavigateToHistory,
   onNavigateToRoutines
 }) => {
-  const { uiTheme, setUiTheme } = useTheme();
   const { userProfile, playedVolleyballFriday, metconInventory } = useWorkout();
   const { showToast } = useToast();
   const { isInstalled, isIOS, hasDeferredPrompt, install } = usePWAInstall();
@@ -51,20 +46,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const dailyBmrKcal = Math.round(calculateBmrPerMin(userProfile) * 1440);
   const inventorySummary = formatMetconInventorySummary(metconInventory);
-
-  const handleSelectTheme = (nextTheme: 'dark' | 'apple3d') => {
-    if (uiTheme === nextTheme) return;
-    setUiTheme(nextTheme);
-    showToast({
-      tone: 'info',
-      title: 'Tema aggiornato',
-      message:
-        nextTheme === 'apple3d'
-          ? 'Tema Apple 3D attivato.'
-          : 'Tema Scuro essenziale attivato.',
-      durationMs: 2600
-    });
-  };
 
   const handleTriggerPwaInstall = async () => {
     const outcome = await install();
@@ -90,7 +71,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title="Impostazioni"
-      subtitle="Aspetto grafico, profilo atleta e stato app"
+      subtitle="Profilo atleta, attrezzatura e stato app"
       size="md"
       icon={
         <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
@@ -108,90 +89,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }
     >
       <div className="space-y-5">
-        {/* Section 1: Theme */}
-        <section aria-labelledby="settings-theme-heading" className="space-y-2.5">
-          <div className="flex items-baseline justify-between gap-2">
-            <h3
-              id="settings-theme-heading"
-              className="text-xs font-semibold uppercase tracking-wider text-zinc-400"
-            >
-              Tema grafico
-            </h3>
-            <span className="text-[11px] text-zinc-500">
-              {uiTheme === 'apple3d' ? 'Apple 3D' : 'Scuro'}
-            </span>
-          </div>
-
-          <div
-            role="group"
-            aria-label="Selezione tema grafico"
-            className="grid grid-cols-2 gap-2.5"
-          >
-            <button
-              type="button"
-              aria-pressed={uiTheme === 'dark'}
-              onClick={() => handleSelectTheme('dark')}
-              className={`min-h-[56px] p-3 rounded-2xl border text-left transition-all flex items-start justify-between gap-2 ${
-                uiTheme === 'dark'
-                  ? 'bg-emerald-500/15 border-emerald-500/50 text-white'
-                  : 'bg-zinc-950/70 border-zinc-800 text-zinc-300 hover:border-zinc-700'
-              }`}
-            >
-              <div className="flex items-start gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-zinc-800 text-zinc-200 flex items-center justify-center shrink-0">
-                  <Moon className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-bold truncate">Scuro</div>
-                  <div className="text-[11px] text-zinc-400 leading-tight mt-0.5">
-                    OLED essenziale
-                  </div>
-                </div>
-              </div>
-              {uiTheme === 'dark' && (
-                <span
-                  aria-hidden="true"
-                  className="w-5 h-5 rounded-full bg-emerald-500 text-zinc-950 flex items-center justify-center shrink-0"
-                >
-                  <Check className="w-3 h-3 stroke-[3]" />
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              aria-pressed={uiTheme === 'apple3d'}
-              onClick={() => handleSelectTheme('apple3d')}
-              className={`min-h-[56px] p-3 rounded-2xl border text-left transition-all flex items-start justify-between gap-2 ${
-                uiTheme === 'apple3d'
-                  ? 'bg-emerald-500/15 border-emerald-500/50 text-white'
-                  : 'bg-zinc-950/70 border-zinc-800 text-zinc-300 hover:border-zinc-700'
-              }`}
-            >
-              <div className="flex items-start gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-zinc-800 text-emerald-400 flex items-center justify-center shrink-0">
-                  <Layers className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-bold truncate">Apple 3D</div>
-                  <div className="text-[11px] text-zinc-400 leading-tight mt-0.5">
-                    Ceramica chiara
-                  </div>
-                </div>
-              </div>
-              {uiTheme === 'apple3d' && (
-                <span
-                  aria-hidden="true"
-                  className="w-5 h-5 rounded-full bg-emerald-500 text-zinc-950 flex items-center justify-center shrink-0"
-                >
-                  <Check className="w-3 h-3 stroke-[3]" />
-                </span>
-              )}
-            </button>
-          </div>
-        </section>
-
-        {/* Section 2: Athlete Biometrics Summary */}
+        {/* Section 1: Athlete Biometrics Summary */}
         <section aria-labelledby="settings-profile-heading" className="space-y-2.5">
           <h3
             id="settings-profile-heading"

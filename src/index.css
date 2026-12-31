@@ -6,11 +6,6 @@
   :root {
     --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', monospace;
-    --canvas-bg: #09090b;
-    --canvas-ink: #f4f4f5;
-  }
-
-  :root[data-ui-theme="apple3d"] {
     --canvas-bg: #e7ecf4;
     --canvas-ink: #1d1d1f;
     --apple3d-ink-warning: #92400e;
@@ -38,7 +33,10 @@
   }
 
   body {
-    background-color: var(--canvas-bg);
+    background:
+      radial-gradient(circle at 50% -8%, rgba(255, 255, 255, 0.92) 0%, rgba(235, 241, 249, 0.55) 42%, transparent 72%),
+      linear-gradient(180deg, #eff3f9 0%, #e7ecf4 52%, #e0e7f1 100%);
+    background-attachment: fixed;
     color: var(--canvas-ink);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
@@ -48,14 +46,6 @@
     min-height: 100%;
     overflow-x: clip;
     -webkit-overflow-scrolling: touch;
-    transition: background-color 220ms ease, color 220ms ease;
-  }
-
-  html[data-ui-theme="apple3d"] body {
-    background:
-      radial-gradient(circle at 50% -8%, rgba(255, 255, 255, 0.92) 0%, rgba(235, 241, 249, 0.55) 42%, transparent 72%),
-      linear-gradient(180deg, #eff3f9 0%, #e7ecf4 52%, #e0e7f1 100%);
-    background-attachment: fixed;
   }
 
   #root {
@@ -86,29 +76,19 @@
   }
 }
 
-/* Custom scrollbars */
+/* Custom scrollbars (Apple 3D porcelain palette) */
 ::-webkit-scrollbar {
   width: 5px;
   height: 5px;
 }
 ::-webkit-scrollbar-track {
-  background: #09090b;
+  background: #e7ecf4;
 }
 ::-webkit-scrollbar-thumb {
-  background: #27272a;
+  background: #cbd5e1;
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3f3f46;
-}
-
-[data-ui-theme="apple3d"] ::-webkit-scrollbar-track {
-  background: #e7ecf4;
-}
-[data-ui-theme="apple3d"] ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-}
-[data-ui-theme="apple3d"] ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
 }
 
@@ -349,7 +329,7 @@
     border-color: rgba(239, 68, 68, 0.24);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   }
-  [data-ui-theme="apple3d"] :where(.from-cyan-950\/40, .bg-cyan-950\/20, .from-sky-950\/25, .bg-sky-950\/25, .from-blue-950\/40) {
+  [data-ui-theme="apple3d"] :where(.from-cyan-950\/40, .bg-cyan-950\/35, .bg-cyan-950\/20, .from-sky-950\/25, .bg-sky-950\/25, .from-blue-950\/40) {
     background: linear-gradient(160deg, #f5fbff 0%, #e8f5fe 100%);
     border-color: rgba(14, 165, 233, 0.24);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
@@ -573,6 +553,26 @@
       0 10px 22px -6px rgba(245, 158, 11, 0.40),
       inset 0 1.5px 0 rgba(255, 255, 255, 0.65);
   }
+  [data-ui-theme="apple3d"] :where(button.bg-orange-500, button.bg-amber-500, a.bg-orange-500) {
+    background: linear-gradient(180deg, #fbbf24 0%, #f59e0b 52%, #d97706 100%);
+    color: #1c1917;
+    border-color: rgba(146, 64, 14, 0.45);
+    box-shadow:
+      0 2px 0 #92400e,
+      0 8px 18px -6px rgba(245, 158, 11, 0.38),
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.62);
+    transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease, filter 140ms ease;
+  }
+  [data-ui-theme="apple3d"] :where(button.bg-orange-500, button.bg-amber-500, a.bg-orange-500):hover {
+    filter: brightness(1.03);
+  }
+  [data-ui-theme="apple3d"] :where(button.bg-orange-500, button.bg-amber-500, a.bg-orange-500):active {
+    transform: translateY(1.5px) scale(0.99);
+    box-shadow:
+      0 1px 0 #92400e,
+      0 4px 10px -4px rgba(245, 158, 11, 0.32),
+      inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  }
   [data-ui-theme="apple3d"] :where(button.bg-red-600, button.bg-red-500) {
     background: linear-gradient(180deg, #ef4444 0%, #dc2626 48%, #b91c1c 100%);
     color: #ffffff;
@@ -611,7 +611,7 @@
     background: linear-gradient(180deg, rgba(244, 63, 94, 0.16) 0%, rgba(225, 29, 72, 0.08) 100%);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
   }
-  [data-ui-theme="apple3d"] :where(.bg-cyan-500\/15, .bg-cyan-500\/20, .bg-cyan-500\/10, .bg-blue-500\/15, .bg-blue-500\/10) {
+  [data-ui-theme="apple3d"] :where(.bg-cyan-500\/15, .bg-cyan-500\/20, .bg-cyan-500\/10, .bg-sky-500\/15, .bg-sky-500\/20, .bg-sky-500\/10, .bg-blue-500\/15, .bg-blue-500\/10) {
     background: linear-gradient(180deg, rgba(14, 165, 233, 0.16) 0%, rgba(2, 132, 199, 0.08) 100%);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
   }
@@ -723,13 +723,13 @@
   }
 
   /* Saturated Accessible Accents for Light Porcelain Surfaces (WCAG AA >= 4.5:1 across all surfaces) */
-  [data-ui-theme="apple3d"] :where(.text-emerald-400, .text-emerald-400\/95, .text-emerald-400\/90, .text-emerald-300, .text-emerald-300\/80, .text-emerald-500) {
+  [data-ui-theme="apple3d"] :where(.text-emerald-400, .text-emerald-400\/95, .text-emerald-400\/90, .text-emerald-300, .text-emerald-300\/80, .text-emerald-200, .text-emerald-100, .text-emerald-500) {
     color: var(--apple3d-ink-success);
   }
-  [data-ui-theme="apple3d"] :where(.text-cyan-400, .text-cyan-300, .text-cyan-300\/80, .text-cyan-200, .text-cyan-500) {
+  [data-ui-theme="apple3d"] :where(.text-cyan-400, .text-cyan-300, .text-cyan-300\/80, .text-cyan-200, .text-cyan-100, .text-cyan-500) {
     color: var(--apple3d-ink-cyan);
   }
-  [data-ui-theme="apple3d"] :where(.text-sky-400, .text-blue-400, .text-blue-300\/80) {
+  [data-ui-theme="apple3d"] :where(.text-sky-400, .text-sky-300, .text-sky-200, .text-sky-100, .text-blue-400, .text-blue-300\/80) {
     color: var(--apple3d-ink-info);
   }
   [data-ui-theme="apple3d"] :where(
@@ -742,7 +742,11 @@
     .text-amber-300\/90,
     .text-amber-300\/80,
     .text-amber-200,
+    .text-amber-200\/90,
     .text-amber-200\/80,
+    .text-amber-100,
+    .text-amber-100\/90,
+    .text-amber-100\/80,
     .text-amber-500
   ) {
     color: var(--apple3d-ink-warning);
@@ -753,17 +757,18 @@
     .text-orange-300,
     .text-orange-300\/90,
     .text-orange-200,
+    .text-orange-100,
     .text-orange-500
   ) {
     color: var(--apple3d-ink-orange);
   }
-  [data-ui-theme="apple3d"] :where(.text-rose-400, .text-rose-300, .text-rose-300\/90) {
+  [data-ui-theme="apple3d"] :where(.text-rose-400, .text-rose-300, .text-rose-300\/90, .text-rose-200, .text-rose-100) {
     color: var(--apple3d-ink-rose);
   }
-  [data-ui-theme="apple3d"] :where(.text-red-400, .text-red-400\/80, .text-red-300, .text-red-300\/80, .text-red-200) {
+  [data-ui-theme="apple3d"] :where(.text-red-400, .text-red-400\/80, .text-red-300, .text-red-300\/80, .text-red-200, .text-red-200\/90, .text-red-100, .text-red-100\/95) {
     color: var(--apple3d-ink-danger);
   }
-  [data-ui-theme="apple3d"] :where(.text-violet-400, .text-violet-300, .text-violet-200) {
+  [data-ui-theme="apple3d"] :where(.text-violet-400, .text-violet-300, .text-violet-200, .text-violet-100) {
     color: var(--apple3d-ink-violet);
   }
 

@@ -768,11 +768,16 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
         onClose={onClose}
         ariaLabelledBy={titleId}
         size="lg"
-        placement="center"
+        placement="bottom-sm-center"
         closeOnBackdrop
         closeOnEscape
-        panelClassName="bg-zinc-950 border border-zinc-800 rounded-2xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl"
+        panelClassName="bg-zinc-900 border-t sm:border border-zinc-800 rounded-t-3xl sm:rounded-3xl w-full max-h-[92dvh] flex flex-col overflow-hidden shadow-2xl sheet-panel-enter"
       >
+        <div
+          aria-hidden="true"
+          className="sm:hidden w-10 h-1 bg-zinc-700 rounded-full mx-auto mt-2.5 shrink-0"
+        />
+
         <MetconWorkspaceHeader
           titleId={titleId}
           contextMode={contextMode}
@@ -787,7 +792,7 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
           idPrefix={navIdPrefix}
         />
 
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 space-y-4">
           {adapterError && (
             <div
               role="alert"

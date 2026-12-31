@@ -317,7 +317,7 @@ export const MetconGeneratePanel: React.FC<MetconGeneratePanelProps> = ({
       {/* Compact equipment summary row */}
       <section
         aria-label="Attrezzatura disponibile"
-        className="flex items-center justify-between gap-3 py-2.5 px-3 rounded-xl bg-zinc-900 border border-zinc-800"
+        className="flex items-center justify-between gap-3 py-2.5 px-3.5 rounded-2xl bg-zinc-900 border border-zinc-800"
       >
         <div className="flex items-start gap-2.5 min-w-0">
           <Package
@@ -363,7 +363,7 @@ export const MetconGeneratePanel: React.FC<MetconGeneratePanelProps> = ({
         <section
           role="status"
           data-testid="workspace-inventory-block"
-          className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-3"
+          className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-3"
         >
           <div className="flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
@@ -554,7 +554,7 @@ export const MetconGeneratePanel: React.FC<MetconGeneratePanelProps> = ({
         )}
 
         {/* Collapsible advanced options */}
-        <div className="rounded-xl bg-zinc-900 border border-zinc-800 overflow-hidden">
+        <div className="rounded-2xl bg-zinc-900 border border-zinc-800 overflow-hidden">
           <button
             type="button"
             aria-expanded={showAdvanced}
@@ -591,7 +591,7 @@ export const MetconGeneratePanel: React.FC<MetconGeneratePanelProps> = ({
           type="button"
           disabled={isGenerateDisabled}
           onClick={onGenerate}
-          className="w-full min-h-[44px] px-4 rounded-xl bg-zinc-100 hover:bg-white text-zinc-950 text-sm font-bold inline-flex items-center justify-center gap-2 disabled:opacity-45 disabled:pointer-events-none transition-colors"
+          className="w-full min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-[0_2px_0_#0f172a,0_8px_18px_-6px_rgba(15,23,42,0.32),inset_0_1px_0_rgba(255,255,255,0.18)] disabled:opacity-45 disabled:pointer-events-none transition-all apple3d-keep-white"
         >
           {hasCompleteProposal ? (
             <RefreshCw
@@ -665,7 +665,7 @@ export const MetconGeneratePanel: React.FC<MetconGeneratePanelProps> = ({
         <section
           aria-label="Proposta Metcon"
           data-testid="workspace-proposal-card"
-          className="p-4 rounded-xl bg-zinc-900 border border-zinc-800 space-y-3"
+          className="p-4 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-3"
         >
           <div className="space-y-1">
             <div
@@ -748,7 +748,7 @@ export const MetconGeneratePanel: React.FC<MetconGeneratePanelProps> = ({
         <section
           aria-label="Stato proposta"
           data-testid="workspace-empty-proposal"
-          className="py-8 px-4 rounded-xl border border-dashed border-zinc-800 text-center space-y-1.5"
+          className="py-8 px-4 rounded-2xl border border-dashed border-zinc-800 text-center space-y-1.5"
         >
           <p className="text-sm font-semibold text-zinc-200">
             Nessuna proposta generata

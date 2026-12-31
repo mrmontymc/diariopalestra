@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { useHeartRate } from '../context/HeartRateContext';
-import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { ExercisePickerModal, StandaloneSetsPreset } from './ExercisePickerModal';
 import { ExerciseFormModal, ExerciseFormPayload } from './ExerciseFormModal';
@@ -73,7 +72,6 @@ import {
   Trophy,
   TrendingUp,
   Target,
-  Moon,
   Pencil
 } from 'lucide-react';
 import {
@@ -137,7 +135,6 @@ export const ActiveWorkoutView: React.FC = () => {
     userProfile
   } = useWorkout();
   const { showToast } = useToast();
-  const { isApple3D, toggleUiTheme } = useTheme();
 
   // All Hooks MUST be at the top of the component unconditionally
   const [showWarmupModal, setShowWarmupModal] = useState(false);
@@ -1313,16 +1310,6 @@ export const ActiveWorkoutView: React.FC = () => {
               title="Riscaldamento"
             >
               <Flame className="w-3.5 h-3.5 fill-current" />
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleUiTheme}
-              className="w-7 h-7 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-lg text-zinc-400 hover:text-emerald-400 flex items-center justify-center transition-colors shrink-0 apple3d:text-emerald-700"
-              title={isApple3D ? 'Passa a tema Scuro' : 'Passa a grafica Apple 3D'}
-              aria-label={isApple3D ? 'Passa a tema Scuro' : 'Passa a grafica Apple 3D'}
-            >
-              {isApple3D ? <Moon className="w-3.5 h-3.5" /> : <Layers className="w-3.5 h-3.5" />}
             </button>
 
             <button

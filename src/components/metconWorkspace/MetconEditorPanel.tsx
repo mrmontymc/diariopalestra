@@ -372,7 +372,7 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
         )}
 
         {/* Metadata section — always dispatches UPDATE_DRAFT_METADATA (never invalidates D1) */}
-        <section className="space-y-3 p-3.5 rounded-xl bg-zinc-900/60 border border-zinc-800">
+        <section className="space-y-3 p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800">
           <div>
             <label
               htmlFor={titleInputId}
@@ -411,7 +411,7 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
         </section>
 
         {/* Protocol parameters section */}
-        <section className="space-y-3 p-3.5 rounded-xl bg-zinc-900/60 border border-zinc-800">
+        <section className="space-y-3 p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-300">
               Parametri protocollo
@@ -830,7 +830,7 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
               {draftMetcon.intervalSequence?.stations.map((station, stIdx) => (
                 <div
                   key={station.id || stIdx}
-                  className="p-3 rounded-xl bg-zinc-900 border border-zinc-800 space-y-1.5"
+                  className="p-3 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-1.5"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-white">
@@ -861,7 +861,7 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
           ) : draftMetcon.movements.length === 0 ? (
             <div
               data-testid="workspace-editor-no-movements"
-              className="p-5 rounded-xl bg-zinc-900/50 border border-dashed border-zinc-700 text-center space-y-3"
+              className="p-5 rounded-2xl bg-zinc-900/50 border border-dashed border-zinc-700 text-center space-y-3"
             >
               <p className="text-xs font-medium text-amber-200">
                 {EMPTY_METCON_MOVEMENTS_MESSAGE}

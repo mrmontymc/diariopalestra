@@ -234,7 +234,7 @@ export const MetconCatalogPanel: React.FC<MetconCatalogPanelProps> = ({
           )}
         </div>
 
-        <div className="p-4 rounded-xl bg-zinc-900 border border-zinc-800 space-y-4">
+        <div className="p-4 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4">
           <div className="space-y-1">
             <div className="text-xs font-medium text-zinc-400 tabular-nums">
               {[
@@ -481,7 +481,7 @@ export const MetconCatalogPanel: React.FC<MetconCatalogPanelProps> = ({
         <section
           aria-label="Nessun risultato"
           data-testid="workspace-catalog-empty"
-          className="py-10 px-4 rounded-xl border border-dashed border-zinc-800 text-center space-y-3"
+          className="py-10 px-4 rounded-2xl border border-dashed border-zinc-800 text-center space-y-3"
         >
           <div className="space-y-1">
             <p className="text-sm font-semibold text-zinc-200">
@@ -522,7 +522,7 @@ export const MetconCatalogPanel: React.FC<MetconCatalogPanelProps> = ({
                   type="button"
                   data-testid={`catalog-wod-card-${wod.id}`}
                   onClick={() => setSelectedWodId(wod.id)}
-                  className={`w-full min-h-[44px] p-3.5 rounded-xl bg-zinc-900 border text-left flex items-center justify-between gap-3 transition-colors ${
+                  className={`w-full min-h-[44px] p-3.5 rounded-2xl bg-zinc-900 border text-left flex items-center justify-between gap-3 transition-colors ${
                     isLoaded
                       ? 'border-emerald-500/50 hover:border-emerald-400/70'
                       : 'border-zinc-800 hover:border-zinc-700'

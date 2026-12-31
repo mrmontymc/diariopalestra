@@ -509,9 +509,10 @@ describe('U.1-B.1 — Consolidamento accessibilità e modal lifecycle', () => {
       const infoInk = readToken('--apple3d-ink-info');
       const dangerInk = readToken('--apple3d-ink-danger');
 
-      // Dark theme base tokens remain intact
-      expect(css).toContain('--canvas-bg: #09090b;');
-      expect(css).toContain('--canvas-ink: #f4f4f5;');
+      // Apple 3D is now the permanent single theme in :root
+      expect(css).toContain('--canvas-bg: #e7ecf4;');
+      expect(css).toContain('--canvas-ink: #1d1d1f;');
+      expect(css).not.toContain('--canvas-bg: #09090b;');
 
       // Semantic hue distinction preserved (warning != orange != danger != info)
       expect(new Set([warningInk, orangeInk, dangerInk, infoInk]).size).toBe(4);

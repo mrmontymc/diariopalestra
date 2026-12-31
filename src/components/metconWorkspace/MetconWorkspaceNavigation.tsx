@@ -26,12 +26,12 @@ export const MetconWorkspaceNavigation: React.FC<MetconWorkspaceNavigationProps>
   return (
     <nav
       aria-label="Modalità Metcon"
-      className="shrink-0 bg-zinc-900 border-b border-zinc-800 px-2"
+      className="shrink-0 px-4 py-2.5 border-b border-zinc-800/80"
     >
       <div
         role="tablist"
         aria-label="Sezioni del workspace Metcon"
-        className="grid grid-cols-3 gap-1"
+        className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-zinc-900 border border-zinc-800"
       >
         {WORKSPACE_TABS.map(({ id, label, Icon }) => {
           const isSelected = activeTab === id;
@@ -60,10 +60,10 @@ export const MetconWorkspaceNavigation: React.FC<MetconWorkspaceNavigationProps>
                   onSelectTab(prev.id);
                 }
               }}
-              className={`min-h-[44px] px-2 flex items-center justify-center gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 border-b-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-orange-500 ${
+              className={`min-h-[44px] px-2 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${
                 isSelected
-                  ? 'border-orange-500 text-orange-400'
-                  : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                  ? 'bg-white text-orange-400 shadow-[0_3px_10px_-3px_rgba(15,23,42,0.14),0_1px_0_rgba(148,163,184,0.28),inset_0_1px_0_#ffffff] ring-1 ring-black/[0.05]'
+                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/55'
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />

@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useWorkout } from '../context/WorkoutContext';
 import { useHeartRate } from '../context/HeartRateContext';
-import { useTheme } from '../context/ThemeContext';
 import { HeartRateModal } from './HeartRateModal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { ActiveTimeInterval, CardioSessionConfig } from '../types/workout';
@@ -29,8 +28,6 @@ import {
   Plus,
   Minus,
   Battery,
-  Moon,
-  Layers,
 } from 'lucide-react';
 import { playShortBeep, playTimerFinishBeep, playCountdownWarningBeep } from '../utils/audio';
 
@@ -41,7 +38,6 @@ export const ActiveCardioWorkoutView: React.FC = () => {
     discardActiveWorkout,
     userProfile,
   } = useWorkout();
-  const { isApple3D, toggleUiTheme } = useTheme();
 
   const {
     isConnected: isHrConnected,
@@ -398,17 +394,8 @@ export const ActiveCardioWorkoutView: React.FC = () => {
             </div>
           </div>
 
-          {/* Right: Controls (Theme, Pause, Termina, Close) */}
+          {/* Right: Controls (Pause, Termina, Close) */}
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={toggleUiTheme}
-              className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-700 transition-colors apple3d:text-emerald-700"
-              title={isApple3D ? 'Passa a tema Scuro' : 'Passa a grafica Apple 3D'}
-              aria-label={isApple3D ? 'Passa a tema Scuro' : 'Passa a grafica Apple 3D'}
-            >
-              {isApple3D ? <Moon className="w-3.5 h-3.5" /> : <Layers className="w-3.5 h-3.5" />}
-            </button>
             <button
               type="button"
               onClick={handleTogglePause}

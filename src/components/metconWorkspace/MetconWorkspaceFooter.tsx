@@ -39,7 +39,7 @@ export const MetconWorkspaceFooter: React.FC<MetconWorkspaceFooterProps> = ({
   const selectableRoutines = activeRoutines.length > 0 ? activeRoutines : routines;
 
   return (
-    <footer className="shrink-0 bg-zinc-900 border-t border-zinc-800 px-4 py-3 space-y-2.5">
+    <footer className="shrink-0 border-t border-zinc-800/80 px-4 py-3 pb-safe space-y-2.5 bg-white/80 backdrop-blur-md">
       {appliedFeedback && (
         <div
           role="status"
@@ -97,7 +97,7 @@ export const MetconWorkspaceFooter: React.FC<MetconWorkspaceFooterProps> = ({
             disabled={!canApply}
             title={applyDisabledReason ?? undefined}
             onClick={onStartStandaloneSession}
-            className="w-full min-h-[44px] px-4 rounded-xl bg-orange-500 hover:bg-orange-400 active:scale-[0.99] text-zinc-950 text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-45 disabled:pointer-events-none transition-colors"
+            className="w-full min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 active:scale-[0.99] text-zinc-950 text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-45 disabled:pointer-events-none transition-all"
           >
             <Play className="w-4 h-4 shrink-0 fill-current" aria-hidden="true" />
             <span>Avvia sessione</span>
@@ -116,7 +116,7 @@ export const MetconWorkspaceFooter: React.FC<MetconWorkspaceFooterProps> = ({
             type="button"
             disabled={!canApply}
             onClick={onApplyPlanned}
-            className="w-full min-h-[44px] px-4 rounded-xl bg-orange-500 hover:bg-orange-400 active:scale-[0.99] text-zinc-950 text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-45 disabled:pointer-events-none transition-colors"
+            className="w-full min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 active:scale-[0.99] text-zinc-950 text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-45 disabled:pointer-events-none transition-all"
           >
             <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>Applica alla scheda</span>
@@ -135,7 +135,7 @@ export const MetconWorkspaceFooter: React.FC<MetconWorkspaceFooterProps> = ({
             type="button"
             disabled={!canApply}
             onClick={onApplyExecuted}
-            className="w-full min-h-[44px] px-4 rounded-xl bg-orange-500 hover:bg-orange-400 active:scale-[0.99] text-zinc-950 text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-45 disabled:pointer-events-none transition-colors"
+            className="w-full min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 active:scale-[0.99] text-zinc-950 text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-45 disabled:pointer-events-none transition-all"
           >
             <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>Applica alla sessione</span>

@@ -127,7 +127,7 @@ export const MetconEditorMovementRow: React.FC<MetconEditorMovementRowProps> = (
   return (
     <div
       data-testid={`workspace-editor-movement-${index}`}
-      className="p-3 bg-zinc-900 border border-zinc-800 rounded-xl space-y-2.5"
+      className="p-3.5 bg-zinc-900 border border-zinc-800 rounded-2xl space-y-2.5"
     >
       {/* Top bar: index, name, badges, reorder & remove */}
       <div className="flex items-start gap-2">

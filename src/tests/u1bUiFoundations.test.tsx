@@ -341,14 +341,19 @@ describe('U.1-B — Fondamenta UI, accessibilità, Settings e preservazione stat
     });
   });
 
-  describe('App — SettingsModal, cambio tema, preservazione stato/scroll e sessione attiva', () => {
-    it('rende Impostazioni accessibile nell header e cambia tema senza alterare i dati utente', () => {
+  describe('App — SettingsModal, tema unico Apple 3D, preservazione stato/scroll e sessione attiva', () => {
+    it('rende Impostazioni accessibile nell header con tema unico Apple 3D senza selettore tema e senza alterare i dati utente', () => {
+      localStorage.setItem(STORAGE_KEYS.UI_THEME, 'dark');
       localStorage.setItem(
         STORAGE_KEYS.USER_BIOMETRICS,
         JSON.stringify({ gender: 'uomo', weightKg: 82, heightCm: 180, age: 31 })
       );
 
       render(<App />);
+
+      expect(document.documentElement.dataset.uiTheme).toBe('apple3d');
+      expect(document.body.dataset.uiTheme).toBe('apple3d');
+      expect(localStorage.getItem(STORAGE_KEYS.UI_THEME)).toBe('apple3d');
 
       const settingsBtn = screen.getByRole('button', { name: 'Impostazioni' });
       expect(settingsBtn).toBeInTheDocument();
@@ -358,19 +363,12 @@ describe('U.1-B — Fondamenta UI, accessibilità, Settings e preservazione stat
       const settingsDialog = screen.getByRole('dialog', { name: 'Impostazioni' });
       expect(within(settingsDialog).getByText(/82 kg · 180 cm · 31 anni/)).toBeInTheDocument();
 
-      const apple3dBtn = within(settingsDialog).getByRole('button', { name: /Apple 3D/i });
-      fireEvent.click(apple3dBtn);
-
-      expect(document.documentElement.dataset.uiTheme).toBe('apple3d');
-      expect(localStorage.getItem(STORAGE_KEYS.UI_THEME)).toBe('apple3d');
+      expect(within(settingsDialog).queryByText(/Tema grafico/i)).not.toBeInTheDocument();
+      expect(within(settingsDialog).queryByRole('button', { name: /Scuro/i })).not.toBeInTheDocument();
+      expect(within(settingsDialog).queryByRole('button', { name: /Apple 3D/i })).not.toBeInTheDocument();
 
       const storedProfile = JSON.parse(localStorage.getItem(STORAGE_KEYS.USER_BIOMETRICS) || '{}');
       expect(storedProfile).toEqual({ gender: 'uomo', weightKg: 82, heightCm: 180, age: 31 });
-
-      // Switch to Dark again
-      const darkBtn = within(settingsDialog).getByRole('button', { name: /Scuro/i });
-      fireEvent.click(darkBtn);
-      expect(document.documentElement.dataset.uiTheme).toBe('dark');
 
       fireEvent.keyDown(window, { key: 'Escape' });
       expect(screen.queryByRole('dialog', { name: 'Impostazioni' })).not.toBeInTheDocument();

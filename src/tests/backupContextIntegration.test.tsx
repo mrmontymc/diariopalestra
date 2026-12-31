@@ -115,7 +115,7 @@ describe('Integrazione Backup/Import con WorkoutContext, ThemeContext e WorkoutH
     );
 
     expect(screen.getByTestId('weight-kg')).toHaveTextContent('75');
-    expect(screen.getByTestId('ui-theme')).toHaveTextContent('dark');
+    expect(screen.getByTestId('ui-theme')).toHaveTextContent('apple3d');
     expect(screen.getByTestId('volleyball')).toHaveTextContent('false');
 
     // Modifica stato, esporta, poi resetta lo stato e verifica che l'import ripristini tutto
@@ -155,14 +155,14 @@ describe('Integrazione Backup/Import con WorkoutContext, ThemeContext e WorkoutH
     expect(screen.getByTestId('weight-kg')).toHaveTextContent('82');
     expect(screen.getByTestId('ui-theme')).toHaveTextContent('apple3d');
 
-    // Un import valido aggiorna tutti gli state React e il DOM theme immediatamente
+    // Un import valido aggiorna tutti gli state React mantenendo il tema unico Apple 3D a runtime
     fireEvent.click(screen.getByText('Commit Captured'));
     expect(screen.getByTestId('last-result')).toHaveTextContent('imported');
     expect(screen.getByTestId('weight-kg')).toHaveTextContent('91');
-    expect(screen.getByTestId('ui-theme')).toHaveTextContent('dark');
+    expect(screen.getByTestId('ui-theme')).toHaveTextContent('apple3d');
     expect(screen.getByTestId('volleyball')).toHaveTextContent('false');
     expect(screen.getByTestId('sessions-count')).toHaveTextContent('1');
-    expect(document.documentElement.dataset.uiTheme).toBe('dark');
+    expect(document.documentElement.dataset.uiTheme).toBe('apple3d');
   });
 
   it('mantiene intatti stato React e localStorage ed espone storageWarning in caso di QuotaExceededError durante import', () => {
