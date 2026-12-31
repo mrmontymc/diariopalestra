@@ -11,6 +11,7 @@ import {
   MetconEquipmentRequirementGroup,
   MetconExerciseMetadata,
   MetconLoadMode,
+  MetconMovementLaterality,
   MetconPrescriptionRange,
   MetconPrescriptionUnit,
   MetconProtocolType,
@@ -26,6 +27,8 @@ import {
   isVariantMetconAutoEligible,
   normalizeRedundancyGroup,
   normalizeVariantMetconMetadata,
+  requiresEvenRepCount,
+  snapToNearestEvenInBounds,
   type NormalizedVariantMetconProfile
 } from './metconCatalog';
 import { hashSeedToUint32 } from './metconSeed';
@@ -127,6 +130,7 @@ export interface PrescriptionScalingContext {
   movementsCount?: number;
   availableWindowSec?: number;
   intensity?: MetconIntensityLevel | null;
+  laterality?: MetconMovementLaterality;
 }
 
 const EMOM_SCALING_MIN_WINDOW_SEC = 15;
@@ -229,6 +233,9 @@ export function scalePrescriptionForDuration(
       : scalingContext?.intensity === 'peak'
         ? 0.20
         : 0;
+  const enforceEvenReps =
+    range.unit === 'ripetizioni' &&
+    requiresEvenRepCount(scalingContext?.laterality, 'ripetizioni');
 
   if (format === 'emom') {
     const availableSec = computeEffectiveEmomMovementWindowSec(durationMin, scalingContext);
@@ -264,11 +271,16 @@ export function scalePrescriptionForDuration(
     }
 
     if (range.min === range.max) {
-      return Math.round(range.min);
+      const rounded = Math.round(range.min);
+      return enforceEvenReps
+        ? snapToNearestEvenInBounds(rounded, range.min, range.max)
+        : rounded;
     }
 
     if (availableSec <= EMOM_SCALING_MIN_WINDOW_SEC || ratio === 0) {
-      return range.min;
+      return enforceEvenReps
+        ? snapToNearestEvenInBounds(range.min, range.min, range.max)
+        : range.min;
     }
 
     const raw = range.min + (range.max - range.min) * effectiveRatio;
@@ -281,11 +293,16 @@ export function scalePrescriptionForDuration(
     if (!Number.isFinite(clamped) || clamped <= 0) {
       return null;
     }
-    return clamped;
+    return enforceEvenReps
+      ? snapToNearestEvenInBounds(clamped, range.min, range.max)
+      : clamped;
   }
 
   if (range.min === range.max) {
-    return Math.round(range.min);
+    const rounded = Math.round(range.min);
+    return enforceEvenReps
+      ? snapToNearestEvenInBounds(rounded, range.min, range.max)
+      : rounded;
   }
 
   const baseRatio = 0.5;
@@ -304,7 +321,9 @@ export function scalePrescriptionForDuration(
   if (!Number.isFinite(clamped) || clamped <= 0) {
     return null;
   }
-  return clamped;
+  return enforceEvenReps
+    ? snapToNearestEvenInBounds(clamped, range.min, range.max)
+    : clamped;
 }
 
 /**
@@ -357,6 +376,7 @@ interface CanonicalCatalogFingerprintEntry {
   rg: string | null;
   er: MetconEligibilityRestriction[] | null;
   af: LegacyMetconProtocolType[] | null;
+  lat: MetconMovementLaterality | null;
   rx: Array<{ u: MetconPrescriptionUnit; min: number; max: number }> | null;
 }
 
@@ -435,6 +455,7 @@ function buildCanonicalFingerprintEntry(params: {
     rg: normalizeRedundancyGroup(metadata.redundancyGroup),
     er: canonicalRestrictions,
     af: canonicalAllowedFormats,
+    lat: metadata.laterality ?? null,
     rx: canonicalPrescriptions
   };
 }
@@ -739,6 +760,9 @@ export function toIntervalComposerCandidate(
       ? candidate.prescriptions.map(p => ({ ...p }))
       : [],
     isCardio: candidate.isCardio,
+    ...(candidate.metadata?.laterality !== undefined
+      ? { laterality: candidate.metadata.laterality }
+      : {}),
     ...(Array.isArray(sourceAllowedFormats)
       ? { allowedFormats: [...sourceAllowedFormats] }
       : {}),

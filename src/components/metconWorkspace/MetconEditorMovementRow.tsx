@@ -50,7 +50,7 @@ export const MetconEditorMovementRow: React.FC<MetconEditorMovementRowProps> = (
   const isMissingFromCatalog = Boolean(movement.variantId && !linkedVariant);
 
   const unit = inferMovementPrescriptionUnit(movement);
-  const coherenceWarning = getMovementCoherenceWarning(movement);
+  const coherenceWarning = getMovementCoherenceWarning(movement, variants);
 
   const primaryNumericValue = (() => {
     if (unit === 'metri') {

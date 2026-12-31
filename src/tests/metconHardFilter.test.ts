@@ -1515,7 +1515,7 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       updatedAt: 1000
     };
 
-    it('applica D1-A su tutto il catalogo: 43 ammesse (40 funzionali + 3 cardio), 14 eligible escluse, 16 conditional escluse senza doppi conteggi', () => {
+    it('applica D1-A su tutto il catalogo: 40 ammesse (37 funzionali + 3 cardio), 14 eligible escluse, 16 conditional escluse, 31 not_eligible/incomplete senza doppi conteggi', () => {
       const resDefault = filterMetconCandidatesWithDiagnostics(INITIAL_EXERCISE_VARIANTS, {
         inventory: completeInventory,
         format: 'interval',
@@ -1530,8 +1530,8 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       });
 
       expect(resDefault.report.totalEvaluated).toBe(101);
-      expect(resDefault.report.admittedCount).toBe(43);
-      expect(resDefault.report.admittedFunctionalCount).toBe(40);
+      expect(resDefault.report.admittedCount).toBe(40);
+      expect(resDefault.report.admittedFunctionalCount).toBe(37);
       expect(resDefault.report.admittedCardioCount).toBe(3);
       expect(resDefault.admittedCardioVariants.map(v => v.id).sort()).toEqual([
         'air_bike',
@@ -1540,7 +1540,7 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       ]);
 
       // allowConditional: true non sblocca nessuna delle 16 varianti conditional in D1-A
-      expect(resAllowCond.report.admittedCount).toBe(43);
+      expect(resAllowCond.report.admittedCount).toBe(40);
       expect(resAllowCond.admittedVariants.map(v => v.id).sort()).toEqual(
         resDefault.admittedVariants.map(v => v.id).sort()
       );
@@ -1550,23 +1550,31 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       const conditionalExcludedIds: string[] = [];
       const eligibleFormatExcludedIds: string[] = [];
       const incompleteOrOtherIds: string[] = [];
+      const ambiguousLateralityIds = new Set([
+        'sandbag_clean',
+        'kettlebell_clean_jerk',
+        'thruster_kettlebell'
+      ]);
 
       for (const ev of resAllowCond.evaluations) {
         if (admittedIds.has(ev.variantId)) continue;
         if (ev.eligibility === 'conditional') {
           expect(ev.reasons).toContain('format_incompatible');
           conditionalExcludedIds.push(ev.variantId);
-        } else if (ev.eligibility === 'eligible') {
+        } else if (ev.eligibility === 'eligible' && !ambiguousLateralityIds.has(ev.variantId)) {
           expect(ev.reasons).toContain('format_incompatible');
           eligibleFormatExcludedIds.push(ev.variantId);
         } else {
+          if (ambiguousLateralityIds.has(ev.variantId)) {
+            expect(ev.reasons).toContain('incomplete_metadata');
+          }
           incompleteOrOtherIds.push(ev.variantId);
         }
       }
 
       expect(conditionalExcludedIds).toHaveLength(16);
       expect(eligibleFormatExcludedIds).toHaveLength(14);
-      expect(incompleteOrOtherIds).toHaveLength(28);
+      expect(incompleteOrOtherIds).toHaveLength(31);
       expect(
         admittedIds.size +
           conditionalExcludedIds.length +

@@ -55,6 +55,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['bilanciere']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -210,6 +211,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'optional',
       equipmentRequirements: [['sbarra']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -237,6 +239,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'optional',
       equipmentRequirements: [['sbarra']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -415,6 +418,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       equipmentRequirements: [['manubri']],
       environmentRequirements: [],
       redundancyGroup: 'renegade_row',
+      laterality: 'alternating',
     },
   },
   {
@@ -495,6 +499,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['manubri']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -523,6 +528,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       equipmentRequirements: [['kettlebell']],
       environmentRequirements: [],
       redundancyGroup: 'kettlebell_swing',
+      laterality: 'bilateral',
     },
   },
   {
@@ -551,6 +557,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       equipmentRequirements: [['kettlebell'], ['manubri']],
       environmentRequirements: [],
       redundancyGroup: 'goblet_squat',
+      laterality: 'bilateral',
     },
   },
   {
@@ -580,6 +587,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['manubri']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
 
@@ -608,6 +616,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['manubri']],
       environmentRequirements: [],
+      laterality: 'alternating',
     },
   },
   {
@@ -663,6 +672,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       equipmentRequirements: [['manubri']],
       environmentRequirements: ['linear_space'],
       redundancyGroup: 'db_walking_lunges',
+      laterality: 'alternating',
     },
   },
 
@@ -693,6 +703,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       equipmentRequirements: [['manubri']],
       environmentRequirements: [],
       redundancyGroup: 'db_push_press',
+      laterality: 'bilateral',
     },
   },
   {
@@ -771,6 +782,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -798,6 +810,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [],
       environmentRequirements: ['elevated_surface'],
+      laterality: 'bilateral',
     },
   },
   {
@@ -828,6 +841,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['kettlebell'], ['manubri']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -855,6 +869,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['kettlebell']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
 
@@ -910,6 +925,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'optional',
       equipmentRequirements: [],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -936,6 +952,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [['sbarra']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -961,6 +978,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
 
@@ -993,6 +1011,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [['vogatore']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1020,6 +1039,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [['air_bike']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1051,6 +1071,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [['skierg']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1083,6 +1104,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [['tapis_roulant']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1116,6 +1138,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       equipmentRequirements: [['curved_treadmill']],
       environmentRequirements: [],
       redundancyGroup: 'curved_treadmill',
+      laterality: 'bilateral',
     },
   },
   {
@@ -1147,6 +1170,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [],
       environmentRequirements: ['linear_space'],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1178,6 +1202,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [['corda']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1210,6 +1235,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       equipmentRequirements: [['curved_treadmill']],
       environmentRequirements: [],
       redundancyGroup: 'curved_treadmill',
+      laterality: 'bilateral',
     },
   },
 
@@ -1239,6 +1265,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['bilanciere']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1265,6 +1292,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['manubri']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1317,6 +1345,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['manubri']],
       environmentRequirements: [],
+      laterality: 'alternating',
     },
   },
   {
@@ -1345,6 +1374,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       equipmentRequirements: [['kettlebell']],
       environmentRequirements: [],
       redundancyGroup: 'kettlebell_swing',
+      laterality: 'bilateral',
     },
   },
   {
@@ -1371,6 +1401,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['manubri']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1400,6 +1431,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['bilanciere']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1428,6 +1460,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       equipmentRequirements: [['manubri']],
       environmentRequirements: [],
       redundancyGroup: 'db_push_press',
+      laterality: 'bilateral',
     },
   },
   {
@@ -1480,6 +1513,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['med_ball']],
       environmentRequirements: ['wall_target'],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1507,6 +1541,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['manubri']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1537,6 +1572,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['kettlebell']],
       environmentRequirements: [],
+      laterality: 'unilateral',
     },
   },
   {
@@ -1563,6 +1599,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [['bilanciere'], ['manubri']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1589,6 +1626,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [['box_plyo']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1616,6 +1654,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [['box_plyo']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1647,6 +1686,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       equipmentRequirements: [['manubri']],
       environmentRequirements: ['linear_space'],
       redundancyGroup: 'db_walking_lunges',
+      laterality: 'alternating',
     },
   },
   {
@@ -1673,6 +1713,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [['sbarra']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1699,6 +1740,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [['sbarra']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1725,6 +1767,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1753,6 +1796,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       equipmentRequirements: [['manubri']],
       environmentRequirements: [],
       redundancyGroup: 'renegade_row',
+      laterality: 'alternating',
     },
   },
   {
@@ -1809,6 +1853,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['sandbag_o_dball']],
       environmentRequirements: ['linear_space'],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1836,6 +1881,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['med_ball']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -1863,6 +1909,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['manubri']],
       environmentRequirements: [],
+      laterality: 'composite_symmetric',
     },
   },
   {
@@ -1891,6 +1938,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       equipmentRequirements: [['kettlebell'], ['manubri']],
       environmentRequirements: [],
       redundancyGroup: 'goblet_squat',
+      laterality: 'bilateral',
     },
   },
   {
@@ -1917,6 +1965,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['manubri']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
 
@@ -2086,6 +2135,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['manubri']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2117,6 +2167,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['manubri'], ['kettlebell']],
       environmentRequirements: ['linear_space'],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2148,6 +2199,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['manubri'], ['kettlebell']],
       environmentRequirements: ['linear_space'],
+      laterality: 'unilateral',
     },
   },
   {
@@ -2179,6 +2231,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['kettlebell'], ['manubri']],
       environmentRequirements: ['linear_space'],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2205,6 +2258,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [['sbarra']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
 
@@ -2260,6 +2314,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2354,6 +2409,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2384,6 +2440,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [['tapis_roulant']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
 
@@ -2416,6 +2473,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['bilanciere']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2441,6 +2499,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2466,6 +2525,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2491,6 +2551,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [['box_plyo']],
       environmentRequirements: [],
+      laterality: 'alternating',
     },
   },
   {
@@ -2516,6 +2577,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [],
       environmentRequirements: [],
+      laterality: 'alternating',
     },
   },
   {
@@ -2546,6 +2608,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['bilanciere']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2572,6 +2635,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'optional',
       equipmentRequirements: [['parallele'], ['anelli']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2601,6 +2665,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [],
       environmentRequirements: ['wall_support'],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2630,6 +2695,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['bilanciere']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2660,6 +2726,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['bilanciere']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2689,6 +2756,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'required',
       equipmentRequirements: [['bilanciere']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2717,6 +2785,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'optional',
       equipmentRequirements: [['sbarra'], ['anelli']],
       environmentRequirements: [],
+      laterality: 'bilateral',
     },
   },
   {
@@ -2748,6 +2817,7 @@ export const INITIAL_EXERCISE_VARIANTS: ExerciseVariant[] = [
       loadMode: 'none',
       equipmentRequirements: [],
       environmentRequirements: ['linear_space'],
+      laterality: 'bilateral',
     },
   },
 ];

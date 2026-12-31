@@ -175,6 +175,12 @@ export interface MetconUserInventory {
   updatedAt: number | null;
 }
 
+export type MetconMovementLaterality =
+  | 'bilateral'
+  | 'composite_symmetric'
+  | 'unilateral'
+  | 'alternating';
+
 export interface MetconExerciseMetadata {
   jointImpact: JointImpactLevel;
   lumbarLoad: StressLoadLevel;
@@ -189,6 +195,7 @@ export interface MetconExerciseMetadata {
   equipmentRequirements?: MetconEquipmentRequirementGroup[];
   environmentRequirements?: MetconEnvironmentRequirement[];
   redundancyGroup?: string;
+  laterality?: MetconMovementLaterality;
 }
 
 export interface ExerciseVariant {

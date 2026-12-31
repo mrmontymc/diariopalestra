@@ -917,6 +917,7 @@ describe('FASE M.3.2.1-C.2 — Modello strutturato di attrezzatura, carico e rid
           loadMode: 'required',
           equipmentRequirements: [['manubri']],
           environmentRequirements: [],
+          laterality: 'bilateral',
           ...metadataOverrides,
         },
         ...variantOverrides,
@@ -1113,16 +1114,32 @@ describe('FASE M.3.2.1-C.2 — Modello strutturato di attrezzatura, carico e rid
       expect(isVariantMetconAutoEligible(staleBuiltIn)).toBe(true);
     });
 
-    it('Caso J — Catalogo built-in: tutte le 73 varianti idonee (eligible e conditional) hanno metadati C.2 completi e validi', () => {
+    it('Caso J — Catalogo built-in: tutte le 70 varianti classificate (eligible e conditional) hanno metadati C.2 + laterality completi e le 3 ambigue restano escluse', () => {
       const builtInAutoCandidates = INITIAL_EXERCISE_VARIANTS.filter(
         v => v.metconMetadata?.eligibility !== 'not_eligible'
       );
       expect(builtInAutoCandidates).toHaveLength(73);
 
+      const ambiguousUnclassifiedIds = new Set([
+        'sandbag_clean',
+        'kettlebell_clean_jerk',
+        'thruster_kettlebell',
+      ]);
+
       for (const variant of builtInAutoCandidates) {
+        if (ambiguousUnclassifiedIds.has(variant.id)) {
+          expect(variant.metconMetadata?.laterality, `${variant.id}: laterality deve restare omessa`).toBeUndefined();
+          expect(
+            hasCompleteMetconEquipmentMetadata(variant.metconMetadata),
+            `${variant.id}: senza laterality non è auto-eleggibile`
+          ).toBe(false);
+          expect(isVariantMetconAutoEligible(variant), `${variant.id}: esclusa`).toBe(false);
+          continue;
+        }
+
         expect(
           hasCompleteMetconEquipmentMetadata(variant.metconMetadata),
-          `${variant.id}: C.2 metadata incompleto o non valido`
+          `${variant.id}: C.2 metadata + laterality incompleto o non valido`
         ).toBe(true);
 
         const norm = normalizeVariantMetconMetadata(variant);

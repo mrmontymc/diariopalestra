@@ -9,6 +9,7 @@ import {
   MetconEquipmentToken,
   MetconExerciseMetadata,
   MetconLoadMode,
+  MetconMovementLaterality,
   MetconPrescriptionRange,
   MetconPrescriptionUnit,
   MetconProtocolType,
@@ -18,6 +19,13 @@ import {
   TechnicalComplexityLevel,
 } from '../types/workout';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
+
+export const METCON_MOVEMENT_LATERALITIES: readonly MetconMovementLaterality[] = [
+  'bilateral',
+  'composite_symmetric',
+  'unilateral',
+  'alternating',
+] as const;
 
 export const METCON_LOAD_MODES: readonly MetconLoadMode[] = [
   'none',
@@ -157,6 +165,9 @@ export const VALID_METCON_EQUIPMENT_TOKEN_SET = new Set<MetconEquipmentToken>(
 export const VALID_ENVIRONMENT_REQUIREMENT_SET = new Set<MetconEnvironmentRequirement>(
   METCON_ENVIRONMENT_REQUIREMENTS
 );
+export const VALID_METCON_LATERALITY_SET = new Set<MetconMovementLaterality>(
+  METCON_MOVEMENT_LATERALITIES
+);
 
 const CANONICAL_BUILTIN_VARIANTS_MAP = new Map<string, ExerciseVariant>(
   INITIAL_EXERCISE_VARIANTS.map(variant => [variant.id, variant])
@@ -164,6 +175,108 @@ const CANONICAL_BUILTIN_VARIANTS_MAP = new Map<string, ExerciseVariant>(
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function isValidMetconLaterality(
+  value: unknown
+): value is MetconMovementLaterality {
+  return (
+    typeof value === 'string' &&
+    VALID_METCON_LATERALITY_SET.has(value as MetconMovementLaterality)
+  );
+}
+
+export function requiresEvenRepCount(
+  laterality?: MetconMovementLaterality,
+  unit?: MetconPrescriptionUnit
+): boolean {
+  if (unit !== 'ripetizioni') return false;
+  return laterality === 'unilateral' || laterality === 'alternating';
+}
+
+const PARITY_RANGE_EPSILON = 1e-9;
+
+/**
+ * Restituisce tutti gli interi pari (>= 2) contenuti nell'intervallo reale [min, max].
+ * Non modifica mai gli estremi originali del range.
+ */
+export function getEvenIntegersInRange(min: number, max: number): number[] {
+  if (
+    typeof min !== 'number' ||
+    typeof max !== 'number' ||
+    !Number.isFinite(min) ||
+    !Number.isFinite(max) ||
+    min <= 0 ||
+    max < min
+  ) {
+    return [];
+  }
+
+  const intMin = Math.ceil(min - PARITY_RANGE_EPSILON);
+  const intMax = Math.floor(max + PARITY_RANGE_EPSILON);
+  if (intMin > intMax || intMax < 2) {
+    return [];
+  }
+
+  const firstEven = Math.max(2, intMin % 2 === 0 ? intMin : intMin + 1);
+  if (firstEven > intMax) {
+    return [];
+  }
+
+  const evens: number[] = [];
+  for (let n = firstEven; n <= intMax; n += 2) {
+    evens.push(n);
+  }
+  return evens;
+}
+
+export function isPrescriptionParityValid(
+  unit: MetconPrescriptionUnit | undefined,
+  value: number,
+  laterality?: MetconMovementLaterality
+): boolean {
+  if (unit !== 'ripetizioni') return true;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return false;
+  }
+  if (!Number.isInteger(value)) {
+    return false;
+  }
+  if (!requiresEvenRepCount(laterality, unit)) {
+    return true;
+  }
+  return value >= 2 && value % 2 === 0;
+}
+
+/**
+ * Arrotonda `value` all'intero pari (>= 2) più vicino strettamente contenuto in [min, max].
+ * In caso di equidistanza seleziona deterministicamente il pari inferiore.
+ * Restituisce `null` se l'intervallo non contiene alcun intero pari valido.
+ */
+export function snapToNearestEvenInBounds(
+  value: number,
+  min: number,
+  max: number
+): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return null;
+  }
+  const evens = getEvenIntegersInRange(min, max);
+  if (evens.length === 0) {
+    return null;
+  }
+
+  let best = evens[0];
+  let bestDist = Math.abs(best - value);
+  for (let i = 1; i < evens.length; i++) {
+    const dist = Math.abs(evens[i] - value);
+    // Strict `<` ensures deterministic tie-breaking toward the smaller even integer.
+    if (dist < bestDist) {
+      best = evens[i];
+      bestDist = dist;
+    }
+  }
+  return best;
 }
 
 export function isValidMetconLoadMode(value: unknown): value is MetconLoadMode {
@@ -334,11 +447,18 @@ export function validateMetconExerciseMetadata(
     errors.push(`${pathPrefix}.eligibilityNotes: attesa stringa non vuota`);
   }
 
+  if (value.laterality !== undefined && !isValidMetconLaterality(value.laterality)) {
+    errors.push(`${pathPrefix}.laterality: lateralità movimento non valida`);
+  }
+
   if (value.prescriptions !== undefined) {
     if (!Array.isArray(value.prescriptions)) {
       errors.push(`${pathPrefix}.prescriptions: atteso array`);
     } else {
       const seenUnits = new Set<string>();
+      const validLaterality = isValidMetconLaterality(value.laterality)
+        ? value.laterality
+        : undefined;
       for (let i = 0; i < value.prescriptions.length; i++) {
         const p = value.prescriptions[i];
         if (!isValidMetconPrescriptionRange(p)) {
@@ -347,6 +467,14 @@ export function validateMetconExerciseMetadata(
           errors.push(`${pathPrefix}.prescriptions[${i}]: unità duplicata (${p.unit})`);
         } else {
           seenUnits.add(p.unit);
+          if (
+            requiresEvenRepCount(validLaterality, p.unit) &&
+            getEvenIntegersInRange(p.min, p.max).length === 0
+          ) {
+            errors.push(
+              `${pathPrefix}.prescriptions[${i}]: nessuna ripetizione intera pari valida (>= 2) nel range [${p.min}, ${p.max}] per movimento ${validLaterality}`
+            );
+          }
         }
       }
     }
@@ -450,8 +578,44 @@ function validateMetconEquipmentFields(
 }
 
 /**
+ * Verifica in modo puro e deterministico se una variante con prescrizioni in `ripetizioni`
+ * dichiara una `laterality` esplicita e valida (con almeno un intero pari nei range unilaterali/alternati).
+ * Non applica mai un default bilaterale silenzioso.
+ */
+export function hasCompleteMetconLateralityMetadata(
+  metadata: Partial<MetconExerciseMetadata> | null | undefined
+): boolean {
+  if (!isPlainObject(metadata)) return false;
+  if (metadata.laterality !== undefined && !isValidMetconLaterality(metadata.laterality)) {
+    return false;
+  }
+  const prescriptions = metadata.prescriptions;
+  if (!Array.isArray(prescriptions)) {
+    return true;
+  }
+  const repRanges = prescriptions.filter(
+    (p): p is MetconPrescriptionRange => isPlainObject(p) && p.unit === 'ripetizioni'
+  );
+  if (repRanges.length === 0) {
+    return true;
+  }
+  if (!isValidMetconLaterality(metadata.laterality)) {
+    return false;
+  }
+  if (requiresEvenRepCount(metadata.laterality, 'ripetizioni')) {
+    return repRanges.every(
+      p =>
+        isValidMetconPrescriptionRange(p) &&
+        getEvenIntegersInRange(p.min, p.max).length > 0
+    );
+  }
+  return true;
+}
+
+/**
  * Verifica in modo puro e deterministico se i metadati C.2 (carico, attrezzatura e ambiente)
- * sono esplicitamente dichiarati e validi per l'idoneità alla generazione automatica.
+ * e la lateralità richiesta per prescrizioni in ripetizioni sono esplicitamente dichiarati e validi
+ * per l'idoneità alla generazione automatica.
  *
  * Non applica fallback impliciti: campi assenti (`undefined`) restituiscono `false`,
  * mentre array esplicitamente vuoti (`[]`) per assenza di attrezzi o requisiti ambientali sono validi.
@@ -464,7 +628,8 @@ export function hasCompleteMetconEquipmentMetadata(
   if (metadata.loadMode === undefined) return false;
   if (metadata.equipmentRequirements === undefined) return false;
   if (metadata.environmentRequirements === undefined) return false;
-  return validateMetconEquipmentFields(metadata).length === 0;
+  if (validateMetconEquipmentFields(metadata).length > 0) return false;
+  return hasCompleteMetconLateralityMetadata(metadata);
 }
 
 export function validateVariantMetconClassification(
@@ -698,8 +863,12 @@ export function normalizeVariantMetconMetadata(
   const metadata = effectiveCandidate.metconMetadata!;
   const isArchived = variant.isArchived === true;
   const hasCompleteEquipmentMeta = hasCompleteMetconEquipmentMetadata(metadata);
+  const hasCompleteLateralityMeta = hasCompleteMetconLateralityMetadata(metadata);
   const isStandardEligible =
-    !isArchived && metadata.eligibility === 'eligible' && hasCompleteEquipmentMeta;
+    !isArchived &&
+    metadata.eligibility === 'eligible' &&
+    hasCompleteEquipmentMeta &&
+    hasCompleteLateralityMeta;
 
   return {
     variantId,
@@ -731,8 +900,9 @@ export interface MetconAutoEligibilityOptions {
 /**
  * Verifica esplicita di eleggibilità automatica per futuri generatori METCON.
  * Richiede classificazione M.1 completa valida, metadati C.2 completi e validi
- * (loadMode, equipmentRequirements, environmentRequirements), variante non archiviata
- * ed eleggibilità esplicita (di default esclude 'conditional' senza consenso opt-in).
+ * (loadMode, equipmentRequirements, environmentRequirements), lateralità esplicita
+ * per prescrizioni in ripetizioni, variante non archiviata ed eleggibilità esplicita
+ * (di default esclude 'conditional' senza consenso opt-in).
  */
 export function isVariantMetconAutoEligible(
   variant: Partial<ExerciseVariant> | null | undefined,
@@ -742,6 +912,7 @@ export function isVariantMetconAutoEligible(
   const normalized = normalizeVariantMetconMetadata(variant);
   if (!normalized.isComplete || !normalized.metadata) return false;
   if (!hasCompleteMetconEquipmentMetadata(normalized.metadata)) return false;
+  if (!hasCompleteMetconLateralityMetadata(normalized.metadata)) return false;
 
   const { eligibility, allowedFormats } = normalized.metadata;
   if (eligibility === 'not_eligible') return false;

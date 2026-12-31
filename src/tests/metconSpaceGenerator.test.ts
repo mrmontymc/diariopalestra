@@ -107,6 +107,7 @@ function makeMockCandidate(overrides: Partial<MetconCandidate> & { variantId: st
               loadMode: 'none',
               equipmentRequirements: [],
               environmentRequirements: [],
+              laterality: 'bilateral',
               prescriptions: resolvedPrescriptions,
             },
             metadata
@@ -120,6 +121,7 @@ function makeMockCandidate(overrides: Partial<MetconCandidate> & { variantId: st
         loadMode: 'none',
         equipmentRequirements: [],
         environmentRequirements: [],
+        laterality: 'bilateral',
         prescriptions: resolvedPrescriptions,
       };
   return {
@@ -1170,6 +1172,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
           axialLoad: c1.metadata.axialLoad,
           lumbarLoad: c1.metadata.lumbarLoad,
           jointImpact: c1.metadata.jointImpact,
+          laterality: 'bilateral',
         },
         isDefaultInPdf: c1.variant.isDefaultInPdf,
         progressionRule: c1.variant.progressionRule,
@@ -1195,6 +1198,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
         axialLoad: c1.metadata.axialLoad,
         lumbarLoad: c1.metadata.lumbarLoad,
         jointImpact: c1.metadata.jointImpact,
+        laterality: 'bilateral',
       },
       isCardio: c1.isCardio,
       isBodyweight: c1.isBodyweight,
@@ -1269,6 +1273,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
         loadMode: 'none',
         equipmentRequirements: [],
         environmentRequirements: [],
+        laterality: 'bilateral',
         prescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }],
       },
       variant: {
@@ -1291,6 +1296,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
           loadMode: 'none',
           equipmentRequirements: [],
           environmentRequirements: [],
+          laterality: 'bilateral',
           prescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }],
         },
       },
@@ -1309,6 +1315,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       isCardio: false,
       metadata: {
         prescriptions: [{ max: 20, min: 10, unit: 'ripetizioni' }],
+        laterality: 'bilateral',
         environmentRequirements: [],
         equipmentRequirements: [],
         loadMode: 'none',
@@ -1321,6 +1328,7 @@ describe('M.3.2.9.3.1-R — Metcon Space Generator Unit Tests', () => {
       variant: {
         metconMetadata: {
           prescriptions: [{ max: 20, min: 10, unit: 'ripetizioni' }],
+          laterality: 'bilateral',
           environmentRequirements: [],
           equipmentRequirements: [],
           loadMode: 'none',
@@ -1893,6 +1901,7 @@ describe('M.4.3.4-B1B — Hard Filter Policy Unification & Direct-Caller Integri
         loadMode: 'none',
         equipmentRequirements: [],
         environmentRequirements: [],
+        laterality: 'bilateral',
         prescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }],
       },
     };
@@ -2481,11 +2490,11 @@ describe('M.4.3.4-B1B — Hard Filter Policy Unification & Direct-Caller Integri
     expect(rgRes.reasons).toContain('redundancy_conflict');
   });
 
-  // 6.8 Full built-in 101-variant catalog parity vs B1A baseline
+  // 6.8 Full built-in 101-variant catalog parity vs B1A baseline (minus 3 unclassified ambiguous variants)
   it('6.8 matches B1A 101-variant catalog counts and exact HF<->SG parity across formats and levels', () => {
     expect(INITIAL_EXERCISE_VARIANTS).toHaveLength(101);
-    expect(allCandidates).toHaveLength(73); // 57 eligible + 16 conditional
-    expect(allPools.excludedVariantsCount).toBe(28); // 28 not_eligible
+    expect(allCandidates).toHaveLength(70); // 54 eligible + 16 conditional (3 ambiguous without laterality excluded)
+    expect(allPools.excludedVariantsCount).toBe(31); // 28 not_eligible + 3 unclassified ambiguous
 
     // Verify even manually-wrapped not_eligible variants are blocked by Space Generator
     const notEligibleVariants = INITIAL_EXERCISE_VARIANTS.filter(
@@ -2525,26 +2534,26 @@ describe('M.4.3.4-B1B — Hard Filter Policy Unification & Direct-Caller Integri
         label: 'allowConditional=false, intermediate',
         allowConditional: false,
         userLevel: 'intermediate',
-        expected: { amrap: 57, for_time: 57, emom: 57 },
+        expected: { amrap: 54, for_time: 54, emom: 54 },
       },
       {
         label: 'allowConditional=true, intermediate',
         allowConditional: true,
         userLevel: 'intermediate',
-        expected: { amrap: 58, for_time: 57, emom: 61 },
+        expected: { amrap: 55, for_time: 54, emom: 58 },
       },
       {
         label: 'allowConditional=true, advanced',
         allowConditional: true,
         userLevel: 'advanced',
-        expected: { amrap: 59, for_time: 58, emom: 62 },
+        expected: { amrap: 56, for_time: 55, emom: 59 },
       },
       {
         label: 'allowConditional=true, advanced, excludeHighImpactPostFatigue=true',
         allowConditional: true,
         userLevel: 'advanced',
         excludeHighImpactPostFatigue: true,
-        expected: { amrap: 50, for_time: 49, emom: 53 },
+        expected: { amrap: 47, for_time: 46, emom: 50 },
       },
     ];
 

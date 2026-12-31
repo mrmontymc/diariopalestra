@@ -134,8 +134,8 @@ describe('FASE M.3.2.4 — Modello inventario METCON e preset', () => {
     };
 
     expect(countFor(bw)).toEqual({ total: 9, eligible: 7, conditional: 2 });
-    expect(countFor(home)).toEqual({ total: 33, eligible: 26, conditional: 7 });
-    expect(countFor(full)).toEqual({ total: 73, eligible: 57, conditional: 16 });
+    expect(countFor(home)).toEqual({ total: 31, eligible: 24, conditional: 7 });
+    expect(countFor(full)).toEqual({ total: 70, eligible: 54, conditional: 16 });
   });
 
   it('Personalizzazione e confronto indipendente dall’ordine', () => {

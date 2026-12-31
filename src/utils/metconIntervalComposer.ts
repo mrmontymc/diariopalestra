@@ -41,6 +41,7 @@ import type {
   MetconEligibilityStatus,
   MetconGenerationMetadata,
   MetconMovementItem,
+  MetconMovementLaterality,
   MetconPrescriptionRange,
   MetconPrescriptionUnit,
   MetconProtocolType,
@@ -51,6 +52,7 @@ import {
   type IntervalExecutionPlan,
 } from './intervalEngine';
 import { formatPrescriptionLabel } from './metconCandidateAdapter';
+import { getEvenIntegersInRange, requiresEvenRepCount } from './metconCatalog';
 import { validateIntervalSequence } from './metconDomainContracts';
 import { evaluateProtocolDurationContract } from './metconDurationPolicy';
 import {
@@ -85,6 +87,7 @@ export interface IntervalComposerCandidate {
   readonly eligibility?: MetconEligibilityStatus;
   readonly eligibilityRestrictions?: readonly MetconEligibilityRestriction[];
   readonly note?: string;
+  readonly laterality?: MetconMovementLaterality;
   readonly movement?: MetconMovementItem;
   readonly variant?: ExerciseVariant;
 }
@@ -324,13 +327,22 @@ function selectPrescriptionRange(
 
 function selectDeterministicPrescriptionValue(
   range: MetconPrescriptionRange,
-  rng: () => number
+  rng: () => number,
+  laterality?: MetconMovementLaterality
 ): number | null {
   if (!isPositiveFinite(range.min) || !isPositiveFinite(range.max)) {
     return null;
   }
   if (range.min > range.max) {
     return null;
+  }
+  if (requiresEvenRepCount(laterality, range.unit)) {
+    const evens = getEvenIntegersInRange(range.min, range.max);
+    if (evens.length === 0) {
+      return null;
+    }
+    const offset = Math.min(evens.length - 1, Math.floor(rng() * evens.length));
+    return evens[offset];
   }
   if (Math.abs(range.max - range.min) <= FLOAT_EPSILON) {
     return range.min;
@@ -1020,6 +1032,15 @@ export function composeIntervalSequence(
   >();
   const unitErrors: string[] = [];
 
+  const sourceVariantById = new Map<string, ExerciseVariant>();
+  if (Array.isArray(input.sourceVariants)) {
+    for (const v of input.sourceVariants) {
+      if (v && typeof v.id === 'string') {
+        sourceVariantById.set(v.id, v);
+      }
+    }
+  }
+
   for (const cand of canonicalOrder) {
     const range = selectPrescriptionRange(cand, unitMode);
     if (!range) {
@@ -1028,7 +1049,11 @@ export function composeIntervalSequence(
       );
       continue;
     }
-    const value = selectDeterministicPrescriptionValue(range, rng);
+    const effectiveLaterality =
+      cand.laterality ??
+      cand.variant?.metconMetadata?.laterality ??
+      sourceVariantById.get(cand.variantId)?.metconMetadata?.laterality;
+    const value = selectDeterministicPrescriptionValue(range, rng, effectiveLaterality);
     if (value === null) {
       unitErrors.push(
         `Candidato "${cand.variantId}": range di prescrizione non valido per unità "${range.unit}".`

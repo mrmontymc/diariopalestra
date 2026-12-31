@@ -21,6 +21,10 @@ import type {
 } from '../../types/workout';
 import { buildIntervalExecutionPlan } from '../../utils/intervalEngine';
 import {
+  isPrescriptionParityValid,
+  requiresEvenRepCount
+} from '../../utils/metconCatalog';
+import {
   buildMetconMovementSemanticSnapshot,
   buildUnresolvedMetconMovementSnapshot,
   classifyMetconMovementSemanticSnapshot
@@ -742,7 +746,10 @@ export function computeUpdatedMovement(
  * prescription units without mutating the source movement. Strictly preserves B3
  * constraints for `durationSec`.
  */
-export function getMovementCoherenceWarning(movement: MetconMovementItem): string | null {
+export function getMovementCoherenceWarning(
+  movement: MetconMovementItem,
+  variants?: readonly ExerciseVariant[]
+): string | null {
   const unit = inferMovementPrescriptionUnit(movement);
 
   if (movement.durationSec !== undefined) {
@@ -776,6 +783,23 @@ export function getMovementCoherenceWarning(movement: MetconMovementItem): strin
     const parsedReps = parsePrescribedReps(movement.repsOrDist);
     if (parsedReps !== null && parsedReps !== movement.repsNum) {
       return 'Il testo target indica un numero diverso dal campo Ripetizioni.';
+    }
+  }
+
+  if (unit === 'ripetizioni' && movement.variantId && variants) {
+    const linkedVariant = variants.find(v => v.id === movement.variantId);
+    const laterality = linkedVariant?.metconMetadata?.laterality;
+    if (requiresEvenRepCount(laterality, 'ripetizioni')) {
+      const repValue =
+        movement.repsNum !== undefined
+          ? movement.repsNum
+          : parsePrescribedReps(movement.repsOrDist);
+      if (
+        repValue !== null &&
+        !isPrescriptionParityValid('ripetizioni', repValue, laterality)
+      ) {
+        return 'Movimento unilaterale o alternato: inserisci un numero pari di ripetizioni per mantenere il lavoro simmetrico sui due lati.';
+      }
     }
   }
 

@@ -851,7 +851,7 @@ describe('FASE M.3.2.6.1.2 — Catalog Fingerprint indipendente dall auto-eleggi
 });
 
 describe('R5.2.2-B — D1-A format="interval" & toIntervalComposerCandidate', () => {
-  it('adatta esattamente 43 candidati (40 funzionali + 3 cardio) per format="interval" anche con allowConditional=true senza alterare catalogFingerprint', () => {
+  it('adatta esattamente 40 candidati (37 funzionali + 3 cardio) per format="interval" anche con allowConditional=true senza alterare catalogFingerprint', () => {
     const baseFp = computeMetconReferenceCatalogFingerprint(INITIAL_EXERCISE_VARIANTS);
     const poolsDefault = adaptMetconCandidates(INITIAL_EXERCISE_VARIANTS, {
       format: 'interval'
@@ -863,8 +863,8 @@ describe('R5.2.2-B — D1-A format="interval" & toIntervalComposerCandidate', ()
 
     expect(poolsDefault.catalogFingerprint).toBe(baseFp);
     expect(poolsAllowCond.catalogFingerprint).toBe(baseFp);
-    expect(poolsDefault.allEligibleCandidates).toHaveLength(43);
-    expect(poolsDefault.functionalCandidates).toHaveLength(40);
+    expect(poolsDefault.allEligibleCandidates).toHaveLength(40);
+    expect(poolsDefault.functionalCandidates).toHaveLength(37);
     expect(poolsDefault.cardioCandidates).toHaveLength(3);
     expect(poolsDefault.cardioCandidates.map(c => c.variantId).sort()).toEqual([
       'air_bike',

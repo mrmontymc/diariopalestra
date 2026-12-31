@@ -2,6 +2,7 @@ import {
   ExerciseVariant,
   MetconEmomMode,
   MetconMovementItem,
+  MetconMovementLaterality,
   MetconPrescriptionUnit
 } from '../types/workout';
 import type {
@@ -20,7 +21,11 @@ import {
   type IntervalExecutionPlan,
   type IntervalRestReason
 } from './intervalEngine';
-import { normalizeRedundancyGroup } from './metconCatalog';
+import {
+  isPrescriptionParityValid,
+  normalizeRedundancyGroup,
+  requiresEvenRepCount
+} from './metconCatalog';
 import {
   resolveEffectiveIncludeFinalRest,
   validateIntervalSequence,
@@ -106,7 +111,8 @@ function movementsMatchForValidation(
 function validateMovementItem(
   mov: MetconMovementItem,
   index: number,
-  errors: string[]
+  errors: string[],
+  laterality?: MetconMovementLaterality
 ): void {
   const label = `Movimento[${index}]`;
   if (!mov || typeof mov !== 'object') {
@@ -131,6 +137,15 @@ function validateMovementItem(
     case 'ripetizioni':
       if (typeof mov.repsNum !== 'number' || !Number.isFinite(mov.repsNum) || mov.repsNum <= 0) {
         errors.push(`${label}: repsNum non valido per unità 'ripetizioni'.`);
+      } else if (!Number.isInteger(mov.repsNum)) {
+        errors.push(`${label}: repsNum (${mov.repsNum}) deve essere un intero per unità 'ripetizioni'.`);
+      } else if (
+        requiresEvenRepCount(laterality, 'ripetizioni') &&
+        !isPrescriptionParityValid('ripetizioni', mov.repsNum, laterality)
+      ) {
+        errors.push(
+          `${label}: repsNum (${mov.repsNum}) deve essere un numero pari >= 2 per movimento con lateralità "${laterality}".`
+        );
       }
       if (
         mov.caloriesKcal !== undefined ||
@@ -1010,16 +1025,20 @@ function validateIntervalGeneratedMetcon(
     }
   }
 
-  const allMovements = Array.isArray(candidate.allMovements) ? candidate.allMovements : [];
-  for (let i = 0; i < allMovements.length; i++) {
-    validateMovementItem(allMovements[i], i, errors);
-  }
-
   const variantById = new Map<string, ExerciseVariant>();
   for (const v of context.sourceVariants) {
     if (v && typeof v.id === 'string') {
       variantById.set(v.id, v);
     }
+  }
+
+  const allMovements = Array.isArray(candidate.allMovements) ? candidate.allMovements : [];
+  for (let i = 0; i < allMovements.length; i++) {
+    const mov = allMovements[i];
+    const laterality = mov?.variantId
+      ? variantById.get(mov.variantId)?.metconMetadata?.laterality
+      : undefined;
+    validateMovementItem(mov, i, errors, laterality);
   }
 
   const seenVariantIds = new Set<string>();
@@ -1393,9 +1412,20 @@ export function validateGeneratedMetcon(
     errors.push('Movimento cardio presente con cardioPolicy="prohibited".');
   }
 
+  const variantById = new Map<string, ExerciseVariant>();
+  for (const v of context.sourceVariants) {
+    if (v && typeof v.id === 'string') {
+      variantById.set(v.id, v);
+    }
+  }
+
   const allMovements = Array.isArray(candidate.allMovements) ? candidate.allMovements : [];
   for (let i = 0; i < allMovements.length; i++) {
-    validateMovementItem(allMovements[i], i, errors);
+    const mov = allMovements[i];
+    const laterality = mov?.variantId
+      ? variantById.get(mov.variantId)?.metconMetadata?.laterality
+      : undefined;
+    validateMovementItem(mov, i, errors, laterality);
   }
 
   // Format-specific structural & timing checks
@@ -1515,13 +1545,6 @@ export function validateGeneratedMetcon(
   }
 
   // Uniqueness & Hard Filter validation
-  const variantById = new Map<string, ExerciseVariant>();
-  for (const v of context.sourceVariants) {
-    if (v && typeof v.id === 'string') {
-      variantById.set(v.id, v);
-    }
-  }
-
   const seenVariantIds = new Set<string>();
   const seenRedundancyGroups = new Set<string>();
   const allowConditionalForCheck = context.hardFilterContext.allowConditional === true;

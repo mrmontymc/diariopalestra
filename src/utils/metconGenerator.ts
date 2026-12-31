@@ -387,6 +387,11 @@ function buildMovementFromCandidate(
   let chosenPrescription: (typeof candidate.prescriptions)[number] | undefined;
   let scaledVal: number | null = null;
 
+  const effectiveScalingContext: PrescriptionScalingContext = {
+    ...scalingContext,
+    laterality: scalingContext?.laterality ?? candidate.metadata.laterality
+  };
+
   for (const unit of orderedUnits) {
     const match = candidate.prescriptions.find(p => p.unit === unit);
     if (!match) continue;
@@ -394,7 +399,7 @@ function buildMovementFromCandidate(
       match,
       durationMin,
       type,
-      scalingContext
+      effectiveScalingContext
     );
     if (candidateScaled !== null) {
       chosenPrescription = match;

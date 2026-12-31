@@ -317,6 +317,7 @@ const KNOWN_METADATA_KEYS: ReadonlySet<string> = new Set([
   'equipmentRequirements',
   'environmentRequirements',
   'redundancyGroup',
+  'laterality',
 ]);
 
 function haveExtraKeysConflict(
@@ -364,6 +365,7 @@ function areMetadataEquivalent(
   if (!arePrimitiveValuesEqual(metaA.loadMode, metaB.loadMode)) return false;
   if (!arePrimitiveValuesEqual(metaA.eligibilityNotes, metaB.eligibilityNotes)) return false;
   if (!arePrimitiveValuesEqual(metaA.redundancyGroup, metaB.redundancyGroup)) return false;
+  if (!arePrimitiveValuesEqual(metaA.laterality, metaB.laterality)) return false;
 
   if (!areUnorderedArraysEquivalent(metaA.eligibilityRestrictions, metaB.eligibilityRestrictions)) {
     return false;

@@ -252,7 +252,13 @@ describe('FASE M.1 — Arricchimento catalogo esercizi e modellazione dominio ME
       const normalized = normalizeVariantMetconMetadata(variant);
       expect(normalized.source, variant.id).toBe('explicit');
       expect(normalized.isComplete, variant.id).toBe(true);
-      expect(normalized.isAutoEligible, variant.id).toBe(meta.eligibility === 'eligible');
+      const isAmbiguousUnclassified =
+        variant.id === 'sandbag_clean' ||
+        variant.id === 'kettlebell_clean_jerk' ||
+        variant.id === 'thruster_kettlebell';
+      expect(normalized.isAutoEligible, variant.id).toBe(
+        !isAmbiguousUnclassified && meta.eligibility === 'eligible'
+      );
     }
 
     for (const newId of NEW_M1_VARIANT_IDS) {
@@ -342,6 +348,7 @@ describe('FASE M.1 — Arricchimento catalogo esercizi e modellazione dominio ME
           loadMode: 'required',
           equipmentRequirements: [['kettlebell']],
           environmentRequirements: [],
+          laterality: 'unilateral',
         },
       });
     });
@@ -416,6 +423,7 @@ describe('FASE M.1 — Arricchimento catalogo esercizi e modellazione dominio ME
         loadMode: 'required',
         equipmentRequirements: [['bilanciere']],
         environmentRequirements: [],
+        laterality: 'bilateral',
       },
     };
     expect(isVariantMetconAutoEligible(conditionalCustom)).toBe(false);
@@ -753,15 +761,21 @@ describe('FASE M.1 — Arricchimento catalogo esercizi e modellazione dominio ME
       expect(isVariantMetconAutoEligible(v, { format: 'tabata' }), `${id} compatibile con tabata`).toBe(true);
     }
 
-    // Regressione complessiva su tutte le varianti eligible: nessun allowedFormats vuoto e nessuna perdita su amrap/for_time/emom
+    // Regressione complessiva su tutte le varianti eligible: 54 classificate ammesse, 3 ambigue senza laterality escluse
+    const ambiguousUnclassifiedIds = new Set([
+      'sandbag_clean',
+      'kettlebell_clean_jerk',
+      'thruster_kettlebell',
+    ]);
     const allEligible = INITIAL_EXERCISE_VARIANTS.filter(
       v => v.metconMetadata?.eligibility === 'eligible'
     );
     expect(allEligible.length).toBe(57);
     for (const v of allEligible) {
-      expect(isVariantMetconAutoEligible(v, { format: 'amrap' }), `${v.id} amrap`).toBe(true);
-      expect(isVariantMetconAutoEligible(v, { format: 'for_time' }), `${v.id} for_time`).toBe(true);
-      expect(isVariantMetconAutoEligible(v, { format: 'emom' }), `${v.id} emom`).toBe(true);
+      const expectedAuto = !ambiguousUnclassifiedIds.has(v.id);
+      expect(isVariantMetconAutoEligible(v, { format: 'amrap' }), `${v.id} amrap`).toBe(expectedAuto);
+      expect(isVariantMetconAutoEligible(v, { format: 'for_time' }), `${v.id} for_time`).toBe(expectedAuto);
+      expect(isVariantMetconAutoEligible(v, { format: 'emom' }), `${v.id} emom`).toBe(expectedAuto);
     }
 
     // CAT-010: secondaryPatterns di stacco_manubri

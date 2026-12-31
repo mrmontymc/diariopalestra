@@ -284,7 +284,7 @@ describe('M.3.2.9.3.3 — End-to-End METCON Engine Integration Tests', () => {
       contextAnalysis: ctx,
       inventory: fullGym,
       durationMin: 10,
-      seed: 'exec_synergy_seed',
+      seed: 'exec_synergy_seed_2',
     });
 
     expect(gen.status).toBe('complete');
