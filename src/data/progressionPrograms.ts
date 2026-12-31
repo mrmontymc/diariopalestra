@@ -5,7 +5,8 @@ import {
   ProgressionProgramDefinition,
   ProgressionSetPrescription,
   ProgressionWeekPrescription,
-  SetEntry
+  SetEntry,
+  TidowWeeklyDistribution
 } from '../types/workout';
 
 // ============================================================================
@@ -201,17 +202,20 @@ const TIDOW_DISTRIBUITO_PROGRAM: ProgressionProgramDefinition = {
     {
       weekNumber: 6,
       title: 'Sesta settimana',
-      phase: 'Onda 2 · Rilancio volume',
-      methodTag: 'Carico Fisso',
+      phase: 'Onda 2 · Intensificazione',
+      methodTag: 'Falso Piramidale',
       coachingNote:
-        'Inizio della seconda onda: si riprende volume con un riferimento leggermente più alto per consolidare gli adattamenti delle prime 5 settimane.',
+        'Seconda onda di intensificazione: 3 triple all\'83% seguite da 5 doppie all\'87%. Mantieni qualità tecnica e recuperi completi.',
       days: [
         {
           dayNumber: 1,
           label: 'Seduta Principale',
-          focus: 'Rilancio volume controllato',
+          focus: '83% 3×3 · 87% 2×5',
           restSec: 135,
-          blocks: [{ percent: 72, reps: 6, sets: 5, label: 'Carico fisso' }]
+          blocks: [
+            { percent: 83, reps: 3, sets: 3, label: 'Blocco 83%' },
+            { percent: 87, reps: 2, sets: 5, label: 'Blocco 87%' }
+          ]
         },
         {
           dayNumber: 2,
@@ -232,17 +236,23 @@ const TIDOW_DISTRIBUITO_PROGRAM: ProgressionProgramDefinition = {
     {
       weekNumber: 7,
       title: 'Settima settimana',
-      phase: 'Onda 2 · Consolidamento',
-      methodTag: 'Carico Fisso',
+      phase: 'Onda 2 · Volume e Controllo',
+      methodTag: 'Piramidale Controllato',
       coachingNote:
-        'Cinque serie da 5 al 78% del riferimento progressivo. Cura la compattezza in buca/fermo e rispetta i recuperi completi tra le serie.',
+        'Piramidale simmetrico dal 75% all\'83% e ritorno al 75%. Cura traiettoria, compattezza e ritmo su ogni serie.',
       days: [
         {
           dayNumber: 1,
           label: 'Seduta Principale',
-          focus: 'Forza base al 78%',
+          focus: 'Piramidale 75–83–75%',
           restSec: 150,
-          blocks: [{ percent: 78, reps: 5, sets: 5, label: 'Carico fisso' }]
+          blocks: [
+            { percent: 75, reps: 5, sets: 1, label: 'Salita 75%' },
+            { percent: 80, reps: 4, sets: 1, label: 'Salita 80%' },
+            { percent: 83, reps: 3, sets: 1, label: 'Apice 83%' },
+            { percent: 80, reps: 4, sets: 1, label: 'Discesa 80%' },
+            { percent: 75, reps: 5, sets: 1, label: 'Chiusura 75%' }
+          ]
         },
         {
           dayNumber: 2,
@@ -264,21 +274,19 @@ const TIDOW_DISTRIBUITO_PROGRAM: ProgressionProgramDefinition = {
       weekNumber: 8,
       title: 'Ottava settimana',
       phase: 'Intensificazione',
-      methodTag: 'Piramidale Pesante',
+      methodTag: 'Blocco Pesante 87%',
       coachingNote:
-        'Piramidale avanzato fino al 90% per 3 doppie pulite. Recuperi pieni (3 minuti) per mantenere la massima brillantezza neurale.',
+        'Avvicinamento all\'80%, nucleo centrale di 5 triple all\'87% e back-off controllato all\'83%. Recuperi pieni (3 minuti) per preservare la brillantezza neurale.',
       days: [
         {
           dayNumber: 1,
           label: 'Seduta Principale',
-          focus: 'Piramidale fino al 90%',
+          focus: '80% ×3 · 87% 3×5 · 83% ×3',
           restSec: 180,
           blocks: [
-            { percent: 82, reps: 4, sets: 1, label: 'Avvicinamento' },
-            { percent: 85, reps: 3, sets: 1, label: 'Salita' },
-            { percent: 90, reps: 2, sets: 3, label: 'Apice 90%' },
-            { percent: 85, reps: 3, sets: 1, label: 'Discesa' },
-            { percent: 82, reps: 3, sets: 1, label: 'Chiusura' }
+            { percent: 80, reps: 3, sets: 1, label: 'Avvicinamento 80%' },
+            { percent: 87, reps: 3, sets: 5, label: 'Blocco 87%' },
+            { percent: 83, reps: 3, sets: 1, label: 'Back-off 83%' }
           ]
         },
         {
@@ -300,20 +308,23 @@ const TIDOW_DISTRIBUITO_PROGRAM: ProgressionProgramDefinition = {
     {
       weekNumber: 9,
       title: 'Nona settimana',
-      phase: 'Intensificazione',
-      methodTag: 'Falso Piramidale Avanzato',
+      phase: 'Intensificazione Neurale',
+      methodTag: 'Singole & Doppie 87–92%',
       coachingNote:
-        'Carico ottimale su percentuali alte: triple all\'85%, doppie al 90% e chiusura all\'82%. Massima efficienza del gesto sotto carichi pesanti.',
+        'Lavoro submassimale controllato tra 87% e 92% con singole nitide e doppie pulite. Cerca massima velocità di uscita e precisione tecnica.',
       days: [
         {
           dayNumber: 1,
           label: 'Seduta Principale',
-          focus: 'Falso piramidale 85-90%',
+          focus: 'Sequenza 87–90–92%',
           restSec: 180,
           blocks: [
-            { percent: 85, reps: 3, sets: 3, label: 'Blocco 85%' },
-            { percent: 90, reps: 2, sets: 3, label: 'Blocco 90%' },
-            { percent: 82, reps: 3, sets: 2, label: 'Back-off 82%' }
+            { percent: 87, reps: 2, sets: 1, label: 'Avvicinamento 87%' },
+            { percent: 90, reps: 1, sets: 2, label: 'Singole 90%' },
+            { percent: 92, reps: 1, sets: 1, label: 'Singola 92%' },
+            { percent: 90, reps: 1, sets: 1, label: 'Singola 90%' },
+            { percent: 92, reps: 1, sets: 1, label: 'Singola 92%' },
+            { percent: 87, reps: 2, sets: 1, label: 'Chiusura 87%' }
           ]
         },
         {
@@ -335,21 +346,23 @@ const TIDOW_DISTRIBUITO_PROGRAM: ProgressionProgramDefinition = {
     {
       weekNumber: 10,
       title: 'Decima settimana',
-      phase: 'Trasformazione massimale',
-      methodTag: 'Singole & Doppie Pesanti',
+      phase: 'Consolidamento Neurale',
+      methodTag: 'Singole & Doppie 87–92%',
       coachingNote:
-        'Si entra nella zona submassimale (93%) con singole nitide e tecnicamente impeccabili. Nessuna forzatura: cerca velocità di uscita e precisione.',
+        'Replica della sequenza 87–92% della nona settimana per consolidare precisione, velocità e confidenza sotto carichi submassimali prima dello scarico.',
       days: [
         {
           dayNumber: 1,
           label: 'Seduta Principale',
-          focus: 'Picco submassimale 93%',
+          focus: 'Sequenza 87–90–92%',
           restSec: 210,
           blocks: [
-            { percent: 85, reps: 2, sets: 2, label: 'Preparazione' },
-            { percent: 90, reps: 2, sets: 2, label: 'Salita' },
-            { percent: 93, reps: 1, sets: 3, label: 'Singole 93%' },
-            { percent: 85, reps: 2, sets: 2, label: 'Back-off' }
+            { percent: 87, reps: 2, sets: 1, label: 'Avvicinamento 87%' },
+            { percent: 90, reps: 1, sets: 2, label: 'Singole 90%' },
+            { percent: 92, reps: 1, sets: 1, label: 'Singola 92%' },
+            { percent: 90, reps: 1, sets: 1, label: 'Singola 90%' },
+            { percent: 92, reps: 1, sets: 1, label: 'Singola 92%' },
+            { percent: 87, reps: 2, sets: 1, label: 'Chiusura 87%' }
           ]
         },
         {
@@ -761,6 +774,37 @@ export function computeWorkingReferenceMax(
   return Math.round((base + (target - base) * progress) * 100) / 100;
 }
 
+export const TIDOW_THIRD_DAY_LIGHTEN_PERCENT_POINTS = 5;
+
+export function assertValidPrescriptionPercent(percent: number, context = 'percent'): number {
+  if (typeof percent !== 'number' || !Number.isFinite(percent) || percent <= 0) {
+    throw new RangeError(
+      `Percentuale di prescrizione non valida (${context}): atteso numero finito > 0, ricevuto ${String(percent)}`
+    );
+  }
+  return percent;
+}
+
+export function shiftPrescriptionPercent(
+  basePercent: number,
+  deltaPercentagePoints: number,
+  context = 'percent'
+): number {
+  const validBase = assertValidPrescriptionPercent(basePercent, context);
+  if (typeof deltaPercentagePoints !== 'number' || !Number.isFinite(deltaPercentagePoints)) {
+    throw new RangeError(
+      `Variazione percentuale non valida (${context}): atteso numero finito, ricevuto ${String(deltaPercentagePoints)}`
+    );
+  }
+  const nextPercent = Math.round((validBase + deltaPercentagePoints) * 1000) / 1000;
+  if (!Number.isFinite(nextPercent) || nextPercent <= 0) {
+    throw new RangeError(
+      `Percentuale risultante non valida (${context}): ${validBase} + (${deltaPercentagePoints}) = ${String(nextPercent)} (deve essere > 0)`
+    );
+  }
+  return nextPercent;
+}
+
 /**
  * Single source of truth for computing the prescribed target load (kg) for a lift,
  * intensity percentage, and week number.
@@ -771,10 +815,11 @@ export function calculatePrescribedWeight(
   weekNumber: number,
   totalWeeks: number
 ): number {
+  const validPercent = assertValidPrescriptionPercent(percent, 'calculatePrescribedWeight');
   const refMax = computeWorkingReferenceMax(lift, weekNumber, totalWeeks);
   if (refMax <= 0) return 0;
 
-  if (weekNumber === totalWeeks && percent === 100 && lift.target1RM > 0) {
+  if (weekNumber === totalWeeks && validPercent === 100 && lift.target1RM > 0) {
     return Math.round(lift.target1RM * 100) / 100;
   }
 
@@ -783,7 +828,7 @@ export function calculatePrescribedWeight(
     lift.stepKg,
     lift.roundingMode || 'auto'
   );
-  return roundToGymIncrement((refMax * percent) / 100, effectiveStep);
+  return roundToGymIncrement((refMax * validPercent) / 100, effectiveStep);
 }
 
 export function getWeekPrescription(
@@ -800,6 +845,101 @@ export function getDayPrescription(
 ): ProgressionDayPrescription {
   const idx = Math.min(Math.max(0, dayInWeek - 1), week.days.length - 1);
   return week.days[idx];
+}
+
+/**
+ * Pure, deterministic, immutable resolver for the effective prescription of a given session slot.
+ * - For non-Tidow programs or legacy plans without `weeklyDistribution`, delegates directly to
+ *   `getDayPrescription(week, dayInWeek)` preserving historical behavior untouched.
+ * - For `tidow_distribuito` with `uniform` or `two_same_third_light`, always derives sessions
+ *   from `week.days[0]` without mutating source definitions.
+ */
+export function resolveEffectiveDayPrescription(
+  program: ProgressionProgramDefinition,
+  week: ProgressionWeekPrescription,
+  dayInWeek: number,
+  daysPerWeek: number,
+  weeklyDistribution?: TidowWeeklyDistribution
+): ProgressionDayPrescription {
+  if (!program || !week || !Array.isArray(week.days) || week.days.length === 0) {
+    throw new RangeError('Prescrizione settimanale non valida o priva di giornate.');
+  }
+  if (typeof dayInWeek !== 'number' || !Number.isInteger(dayInWeek) || dayInWeek < 1) {
+    throw new RangeError(`Giorno settimanale non valido: ricevuto ${String(dayInWeek)}`);
+  }
+  if (
+    typeof daysPerWeek !== 'number' ||
+    !Number.isInteger(daysPerWeek) ||
+    daysPerWeek < 1 ||
+    daysPerWeek > 3
+  ) {
+    throw new RangeError(`Numero sedute settimanali non valido: ricevuto ${String(daysPerWeek)}`);
+  }
+
+  if (program.id !== 'tidow_distribuito' || weeklyDistribution === undefined) {
+    return getDayPrescription(week, dayInWeek);
+  }
+
+  if (weeklyDistribution !== 'uniform' && weeklyDistribution !== 'two_same_third_light') {
+    throw new RangeError(
+      `Modalità di distribuzione settimanale Tidow non valida: ${String(weeklyDistribution)}`
+    );
+  }
+
+  if (dayInWeek > daysPerWeek) {
+    throw new RangeError(
+      `Giorno ${dayInWeek} fuori intervallo rispetto a ${daysPerWeek} sedute settimanali.`
+    );
+  }
+
+  const baseDay = week.days[0];
+  if (!baseDay || !Array.isArray(baseDay.blocks) || baseDay.blocks.length === 0) {
+    throw new RangeError(
+      `Prescrizione di riferimento (days[0]) mancante o vuota per settimana ${week.weekNumber}.`
+    );
+  }
+
+  const isLightenedThirdDay =
+    weeklyDistribution === 'two_same_third_light' &&
+    daysPerWeek === 3 &&
+    dayInWeek === 3;
+
+  const blocks: ProgressionSetPrescription[] = baseDay.blocks.map((block, index) => {
+    const context = `W${week.weekNumber}.G${dayInWeek}.block[${index}]`;
+    const nextPercent = isLightenedThirdDay
+      ? shiftPrescriptionPercent(
+          block.percent,
+          -TIDOW_THIRD_DAY_LIGHTEN_PERCENT_POINTS,
+          context
+        )
+      : assertValidPrescriptionPercent(block.percent, context);
+
+    return {
+      ...block,
+      percent: nextPercent
+    };
+  });
+
+  const label = isLightenedThirdDay ? 'Seduta 3 — Alleggerita' : `Seduta ${dayInWeek}`;
+  const focus = isLightenedThirdDay
+    ? `${baseDay.focus} · -${TIDOW_THIRD_DAY_LIGHTEN_PERCENT_POINTS} punti %`
+    : baseDay.focus;
+
+  return {
+    dayNumber: dayInWeek,
+    label,
+    focus,
+    restSec: baseDay.restSec,
+    blocks
+  };
+}
+
+export function formatTidowWeeklyDistributionLabel(
+  weeklyDistribution: TidowWeeklyDistribution
+): string {
+  return weeklyDistribution === 'two_same_third_light'
+    ? '2 uguali + 3ª alleggerita (-5 pp)'
+    : 'Sedute identiche';
 }
 
 /**

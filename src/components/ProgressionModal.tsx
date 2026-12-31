@@ -7,9 +7,16 @@ import {
   computeWorkingReferenceMax,
   getEffectiveRoundingStep,
   formatBlocksCompact,
-  formatBlocksWithKg
+  formatBlocksWithKg,
+  resolveEffectiveDayPrescription,
+  formatTidowWeeklyDistributionLabel,
+  TIDOW_THIRD_DAY_LIGHTEN_PERCENT_POINTS
 } from '../data/progressionPrograms';
-import { ProgressionApproachId, ProgressionLiftGoal } from '../types/workout';
+import {
+  ProgressionApproachId,
+  ProgressionLiftGoal,
+  TidowWeeklyDistribution
+} from '../types/workout';
 import {
   classifyExerciseSemantics,
   isVariantArchived,
@@ -129,6 +136,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
   const [selectedApproachId, setSelectedApproachId] =
     useState<ProgressionApproachId>('tidow_distribuito');
   const [daysPerWeek, setDaysPerWeek] = useState<number>(2);
+  const [weeklyDistribution, setWeeklyDistribution] = useState<TidowWeeklyDistribution>('uniform');
   const [durationWeeks, setDurationWeeks] = useState<number>(12);
   const [selectedLifts, setSelectedLifts] = useState<ProgressionLiftGoal[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -147,6 +155,11 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
     const prog = getProgressionProgramById(activeProgression.approachId);
     setSelectedApproachId(activeProgression.approachId);
     setDaysPerWeek(activeProgression.daysPerWeek);
+    setWeeklyDistribution(
+      activeProgression.approachId === 'tidow_distribuito' && activeProgression.weeklyDistribution
+        ? activeProgression.weeklyDistribution
+        : 'uniform'
+    );
     setDurationWeeks(Math.min(prog.totalWeeks, Math.max(2, activeProgression.totalWeeks)));
 
     const restartedLifts: ProgressionLiftGoal[] = activeProgression.lifts
@@ -196,6 +209,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
       const defaultProg = getProgressionProgramById('tidow_distribuito');
       setSelectedApproachId(defaultProg.id);
       setDaysPerWeek(defaultProg.defaultDaysPerWeek);
+      setWeeklyDistribution('uniform');
       setDurationWeeks(defaultProg.totalWeeks);
       const defaults = ['back_squat', 'panca_piana']
         .map(id => buildLiftGoalFromVariant(id))
@@ -313,6 +327,7 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
       approachId: selectedApproachId,
       daysPerWeek,
       durationWeeks: effectiveDurationWeeks,
+      ...(selectedApproachId === 'tidow_distribuito' ? { weeklyDistribution } : {}),
       lifts: selectedLifts
     });
     if (launchImmediately) {
@@ -828,6 +843,24 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                         ))}
                       </div>
                     </div>
+
+                    {activeProgression.approachId === 'tidow_distribuito' && (
+                      <div className="pt-2.5 border-t border-zinc-800/80 flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-zinc-200">
+                            Distribuzione settimanale
+                          </div>
+                          <div className="text-[11px] text-zinc-500">
+                            Sola lettura · per cambiarla riavvia un nuovo ciclo
+                          </div>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-[11px] font-medium text-emerald-400 shrink-0 text-right">
+                          {activeProgression.weeklyDistribution
+                            ? formatTidowWeeklyDistributionLabel(activeProgression.weeklyDistribution)
+                            : 'Classica (legacy)'}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Restart with new loads & Stop Progression Zone */}
@@ -888,7 +921,17 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                       activeProgression.status === 'active' &&
                       week.weekNumber === activeProgression.currentWeek;
                     const isLastConfiguredWeek = week.weekNumber === activeProgression.totalWeeks;
-                    const visibleDays = week.days.slice(0, activeProgression.daysPerWeek);
+                    const visibleDays = Array.from(
+                      { length: activeProgression.daysPerWeek },
+                      (_, i) =>
+                        resolveEffectiveDayPrescription(
+                          activeProgram,
+                          week,
+                          i + 1,
+                          activeProgression.daysPerWeek,
+                          activeProgression.weeklyDistribution
+                        )
+                    );
                     const weekRefMax =
                       liftForPreview && isPreviewEligible
                         ? Math.round(
@@ -963,7 +1006,10 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                                       <Calendar className="w-3 h-3 text-zinc-500 shrink-0" />
                                     )}
                                     <span className="font-medium text-zinc-200 truncate">
-                                      G{day.dayNumber} · {day.label}
+                                      {activeProgression.approachId === 'tidow_distribuito' &&
+                                      activeProgression.weeklyDistribution
+                                        ? day.label
+                                        : `G${day.dayNumber} · ${day.label}`}
                                     </span>
                                     {doneEntry && (
                                       <span className="text-[10px] text-emerald-400 tabular-nums shrink-0">
@@ -1085,6 +1131,9 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            if (prog.id === 'tidow_distribuito' && selectedApproachId !== 'tidow_distribuito') {
+                              setWeeklyDistribution('uniform');
+                            }
                             setSelectedApproachId(prog.id);
                             setDaysPerWeek(prog.defaultDaysPerWeek);
                             setDurationWeeks(prog.totalWeeks);
@@ -1142,19 +1191,51 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
 
                             {showProgramPreview && (
                               <div className="mt-2.5 space-y-1.5 pt-2 border-t border-zinc-800/70">
-                                {prog.weeks.slice(0, effectiveDurationWeeks).map(w => (
-                                  <div
-                                    key={w.weekNumber}
-                                    className="flex items-baseline justify-between gap-2 text-[11px]"
-                                  >
-                                    <span className="text-zinc-400 shrink-0">
-                                      Sett. {w.weekNumber} ({w.methodTag})
-                                    </span>
-                                    <span className="font-mono text-zinc-200 text-right tabular-nums">
-                                      {formatBlocksCompact(w.days[0].blocks)}
-                                    </span>
-                                  </div>
-                                ))}
+                                {prog.weeks.slice(0, effectiveDurationWeeks).map(w => {
+                                  const previewDay1 = resolveEffectiveDayPrescription(
+                                    prog,
+                                    w,
+                                    1,
+                                    daysPerWeek,
+                                    prog.id === 'tidow_distribuito' ? weeklyDistribution : undefined
+                                  );
+                                  const showLightenedG3 =
+                                    prog.id === 'tidow_distribuito' &&
+                                    weeklyDistribution === 'two_same_third_light' &&
+                                    daysPerWeek === 3;
+                                  const previewDay3 = showLightenedG3
+                                    ? resolveEffectiveDayPrescription(
+                                        prog,
+                                        w,
+                                        3,
+                                        daysPerWeek,
+                                        weeklyDistribution
+                                      )
+                                    : null;
+
+                                  return (
+                                    <div key={w.weekNumber} className="space-y-0.5 text-[11px]">
+                                      <div className="flex items-baseline justify-between gap-2">
+                                        <span className="text-zinc-400 shrink-0">
+                                          Sett. {w.weekNumber} ({w.methodTag})
+                                        </span>
+                                        <span className="font-mono text-zinc-200 text-right tabular-nums">
+                                          {formatBlocksCompact(previewDay1.blocks)}
+                                        </span>
+                                      </div>
+                                      {previewDay3 && (
+                                        <div className="flex items-baseline justify-between gap-2 text-[10px]">
+                                          <span className="text-amber-300/90 shrink-0">
+                                            {previewDay3.label} (-{TIDOW_THIRD_DAY_LIGHTEN_PERCENT_POINTS} pp)
+                                          </span>
+                                          <span className="font-mono text-amber-200/90 text-right tabular-nums">
+                                            {formatBlocksCompact(previewDay3.blocks)}
+                                          </span>
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
                                 {effectiveDurationWeeks < prog.totalWeeks && (
                                   <p className="text-[10px] text-zinc-500 pt-1">
                                     Si interrompe alla settimana {effectiveDurationWeeks} su {prog.totalWeeks}.
@@ -1245,41 +1326,127 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                 </div>
               </section>
 
-              {/* Step 3: Weekly Frequency */}
-              <section className="space-y-2">
-                <div className="flex items-baseline justify-between">
-                  <h3 className="text-xs font-semibold text-zinc-400">
-                    3. Sedute a settimana
-                  </h3>
-                  <span className="text-[11px] text-zinc-500">
-                    {daysPerWeek === 1
-                      ? 'Solo seduta principale'
-                      : daysPerWeek === 2
-                      ? 'Principale + Richiamo tecnico'
-                      : 'Principale + Tecnico + Dinamico'}
-                  </span>
+              {/* Step 3: Weekly Frequency & Tidow Weekly Distribution */}
+              <section className="space-y-3">
+                <div className="space-y-2">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-zinc-400">
+                      3. Sedute a settimana
+                    </h3>
+                    <span className="text-[11px] text-zinc-500 text-right">
+                      {selectedApproachId === 'tidow_distribuito'
+                        ? daysPerWeek === 1
+                          ? 'Seduta 1'
+                          : daysPerWeek === 2
+                          ? 'Seduta 1 e Seduta 2 identiche'
+                          : weeklyDistribution === 'two_same_third_light'
+                          ? 'Seduta 1, 2 uguali · Seduta 3 alleggerita'
+                          : 'Seduta 1, 2 e 3 identiche'
+                        : daysPerWeek === 1
+                        ? 'Solo seduta principale'
+                        : daysPerWeek === 2
+                        ? 'Principale + Richiamo tecnico'
+                        : 'Principale + Tecnico + Dinamico'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(selectedApproachId === 'tidow_distribuito'
+                      ? [
+                          { n: 1, sub: 'Seduta 1' },
+                          { n: 2, sub: '2 identiche' },
+                          {
+                            n: 3,
+                            sub:
+                              weeklyDistribution === 'two_same_third_light'
+                                ? '2 + 3ª -5 pp'
+                                : '3 identiche'
+                          }
+                        ]
+                      : [
+                          { n: 1, sub: 'Principale' },
+                          { n: 2, sub: '+ Tecnico' },
+                          { n: 3, sub: '+ Dinamico' }
+                        ]
+                    ).map(item => (
+                      <button
+                        key={item.n}
+                        type="button"
+                        onClick={() => setDaysPerWeek(item.n)}
+                        className={`py-2.5 px-2 rounded-xl border text-center transition-colors ${
+                          daysPerWeek === item.n
+                            ? 'bg-emerald-500/15 border-emerald-500 text-white'
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        <div className="text-sm font-semibold tabular-nums">{item.n}× / sett</div>
+                        <div className="text-[10px] text-zinc-400">{item.sub}</div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    { n: 1, sub: 'Principale' },
-                    { n: 2, sub: '+ Tecnico' },
-                    { n: 3, sub: '+ Dinamico' }
-                  ].map(item => (
-                    <button
-                      key={item.n}
-                      type="button"
-                      onClick={() => setDaysPerWeek(item.n)}
-                      className={`py-2.5 px-2 rounded-xl border text-center transition-colors ${
-                        daysPerWeek === item.n
-                          ? 'bg-emerald-500/15 border-emerald-500 text-white'
-                          : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                      }`}
-                    >
-                      <div className="text-sm font-semibold tabular-nums">{item.n}× / sett</div>
-                      <div className="text-[10px] text-zinc-400">{item.sub}</div>
-                    </button>
-                  ))}
-                </div>
+
+                {selectedApproachId === 'tidow_distribuito' && (
+                  <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3 space-y-2.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-xs font-semibold text-zinc-200">
+                        Distribuzione settimanale
+                      </span>
+                      {isRestartMode && activeProgression?.approachId === 'tidow_distribuito' && (
+                        <span className="text-[10px] text-zinc-500 shrink-0">
+                          {activeProgression.weeklyDistribution
+                            ? 'Precompilata dal ciclo prec.'
+                            : 'Legacy → nuovo ciclo: identiche'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {[
+                        {
+                          id: 'uniform' as TidowWeeklyDistribution,
+                          title: 'Sedute identiche',
+                          desc: 'Tutte le sedute mantengono serie, ripetizioni, percentuali e recuperi identici.'
+                        },
+                        {
+                          id: 'two_same_third_light' as TidowWeeklyDistribution,
+                          title: 'Due uguali + terza alleggerita',
+                          desc:
+                            daysPerWeek === 3
+                              ? `Seduta 1 e Seduta 2 identiche; Seduta 3 — Alleggerita riduce ogni carico di ${TIDOW_THIRD_DAY_LIGHTEN_PERCENT_POINTS} punti %.`
+                              : `Con ${daysPerWeek === 1 ? '1 seduta' : '2 sedute'} restano identiche; lo scarico di ${TIDOW_THIRD_DAY_LIGHTEN_PERCENT_POINTS} pp si applica solo con 3 sedute.`
+                        }
+                      ].map(opt => {
+                        const active = weeklyDistribution === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setWeeklyDistribution(opt.id)}
+                            className={`text-left p-2.5 rounded-xl border transition-colors space-y-1 ${
+                              active
+                                ? 'bg-emerald-500/15 border-emerald-500 text-white'
+                                : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold">{opt.title}</span>
+                              <span
+                                className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                                  active
+                                    ? 'bg-emerald-500 border-emerald-500 text-zinc-950'
+                                    : 'border-zinc-700'
+                                }`}
+                              >
+                                {active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-zinc-400 leading-snug">{opt.desc}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </section>
 
               {/* Step 4: Select Lifts of Interest */}
@@ -1566,49 +1733,78 @@ export const ProgressionModal: React.FC<ProgressionModalProps> = ({
                           </div>
 
                           {/* Concrete Calculated Kg Preview */}
-                          <div className="pt-2 border-t border-zinc-800/80 space-y-1 text-[11px] font-mono tabular-nums">
-                            <div className="flex items-baseline justify-between gap-2">
-                              <span className="text-zinc-500 font-sans">Sett. 1 (G1):</span>
-                              <span className="text-zinc-300 text-right">
-                                {formatBlocksWithKg(
-                                  week1.days[0].blocks,
-                                  lift,
-                                  1,
-                                  effectiveDurationWeeks,
-                                  unitLabel
-                                )}
-                              </span>
-                            </div>
-                            {weekMid && (
-                              <div className="flex items-baseline justify-between gap-2">
-                                <span className="text-zinc-500 font-sans">
-                                  Sett. {weekMid.weekNumber} (G1):
-                                </span>
-                                <span className="text-zinc-200 text-right">
-                                  {formatBlocksWithKg(
-                                    weekMid.days[0].blocks,
-                                    lift,
-                                    weekMid.weekNumber,
-                                    effectiveDurationWeeks,
-                                    unitLabel
+                          <div className="pt-2 border-t border-zinc-800/80 space-y-1.5 text-[11px] font-mono tabular-nums">
+                            {[
+                              { week: week1, label: `Sett. 1 (${selectedApproachId === 'tidow_distribuito' ? 'Seduta 1' : 'G1'}):`, cls: 'text-zinc-300' },
+                              ...(weekMid
+                                ? [
+                                    {
+                                      week: weekMid,
+                                      label: `Sett. ${weekMid.weekNumber} (${selectedApproachId === 'tidow_distribuito' ? 'Seduta 1' : 'G1'}):`,
+                                      cls: 'text-zinc-200'
+                                    }
+                                  ]
+                                : []),
+                              { week: weekLast, label: `Sett. ${weekLast.weekNumber} (Fine ciclo):`, cls: 'text-emerald-400/90' }
+                            ].map(item => {
+                              const effectiveDist =
+                                selectedApproachId === 'tidow_distribuito'
+                                  ? weeklyDistribution
+                                  : undefined;
+                              const day1 = resolveEffectiveDayPrescription(
+                                selectedProgram,
+                                item.week,
+                                1,
+                                daysPerWeek,
+                                effectiveDist
+                              );
+                              const day3 =
+                                selectedApproachId === 'tidow_distribuito' &&
+                                weeklyDistribution === 'two_same_third_light' &&
+                                daysPerWeek === 3
+                                  ? resolveEffectiveDayPrescription(
+                                      selectedProgram,
+                                      item.week,
+                                      3,
+                                      daysPerWeek,
+                                      effectiveDist
+                                    )
+                                  : null;
+                              return (
+                                <div key={item.week.weekNumber} className="space-y-0.5">
+                                  <div className="flex items-baseline justify-between gap-2">
+                                    <span className="text-zinc-500 font-sans shrink-0">
+                                      {item.label}
+                                    </span>
+                                    <span className={`${item.cls} text-right`}>
+                                      {formatBlocksWithKg(
+                                        day1.blocks,
+                                        lift,
+                                        item.week.weekNumber,
+                                        effectiveDurationWeeks,
+                                        unitLabel
+                                      )}
+                                    </span>
+                                  </div>
+                                  {day3 && (
+                                    <div className="flex items-baseline justify-between gap-2 text-[10px]">
+                                      <span className="text-amber-300/90 font-sans shrink-0">
+                                        {day3.label}:
+                                      </span>
+                                      <span className="text-amber-200/90 text-right">
+                                        {formatBlocksWithKg(
+                                          day3.blocks,
+                                          lift,
+                                          item.week.weekNumber,
+                                          effectiveDurationWeeks,
+                                          unitLabel
+                                        )}
+                                      </span>
+                                    </div>
                                   )}
-                                </span>
-                              </div>
-                            )}
-                            <div className="flex items-baseline justify-between gap-2">
-                              <span className="text-zinc-500 font-sans">
-                                Sett. {weekLast.weekNumber} (Fine ciclo):
-                              </span>
-                              <span className="text-emerald-400/90 text-right">
-                                {formatBlocksWithKg(
-                                  weekLast.days[0].blocks,
-                                  lift,
-                                  weekLast.weekNumber,
-                                  effectiveDurationWeeks,
-                                  unitLabel
-                                )}
-                              </span>
-                            </div>
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       );

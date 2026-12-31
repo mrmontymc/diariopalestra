@@ -598,6 +598,8 @@ export interface WorkoutSessionLog {
 
 export type ProgressionApproachId = 'tidow_distribuito' | 'dup_ondulata' | 'lineare_forza';
 
+export type TidowWeeklyDistribution = 'uniform' | 'two_same_third_light';
+
 export interface ProgressionSetPrescription {
   percent: number; // % of reference 1RM (e.g., 63, 75, 87)
   reps: number;
@@ -672,6 +674,7 @@ export interface ActiveProgressionPlan {
   startedAt: string;
   totalWeeks: number;
   daysPerWeek: number;
+  weeklyDistribution?: TidowWeeklyDistribution;
   currentWeek: number; // 1-based
   currentDayInWeek: number; // 1-based
   status: 'active' | 'completed';
@@ -694,6 +697,7 @@ export interface ActiveSessionProgressionMeta {
   totalWeeks: number;
   dayInWeek: number;
   daysPerWeek: number;
+  weeklyDistribution?: TidowWeeklyDistribution;
   weekTitle: string;
   phase: string;
   methodTag: string;

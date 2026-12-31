@@ -18,6 +18,7 @@ import {
   ProgressionApproachId,
   ProgressionLiftGoal,
   ProgressionLiftSessionSummary,
+  TidowWeeklyDistribution,
   PersistedRestTimerState,
   MetconEquipmentToken,
   MetconEnvironmentRequirement,
@@ -28,7 +29,7 @@ import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import {
   getProgressionProgramById,
   getWeekPrescription,
-  getDayPrescription,
+  resolveEffectiveDayPrescription,
   expandDayPrescriptionToSets
 } from '../data/progressionPrograms';
 import { playTimerFinishBeep, playShortBeep, playCountdownWarningBeep } from '../utils/audio';
@@ -230,6 +231,7 @@ interface WorkoutContextType {
     approachId: ProgressionApproachId;
     daysPerWeek: number;
     durationWeeks?: number;
+    weeklyDistribution?: TidowWeeklyDistribution;
     lifts: ProgressionLiftGoal[];
   }) => ActiveProgressionPlan;
   updateProgressionPlan: (updater: (prev: ActiveProgressionPlan) => ActiveProgressionPlan) => void;
@@ -2310,11 +2312,13 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     approachId,
     daysPerWeek,
     durationWeeks,
+    weeklyDistribution,
     lifts
   }: {
     approachId: ProgressionApproachId;
     daysPerWeek: number;
     durationWeeks?: number;
+    weeklyDistribution?: TidowWeeklyDistribution;
     lifts: ProgressionLiftGoal[];
   }): ActiveProgressionPlan => {
     const program = getProgressionProgramById(approachId);
@@ -2323,6 +2327,16 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       program.totalWeeks,
       Math.max(2, Math.round(durationWeeks ?? program.totalWeeks))
     );
+    if (
+      program.id === 'tidow_distribuito' &&
+      weeklyDistribution !== undefined &&
+      weeklyDistribution !== 'uniform' &&
+      weeklyDistribution !== 'two_same_third_light'
+    ) {
+      throw new RangeError(
+        `Modalità di distribuzione settimanale Tidow non valida: ${String(weeklyDistribution)}`
+      );
+    }
     const sanitizedLifts: ProgressionLiftGoal[] = lifts.map(l => {
       const liftVar = resolveVariantForSemantics(l.variantId, l.variantName, variants);
       const liftSem = classifyExerciseSemantics(liftVar);
@@ -2353,6 +2367,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
       startedAt: new Date().toISOString(),
       totalWeeks: cleanWeeks,
       daysPerWeek: cleanDays,
+      ...(program.id === 'tidow_distribuito' && weeklyDistribution !== undefined
+        ? { weeklyDistribution }
+        : {}),
       currentWeek: 1,
       currentDayInWeek: 1,
       status: 'active',
@@ -2385,7 +2402,13 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
     const weekNumber = Math.min(plan.totalWeeks, Math.max(1, overrideWeek ?? plan.currentWeek));
     const dayInWeek = Math.min(plan.daysPerWeek, Math.max(1, overrideDay ?? plan.currentDayInWeek));
     const week = getWeekPrescription(program, weekNumber);
-    const day = getDayPrescription(week, dayInWeek);
+    const day = resolveEffectiveDayPrescription(
+      program,
+      week,
+      dayInWeek,
+      plan.daysPerWeek,
+      plan.weeklyDistribution
+    );
 
     const exerciseLogs = plan.lifts.map(lift => {
       const liftVar = resolveVariantForSemantics(lift.variantId, lift.variantName, variants);
@@ -2451,6 +2474,9 @@ export const WorkoutProvider: React.FC<{ children: ReactNode }> = ({ children })
         totalWeeks: plan.totalWeeks,
         dayInWeek,
         daysPerWeek: plan.daysPerWeek,
+        ...(program.id === 'tidow_distribuito' && plan.weeklyDistribution !== undefined
+          ? { weeklyDistribution: plan.weeklyDistribution }
+          : {}),
         weekTitle: week.title,
         phase: week.phase,
         methodTag: week.methodTag,

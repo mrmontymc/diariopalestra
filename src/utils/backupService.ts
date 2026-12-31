@@ -28,6 +28,7 @@ import type {
   RoutineStandaloneBlock,
   SetEntry,
   SuperSetPair,
+  TidowWeeklyDistribution,
   WorkoutRoutine,
   WorkoutSessionLog,
 } from '../types/workout';
@@ -312,6 +313,11 @@ const VALID_APPROACH_IDS = new Set<ProgressionApproachId>([
   'tidow_distribuito',
   'dup_ondulata',
   'lineare_forza',
+]);
+
+const VALID_TIDOW_WEEKLY_DISTRIBUTIONS = new Set<TidowWeeklyDistribution>([
+  'uniform',
+  'two_same_third_light',
 ]);
 
 const VALID_METRIC_KINDS = new Set<ExerciseMetricKind>([
@@ -1912,6 +1918,23 @@ function validateActiveProgression(value: unknown, path: string): string | null 
   }
   if (!isFiniteNumber(value.daysPerWeek) || value.daysPerWeek < 1) {
     return failValidation(`${path}.daysPerWeek`, 'daysPerWeek non valido');
+  }
+  if (value.weeklyDistribution !== undefined) {
+    if (
+      typeof value.weeklyDistribution !== 'string' ||
+      !VALID_TIDOW_WEEKLY_DISTRIBUTIONS.has(value.weeklyDistribution as TidowWeeklyDistribution)
+    ) {
+      return failValidation(
+        `${path}.weeklyDistribution`,
+        'modalità di distribuzione settimanale non valida'
+      );
+    }
+    if (value.approachId !== 'tidow_distribuito') {
+      return failValidation(
+        `${path}.weeklyDistribution`,
+        'weeklyDistribution consentito solo per il programma tidow_distribuito'
+      );
+    }
   }
   if (!isFiniteNumber(value.currentWeek) || value.currentWeek < 1 || value.currentWeek > value.totalWeeks) {
     return failValidation(`${path}.currentWeek`, 'currentWeek incoerente rispetto a totalWeeks');

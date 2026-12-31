@@ -24,7 +24,7 @@ import { DEFAULT_WEEKLY_ROUTINES } from './data/defaultProgram';
 import {
   getProgressionProgramById,
   getWeekPrescription,
-  getDayPrescription,
+  resolveEffectiveDayPrescription,
   formatBlocksCompact,
   formatBlocksWithKg
 } from './data/progressionPrograms';
@@ -306,7 +306,13 @@ const MainNavigation: React.FC = () => {
                 {activeProgression ? (() => {
                   const prog = getProgressionProgramById(activeProgression.approachId);
                   const curWeek = getWeekPrescription(prog, activeProgression.currentWeek);
-                  const curDay = getDayPrescription(curWeek, activeProgression.currentDayInWeek);
+                  const curDay = resolveEffectiveDayPrescription(
+                    prog,
+                    curWeek,
+                    activeProgression.currentDayInWeek,
+                    activeProgression.daysPerWeek,
+                    activeProgression.weeklyDistribution
+                  );
                   const totalSlots = activeProgression.totalWeeks * activeProgression.daysPerWeek;
                   const doneSlots = activeProgression.completedSessions.length;
                   const pct = Math.min(100, Math.round((doneSlots / Math.max(1, totalSlots)) * 100));
