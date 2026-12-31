@@ -12,9 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 import { ActiveCardioWorkoutView } from '../components/ActiveCardioWorkoutView';
 import { ActiveWorkoutView } from '../components/ActiveWorkoutView';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
-import { MetconGeneratorModal } from '../components/MetconGeneratorModal';
-import { NavySealWodsModal } from '../components/NavySealWodsModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { ProgressionModal } from '../components/ProgressionModal';
 import { RoutineEditorModal } from '../components/RoutineEditorModal';
 import { RoutinesView } from '../components/RoutinesView';
@@ -104,26 +102,30 @@ describe('IRONTRACK U.4-B — Consolidamento modali, conferme e biometria draft'
     document.body.style.overflow = '';
   });
 
-  describe('A. Modali legacy migrate a ModalShell (lifecycle, focus, inert, scroll lock, LIFO)', () => {
-    it('MetconGeneratorModal usa ModalShell, supporta close button, Escape, backdrop, focus trap/restore, inert e scroll lock', () => {
-      const GeneratorHarness: React.FC = () => {
+  describe('A. Modali consolidate su ModalShell (lifecycle, focus, inert, scroll lock, LIFO)', () => {
+    it('MetconWorkspaceModal usa ModalShell, supporta close button, Escape, backdrop, focus trap/restore, inert e scroll lock', () => {
+      const WorkspaceHarness: React.FC = () => {
         const [isOpen, setIsOpen] = useState(false);
         return (
           <div data-testid="app-root">
             <button type="button" onClick={() => setIsOpen(true)}>
-              Apri Generatore
+              Apri Metcon Workspace
             </button>
-            <MetconGeneratorModal isOpen={isOpen} onClose={() => setIsOpen(false)} />
+            <MetconWorkspaceModal
+              isOpen={isOpen}
+              contextMode="standalone"
+              onClose={() => setIsOpen(false)}
+            />
           </div>
         );
       };
 
-      const { container } = renderWithProviders(<GeneratorHarness />);
-      const opener = screen.getByRole('button', { name: 'Apri Generatore' });
+      const { container } = renderWithProviders(<WorkspaceHarness />);
+      const opener = screen.getByRole('button', { name: 'Apri Metcon Workspace' });
       opener.focus();
       fireEvent.click(opener);
 
-      const dialog = screen.getByRole('dialog', { name: 'Cardio & Funzionale' });
+      const dialog = screen.getByRole('dialog', { name: /Metcon & WOD/i });
       expect(dialog).toHaveAttribute('aria-modal', 'true');
       expect(container).toHaveAttribute('inert');
       expect(getBodyScrollLockCount()).toBe(1);
@@ -156,54 +158,37 @@ describe('IRONTRACK U.4-B — Consolidamento modali, conferme e biometria draft'
 
       // Reopen & close via X button
       fireEvent.click(opener);
-      fireEvent.click(screen.getByRole('button', { name: 'Chiudi finestra' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Chiudi Metcon' }));
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
-    it('NavySealWodsModal -> MetconCustomizerModal gestisce stack LIFO: chiudere la figlia non chiude la genitore e ripristina il focus', () => {
-      const NestedWodHarness: React.FC = () => {
-        const [showWods, setShowWods] = useState(false);
-        const [customizing, setCustomizing] = useState<Parameters<
-          NonNullable<React.ComponentProps<typeof NavySealWodsModal>['onCustomize']>
-        >[0] | null>(null);
-        const { activeSession, startMetconWorkout } = useWorkout();
-
+    it('MetconWorkspaceModal -> ExercisePickerModal gestisce stack LIFO: chiudere la figlia non chiude la genitore e ripristina il focus', () => {
+      const NestedWorkspaceHarness: React.FC = () => {
+        const [isOpen, setIsOpen] = useState(false);
         return (
           <div>
-            <button type="button" onClick={() => setShowWods(true)}>
-              Apri Catalogo WOD
+            <button type="button" onClick={() => setIsOpen(true)}>
+              Apri Editor Metcon
             </button>
-            <span data-testid="session-title">{activeSession?.routineTitle ?? 'none'}</span>
-            <NavySealWodsModal
-              isOpen={showWods}
-              onClose={() => setShowWods(false)}
-              onCustomize={log => setCustomizing(log)}
+            <MetconWorkspaceModal
+              isOpen={isOpen}
+              contextMode="standalone"
+              initialTab="edit"
+              onClose={() => setIsOpen(false)}
             />
-            {customizing && (
-              <MetconCustomizerModal
-                isOpen={true}
-                currentMetcon={customizing}
-                onClose={() => setCustomizing(null)}
-                onApply={finalLog => {
-                  startMetconWorkout(finalLog);
-                  setCustomizing(null);
-                  setShowWods(false);
-                }}
-              />
-            )}
           </div>
         );
       };
 
-      const { container } = renderWithProviders(<NestedWodHarness />);
-      const opener = screen.getByRole('button', { name: 'Apri Catalogo WOD' });
+      const { container } = renderWithProviders(<NestedWorkspaceHarness />);
+      const opener = screen.getByRole('button', { name: 'Apri Editor Metcon' });
       opener.focus();
       fireEvent.click(opener);
 
-      const wodDialog = screen.getByRole('dialog', { name: 'Catalogo Completo WOD CrossFit' });
-      const modifyBtns = within(wodDialog).getAllByRole('button', { name: /Modifica/i });
-      modifyBtns[0].focus();
-      fireEvent.click(modifyBtns[0]);
+      fireEvent.click(screen.getByTestId('workspace-editor-create-draft'));
+      const addBtn = screen.getByTestId('workspace-editor-add-movement');
+      addBtn.focus();
+      fireEvent.click(addBtn);
 
       // Both modals open in LIFO stack
       expect(getActiveModalStack()).toHaveLength(2);
@@ -218,35 +203,22 @@ describe('IRONTRACK U.4-B — Consolidamento modali, conferme e biometria draft'
 
       // Only child dialog is accessible
       expect(screen.getAllByRole('dialog')).toHaveLength(1);
-      expect(screen.getByRole('dialog', { name: 'Crea o Modifica Metcon' })).toBeInTheDocument();
+      expect(screen.getByRole('dialog', { name: /Aggiungi Esercizio/i })).toBeInTheDocument();
 
-      // Close child via Escape -> parent stays open & focused on the "Modifica" trigger
+      // Close child via Escape -> parent stays open & focused on the trigger
       fireEvent.keyDown(window, { key: 'Escape' });
       expect(getActiveModalStack()).toHaveLength(1);
       expect(getBodyScrollLockCount()).toBe(1);
       expect(container).toHaveAttribute('inert');
-      expect(
-        screen.getByRole('dialog', { name: 'Catalogo Completo WOD CrossFit' })
-      ).toBeInTheDocument();
+      expect(screen.getByRole('dialog', { name: /Metcon & WOD/i })).toBeInTheDocument();
       expect(backdrops[0]).not.toHaveAttribute('inert');
-      expect(document.activeElement).toBe(modifyBtns[0]);
+      expect(document.activeElement).toBe(addBtn);
 
-      // Open child again & close via "Annulla" button -> parent still open
-      fireEvent.click(modifyBtns[0]);
-      expect(getActiveModalStack()).toHaveLength(2);
-      fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
-      expect(getActiveModalStack()).toHaveLength(1);
-      expect(
-        screen.getByRole('dialog', { name: 'Catalogo Completo WOD CrossFit' })
-      ).toBeInTheDocument();
-
-      // Open child again & apply -> both close and session starts
-      fireEvent.click(modifyBtns[0]);
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      // Close parent -> clean unlock
+      fireEvent.keyDown(window, { key: 'Escape' });
       expect(getActiveModalStack()).toHaveLength(0);
       expect(getBodyScrollLockCount()).toBe(0);
       expect(container).not.toHaveAttribute('inert');
-      expect(screen.getByTestId('session-title')).not.toHaveTextContent('none');
     });
 
     it('ProgressionModal usa ModalShell e ConfirmDialog per interrompere la progressione con LIFO sicuro', () => {
@@ -646,7 +618,7 @@ describe('IRONTRACK U.4-B — Consolidamento modali, conferme e biometria draft'
       expect(screen.queryByText(/Modulo Cardio Settimanale/i)).not.toBeInTheDocument();
 
       // Switch to Metcon tab, click header trash, cancel with Escape -> stays on Metcon
-      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ WOD/i }));
       expect(screen.getByTestId('routine-metcon-summary')).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Elimina scheda' }));
       fireEvent.keyDown(window, { key: 'Escape' });
@@ -666,23 +638,11 @@ describe('IRONTRACK U.4-B — Consolidamento modali, conferme e biometria draft'
       vi.useFakeTimers();
       const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-      // 1. MetconGeneratorModal timers cleared on unmount/close
-      const { unmount: unmountGen } = renderWithProviders(
-        <MetconGeneratorModal isOpen={true} onClose={vi.fn()} />
+      // 1. MetconWorkspaceModal timers cleared on unmount/close
+      const { unmount: unmountWorkspace } = renderWithProviders(
+        <MetconWorkspaceModal isOpen={true} contextMode="standalone" onClose={vi.fn()} />
       );
-      fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo/i }));
-      fireEvent.click(screen.getByRole('button', { name: 'Salva' }));
-      unmountGen();
-      act(() => {
-        vi.advanceTimersByTime(5000);
-      });
-
-      // 2. NavySealWodsModal timer cleared on unmount
-      const { unmount: unmountWods } = renderWithProviders(
-        <NavySealWodsModal isOpen={true} onClose={vi.fn()} />
-      );
-      fireEvent.click(screen.getAllByRole('button', { name: /In Scheda/i })[0]);
-      unmountWods();
+      unmountWorkspace();
       act(() => {
         vi.advanceTimersByTime(5000);
       });

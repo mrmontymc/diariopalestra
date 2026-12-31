@@ -8,7 +8,7 @@ import { HeartRateProvider } from '../context/HeartRateContext';
 import { ActiveWorkoutView } from '../components/ActiveWorkoutView';
 import { WorkoutHistoryView } from '../components/WorkoutHistoryView';
 import { RoutineEditorModal } from '../components/RoutineEditorModal';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { ProgressionModal } from '../components/ProgressionModal';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import {
@@ -1139,25 +1139,30 @@ describe('FASE C.5.1 — Consolidamento semantico e integrità delle metriche', 
     fireEvent.click(screen.getByRole('button', { name: /^Tutti$/i }));
     expect(screen.getByText('Seduta Trazioni Legacy S2')).toBeInTheDocument();
 
-    // 3. MetconCustomizerModal tab 'Corpo libero'
+    // 3. MetconWorkspaceModal -> Crea / Modifica -> ExercisePickerModal tab 'Corpo libero'
     cleanup();
     renderWithProviders(
-      <MetconCustomizerModal isOpen={true} onClose={vi.fn()} onApply={vi.fn()} />
+      <MetconWorkspaceModal
+        isOpen={true}
+        contextMode="standalone"
+        initialTab="edit"
+        onClose={vi.fn()}
+      />
     );
-    const bodyWeightTabs = screen.getAllByRole('button', { name: 'Corpo libero' });
-    fireEvent.click(bodyWeightTabs[bodyWeightTabs.length - 1]);
+    fireEvent.click(screen.getByTestId('workspace-editor-create-draft'));
+    fireEvent.click(screen.getByTestId('workspace-editor-add-movement'));
+    const pickerDialog = screen.getByRole('dialog', { name: /Aggiungi Esercizio/i });
+    const bodyWeightTab = within(pickerDialog).getByRole('button', { name: /^Corpo libero \(\d+\)$/i });
+    fireEvent.click(bodyWeightTab);
+    const pickerText = pickerDialog.textContent || '';
 
-    const addSection = screen.getByText(/Aggiungi Esercizio dal Database/i).closest('div')!;
-    const selectEl = within(addSection).getByRole('combobox') as HTMLSelectElement;
-    const optionTexts = Array.from(selectEl.options).map(o => o.textContent || '');
-
-    expect(optionTexts.some(t => t.includes('Trazioni alla sbarra'))).toBe(true);
-    expect(optionTexts.some(t => t.includes('Push-up'))).toBe(true);
-    expect(optionTexts.some(t => t.includes('Plank isometrico'))).toBe(false);
-    expect(optionTexts.some(t => t.includes('Burpees over the bar'))).toBe(false);
-    expect(optionTexts.some(t => t.includes('Box jump'))).toBe(false);
-    expect(optionTexts.some(t => t.includes('Sit-up'))).toBe(false);
-    expect(optionTexts.some(t => t.includes('Farmer walk'))).toBe(false);
+    expect(pickerText.includes('Trazioni alla sbarra')).toBe(true);
+    expect(pickerText.includes('Push-up')).toBe(true);
+    expect(pickerText.includes('Plank isometrico')).toBe(false);
+    expect(pickerText.includes('Burpees over the bar')).toBe(false);
+    expect(pickerText.includes('Box jump')).toBe(false);
+    expect(pickerText.includes('Sit-up')).toBe(false);
+    expect(pickerText.includes('Farmer walk')).toBe(false);
   });
 
   it('C8.1-A2.4 (1-7, 14) — PDF Snapshot-First: S1 kg vs kg/lato separati, S2 freddo e recuperabile, S3 invalido/null, S1 unresolved e conservazione valori grezzi', async () => {

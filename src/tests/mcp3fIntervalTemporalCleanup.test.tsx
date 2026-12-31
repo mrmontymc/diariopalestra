@@ -11,7 +11,7 @@ import { TabUiStateProvider } from '../context/TabUiStateContext';
 import { ThemeProvider } from '../context/ThemeContext';
 import { ToastProvider } from '../context/ToastContext';
 import { WorkoutProvider, useWorkout } from '../context/WorkoutContext';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { ActiveWorkoutView } from '../components/ActiveWorkoutView';
 
 vi.mock('../utils/audio', () => ({
@@ -134,7 +134,7 @@ describe('MCP-3-F — INTERVAL Temporal Semantic Cleanup (F-01, F-02, F-03)', ()
     vi.useRealTimers();
   });
 
-  describe('F-01 — MetconCustomizerModal: non copia prescribedDurationSec in timeCapSec', () => {
+  describe('F-01 — MetconWorkspaceModal: non copia prescribedDurationSec in timeCapSec', () => {
     it('mantiene timeCapSec undefined per INTERVAL deterministica senza time cap esplicito', () => {
       const seq = buildDeterministicSeq();
       const planRes = buildIntervalExecutionPlan(seq);
@@ -158,18 +158,19 @@ describe('MCP-3-F — INTERVAL Temporal Semantic Cleanup (F-01, F-02, F-03)', ()
 
       const onApply = vi.fn();
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
           onClose={vi.fn()}
-          currentMetcon={currentMetcon}
-          onApply={onApply}
+          existingMetcon={currentMetcon}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
-      fireEvent.change(screen.getByDisplayValue('Interval 120s'), {
+      fireEvent.change(screen.getByTestId('workspace-editor-title'), {
         target: { value: 'Interval 120s Modificato' }
       });
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
 
       expect(onApply).toHaveBeenCalledTimes(1);
       const applied = onApply.mock.calls[0][0] as MetconResultLog;
@@ -202,15 +203,16 @@ describe('MCP-3-F — INTERVAL Temporal Semantic Cleanup (F-01, F-02, F-03)', ()
 
       const onApply = vi.fn();
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
           onClose={vi.fn()}
-          currentMetcon={currentMetcon}
-          onApply={onApply}
+          existingMetcon={currentMetcon}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
       expect(onApply).toHaveBeenCalledTimes(1);
       const applied = onApply.mock.calls[0][0] as MetconResultLog;
       expect(applied.timeCapSec).toBe(600);
@@ -242,15 +244,16 @@ describe('MCP-3-F — INTERVAL Temporal Semantic Cleanup (F-01, F-02, F-03)', ()
         };
 
         renderWithProviders(
-          <MetconCustomizerModal
+          <MetconWorkspaceModal
             isOpen={true}
+            contextMode="executed"
             onClose={vi.fn()}
-            currentMetcon={currentMetcon}
-            onApply={onApply}
+            existingMetcon={currentMetcon}
+            onUpdateActiveSessionMetcon={onApply}
           />
         );
 
-        fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+        fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
         expect(onApply).toHaveBeenCalledTimes(1);
         const applied = onApply.mock.calls[0][0] as MetconResultLog;
         expect(applied.timeCapSec).toBeUndefined();
@@ -284,6 +287,7 @@ describe('MCP-3-F — INTERVAL Temporal Semantic Cleanup (F-01, F-02, F-03)', ()
             targetRounds: 5,
             emomIntervalSec: 60,
             emomMode: 'alternating_station',
+            timeCapSec: 300,
             sensations: ''
           },
           expectedTimeCapSec: 300
@@ -306,14 +310,15 @@ describe('MCP-3-F — INTERVAL Temporal Semantic Cleanup (F-01, F-02, F-03)', ()
       for (const tc of applyCases) {
         const onApply = vi.fn();
         renderWithProviders(
-          <MetconCustomizerModal
+          <MetconWorkspaceModal
             isOpen={true}
+            contextMode="executed"
             onClose={vi.fn()}
-            currentMetcon={tc.metcon}
-            onApply={onApply}
+            existingMetcon={tc.metcon}
+            onUpdateActiveSessionMetcon={onApply}
           />
         );
-        fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+        fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
         expect(onApply).toHaveBeenCalledTimes(1);
         expect((onApply.mock.calls[0][0] as MetconResultLog).timeCapSec).toBe(tc.expectedTimeCapSec);
         cleanup();

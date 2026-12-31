@@ -11,7 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 import { ActiveWorkoutView } from '../components/ActiveWorkoutView';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { MetconSection } from '../components/MetconSection';
 import { RoutineEditorModal } from '../components/RoutineEditorModal';
 import { WorkoutHistoryView } from '../components/WorkoutHistoryView';
@@ -455,11 +455,14 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
               Open Customizer
             </button>
             {workout.activeSession?.metconLog && (
-              <MetconCustomizerModal
+              <MetconWorkspaceModal
                 isOpen={customizerOpen}
-                currentMetcon={workout.activeSession.metconLog}
+                contextMode="executed"
+                session={workout.activeSession}
+                existingMetcon={workout.activeSession.metconLog}
+                initialTab="edit"
                 onClose={() => setCustomizerOpen(false)}
-                onApply={updated => {
+                onUpdateActiveSessionMetcon={updated => {
                   workout.updateActiveSession(prev => ({ ...prev, metconLog: updated }));
                   setCustomizerOpen(false);
                 }}
@@ -475,7 +478,7 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
       });
 
       // Nel RoutineEditorModal -> MetconWorkspaceModal, imposta frazione 90s, applica e salva scheda
-      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ WOD/i }));
       fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
       const workspace = screen.getByRole('dialog', { name: 'Metcon della Scheda' });
       const editorSelect = within(workspace).getByLabelText('Frazione intervallo EMOM') as HTMLSelectElement;
@@ -491,12 +494,12 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
       fireEvent.click(screen.getByText('Start EMOM Routine'));
       expect(workoutRef!.activeSession?.metconLog?.emomIntervalSec).toBe(90);
 
-      // Riapri in Customizer -> preserva 90s -> cambia a 45s -> applica
+      // Riapri nel Workspace -> preserva 90s -> cambia a 45s -> applica
       fireEvent.click(screen.getByText('Open Customizer'));
-      const customizerSelect = screen.getByLabelText('Frazione Intervallo EMOM') as HTMLSelectElement;
+      const customizerSelect = screen.getByLabelText('Frazione intervallo EMOM') as HTMLSelectElement;
       expect(customizerSelect.value).toBe('90');
       fireEvent.change(customizerSelect, { target: { value: '45' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Applica alla Seduta' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Applica alla sessione' }));
       expect(workoutRef!.activeSession?.metconLog?.emomIntervalSec).toBe(45);
 
       // saveSessionAsRoutine conserva emomIntervalSec === 45 nella nuova scheda
@@ -720,7 +723,7 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
       expect(savedRoutine!.metcon?.instructions).not.toContain('avambracci stanchi');
     });
 
-    it('non forza a completed un For Time incompleto quando applicato da MetconCustomizerModal e preserva le sensations correnti', () => {
+    it('non forza a completed un For Time incompleto quando applicato da MetconWorkspaceModal e preserva le sensations correnti', () => {
       let applied: MetconResultLog | null = null;
       const incomplete: MetconResultLog = {
         title: 'For Time Incompleto',
@@ -737,17 +740,33 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
       };
 
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
-          currentMetcon={incomplete}
+          contextMode="executed"
+          session={{
+            id: 'sess_incomplete_ft',
+            routineId: 'r_inc',
+            routineTitle: 'Seduta Inc',
+            date: '2026-10-30',
+            startTime: BASE_TIME,
+            durationSec: 0,
+            completed: false,
+            exerciseLogs: [],
+            metconLog: incomplete,
+            totalActualRestSec: 0,
+            averageRestSec: 0,
+            restPeriods: []
+          }}
+          existingMetcon={incomplete}
+          initialTab="edit"
           onClose={() => {}}
-          onApply={res => {
+          onUpdateActiveSessionMetcon={res => {
             applied = res;
           }}
         />
       );
 
-      fireEvent.click(screen.getByRole('button', { name: 'Applica alla Seduta' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Applica alla sessione' }));
       expect(applied).not.toBeNull();
       expect(applied!.executionStatus).toBe('started');
       expect(applied!.sensations).toBe('Sensazioni atleta in corso');
@@ -860,33 +879,50 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
       // rename manuale del movimento -> azzera variantId stantio;
       // movimento con variantId inesistente -> mostra badge "Fuori catalogo" e preserva variantId se non rinominato
       let applied: MetconResultLog | null = null;
+      const syncMetcon: MetconResultLog = {
+        title: 'Variant Sync Test',
+        type: 'amrap',
+        timeCapSec: 600,
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 0,
+        sensations: '',
+        movements: [
+          {
+            variantId: 'thruster_bilanciere',
+            name: 'Thruster con bilanciere',
+            repsOrDist: '12 rip (35 kg)',
+            weightKg: 35
+          },
+          {
+            variantId: 'legacy_deleted_variant_id',
+            name: 'Movimento Storico Archiviato',
+            repsOrDist: '10 reps'
+          }
+        ]
+      };
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
-          currentMetcon={{
-            title: 'Variant Sync Test',
-            type: 'amrap',
-            timeCapSec: 600,
-            roundsCompleted: 0,
-            partialReps: 0,
-            elapsedTimeSec: 0,
-            sensations: '',
-            movements: [
-              {
-                variantId: 'thruster_bilanciere',
-                name: 'Thruster con bilanciere',
-                repsOrDist: '12 rip (35 kg)',
-                weightKg: 35
-              },
-              {
-                variantId: 'legacy_deleted_variant_id',
-                name: 'Movimento Storico Archiviato',
-                repsOrDist: '10 reps'
-              }
-            ]
+          contextMode="executed"
+          session={{
+            id: 'sess_sync',
+            routineId: 'r_sync',
+            routineTitle: 'Seduta Sync',
+            date: '2026-10-30',
+            startTime: BASE_TIME,
+            durationSec: 0,
+            completed: false,
+            exerciseLogs: [],
+            metconLog: syncMetcon,
+            totalActualRestSec: 0,
+            averageRestSec: 0,
+            restPeriods: []
           }}
+          existingMetcon={syncMetcon}
+          initialTab="edit"
           onClose={() => {}}
-          onApply={res => {
+          onUpdateActiveSessionMetcon={res => {
             applied = res;
           }}
         />
@@ -896,14 +932,16 @@ describe('IRONTRACK U.4-C — Consolidamento Metcon/WOD, timer persistente e int
 
       // Aggiorna peso del primo movimento da 35 a 40
       const weightInput = screen.getByLabelText('Carico movimento 1');
+      fireEvent.focus(weightInput);
       fireEvent.change(weightInput, { target: { value: '40' } });
+      fireEvent.blur(weightInput);
       expect(screen.getByDisplayValue('12 rip (40 kg)')).toBeInTheDocument();
 
       // Rinomina il primo movimento manualmente -> azzera variantId stantio
       const nameInput = screen.getByDisplayValue('Thruster con bilanciere');
       fireEvent.change(nameInput, { target: { value: 'Dumbbell Snatch Custom' } });
 
-      fireEvent.click(screen.getByRole('button', { name: 'Applica alla Seduta' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Applica alla sessione' }));
       expect(applied).not.toBeNull();
       expect(applied!.movements[0].name).toBe('Dumbbell Snatch Custom');
       expect(applied!.movements[0].weightKg).toBe(40);

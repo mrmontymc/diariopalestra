@@ -8,7 +8,7 @@ import { TabUiStateProvider } from '../context/TabUiStateContext';
 import { WorkoutProvider } from '../context/WorkoutContext';
 import { HeartRateProvider } from '../context/HeartRateContext';
 import { MetconSection } from '../components/MetconSection';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { resolveCompletionOutcome } from '../utils/metconDomainContracts';
 import {
   DEFAULT_USER_PROFILE,
@@ -388,7 +388,7 @@ describe('FASE M.4.3.4-R3.1 — Semantica Rounds Cap e validità conferma manual
       expect(amrapRoot().getAttribute('data-evidence-kind')).toBe('objective_complete');
     });
 
-    it('Scenario 4: structural edit in MetconCustomizerModal invalidates manual confirmation', () => {
+    it('Scenario 4: structural edit in MetconWorkspaceModal invalidates manual confirmation', () => {
       const confirmedEmom = makeLog({
         type: 'emom',
         targetRounds: 3,
@@ -404,20 +404,38 @@ describe('FASE M.4.3.4-R3.1 — Semantica Rounds Cap e validità conferma manual
         }
       });
 
+      const makeExecSession = (log: MetconResultLog) => ({
+        id: 'sess_r31',
+        routineId: 'r_r31',
+        routineTitle: 'Seduta R3.1',
+        date: '2026-10-30',
+        startTime: 1_730_200_000_000,
+        durationSec: 0,
+        completed: false,
+        exerciseLogs: [],
+        metconLog: log,
+        totalActualRestSec: 0,
+        averageRestSec: 0,
+        restPeriods: []
+      });
+
       // 4a. Change targetRounds (3 -> 4)
       const onApplyRounds = vi.fn();
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen
+          contextMode="executed"
+          session={makeExecSession(confirmedEmom)}
+          existingMetcon={confirmedEmom}
+          initialTab="edit"
           onClose={() => {}}
-          currentMetcon={confirmedEmom}
-          onApply={onApplyRounds}
+          onUpdateActiveSessionMetcon={onApplyRounds}
         />
       );
-      fireEvent.change(screen.getByLabelText('Numero di intervalli EMOM'), {
-        target: { value: '4' }
-      });
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      const emomIntervalsInput = screen.getByLabelText('Numero di intervalli EMOM');
+      fireEvent.change(emomIntervalsInput, { target: { value: '4' } });
+      fireEvent.blur(emomIntervalsInput);
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
       expect(onApplyRounds).toHaveBeenCalledTimes(1);
       expect(onApplyRounds.mock.calls[0][0].completionRecord).toBeUndefined();
 
@@ -426,16 +444,19 @@ describe('FASE M.4.3.4-R3.1 — Semantica Rounds Cap e validità conferma manual
       // 4b. Change movement prescription (repsOrDist)
       const onApplyMov = vi.fn();
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen
+          contextMode="executed"
+          session={makeExecSession(confirmedEmom)}
+          existingMetcon={confirmedEmom}
+          initialTab="edit"
           onClose={() => {}}
-          currentMetcon={confirmedEmom}
-          onApply={onApplyMov}
+          onUpdateActiveSessionMetcon={onApplyMov}
         />
       );
       const repsInputs = screen.getAllByDisplayValue('12 cal');
       fireEvent.change(repsInputs[0], { target: { value: '15 cal' } });
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
       expect(onApplyMov).toHaveBeenCalledTimes(1);
       expect(onApplyMov.mock.calls[0][0].completionRecord?.manualConfirmationApplied).toBe(false);
       expect(onApplyMov.mock.calls[0][0].completionRecord?.completionState).toBe('unverified');
@@ -477,20 +498,36 @@ describe('FASE M.4.3.4-R3.1 — Semantica Rounds Cap e validità conferma manual
 
       cleanup();
 
-      // 5b. Editing title in MetconCustomizerModal keeps confirmation
+      // 5b. Editing title in MetconWorkspaceModal keeps confirmation
       const onApplyTitle = vi.fn();
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen
+          contextMode="executed"
+          session={{
+            id: 'sess_r31_title',
+            routineId: 'r_r31',
+            routineTitle: 'Seduta R3.1',
+            date: '2026-10-30',
+            startTime: 1_730_200_000_000,
+            durationSec: 0,
+            completed: false,
+            exerciseLogs: [],
+            metconLog: confirmedEmom,
+            totalActualRestSec: 0,
+            averageRestSec: 0,
+            restPeriods: []
+          }}
+          existingMetcon={confirmedEmom}
+          initialTab="edit"
           onClose={() => {}}
-          currentMetcon={confirmedEmom}
-          onApply={onApplyTitle}
+          onUpdateActiveSessionMetcon={onApplyTitle}
         />
       );
-      fireEvent.change(screen.getByDisplayValue('Test R3.1'), {
+      fireEvent.change(screen.getByTestId('workspace-editor-title'), {
         target: { value: 'Titolo Descrittivo Aggiornato' }
       });
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
       expect(onApplyTitle).toHaveBeenCalledTimes(1);
       expect(onApplyTitle.mock.calls[0][0].title).toBe('Titolo Descrittivo Aggiornato');
       expect(onApplyTitle.mock.calls[0][0].completionRecord).toEqual(confirmedEmom.completionRecord);

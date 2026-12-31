@@ -2,18 +2,15 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  hasStructuralMovementChange,
-  MetconCustomizerModal
-} from '../components/MetconCustomizerModal';
-import { MetconHubModal } from '../components/MetconHubModal';
+import { ActiveWorkoutView } from '../components/ActiveWorkoutView';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { HeartRateProvider } from '../context/HeartRateContext';
 import { TabUiStateProvider } from '../context/TabUiStateContext';
 import { ThemeProvider } from '../context/ThemeContext';
 import { ToastProvider } from '../context/ToastContext';
 import { WorkoutProvider } from '../context/WorkoutContext';
-import { ActiveWorkoutView } from '../components/ActiveWorkoutView';
 import type { MetconResultLog, WorkoutSessionLog } from '../types/workout';
+import { hasStructuralMetconMovementChange } from '../utils/metconContextLifecycle';
 import type { GeneratedMetcon } from '../utils/metconGenerator';
 import * as metconGeneratorModule from '../utils/metconGenerator';
 import {
@@ -22,12 +19,15 @@ import {
 } from '../utils/metconGenerator';
 import { createMetconInventoryFromPreset } from '../utils/metconInventory';
 import { writePersistedMetconInventory } from '../utils/metconInventoryStorage';
-import { STORAGE_KEYS } from '../utils/storagePersistence';
 import {
   createMetconGenerationOptionsSnapshot,
-  extractMetconUiDiagnostics,
   METCON_STALE_OPTIONS_MESSAGE
 } from '../utils/metconUiOptions';
+import {
+  createInitialMetconWorkspaceState,
+  metconWorkspaceReducer
+} from '../utils/metconWorkspaceState';
+import { STORAGE_KEYS } from '../utils/storagePersistence';
 
 function renderWithProviders(ui: React.ReactElement) {
   return render(
@@ -131,7 +131,7 @@ function makeMetconLogFromGen(gen: GeneratedMetcon): MetconResultLog {
   return metconGeneratorModule.toMetconResultLog(gen);
 }
 
-describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural Invalidation', () => {
+describe('FASE M.4.3.3.7-B3 — MetconWorkspace Transfer & Structural Invalidation', () => {
   beforeEach(() => {
     localStorage.clear();
     Object.defineProperty(window, 'matchMedia', {
@@ -156,8 +156,8 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
     localStorage.clear();
   });
 
-  describe('A & B — Trasferimento D2 via MetconHubModal e isolamento degli ingressi', () => {
-    it('trasferisce proposta, diagnostiche, snapshot e opzioni correnti dal Generatore al Customizer (allineate: nessun falso D3; chiusura preserva il Generatore; altri ingressi isolati)', () => {
+  describe('A & B — Trasferimento D2 in MetconWorkspaceModal e isolamento degli ingressi', () => {
+    it('trasferisce proposta, diagnostiche, snapshot e opzioni da Genera a Crea / Modifica (allineate: nessun falso D3; switch preserva Genera; altri ingressi isolati)', () => {
       writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
 
       vi.spyOn(metconGeneratorModule, 'generateRandomMetcon').mockReturnValue(
@@ -169,66 +169,75 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
         })
       );
 
-      renderWithProviders(
-        <MetconHubModal
+      const { unmount } = renderWithProviders(
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="standalone"
           onClose={vi.fn()}
-          onStartSession={vi.fn()}
+          onStartStandaloneSession={vi.fn()}
         />
       );
 
-      // Apri Generatore
-      fireEvent.click(screen.getByRole('button', { name: /Generatore Metcon/i }));
-      expect(screen.getByText('Metcon Hub Transfer')).toBeInTheDocument();
-      expect(screen.getByTestId('generator-profile-source')).toBeInTheDocument();
+      const dialog = screen.getByRole('dialog', { name: 'Metcon & WOD' });
 
-      // Trasferisci al Customizer con opzioni allineate -> nessun falso D3
-      fireEvent.click(screen.getByRole('button', { name: /Personalizza/i }));
-      expect(screen.getByText('Crea o Modifica Metcon')).toBeInTheDocument();
-      expect(screen.getByDisplayValue('Metcon Hub Transfer')).toBeInTheDocument();
-      expect(screen.getByTestId('customizer-metcon-profile-source')).toHaveAttribute(
+      // Genera proposta in tab Genera
+      fireEvent.click(within(dialog).getByRole('button', { name: /Genera proposta/i }));
+      expect(within(dialog).getByText('Metcon Hub Transfer')).toBeInTheDocument();
+      expect(within(dialog).getByTestId('workspace-profile-source')).toBeInTheDocument();
+
+      // Passa a Crea / Modifica con opzioni allineate -> nessun falso D3
+      fireEvent.click(within(dialog).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      expect(within(dialog).getByTestId('workspace-editor-panel')).toBeInTheDocument();
+      expect(within(dialog).getByTestId('workspace-editor-title')).toHaveValue(
+        'Metcon Hub Transfer'
+      );
+      expect(within(dialog).getByTestId('workspace-editor-profile-source')).toHaveAttribute(
         'data-profile-source',
         'standalone_default'
       );
       expect(
-        screen.queryByTestId('customizer-metcon-stale-options-notice')
+        within(dialog).queryByTestId('workspace-editor-stale-options-notice')
       ).not.toBeInTheDocument();
 
-      // Chiudi Customizer senza applicare -> il Generatore conserva proposta e diagnostiche
-      fireEvent.click(
-        screen.getByRole('button', { name: /Chiudi personalizzazione Metcon/i })
+      // Torna su Genera senza applicare -> Genera conserva proposta e diagnostiche
+      fireEvent.click(within(dialog).getByRole('tab', { name: /^Genera$/i }));
+      expect(within(dialog).getByText('Metcon Hub Transfer')).toBeInTheDocument();
+      expect(within(dialog).getByTestId('workspace-profile-source')).toBeInTheDocument();
+
+      // Seleziona WOD dal Catalogo WOD -> invalida diagnostiche residue in Crea / Modifica
+      fireEvent.click(within(dialog).getByRole('tab', { name: /Catalogo WOD/i }));
+      fireEvent.click(within(dialog).getByTestId('catalog-wod-card-cf_fran'));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Usa questo WOD/i }));
+      fireEvent.click(within(dialog).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      expect(
+        within(dialog).queryByTestId('workspace-editor-generation-diagnostics')
+      ).not.toBeInTheDocument();
+      expect(
+        within(dialog).queryByTestId('workspace-editor-stale-options-notice')
+      ).not.toBeInTheDocument();
+
+      unmount();
+
+      // Nuovo workspace aperto direttamente su Crea / Modifica -> stato vuoto senza diagnostiche residue
+      renderWithProviders(
+        <MetconWorkspaceModal
+          isOpen={true}
+          contextMode="standalone"
+          initialTab="edit"
+          onClose={vi.fn()}
+        />
       );
-      expect(screen.queryByText('Crea o Modifica Metcon')).not.toBeInTheDocument();
-      expect(screen.getByText('Metcon Hub Transfer')).toBeInTheDocument();
-      expect(screen.getByTestId('generator-profile-source')).toBeInTheDocument();
-
-      // Chiudi Generatore e apri Editor personalizzato -> nessuna diagnostica residua
-      fireEvent.click(screen.getByRole('button', { name: /Chiudi finestra/i }));
-      fireEvent.click(screen.getByRole('button', { name: /Editor personalizzato/i }));
+      const emptyDialog = screen.getByRole('dialog', { name: 'Metcon & WOD' });
+      expect(within(emptyDialog).getByTestId('workspace-editor-empty')).toBeInTheDocument();
       expect(
-        screen.queryByTestId('customizer-metcon-generation-diagnostics')
+        within(emptyDialog).queryByTestId('workspace-editor-generation-diagnostics')
       ).not.toBeInTheDocument();
       expect(
-        screen.queryByTestId('customizer-metcon-stale-options-notice')
-      ).not.toBeInTheDocument();
-      fireEvent.click(
-        screen.getByRole('button', { name: /Chiudi personalizzazione Metcon/i })
-      );
-
-      // Apri Catalogo WOD (NavySealWodsModal) -> Modifica -> nessuna diagnostica residua
-      fireEvent.click(screen.getByRole('button', { name: /Catalogo WOD/i }));
-      const customizeButtons = screen.getAllByRole('button', { name: /^Modifica$/i });
-      fireEvent.click(customizeButtons[0]);
-      expect(screen.getByText('Crea o Modifica Metcon')).toBeInTheDocument();
-      expect(
-        screen.queryByTestId('customizer-metcon-generation-diagnostics')
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByTestId('customizer-metcon-stale-options-notice')
+        within(emptyDialog).queryByTestId('workspace-editor-stale-options-notice')
       ).not.toBeInTheDocument();
     });
 
-    it('trasferisce opzioni condivise divergenti mostrando D3 role="note" in Customizer e aggiorna le select', () => {
+    it('trasferisce opzioni divergenti mostrando D3 role="note" in Crea / Modifica e si riallinea quando tornano coerenti', () => {
       writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
 
       vi.spyOn(metconGeneratorModule, 'generateRandomMetcon').mockReturnValue(
@@ -241,62 +250,53 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
       );
 
       renderWithProviders(
-        <MetconHubModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="standalone"
           onClose={vi.fn()}
-          onStartSession={vi.fn()}
         />
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /Generatore Metcon/i }));
-      fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
-      fireEvent.change(screen.getByLabelText('Profilo di condizionamento'), {
+      const dialog = screen.getByRole('dialog', { name: 'Metcon & WOD' });
+      fireEvent.click(within(dialog).getByRole('button', { name: /Genera proposta/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Opzioni avanzate/i }));
+      fireEvent.change(within(dialog).getByLabelText('Obiettivo di condizionamento'), {
         target: { value: 'power_sprint' }
       });
-      fireEvent.change(screen.getByLabelText('Intensità generatore'), {
+      fireEvent.change(within(dialog).getByLabelText('Livello di sforzo'), {
         target: { value: 'peak' }
       });
-      expect(screen.getByTestId('generator-stale-options-notice')).toBeInTheDocument();
+      expect(within(dialog).getByTestId('workspace-stale-options-notice')).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: /Personalizza/i }));
-
-      const customizerDialog = screen
-        .getByText('Crea o Modifica Metcon')
-        .closest('[role="dialog"]') as HTMLElement;
-      expect(within(customizerDialog).getByLabelText('Profilo di condizionamento')).toHaveValue(
-        'power_sprint'
-      );
-      expect(within(customizerDialog).getByLabelText('Intensità generatore')).toHaveValue(
-        'peak'
-      );
-      const notice = within(customizerDialog).getByTestId(
-        'customizer-metcon-stale-options-notice'
-      );
+      // Passa a Crea / Modifica -> D3 e diagnostiche preservati
+      fireEvent.click(within(dialog).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      const notice = within(dialog).getByTestId('workspace-editor-stale-options-notice');
       expect(notice).toHaveAttribute('role', 'note');
       expect(notice).toHaveTextContent(METCON_STALE_OPTIONS_MESSAGE);
-      expect(
-        within(customizerDialog).getByTestId('customizer-metcon-profile-source')
-      ).toBeInTheDocument();
+      expect(within(dialog).getByTestId('workspace-editor-profile-source')).toBeInTheDocument();
 
-      // Riallineando le opzioni condivise allo snapshot originale ('undefined', 'undefined'), D3 scompare
-      fireEvent.change(
-        within(customizerDialog).getByLabelText('Profilo di condizionamento'),
-        { target: { value: '' } }
-      );
-      fireEvent.change(
-        within(customizerDialog).getByLabelText('Intensità generatore'),
-        { target: { value: '' } }
-      );
+      // Riallinea le opzioni in Genera -> D3 scompare anche tornando su Crea / Modifica
+      fireEvent.click(within(dialog).getByRole('tab', { name: /^Genera$/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Opzioni avanzate/i }));
+      fireEvent.change(within(dialog).getByLabelText('Obiettivo di condizionamento'), {
+        target: { value: '' }
+      });
+      fireEvent.change(within(dialog).getByLabelText('Livello di sforzo'), {
+        target: { value: '' }
+      });
       expect(
-        within(customizerDialog).queryByTestId('customizer-metcon-stale-options-notice')
+        within(dialog).queryByTestId('workspace-stale-options-notice')
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(within(dialog).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      expect(
+        within(dialog).queryByTestId('workspace-editor-stale-options-notice')
       ).not.toBeInTheDocument();
       // Le diagnostiche della proposta restano visibili finché la struttura non cambia
-      expect(
-        within(customizerDialog).getByTestId('customizer-metcon-profile-source')
-      ).toBeInTheDocument();
+      expect(within(dialog).getByTestId('workspace-editor-profile-source')).toBeInTheDocument();
     });
 
-    it('mostra D3 anche con diagnostics === null se le opzioni condivise divergono, e non genera falso D3 se diverge solo durationFilter (campo non gestito dal Customizer)', () => {
+    it('rileva D3 anche con diagnostics === null se le opzioni condivise divergono, e non genera falso D3 se snapshot iniziale omette i filtri', () => {
       const gen = makeGeneratedProposal({
         id: 'b3_nodiag',
         profileId: undefined,
@@ -305,97 +305,48 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
       });
       const log = makeMetconLogFromGen(gen);
 
-      const snapshotA = createMetconGenerationOptionsSnapshot({
+      const snapshotOnlyOptions = createMetconGenerationOptionsSnapshot({
         profileId: 'aerobic_endurance',
         intensity: 'controlled',
-        userLevel: 'intermediate',
-        durationFilter: 'random',
-        functionalCountFilter: 'random',
-        typeFilter: 'random',
-        bodyweightOnlyFilter: false
-      });
-      const currentSharedDiff = createMetconGenerationOptionsSnapshot({
-        profileId: 'power_sprint',
-        intensity: 'controlled',
-        userLevel: 'intermediate',
-        durationFilter: 'random',
-        functionalCountFilter: 'random',
-        typeFilter: 'random',
-        bodyweightOnlyFilter: false
+        userLevel: 'intermediate'
       });
 
-      const { rerender } = renderWithProviders(
-        <MetconCustomizerModal
-          isOpen={true}
-          onClose={vi.fn()}
-          onApply={vi.fn()}
-          currentMetcon={log}
-          initialDiagnostics={null}
-          initialGenerationOptionsSnapshot={snapshotA}
-          initialCurrentGenerationOptions={currentSharedDiff}
-        />
-      );
-
-      const notice = screen.getByTestId('customizer-metcon-stale-options-notice');
-      expect(notice).toHaveAttribute('role', 'note');
-      expect(notice).toHaveTextContent(METCON_STALE_OPTIONS_MESSAGE);
-
-      // Chiudi e riapri con SOLO durationFilter divergente: campi condivisi uguali -> nessun falso D3
-      const currentNonSharedOnlyDiff = createMetconGenerationOptionsSnapshot({
-        profileId: 'aerobic_endurance',
-        intensity: 'controlled',
-        userLevel: 'intermediate',
-        durationFilter: 15,
-        functionalCountFilter: 3,
-        typeFilter: 'emom',
-        bodyweightOnlyFilter: true
+      const base = createInitialMetconWorkspaceState({
+        contextMode: 'standalone',
+        initialOptions: {
+          profileId: 'aerobic_endurance',
+          intensity: 'controlled',
+          userLevel: 'intermediate'
+        }
       });
-      rerender(
-        <ThemeProvider>
-          <ToastProvider>
-            <TabUiStateProvider>
-              <WorkoutProvider>
-                <HeartRateProvider>
-                  <MetconCustomizerModal
-                    isOpen={false}
-                    onClose={vi.fn()}
-                    onApply={vi.fn()}
-                    currentMetcon={log}
-                    initialDiagnostics={null}
-                    initialGenerationOptionsSnapshot={snapshotA}
-                    initialCurrentGenerationOptions={currentNonSharedOnlyDiff}
-                  />
-                </HeartRateProvider>
-              </WorkoutProvider>
-            </TabUiStateProvider>
-          </ToastProvider>
-        </ThemeProvider>
-      );
-      rerender(
-        <ThemeProvider>
-          <ToastProvider>
-            <TabUiStateProvider>
-              <WorkoutProvider>
-                <HeartRateProvider>
-                  <MetconCustomizerModal
-                    isOpen={true}
-                    onClose={vi.fn()}
-                    onApply={vi.fn()}
-                    currentMetcon={log}
-                    initialDiagnostics={null}
-                    initialGenerationOptionsSnapshot={snapshotA}
-                    initialCurrentGenerationOptions={currentNonSharedOnlyDiff}
-                  />
-                </HeartRateProvider>
-              </WorkoutProvider>
-            </TabUiStateProvider>
-          </ToastProvider>
-        </ThemeProvider>
-      );
 
-      expect(
-        screen.queryByTestId('customizer-metcon-stale-options-notice')
-      ).not.toBeInTheDocument();
+      const committed = metconWorkspaceReducer(base, {
+        type: 'COMMIT_GENERATED_PROPOSAL',
+        generated: gen,
+        draftMetcon: log,
+        diagnostics: null,
+        optionsSnapshot: snapshotOnlyOptions
+      });
+      expect(committed.isProposalStale).toBe(false);
+
+      // Diverge solo option condivisa -> D3 attivo anche con diagnostics === null
+      const optionDiverged = metconWorkspaceReducer(committed, {
+        type: 'UPDATE_GENERATOR_OPTIONS',
+        options: {
+          profileId: 'power_sprint',
+          intensity: 'controlled',
+          userLevel: 'intermediate'
+        }
+      });
+      expect(optionDiverged.diagnostics).toBeNull();
+      expect(optionDiverged.isProposalStale).toBe(true);
+
+      // Snapshot senza campi filtro: solo cambio durationFilter non genera falso D3
+      const filterOnlyDiverged = metconWorkspaceReducer(committed, {
+        type: 'UPDATE_GENERATOR_FILTERS',
+        patch: { durationFilter: 15, typeFilter: 'emom', bodyweightOnlyFilter: true }
+      });
+      expect(filterOnlyDiverged.isProposalStale).toBe(false);
     });
 
     it('ActiveWorkoutView apre MetconWorkspaceModal senza diagnostiche né D3 residui', () => {
@@ -434,55 +385,43 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
   });
 
   describe('C & D — Invalidazione strutturale D1, no-op e modifiche non strutturali', () => {
-    function openWithDivergentDiagnostics(
-      overrides?: Partial<GeneratedMetcon>,
-      logOverrides?: Partial<MetconResultLog>
+    function openWorkspaceWithDivergentProposal(
+      overrides?: Partial<GeneratedMetcon>
     ) {
+      localStorage.removeItem(STORAGE_KEYS.METCON_GENERATOR_PREFS);
+      writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
       const gen = makeGeneratedProposal(overrides);
-      const log: MetconResultLog = {
-        ...makeMetconLogFromGen(gen),
-        ...logOverrides
-      };
-      const diagnostics = extractMetconUiDiagnostics(gen)!;
-      const snapshot = createMetconGenerationOptionsSnapshot({
-        profileId: 'aerobic_endurance',
-        intensity: 'controlled',
-        userLevel: 'intermediate',
-        durationFilter: 12,
-        functionalCountFilter: 2,
-        typeFilter: 'amrap',
-        bodyweightOnlyFilter: false
-      });
-      const currentOptions = createMetconGenerationOptionsSnapshot({
-        profileId: 'power_sprint',
-        intensity: 'controlled',
-        userLevel: 'intermediate',
-        durationFilter: 12,
-        functionalCountFilter: 2,
-        typeFilter: 'amrap',
-        bodyweightOnlyFilter: false
-      });
+      vi.spyOn(metconGeneratorModule, 'generateRandomMetcon').mockReturnValue(gen);
+
       const onApply = vi.fn();
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
           onClose={vi.fn()}
-          onApply={onApply}
-          currentMetcon={log}
-          initialDiagnostics={diagnostics}
-          initialGenerationOptionsSnapshot={snapshot}
-          initialCurrentGenerationOptions={currentOptions}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
-      expect(screen.getByTestId('customizer-metcon-profile-source')).toBeInTheDocument();
+
+      const dialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+      fireEvent.click(within(dialog).getByRole('button', { name: /Genera proposta/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Opzioni avanzate/i }));
+      fireEvent.change(within(dialog).getByLabelText('Obiettivo di condizionamento'), {
+        target: { value: 'power_sprint' }
+      });
+
+      fireEvent.click(within(dialog).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      expect(within(dialog).getByTestId('workspace-editor-profile-source')).toBeInTheDocument();
       expect(
-        screen.getByTestId('customizer-metcon-stale-options-notice')
+        within(dialog).getByTestId('workspace-editor-stale-options-notice')
       ).toBeInTheDocument();
-      return { gen, log, diagnostics, onApply };
+
+      return { dialog, gen, onApply };
     }
 
     it('preserva diagnostiche, D3 e generationMetadata su modifica titolo e su no-op (valori identici e focus/blur)', () => {
-      const { gen, onApply } = openWithDivergentDiagnostics({
+      const { dialog, gen, onApply } = openWorkspaceWithDivergentProposal({
         allMovements: [
           {
             variantId: 'air_bike',
@@ -493,7 +432,8 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
           {
             variantId: 'corsa',
             name: 'Corsa',
-            repsOrDist: '400 metri'
+            repsOrDist: '400 metri',
+            prescriptionUnit: 'metri'
           },
           {
             variantId: 'goblet_squat_pausa',
@@ -505,52 +445,52 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
       });
 
       // Titolo (non strutturale)
-      const titleInput = screen.getByDisplayValue('Proposta B3 Generata');
+      const titleInput = within(dialog).getByTestId('workspace-editor-title');
       fireEvent.focus(titleInput);
       fireEvent.change(titleInput, { target: { value: 'Nuovo Titolo B3' } });
       fireEvent.blur(titleInput);
 
       // Select protocollo stesso valore (no-op)
-      fireEvent.change(screen.getByLabelText('Tipo di Circuito'), {
+      fireEvent.change(within(dialog).getByTestId('workspace-editor-protocol-select'), {
         target: { value: 'amrap' }
       });
 
-      // Focus/blur senza cambio su durata, carico, calorie e distanza undefined (emette 0)
-      const durationInput = screen.getByLabelText('Durata o Time Cap in minuti');
+      // Focus/blur senza cambio su durata, carico, calorie e distanza senza valore numerico
+      const durationInput = within(dialog).getByLabelText('Durata in minuti');
       fireEvent.focus(durationInput);
       fireEvent.blur(durationInput);
 
-      const weightInput = screen.getByLabelText('Carico movimento 3');
+      const weightInput = within(dialog).getByLabelText('Carico movimento 3');
       fireEvent.focus(weightInput);
       fireEvent.change(weightInput, { target: { value: '16' } });
       fireEvent.blur(weightInput);
 
-      const calInput = screen.getByLabelText('Calorie o metri movimento 1');
+      const calInput = within(dialog).getByLabelText('Calorie movimento 1');
       fireEvent.focus(calInput);
       fireEvent.change(calInput, { target: { value: '12' } });
       fireEvent.blur(calInput);
 
-      const distInput = screen.getByLabelText('Calorie o metri movimento 2');
+      const distInput = within(dialog).getByLabelText('Distanza movimento 2 in metri');
       fireEvent.focus(distInput);
       fireEvent.blur(distInput);
 
       // Nome e reps identici (no-op)
-      const nameInput = screen.getByDisplayValue('Air bike');
+      const nameInput = within(dialog).getByTestId('workspace-editor-mov-0-name');
       fireEvent.focus(nameInput);
       fireEvent.change(nameInput, { target: { value: 'Air bike' } });
       fireEvent.blur(nameInput);
 
-      const repsInput = screen.getByDisplayValue('12 calorie');
-      fireEvent.focus(repsInput);
-      fireEvent.change(repsInput, { target: { value: '12 calorie' } });
-      fireEvent.blur(repsInput);
+      const targetInput = within(dialog).getByTestId('workspace-editor-mov-0-target');
+      fireEvent.focus(targetInput);
+      fireEvent.change(targetInput, { target: { value: '12 calorie' } });
+      fireEvent.blur(targetInput);
 
-      expect(screen.getByTestId('customizer-metcon-profile-source')).toBeInTheDocument();
+      expect(within(dialog).getByTestId('workspace-editor-profile-source')).toBeInTheDocument();
       expect(
-        screen.getByTestId('customizer-metcon-stale-options-notice')
+        within(dialog).getByTestId('workspace-editor-stale-options-notice')
       ).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Applica alla sessione/i }));
       expect(onApply).toHaveBeenCalledTimes(1);
       const applied = onApply.mock.calls[0][0] as MetconResultLog;
       expect(applied.title).toBe('Nuovo Titolo B3');
@@ -560,180 +500,206 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
     it.each([
       {
         label: 'cambio protocollo (type)',
-        actOnUi: () =>
-          fireEvent.change(screen.getByLabelText('Tipo di Circuito'), {
+        actOnUi: (dialog: HTMLElement) =>
+          fireEvent.change(within(dialog).getByTestId('workspace-editor-protocol-select'), {
             target: { value: 'for_time' }
           })
       },
       {
         label: 'cambio durata (timeCapMin)',
-        actOnUi: () => {
-          const input = screen.getByLabelText('Durata o Time Cap in minuti');
+        actOnUi: (dialog: HTMLElement) => {
+          const input = within(dialog).getByLabelText('Durata in minuti');
           fireEvent.change(input, { target: { value: '15' } });
           fireEvent.blur(input);
         }
       },
       {
         label: 'aggiunta movimento',
-        actOnUi: () =>
-          fireEvent.click(
-            screen.getByRole('button', { name: /Aggiungi Movimento al Metcon/i })
-          )
+        actOnUi: (dialog: HTMLElement) => {
+          fireEvent.click(within(dialog).getByTestId('workspace-editor-add-movement'));
+          const picker = screen.getByRole('dialog', {
+            name: /Aggiungi esercizio al Metcon/i
+          });
+          const exerciseButtons = within(picker)
+            .getAllByRole('button')
+            .filter(btn => /Push-up|Squat|Burpees|Vogatore/i.test(btn.textContent ?? ''));
+          fireEvent.click(exerciseButtons[0]);
+        }
       },
       {
         label: 'rimozione movimento',
-        actOnUi: () =>
+        actOnUi: (dialog: HTMLElement) =>
           fireEvent.click(
-            screen.getByRole('button', { name: 'Rimuovi movimento 1' })
+            within(dialog).getByRole('button', { name: 'Rimuovi movimento 1' })
           )
       },
       {
         label: 'modifica nome movimento',
-        actOnUi: () =>
-          fireEvent.change(screen.getByDisplayValue('Push-up a terra'), {
+        actOnUi: (dialog: HTMLElement) =>
+          fireEvent.change(within(dialog).getByTestId('workspace-editor-mov-1-name'), {
             target: { value: 'Push-up su maniglie' }
           })
       },
       {
         label: 'modifica reps/target',
-        actOnUi: () =>
-          fireEvent.change(screen.getAllByDisplayValue('10 ripetizioni')[0], {
+        actOnUi: (dialog: HTMLElement) =>
+          fireEvent.change(within(dialog).getByTestId('workspace-editor-mov-1-target'), {
             target: { value: '15 ripetizioni' }
           })
       },
       {
         label: 'modifica peso movimento',
-        actOnUi: () => {
-          const input = screen.getByLabelText('Carico movimento 3');
+        actOnUi: (dialog: HTMLElement) => {
+          const input = within(dialog).getByLabelText('Carico movimento 3');
           fireEvent.change(input, { target: { value: '24' } });
           fireEvent.blur(input);
         }
       },
       {
         label: 'modifica calorie movimento',
-        actOnUi: () => {
-          const input = screen.getByLabelText('Calorie o metri movimento 1');
+        actOnUi: (dialog: HTMLElement) => {
+          const input = within(dialog).getByLabelText('Calorie movimento 1');
           fireEvent.change(input, { target: { value: '18' } });
           fireEvent.blur(input);
         }
       }
     ])('invalida diagnostiche e D3 su: $label', ({ actOnUi }) => {
-      openWithDivergentDiagnostics();
-      actOnUi();
+      const { dialog } = openWorkspaceWithDivergentProposal();
+      actOnUi(dialog);
       expect(
-        screen.queryByTestId('customizer-metcon-generation-diagnostics')
+        within(dialog).queryByTestId('workspace-editor-generation-diagnostics')
       ).not.toBeInTheDocument();
       expect(
-        screen.queryByTestId('customizer-metcon-stale-options-notice')
+        within(dialog).queryByTestId('workspace-editor-stale-options-notice')
       ).not.toBeInTheDocument();
       expect(
-        screen.getByRole('button', { name: /Applica alla Seduta/i })
+        within(dialog).getByRole('button', { name: /Applica alla sessione/i })
       ).toBeEnabled();
     });
 
     it('invalida diagnostiche su hasForTimeCap, targetRounds, tabataRounds, roundsCapRefRounds, distanceMeters e parametri EMOM (con no-op su emomMode già attivo)', () => {
       // 1. For Time: hasForTimeCap
-      openWithDivergentDiagnostics({ type: 'for_time', timeCapSec: 0, targetRounds: 4 });
-      fireEvent.click(screen.getByLabelText('Attiva Time Cap For Time'));
-      expect(
-        screen.queryByTestId('customizer-metcon-generation-diagnostics')
-      ).not.toBeInTheDocument();
-      cleanup();
+      {
+        const { dialog } = openWorkspaceWithDivergentProposal({
+          type: 'for_time',
+          timeCapSec: 0,
+          targetRounds: 4
+        });
+        fireEvent.click(within(dialog).getByTestId('workspace-editor-fortime-cap-toggle'));
+        expect(
+          within(dialog).queryByTestId('workspace-editor-generation-diagnostics')
+        ).not.toBeInTheDocument();
+        cleanup();
+      }
 
       // 2. For Time: targetRounds
-      openWithDivergentDiagnostics({ type: 'for_time', timeCapSec: 600, targetRounds: 4 });
-      fireEvent.change(screen.getByLabelText('Numero giri target'), {
-        target: { value: '5' }
-      });
-      expect(
-        screen.queryByTestId('customizer-metcon-generation-diagnostics')
-      ).not.toBeInTheDocument();
-      cleanup();
+      {
+        const { dialog } = openWorkspaceWithDivergentProposal({
+          type: 'for_time',
+          timeCapSec: 600,
+          targetRounds: 4
+        });
+        const input = within(dialog).getByLabelText('Giri target For Time');
+        fireEvent.change(input, { target: { value: '5' } });
+        fireEvent.blur(input);
+        expect(
+          within(dialog).queryByTestId('workspace-editor-generation-diagnostics')
+        ).not.toBeInTheDocument();
+        cleanup();
+      }
 
-      // 3. Tabata: tabataRounds
-      openWithDivergentDiagnostics(undefined, {
-        type: 'tabata',
-        targetRounds: 8,
-        timeCapSec: 240
-      });
-      fireEvent.change(screen.getByLabelText('Round Tabata'), {
-        target: { value: '10' }
-      });
-      expect(
-        screen.queryByTestId('customizer-metcon-generation-diagnostics')
-      ).not.toBeInTheDocument();
-      cleanup();
+      // 3. Tabata: tabataRounds via protocollo tabata
+      {
+        const { dialog } = openWorkspaceWithDivergentProposal();
+        fireEvent.change(within(dialog).getByTestId('workspace-editor-protocol-select'), {
+          target: { value: 'tabata' }
+        });
+        const input = within(dialog).getByLabelText('Round Tabata');
+        fireEvent.change(input, { target: { value: '10' } });
+        fireEvent.blur(input);
+        expect(
+          within(dialog).queryByTestId('workspace-editor-generation-diagnostics')
+        ).not.toBeInTheDocument();
+        cleanup();
+      }
 
       // 4. Rounds Cap: roundsCapRefRounds
-      openWithDivergentDiagnostics(undefined, {
-        type: 'rounds_cap',
-        targetRounds: 3,
-        timeCapSec: 600
-      });
-      fireEvent.change(screen.getByLabelText('Giri riferimento Rounds Cap'), {
-        target: { value: '4' }
-      });
-      expect(
-        screen.queryByTestId('customizer-metcon-generation-diagnostics')
-      ).not.toBeInTheDocument();
-      cleanup();
+      {
+        const { dialog } = openWorkspaceWithDivergentProposal();
+        fireEvent.change(within(dialog).getByTestId('workspace-editor-protocol-select'), {
+          target: { value: 'rounds_cap' }
+        });
+        const input = within(dialog).getByLabelText('Giri di riferimento Rounds Cap');
+        fireEvent.change(input, { target: { value: '4' } });
+        fireEvent.blur(input);
+        expect(
+          within(dialog).queryByTestId('workspace-editor-generation-diagnostics')
+        ).not.toBeInTheDocument();
+        cleanup();
+      }
 
       // 5. DistanceMeters
-      openWithDivergentDiagnostics({
-        allMovements: [
-          {
-            variantId: 'rowerg',
-            name: 'Vogatore',
-            repsOrDist: '250m',
-            distanceMeters: 250
-          }
-        ]
-      });
-      fireEvent.change(screen.getByLabelText('Calorie o metri movimento 1'), {
-        target: { value: '500' }
-      });
-      expect(
-        screen.queryByTestId('customizer-metcon-generation-diagnostics')
-      ).not.toBeInTheDocument();
-      cleanup();
+      {
+        const { dialog } = openWorkspaceWithDivergentProposal({
+          allMovements: [
+            {
+              variantId: 'rowerg',
+              name: 'Vogatore',
+              repsOrDist: '250m',
+              distanceMeters: 250
+            }
+          ]
+        });
+        const input = within(dialog).getByLabelText('Distanza movimento 1 in metri');
+        fireEvent.change(input, { target: { value: '500' } });
+        fireEvent.blur(input);
+        expect(
+          within(dialog).queryByTestId('workspace-editor-generation-diagnostics')
+        ).not.toBeInTheDocument();
+        cleanup();
+      }
 
-      // 6. EMOM: no-op su emomMode già attivo, poi cambio reale su emomMode
-      openWithDivergentDiagnostics({
-        type: 'emom',
-        emomMode: 'alternating_station',
-        emomIntervalSec: 60,
-        targetRounds: 4
-      });
-      fireEvent.click(screen.getByRole('button', { name: /Alternating Station/i }));
-      expect(screen.getByTestId('customizer-metcon-profile-source')).toBeInTheDocument();
-      fireEvent.change(screen.getByLabelText('Frazione Intervallo EMOM'), {
-        target: { value: '60' }
-      });
-      expect(screen.getByTestId('customizer-metcon-profile-source')).toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: /All Movements/i }));
-      expect(
-        screen.queryByTestId('customizer-metcon-generation-diagnostics')
-      ).not.toBeInTheDocument();
-      cleanup();
+      // 6. EMOM: no-op su emomMode già attivo e frazione uguale, poi cambio reale su emomMode
+      {
+        const { dialog } = openWorkspaceWithDivergentProposal({
+          type: 'emom',
+          emomMode: 'alternating_station',
+          emomIntervalSec: 60,
+          targetRounds: 4
+        });
+        fireEvent.click(within(dialog).getByRole('button', { name: /A rotazione/i }));
+        expect(within(dialog).getByTestId('workspace-editor-profile-source')).toBeInTheDocument();
+        fireEvent.change(within(dialog).getByLabelText('Frazione intervallo EMOM'), {
+          target: { value: '60' }
+        });
+        expect(within(dialog).getByTestId('workspace-editor-profile-source')).toBeInTheDocument();
+        fireEvent.click(within(dialog).getByRole('button', { name: /Tutti i movimenti/i }));
+        expect(
+          within(dialog).queryByTestId('workspace-editor-generation-diagnostics')
+        ).not.toBeInTheDocument();
+        cleanup();
+      }
 
       // 7. EMOM: cambio emomIntervalSec
-      openWithDivergentDiagnostics({
-        type: 'emom',
-        emomMode: 'alternating_station',
-        emomIntervalSec: 60,
-        targetRounds: 4
-      });
-      fireEvent.change(screen.getByLabelText('Frazione Intervallo EMOM'), {
-        target: { value: '90' }
-      });
-      expect(
-        screen.queryByTestId('customizer-metcon-generation-diagnostics')
-      ).not.toBeInTheDocument();
+      {
+        const { dialog } = openWorkspaceWithDivergentProposal({
+          type: 'emom',
+          emomMode: 'alternating_station',
+          emomIntervalSec: 60,
+          targetRounds: 4
+        });
+        fireEvent.change(within(dialog).getByLabelText('Frazione intervallo EMOM'), {
+          target: { value: '90' }
+        });
+        expect(
+          within(dialog).queryByTestId('workspace-editor-generation-diagnostics')
+        ).not.toBeInTheDocument();
+      }
     });
   });
 
-  describe('E & F — Generazione, preset, WOD storico, proposalRevision e integrità MetconResultLog', () => {
-    it('generazione riuscita aggiorna proposta/diagnostiche/snapshot, riallinea D3 e richiude i dettagli L3; generazione fallita conserva lo stato precedente', () => {
+  describe('E & F — Rigenerazione, WOD catalogo, proposalRevision e integrità MetconResultLog', () => {
+    it('generazione riuscita aggiorna proposta/diagnostiche/snapshot, riallinea D3 e richiude dettagli L3; generazione fallita conserva stato precedente', () => {
       writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
 
       const initialGen = makeGeneratedProposal({
@@ -751,82 +717,63 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
         reasons: ['Dettaglio rigenerato.']
       });
 
-      const snapshot = createMetconGenerationOptionsSnapshot({
-        profileId: 'aerobic_endurance',
-        intensity: undefined,
-        userLevel: 'intermediate',
-        durationFilter: 12,
-        functionalCountFilter: 2,
-        typeFilter: 'amrap',
-        bodyweightOnlyFilter: false
-      });
-      const currentDivergent = createMetconGenerationOptionsSnapshot({
-        profileId: 'power_sprint',
-        intensity: undefined,
-        userLevel: 'intermediate',
-        durationFilter: 12,
-        functionalCountFilter: 2,
-        typeFilter: 'amrap',
-        bodyweightOnlyFilter: false
-      });
-
       const spy = vi
         .spyOn(metconGeneratorModule, 'generateRandomMetcon')
+        .mockReturnValueOnce(initialGen)
         .mockReturnValueOnce(makeFailedProposal())
         .mockReturnValueOnce(nextGen);
 
       const onApply = vi.fn();
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
           onClose={vi.fn()}
-          onApply={onApply}
-          currentMetcon={makeMetconLogFromGen(initialGen)}
-          initialDiagnostics={extractMetconUiDiagnostics(initialGen)}
-          initialGenerationOptionsSnapshot={snapshot}
-          initialCurrentGenerationOptions={currentDivergent}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
-      // Espandi dettagli L3 sulla proposta iniziale
-      const detailsToggle = screen.getByTestId(
-        'customizer-metcon-diagnostics-details-toggle'
-      );
+      const dialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+
+      // Prima generazione riuscita + divergenza opzioni + espandi L3
+      fireEvent.click(within(dialog).getByRole('button', { name: /Genera proposta/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Opzioni avanzate/i }));
+      fireEvent.change(within(dialog).getByLabelText('Obiettivo di condizionamento'), {
+        target: { value: 'power_sprint' }
+      });
+
+      const detailsToggle = within(dialog).getByTestId('workspace-diagnostics-details-toggle');
       fireEvent.click(detailsToggle);
       expect(detailsToggle).toHaveAttribute('aria-expanded', 'true');
-      expect(
-        screen.getByTestId('customizer-metcon-stale-options-notice')
-      ).toBeInTheDocument();
+      expect(within(dialog).getByTestId('workspace-stale-options-notice')).toBeInTheDocument();
 
-      // 1. Generazione fallita: preserva proposta, diagnostiche, snapshot e D3 + mostra feedback errore
-      fireEvent.click(screen.getByRole('button', { name: /Genera Casuale/i }));
-      expect(spy).toHaveBeenCalledTimes(1);
-      expect(screen.getByDisplayValue('Proposta Iniziale L3')).toBeInTheDocument();
-      expect(screen.getByTestId('customizer-metcon-profile-source')).toBeInTheDocument();
+      // 1. Rigenerazione fallita: preserva proposta, diagnostiche, D3 e stato espanso + mostra errore
+      fireEvent.click(within(dialog).getByRole('button', { name: /Rigenera proposta/i }));
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(within(dialog).getByText('Proposta Iniziale L3')).toBeInTheDocument();
+      expect(within(dialog).getByTestId('workspace-profile-source')).toBeInTheDocument();
+      expect(within(dialog).getByTestId('workspace-stale-options-notice')).toBeInTheDocument();
+      expect(within(dialog).getByTestId('workspace-generation-error')).toBeInTheDocument();
       expect(
-        screen.getByTestId('customizer-metcon-stale-options-notice')
-      ).toBeInTheDocument();
-      expect(screen.getByTestId('customizer-metcon-feedback')).toBeInTheDocument();
-      expect(
-        screen.getByTestId('customizer-metcon-diagnostics-details-toggle')
+        within(dialog).getByTestId('workspace-diagnostics-details-toggle')
       ).toHaveAttribute('aria-expanded', 'true');
 
-      // 2. Generazione riuscita: sostituisce proposta, aggiorna diagnostiche/snapshot, nasconde D3 e richiude L3
-      fireEvent.click(screen.getByRole('button', { name: /Genera Casuale/i }));
-      expect(spy).toHaveBeenCalledTimes(2);
-      expect(screen.getByDisplayValue('Proposta Rigenerata L3')).toBeInTheDocument();
+      // 2. Rigenerazione riuscita: sostituisce proposta, aggiorna diagnostiche/snapshot, nasconde errore e D3, richiude L3
+      fireEvent.click(within(dialog).getByRole('button', { name: /Rigenera proposta/i }));
+      expect(spy).toHaveBeenCalledTimes(3);
+      expect(within(dialog).getByText('Proposta Rigenerata L3')).toBeInTheDocument();
       expect(
-        screen.queryByTestId('customizer-metcon-feedback')
+        within(dialog).queryByTestId('workspace-generation-error')
       ).not.toBeInTheDocument();
       expect(
-        screen.queryByTestId('customizer-metcon-stale-options-notice')
+        within(dialog).queryByTestId('workspace-stale-options-notice')
       ).not.toBeInTheDocument();
       expect(
-        screen.getByTestId('customizer-metcon-diagnostics-details-toggle')
+        within(dialog).getByTestId('workspace-diagnostics-details-toggle')
       ).toHaveAttribute('aria-expanded', 'false');
 
-      // Integrità MetconResultLog: nessuna proprietà diagnostica/snapshot, metadati preservati
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      // Integrità MetconResultLog: nessuna proprietà diagnostica/snapshot UI, metadati preservati
+      fireEvent.click(within(dialog).getByRole('button', { name: /Applica alla sessione/i }));
       expect(onApply).toHaveBeenCalledTimes(1);
       const applied = onApply.mock.calls[0][0] as Record<string, unknown>;
       expect('diagnostics' in applied).toBe(false);
@@ -836,67 +783,43 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
       expect(applied.generationMetadata).toEqual(nextGen.generationMetadata);
     });
 
-    it('preset e WOD storico invalidano diagnostiche, D3 e generationMetadata', () => {
+    it('selezione WOD catalogo invalida diagnostiche, D3 e generationMetadata', () => {
+      writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
       const gen = makeGeneratedProposal();
-      const snapshot = createMetconGenerationOptionsSnapshot({
-        profileId: 'aerobic_endurance',
-        intensity: undefined,
-        userLevel: 'intermediate'
-      });
-      const divergent = createMetconGenerationOptionsSnapshot({
-        profileId: 'power_sprint',
-        intensity: undefined,
-        userLevel: 'intermediate'
-      });
+      vi.spyOn(metconGeneratorModule, 'generateRandomMetcon').mockReturnValue(gen);
 
       const onApply = vi.fn();
-      const { unmount } = renderWithProviders(
-        <MetconCustomizerModal
-          isOpen={true}
-          onClose={vi.fn()}
-          onApply={onApply}
-          currentMetcon={makeMetconLogFromGen(gen)}
-          initialDiagnostics={extractMetconUiDiagnostics(gen)}
-          initialGenerationOptionsSnapshot={snapshot}
-          initialCurrentGenerationOptions={divergent}
-        />
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: /PDF Originale AMRAP 8'/i }));
-      expect(
-        screen.queryByTestId('customizer-metcon-generation-diagnostics')
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByTestId('customizer-metcon-stale-options-notice')
-      ).not.toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
-      const presetLog = onApply.mock.calls[0][0] as Record<string, unknown>;
-      expect('generationMetadata' in presetLog).toBe(false);
-      expect('diagnostics' in presetLog).toBe(false);
-
-      unmount();
-      onApply.mockClear();
-
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
           onClose={vi.fn()}
-          onApply={onApply}
-          currentMetcon={makeMetconLogFromGen(gen)}
-          initialDiagnostics={extractMetconUiDiagnostics(gen)}
-          initialGenerationOptionsSnapshot={snapshot}
-          initialCurrentGenerationOptions={divergent}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /^Carica WOD$/i }));
+      const dialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+      fireEvent.click(within(dialog).getByRole('button', { name: /Genera proposta/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Opzioni avanzate/i }));
+      fireEvent.change(within(dialog).getByLabelText('Obiettivo di condizionamento'), {
+        target: { value: 'power_sprint' }
+      });
+      expect(within(dialog).getByTestId('workspace-stale-options-notice')).toBeInTheDocument();
+
+      fireEvent.click(within(dialog).getByRole('tab', { name: /Catalogo WOD/i }));
+      fireEvent.click(within(dialog).getByTestId('catalog-wod-card-cf_fran'));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Usa questo WOD/i }));
+
+      fireEvent.click(within(dialog).getByRole('tab', { name: /Crea \/ Modifica/i }));
       expect(
-        screen.queryByTestId('customizer-metcon-generation-diagnostics')
+        within(dialog).queryByTestId('workspace-editor-generation-diagnostics')
       ).not.toBeInTheDocument();
       expect(
-        screen.queryByTestId('customizer-metcon-stale-options-notice')
+        within(dialog).queryByTestId('workspace-editor-stale-options-notice')
       ).not.toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+
+      fireEvent.click(within(dialog).getByRole('button', { name: /Applica alla sessione/i }));
       const wodLog = onApply.mock.calls[0][0] as Record<string, unknown>;
       expect('generationMetadata' in wodLog).toBe(false);
       expect('diagnostics' in wodLog).toBe(false);
@@ -904,7 +827,7 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
   });
 
   describe('M.4.3.4-B3-F1 — Coerenza durationSec e invalidazione strutturale', () => {
-    it('rileva variazioni del solo durationSec in hasStructuralMovementChange', () => {
+    it('rileva variazioni del solo durationSec in hasStructuralMetconMovementChange', () => {
       const base = {
         variantId: 'air_bike',
         name: 'Air bike',
@@ -912,19 +835,20 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
         prescriptionUnit: 'secondi' as const,
         durationSec: 30
       };
-      expect(hasStructuralMovementChange(base, { ...base })).toBe(false);
-      expect(hasStructuralMovementChange(base, { ...base, durationSec: 45 })).toBe(true);
-      expect(hasStructuralMovementChange(base, { ...base, durationSec: undefined })).toBe(true);
-      expect(hasStructuralMovementChange({ ...base, durationSec: undefined }, base)).toBe(true);
-      expect(hasStructuralMovementChange(base, { ...base, durationSec: 0 })).toBe(true);
-      expect(hasStructuralMovementChange(base, { ...base, durationSec: Number.NaN })).toBe(true);
+      expect(hasStructuralMetconMovementChange(base, { ...base })).toBe(false);
+      expect(hasStructuralMetconMovementChange(base, { ...base, durationSec: 45 })).toBe(true);
+      expect(hasStructuralMetconMovementChange(base, { ...base, durationSec: undefined })).toBe(true);
+      expect(hasStructuralMetconMovementChange({ ...base, durationSec: undefined }, base)).toBe(true);
+      expect(hasStructuralMetconMovementChange(base, { ...base, durationSec: 0 })).toBe(true);
+      expect(hasStructuralMetconMovementChange(base, { ...base, durationSec: Number.NaN })).toBe(true);
     });
 
     it('riallinea 30 sec -> 45 sec, rimuove durationSec su 30 sec -> 15 rip e preserva i record legacy', () => {
-      const gen = makeGeneratedProposal({ type: 'emom' });
-      const timedLog: MetconResultLog = {
-        ...makeMetconLogFromGen(gen),
-        movements: [
+      writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+
+      const timedGen = makeGeneratedProposal({
+        type: 'emom',
+        allMovements: [
           {
             variantId: 'air_bike',
             name: 'Air bike',
@@ -938,59 +862,83 @@ describe('FASE M.4.3.3.7-B3 — Generator-to-Customizer Transfer & Structural In
             repsOrDist: '30 sec',
             prescriptionUnit: 'secondi'
           }
+        ],
+        cardioMovement: {
+          variantId: 'air_bike',
+          name: 'Air bike',
+          repsOrDist: '30 sec',
+          prescriptionUnit: 'secondi',
+          durationSec: 30
+        },
+        functionalMovements: [
+          {
+            variantId: 'plank_isometrico',
+            name: 'Plank Legacy',
+            repsOrDist: '30 sec',
+            prescriptionUnit: 'secondi'
+          }
         ]
-      };
+      });
+
+      vi.spyOn(metconGeneratorModule, 'generateRandomMetcon').mockReturnValue(timedGen);
 
       const onApply = vi.fn();
       const { unmount } = renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
           onClose={vi.fn()}
-          onApply={onApply}
-          currentMetcon={timedLog}
-          initialDiagnostics={extractMetconUiDiagnostics(gen)}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
+      const dialog1 = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+      fireEvent.click(within(dialog1).getByRole('button', { name: /Genera proposta/i }));
+      fireEvent.click(within(dialog1).getByRole('tab', { name: /Crea \/ Modifica/i }));
+
       expect(
-        screen.getByTestId('customizer-metcon-generation-diagnostics')
+        within(dialog1).getByTestId('workspace-editor-generation-diagnostics')
       ).toBeInTheDocument();
 
-      const targetInputs = screen.getAllByDisplayValue('30 sec');
-      fireEvent.change(targetInputs[0], { target: { value: '45 sec' } });
-      fireEvent.change(targetInputs[1], { target: { value: '45 sec' } });
+      fireEvent.change(within(dialog1).getByTestId('workspace-editor-mov-0-target'), {
+        target: { value: '45 sec' }
+      });
 
       expect(
-        screen.queryByTestId('customizer-metcon-generation-diagnostics')
+        within(dialog1).queryByTestId('workspace-editor-generation-diagnostics')
       ).not.toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(within(dialog1).getByRole('button', { name: /Applica alla sessione/i }));
       const appliedAligned = onApply.mock.calls[0][0] as MetconResultLog;
       expect(appliedAligned.movements[0].repsOrDist).toBe('45 sec');
       expect(appliedAligned.movements[0].durationSec).toBe(45);
-      expect(appliedAligned.movements[1].repsOrDist).toBe('45 sec');
+      expect(appliedAligned.movements[1].repsOrDist).toBe('30 sec');
       expect('durationSec' in appliedAligned.movements[1]).toBe(false);
 
       unmount();
       onApply.mockClear();
 
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
           onClose={vi.fn()}
-          onApply={onApply}
-          currentMetcon={timedLog}
-          initialDiagnostics={extractMetconUiDiagnostics(gen)}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
-      const secondInputs = screen.getAllByDisplayValue('30 sec');
-      fireEvent.change(secondInputs[0], { target: { value: '15 rip' } });
+      const dialog2 = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+      fireEvent.click(within(dialog2).getByRole('button', { name: /Genera proposta/i }));
+      fireEvent.click(within(dialog2).getByRole('tab', { name: /Crea \/ Modifica/i }));
+
+      fireEvent.change(within(dialog2).getByTestId('workspace-editor-mov-0-target'), {
+        target: { value: '15 rip' }
+      });
       expect(
-        screen.queryByTestId('customizer-metcon-generation-diagnostics')
+        within(dialog2).queryByTestId('workspace-editor-generation-diagnostics')
       ).not.toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(within(dialog2).getByRole('button', { name: /Applica alla sessione/i }));
       const appliedRemoved = onApply.mock.calls[0][0] as MetconResultLog;
       expect(appliedRemoved.movements[0].repsOrDist).toBe('15 rip');
       expect('durationSec' in appliedRemoved.movements[0]).toBe(false);

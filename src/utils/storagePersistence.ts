@@ -10,6 +10,7 @@ export const STORAGE_KEYS = {
   USER_BIOMETRICS: 'irontrack_user_biometrics_v1',
   UI_THEME: 'irontrack_ui_theme_v1',
   METCON_INVENTORY: 'irontrack_metcon_inventory_v1',
+  METCON_GENERATOR_PREFS: 'irontrack_metcon_generator_prefs_v1',
 } as const;
 
 /**

@@ -2,8 +2,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
-import { MetconGeneratorModal } from '../components/MetconGeneratorModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { RoutineEditorModal } from '../components/RoutineEditorModal';
 import { HeartRateProvider } from '../context/HeartRateContext';
 import { TabUiStateProvider } from '../context/TabUiStateContext';
@@ -50,7 +49,9 @@ function makeTestRoutine(overrides?: Partial<WorkoutRoutine>): WorkoutRoutine {
   };
 }
 
-function makeFailedGeneration(status: Exclude<MetconGeneratorStatus, 'complete'>): metconGeneratorModule.GeneratedMetcon {
+function makeFailedGeneration(
+  status: Exclude<MetconGeneratorStatus, 'complete'>
+): metconGeneratorModule.GeneratedMetcon {
   return {
     id: `failed_${status}`,
     title: 'INTERNAL_RAW_TITLE',
@@ -75,7 +76,7 @@ const ERROR_STATUSES: Array<Exclude<MetconGeneratorStatus, 'complete'>> = [
   'invalid_options'
 ];
 
-describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3, T4, T5)', () => {
+describe('M.3.2.7.2 — Integrazione feedback centralizzato nel METCON Workspace e RoutineEditorModal (T3, T4, T5)', () => {
   beforeEach(() => {
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
@@ -100,7 +101,7 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
     vi.restoreAllMocks();
   });
 
-  it('T3: MetconGeneratorModal rende feedback centralizzati per tutti gli stati di errore senza esporre error/reasons/instructions e con CTA solo su inventario', () => {
+  it('T3: MetconWorkspaceModal (Genera) rende feedback centralizzati per tutti gli stati di errore senza esporre error/reasons/instructions e con CTA solo su inventario', () => {
     for (const status of ERROR_STATUSES) {
       cleanup();
       localStorage.clear();
@@ -109,15 +110,26 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
         .spyOn(metconGeneratorModule, 'generateRandomMetcon')
         .mockReturnValue(makeFailedGeneration(status));
 
-      renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
-      const dialog = screen.getByRole('dialog', { name: /Cardio & Funzionale/i });
-      const expected = formatMetconGenerationFeedback(status);
+      renderWithProviders(
+        <MetconWorkspaceModal
+          isOpen={true}
+          onClose={vi.fn()}
+          contextMode="standalone"
+        />
+      );
 
-      expect(within(dialog).getByText(expected.title)).toBeInTheDocument();
-      expect(within(dialog).getByText(expected.message)).toBeInTheDocument();
-      expect(
-        within(dialog).getByRole(expected.tone === 'error' ? 'alert' : 'status')
-      ).toHaveTextContent(expected.message);
+      const dialog = screen.getByRole('dialog', { name: /Metcon & WOD/i });
+      fireEvent.click(within(dialog).getByRole('button', { name: /^Genera proposta$/i }));
+
+      const expected = formatMetconGenerationFeedback(status);
+      const feedbackBox = within(dialog).getByTestId('workspace-generation-error');
+      expect(feedbackBox).toHaveAttribute('data-feedback-tone', expected.tone);
+      expect(feedbackBox).toHaveAttribute(
+        'role',
+        expected.tone === 'error' ? 'alert' : 'status'
+      );
+      expect(within(feedbackBox).getByText(expected.title)).toBeInTheDocument();
+      expect(within(feedbackBox).getByText(expected.message)).toBeInTheDocument();
 
       // Nessuna esposizione di diagnostica interna
       expect(within(dialog).queryByText(/INTERNAL_RAW_ERROR/)).not.toBeInTheDocument();
@@ -126,11 +138,11 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
       expect(within(dialog).queryByText(/options\.inventory/i)).not.toBeInTheDocument();
 
       if (expected.requiresInventoryConfiguration) {
-        const cta = within(dialog).getByRole('button', { name: 'Configura inventario' });
+        const cta = within(feedbackBox).getByRole('button', { name: 'Configura inventario' });
         expect(cta.className).toContain('min-h-[44px]');
       } else {
         expect(
-          within(dialog).queryByRole('button', { name: 'Configura inventario' })
+          within(feedbackBox).queryByRole('button', { name: 'Configura inventario' })
         ).not.toBeInTheDocument();
       }
 
@@ -166,7 +178,7 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
       );
 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test M\.3\.2\.7\.2/i });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ WOD/i }));
       fireEvent.click(within(dialog).getByTestId('routine-edit-metcon-workspace'));
 
       const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
@@ -224,7 +236,7 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
     expect(pairSuccessBanner).toHaveTextContent(/Nuova Super Serie/i);
 
     // 2. Carica WOD dal Catalogo WOD nel Workspace -> applica e verifica summary in RoutineEditorModal
-    fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ WOD/i }));
     fireEvent.click(within(dialog).getByTestId('routine-open-metcon-workspace'));
     let workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
     fireEvent.click(within(workspace).getByRole('tab', { name: /Catalogo WOD/i }));
@@ -252,7 +264,7 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
     failSpy.mockRestore();
   });
 
-  it('T5: MetconCustomizerModal usa messaggi distinti per stato, CTA solo su inventario, nessuna diagnostica interna e preserva WOD/modifiche su errore', () => {
+  it('T5: MetconWorkspaceModal preserva la bozza manuale di Crea / Modifica su errore in Genera e non espone diagnostica interna', () => {
     for (const status of ERROR_STATUSES) {
       cleanup();
       localStorage.clear();
@@ -262,22 +274,37 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
         .mockReturnValue(makeFailedGeneration(status));
 
       renderWithProviders(
-        <MetconCustomizerModal isOpen={true} onClose={vi.fn()} onApply={vi.fn()} />
+        <MetconWorkspaceModal
+          isOpen={true}
+          onClose={vi.fn()}
+          contextMode="standalone"
+          initialTab="edit"
+          existingMetcon={{
+            title: 'AMRAP Iniziale',
+            type: 'amrap',
+            timeCapSec: 600,
+            elapsedTimeSec: 0,
+            roundsCompleted: 0,
+            partialReps: 0,
+            sensations: '',
+            instructions: '',
+            movements: [{ name: 'Air squat', repsOrDist: '15 rip', repsNum: 15 }]
+          }}
+        />
       );
 
-      const dialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-      const titleInput = within(dialog).getByDisplayValue("AMRAP 10' Funzionale");
+      const dialog = screen.getByRole('dialog', { name: /Metcon & WOD/i });
+      const titleInput = within(dialog).getByLabelText('Titolo Metcon');
       fireEvent.change(titleInput, { target: { value: 'WOD Manuale Preservato' } });
 
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Casuale/i }));
+      fireEvent.click(within(dialog).getByRole('tab', { name: /Genera/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Genera proposta/i }));
 
       const expected = formatMetconGenerationFeedback(status);
-      const feedbackBox = within(dialog).getByTestId('customizer-metcon-feedback');
+      const feedbackBox = within(dialog).getByTestId('workspace-generation-error');
       expect(feedbackBox).toHaveAttribute('data-feedback-tone', expected.tone);
       expect(within(feedbackBox).getByText(expected.title)).toBeInTheDocument();
-      expect(
-        within(dialog).getByRole(expected.tone === 'error' ? 'alert' : 'status')
-      ).toHaveTextContent(expected.message);
+      expect(within(feedbackBox).getByText(expected.message)).toBeInTheDocument();
 
       if (expected.requiresInventoryConfiguration) {
         const cta = within(feedbackBox).getByRole('button', { name: 'Configura inventario' });
@@ -288,9 +315,10 @@ describe('M.3.2.7.2 — Integrazione feedback centralizzato nei 3 caller UI (T3,
         ).not.toBeInTheDocument();
       }
 
-      // WOD modificato manualmente preservato e nessuna diagnostica esposta
-      expect(within(dialog).getByDisplayValue('WOD Manuale Preservato')).toBeInTheDocument();
+      // La bozza modificata manualmente resta intatta in Crea / Modifica senza diagnostica esposta
       expect(within(dialog).queryByText(/INTERNAL_RAW_/)).not.toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('tab', { name: /Crea \/ Modifica/i }));
+      expect(within(dialog).getByDisplayValue('WOD Manuale Preservato')).toBeInTheDocument();
 
       genSpy.mockRestore();
     }

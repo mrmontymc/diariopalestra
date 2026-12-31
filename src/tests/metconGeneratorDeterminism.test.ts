@@ -559,7 +559,7 @@ describe('FASE M.1.1b.1 — Determinismo Generatore METCON, Seed, Fingerprint e 
         })
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ WOD/i }));
       expect(screen.getByTestId('routine-metcon-summary')).toHaveTextContent('AMRAP Esistente Intatto');
 
       fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));

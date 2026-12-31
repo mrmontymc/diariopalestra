@@ -2,8 +2,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MetconGeneratorModal } from '../components/MetconGeneratorModal';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { RoutineEditorModal } from '../components/RoutineEditorModal';
 import { HeartRateProvider } from '../context/HeartRateContext';
 import { TabUiStateProvider } from '../context/TabUiStateContext';
@@ -72,7 +71,7 @@ function makeGeneratedMetcon(cardioMovement: MetconMovementItem): GeneratedMetco
   };
 }
 
-describe('FASE M.1.1a.3 — UI MetconGeneratorModal & Customizer prescriptionUnit', () => {
+describe('FASE M.1.1a.3 — UI MetconWorkspaceModal prescriptionUnit', () => {
   beforeEach(() => {
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
@@ -98,7 +97,7 @@ describe('FASE M.1.1a.3 — UI MetconGeneratorModal & Customizer prescriptionUni
     vi.restoreAllMocks();
   });
 
-  it('renders calorie badge with Flame icon strictly when prescriptionUnit === "calorie"', () => {
+  it('renders calorie movement row with data-prescription-unit="calorie"', () => {
     vi.spyOn(metconGenerator, 'generateRandomMetcon').mockReturnValue(
       makeGeneratedMetcon({
         variantId: 'air_bike',
@@ -109,16 +108,16 @@ describe('FASE M.1.1a.3 — UI MetconGeneratorModal & Customizer prescriptionUni
       })
     );
 
-    renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+    renderWithProviders(<MetconWorkspaceModal isOpen={true} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
 
-    const badge = screen.getByText('14 calorie').closest('span');
-    expect(badge).not.toBeNull();
-    expect(badge).toHaveAttribute('data-prescription-unit', 'calorie');
-    expect(badge!.className).toContain('from-orange-500');
-    expect(badge!.querySelector('svg.lucide-flame')).not.toBeNull();
+    const proposal = screen.getByTestId('workspace-proposal-card');
+    const row = within(proposal).getByText('14 calorie').closest('li');
+    expect(row).not.toBeNull();
+    expect(row).toHaveAttribute('data-prescription-unit', 'calorie');
   });
 
-  it('renders metri badge with Activity icon and NO Flame even if text mentions calorie', () => {
+  it('renders metri movement row with data-prescription-unit="metri" even if text mentions calorie', () => {
     vi.spyOn(metconGenerator, 'generateRandomMetcon').mockReturnValue(
       makeGeneratedMetcon({
         variantId: 'skierg',
@@ -130,37 +129,36 @@ describe('FASE M.1.1a.3 — UI MetconGeneratorModal & Customizer prescriptionUni
       })
     );
 
-    renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+    renderWithProviders(<MetconWorkspaceModal isOpen={true} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
 
-    const badge = screen.getByText('250 calorie-equivalent').closest('span');
-    expect(badge).not.toBeNull();
-    expect(badge).toHaveAttribute('data-prescription-unit', 'metri');
-    expect(badge!.className).not.toContain('from-orange-500');
-    expect(badge!.querySelector('svg.lucide-flame')).toBeNull();
-    expect(badge!.querySelector('svg.lucide-activity')).not.toBeNull();
+    const proposal = screen.getByTestId('workspace-proposal-card');
+    const row = within(proposal).getByText('250 calorie-equivalent').closest('li');
+    expect(row).not.toBeNull();
+    expect(row).toHaveAttribute('data-prescription-unit', 'metri');
   });
 
-  it('renders secondi badge with Clock icon and NO Flame', () => {
+  it('renders secondi movement row with data-prescription-unit="secondi"', () => {
     vi.spyOn(metconGenerator, 'generateRandomMetcon').mockReturnValue(
       makeGeneratedMetcon({
         variantId: 'jump_rope_du',
         name: 'Corda / Double Under',
         repsOrDist: '45 sec',
-        prescriptionUnit: 'secondi'
+        prescriptionUnit: 'secondi',
+        durationSec: 45
       })
     );
 
-    renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+    renderWithProviders(<MetconWorkspaceModal isOpen={true} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
 
-    const badge = screen.getByText('45 sec').closest('span');
-    expect(badge).not.toBeNull();
-    expect(badge).toHaveAttribute('data-prescription-unit', 'secondi');
-    expect(badge!.className).not.toContain('from-orange-500');
-    expect(badge!.querySelector('svg.lucide-flame')).toBeNull();
-    expect(badge!.querySelector('svg.lucide-clock')).not.toBeNull();
+    const proposal = screen.getByTestId('workspace-proposal-card');
+    const row = within(proposal).getByText('45 sec').closest('li');
+    expect(row).not.toBeNull();
+    expect(row).toHaveAttribute('data-prescription-unit', 'secondi');
   });
 
-  it('renders ripetizioni badge with Repeat icon and NO Flame', () => {
+  it('renders ripetizioni movement row with data-prescription-unit="ripetizioni"', () => {
     vi.spyOn(metconGenerator, 'generateRandomMetcon').mockReturnValue(
       makeGeneratedMetcon({
         variantId: 'jump_rope_du',
@@ -171,17 +169,16 @@ describe('FASE M.1.1a.3 — UI MetconGeneratorModal & Customizer prescriptionUni
       })
     );
 
-    renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+    renderWithProviders(<MetconWorkspaceModal isOpen={true} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
 
-    const badge = screen.getByText('40 rip').closest('span');
-    expect(badge).not.toBeNull();
-    expect(badge).toHaveAttribute('data-prescription-unit', 'ripetizioni');
-    expect(badge!.className).not.toContain('from-orange-500');
-    expect(badge!.querySelector('svg.lucide-flame')).toBeNull();
-    expect(badge!.querySelector('svg.lucide-repeat')).not.toBeNull();
+    const proposal = screen.getByTestId('workspace-proposal-card');
+    const row = within(proposal).getByText('40 rip').closest('li');
+    expect(row).not.toBeNull();
+    expect(row).toHaveAttribute('data-prescription-unit', 'ripetizioni');
   });
 
-  it('renders legacy cardio movement without prescriptionUnit neutrally (NO Flame/calorie assumption)', () => {
+  it('renders legacy cardio movement without prescriptionUnit neutrally (no synthetic prescriptionUnit)', () => {
     vi.spyOn(metconGenerator, 'generateRandomMetcon').mockReturnValue(
       makeGeneratedMetcon({
         variantId: 'air_bike',
@@ -191,18 +188,16 @@ describe('FASE M.1.1a.3 — UI MetconGeneratorModal & Customizer prescriptionUni
       })
     );
 
-    renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+    renderWithProviders(<MetconWorkspaceModal isOpen={true} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
 
-    const badge = screen.getByText('15 calorie').closest('span');
-    expect(badge).not.toBeNull();
-    expect(badge).toHaveAttribute('data-prescription-unit', 'legacy');
-    expect(badge!.className).toContain('text-zinc-300');
-    expect(badge!.className).not.toContain('from-orange-500');
-    expect(badge!.querySelector('svg.lucide-flame')).toBeNull();
-    expect(badge!.querySelector('svg.lucide-activity')).not.toBeNull();
+    const proposal = screen.getByTestId('workspace-proposal-card');
+    const row = within(proposal).getByText('15 calorie').closest('li');
+    expect(row).not.toBeNull();
+    expect(row).not.toHaveAttribute('data-prescription-unit');
   });
 
-  it('preserves prescriptionUnit through MetconCustomizerModal edits and apply', () => {
+  it('preserves prescriptionUnit through MetconWorkspaceModal edit tab and apply', () => {
     const onApply = vi.fn<(metcon: MetconResultLog) => void>();
     const initialMetcon: MetconResultLog = {
       title: "AMRAP 12'",
@@ -229,15 +224,17 @@ describe('FASE M.1.1a.3 — UI MetconGeneratorModal & Customizer prescriptionUni
     };
 
     renderWithProviders(
-      <MetconCustomizerModal
+      <MetconWorkspaceModal
         isOpen={true}
         onClose={vi.fn()}
-        currentMetcon={initialMetcon}
-        onApply={onApply}
+        contextMode="executed"
+        existingMetcon={initialMetcon}
+        initialTab="edit"
+        onUpdateActiveSessionMetcon={onApply}
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Applica alla Seduta' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Applica alla sessione' }));
 
     expect(onApply).toHaveBeenCalledTimes(1);
     const applied = onApply.mock.calls[0][0];
@@ -272,7 +269,7 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
     vi.restoreAllMocks();
   });
 
-  it('B1 — MetconCustomizerModal converte S1-R in S1-U su rinomina manuale (anche verso altro nome catalogo) senza toccare i fratelli e preservando S1-R su edit numerici', () => {
+  it('B1 — MetconWorkspaceModal (edit) converte S1-R in S1-U su rinomina manuale (anche verso altro nome catalogo) senza toccare i fratelli e preservando S1-R su edit numerici', () => {
     const onApply = vi.fn<(metcon: MetconResultLog) => void>();
     const thrusterSnap = buildMetconMovementSemanticSnapshot({
       variantId: 'thruster_bilanciere',
@@ -305,6 +302,7 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
           variantId: 'air_bike',
           name: 'Air bike (Echo / Assault Bike)',
           repsOrDist: '12 calorie',
+          prescriptionUnit: 'calorie',
           caloriesKcal: 12,
           semanticSnapshot: bikeSnap
         }
@@ -312,16 +310,18 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
     };
 
     renderWithProviders(
-      <MetconCustomizerModal
+      <MetconWorkspaceModal
         isOpen={true}
         onClose={vi.fn()}
-        currentMetcon={initialMetcon}
-        onApply={onApply}
+        contextMode="executed"
+        existingMetcon={initialMetcon}
+        initialTab="edit"
+        onUpdateActiveSessionMetcon={onApply}
       />
     );
 
     // 1. Modifica solo carico/target sul secondo movimento -> deve restare S1-R intatto
-    fireEvent.change(screen.getByLabelText('Calorie o metri movimento 2'), {
+    fireEvent.change(screen.getByLabelText('Calorie movimento 2'), {
       target: { value: '18' }
     });
 
@@ -330,7 +330,7 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
     const nameInput1 = screen.getByDisplayValue('Thruster con bilanciere');
     fireEvent.change(nameInput1, { target: { value: 'Air squat' } });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Applica alla Seduta' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Applica alla sessione' }));
     expect(onApply).toHaveBeenCalledTimes(1);
 
     const applied = onApply.mock.calls[0][0];
@@ -358,7 +358,7 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
     }
   });
 
-  it('B2 — MetconCustomizerModal preserva S1-U e S2 legacy senza sintetizzare snapshot su rinomina o applicazione', () => {
+  it('B2 — MetconWorkspaceModal (edit) preserva S1-U e S2 legacy senza sintetizzare snapshot su rinomina o applicazione', () => {
     const onApply = vi.fn<(metcon: MetconResultLog) => void>();
     const initialMetcon: MetconResultLog = {
       title: 'Metcon S1-U e S2',
@@ -388,11 +388,13 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
     };
 
     renderWithProviders(
-      <MetconCustomizerModal
+      <MetconWorkspaceModal
         isOpen={true}
         onClose={vi.fn()}
-        currentMetcon={initialMetcon}
-        onApply={onApply}
+        contextMode="executed"
+        existingMetcon={initialMetcon}
+        initialTab="edit"
+        onUpdateActiveSessionMetcon={onApply}
       />
     );
 
@@ -403,7 +405,7 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
       target: { value: 'Air squat' }
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Applica alla Seduta' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Applica alla sessione' }));
     expect(onApply).toHaveBeenCalledTimes(1);
 
     const applied = onApply.mock.calls[0][0];
@@ -482,7 +484,7 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
       ctxApi.updateRoutine(routineUnderTest);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Metcon \/ WOD/i }));
     fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
     const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
 
@@ -527,143 +529,138 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
     expect(classifyMetconMovementSemanticSnapshot(savedMov2.semanticSnapshot).category).toBe('S2');
   });
 
-  it('D1 — MetconGeneratorModal passa le variants vive a toMetconConfig e toMetconResultLog preservando generationMetadata e snapshot custom', () => {
-    vi.useFakeTimers();
-    try {
-      let ctxApi!: ReturnType<typeof useWorkout>;
-      const onCustomize = vi.fn<(metcon: MetconResultLog) => void>();
+  it('D1 — MetconWorkspaceModal passa le variants vive a toMetconConfig e toMetconResultLog preservando generationMetadata e snapshot custom', () => {
+    let ctxApi!: ReturnType<typeof useWorkout>;
+    const onStartStandalone = vi.fn<(metcon: MetconResultLog, title?: string) => void>();
 
-      const Harness = () => {
-        ctxApi = useWorkout();
-        return (
-          <MetconGeneratorModal
-            isOpen={true}
-            onClose={vi.fn()}
-            onCustomize={onCustomize}
-          />
-        );
-      };
+    const Harness = () => {
+      ctxApi = useWorkout();
+      return (
+        <MetconWorkspaceModal
+          isOpen={true}
+          onClose={vi.fn()}
+          contextMode="standalone"
+          onStartStandaloneSession={onStartStandalone}
+        />
+      );
+    };
 
-      renderWithProviders(<Harness />);
+    writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
+    renderWithProviders(<Harness />);
 
-      let createdVariant!: ExerciseVariant;
-      act(() => {
-        createdVariant = ctxApi.addVariant({
-          name: 'Sandbag Bearhug Carry M31',
-          parentPattern: 'carry',
-          category: 'funzionale',
-          muscleGroup: 'full',
-          equipment: 'kettlebell',
-          defaultUnit: 'metri',
-          progressionRule: 'Libera',
-          isDefaultInPdf: false,
-          primaryPattern: 'carry',
-          metconMetadata: {
-            jointImpact: 'low',
-            lumbarLoad: 'moderate',
-            axialLoad: 'moderate',
-            technicalComplexity: 'beginner',
-            eligibility: 'eligible'
-          }
-        });
+    let createdVariant!: ExerciseVariant;
+    act(() => {
+      createdVariant = ctxApi.addVariant({
+        name: 'Sandbag Bearhug Carry M31',
+        parentPattern: 'carry',
+        category: 'funzionale',
+        muscleGroup: 'full',
+        equipment: 'kettlebell',
+        defaultUnit: 'metri',
+        progressionRule: 'Libera',
+        isDefaultInPdf: false,
+        primaryPattern: 'carry',
+        metconMetadata: {
+          jointImpact: 'low',
+          lumbarLoad: 'moderate',
+          axialLoad: 'moderate',
+          technicalComplexity: 'beginner',
+          eligibility: 'eligible'
+        }
       });
+    });
 
-      const customGen: GeneratedMetcon = {
-        id: 'gen_d1_test',
-        title: "AMRAP 10' Custom",
-        type: 'amrap',
-        durationMin: 10,
-        timeCapSec: 600,
-        cardioMovement: {
+    const customGen: GeneratedMetcon = {
+      id: 'gen_d1_test',
+      title: "AMRAP 10' Custom",
+      type: 'amrap',
+      durationMin: 10,
+      timeCapSec: 600,
+      cardioMovement: {
+        variantId: 'air_bike',
+        name: 'Air bike (Echo / Assault Bike)',
+        repsOrDist: '12 calorie',
+        prescriptionUnit: 'calorie',
+        caloriesKcal: 12
+      },
+      functionalMovements: [
+        {
+          variantId: createdVariant.id,
+          name: createdVariant.name,
+          repsOrDist: '40 m',
+          prescriptionUnit: 'metri',
+          distanceMeters: 40
+        }
+      ],
+      allMovements: [
+        {
           variantId: 'air_bike',
           name: 'Air bike (Echo / Assault Bike)',
           repsOrDist: '12 calorie',
           prescriptionUnit: 'calorie',
           caloriesKcal: 12
         },
-        functionalMovements: [
-          {
-            variantId: createdVariant.id,
-            name: createdVariant.name,
-            repsOrDist: '40 m',
-            prescriptionUnit: 'metri',
-            distanceMeters: 40
-          }
-        ],
-        allMovements: [
-          {
-            variantId: 'air_bike',
-            name: 'Air bike (Echo / Assault Bike)',
-            repsOrDist: '12 calorie',
-            prescriptionUnit: 'calorie',
-            caloriesKcal: 12
-          },
-          {
-            variantId: createdVariant.id,
-            name: createdVariant.name,
-            repsOrDist: '40 m',
-            prescriptionUnit: 'metri',
-            distanceMeters: 40
-          }
-        ],
-        instructions: 'Ritmo costante',
-        status: 'complete',
-        generationMetadata: {
-          engine: metconGenerator.METCON_GENERATOR_ENGINE_ID,
-          rulesVersion: metconGenerator.METCON_GENERATOR_RULES_VERSION,
-          seed: 'd1-custom-seed',
-          seedOrigin: 'explicit',
-          catalogFingerprint: 'fnv1a_abcdef12'
+        {
+          variantId: createdVariant.id,
+          name: createdVariant.name,
+          repsOrDist: '40 m',
+          prescriptionUnit: 'metri',
+          distanceMeters: 40
         }
-      };
+      ],
+      instructions: 'Ritmo costante',
+      status: 'complete',
+      generationMetadata: {
+        engine: metconGenerator.METCON_GENERATOR_ENGINE_ID,
+        rulesVersion: metconGenerator.METCON_GENERATOR_RULES_VERSION,
+        seed: 'd1-custom-seed',
+        seedOrigin: 'explicit',
+        catalogFingerprint: 'fnv1a_abcdef12'
+      }
+    };
 
-      vi.spyOn(metconGenerator, 'generateRandomMetcon').mockReturnValue(customGen);
-      const toConfigSpy = vi.spyOn(metconGenerator, 'toMetconConfig');
-      const toLogSpy = vi.spyOn(metconGenerator, 'toMetconResultLog');
+    vi.spyOn(metconGenerator, 'generateRandomMetcon').mockReturnValue(customGen);
+    const toConfigSpy = vi.spyOn(metconGenerator, 'toMetconConfig');
+    const toLogSpy = vi.spyOn(metconGenerator, 'toMetconResultLog');
 
-      // Rigenera nel modale per caricare customGen con createdVariant.id
-      fireEvent.click(screen.getByRole('button', { name: 'Rigenera Metcon' }));
-      act(() => {
-        vi.advanceTimersByTime(150);
-      });
+    // Genera esplicitamente nel workspace per caricare customGen con createdVariant.id
+    fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
+    expect(toLogSpy).toHaveBeenCalled();
+    expect(toLogSpy.mock.calls[0][1]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: createdVariant.id })])
+    );
 
-      // 1. Assegna alla scheda -> toMetconConfig(gen, variants) risolve createdVariant in S1-R
-      fireEvent.click(screen.getByRole('button', { name: 'Salva' }));
-      expect(toConfigSpy).toHaveBeenCalledTimes(1);
-      expect(toConfigSpy.mock.calls[0][1]).toEqual(
-        expect.arrayContaining([expect.objectContaining({ id: createdVariant.id })])
-      );
-      const assignedRoutine = ctxApi.routines.find(r => !r.isRestDay);
-      const savedCfgMov = assignedRoutine?.metcon?.movements.find(
-        m => m.variantId === createdVariant.id
-      );
-      expect(savedCfgMov?.semanticSnapshot).toMatchObject({
-        variantResolved: true,
-        resolvedVariantId: createdVariant.id,
-        primaryPattern: 'carry',
-        equipment: 'kettlebell'
-      });
-      expect(assignedRoutine?.metcon?.generationMetadata).toEqual(customGen.generationMetadata);
+    // 1. Salva in scheda -> toMetconConfig(gen, variants) risolve createdVariant in S1-R
+    fireEvent.click(screen.getByRole('button', { name: /Salva in scheda/i }));
+    expect(toConfigSpy).toHaveBeenCalledTimes(1);
+    expect(toConfigSpy.mock.calls[0][1]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: createdVariant.id })])
+    );
+    const assignedRoutine = ctxApi.routines.find(r => !r.isRestDay);
+    const savedCfgMov = assignedRoutine?.metcon?.movements.find(
+      m => m.variantId === createdVariant.id
+    );
+    expect(savedCfgMov?.semanticSnapshot).toMatchObject({
+      variantResolved: true,
+      resolvedVariantId: createdVariant.id,
+      primaryPattern: 'carry',
+      equipment: 'kettlebell'
+    });
+    expect(assignedRoutine?.metcon?.generationMetadata).toEqual(customGen.generationMetadata);
 
-      // 2. Personalizza -> toMetconResultLog(gen, variants) risolve createdVariant in S1-R
-      fireEvent.click(screen.getByRole('button', { name: 'Personalizza' }));
-      expect(toLogSpy).toHaveBeenCalledTimes(1);
-      expect(toLogSpy.mock.calls[0][1]).toEqual(
-        expect.arrayContaining([expect.objectContaining({ id: createdVariant.id })])
-      );
-      const customizedLog = onCustomize.mock.calls[0][0];
-      const customLogMov = customizedLog.movements.find(
-        m => m.variantId === createdVariant.id
-      );
-      expect(customLogMov?.semanticSnapshot).toMatchObject({
-        variantResolved: true,
-        resolvedVariantId: createdVariant.id,
-        primaryPattern: 'carry'
-      });
-      expect(customizedLog.generationMetadata).toEqual(customGen.generationMetadata);
-    } finally {
-      vi.useRealTimers();
-    }
+    // 2. Avvia sessione -> conserva S1-R e generationMetadata attraverso workspace adapter
+    fireEvent.click(screen.getByRole('button', { name: /Avvia sessione/i }));
+    expect(onStartStandalone).toHaveBeenCalledTimes(1);
+    const startedLog = onStartStandalone.mock.calls[0][0];
+    const startedMov = startedLog.movements.find(
+      m => m.variantId === createdVariant.id
+    );
+    expect(startedMov?.semanticSnapshot).toMatchObject({
+      variantResolved: true,
+      resolvedVariantId: createdVariant.id,
+      primaryPattern: 'carry'
+    });
+    expect(startedLog.generationMetadata).toEqual(customGen.generationMetadata);
   });
 
   it('D2 — RoutineEditorModal passa le variants vive a toMetconConfig su generazione Metcon', () => {
@@ -748,7 +745,7 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
     vi.spyOn(metconGenerator, 'generateRandomMetcon').mockReturnValue(customGen);
     const toConfigSpy = vi.spyOn(metconGenerator, 'toMetconConfig');
 
-    fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Metcon \/ WOD/i }));
     fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
     const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
     fireEvent.click(within(workspace).getByRole('tab', { name: /Genera/i }));
@@ -771,77 +768,78 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
     expect(saved?.metcon?.generationMetadata).toEqual(customGen.generationMetadata);
   });
 
-  describe('R4 — Nessuna generazione automatica con inventory non configurato', () => {
-    it('1. Mount senza inventory: nessuna generazione automatica', () => {
+  describe('R4 — Nessuna generazione automatica all avvio o con inventory non configurato', () => {
+    it('1. Mount senza inventory: nessuna generazione automatica, blocco visibile e azioni disabilitate', () => {
       localStorage.clear();
       const generateSpy = vi.spyOn(metconGenerator, 'generateRandomMetcon');
 
       renderWithProviders(
-        <MetconGeneratorModal isOpen={true} onClose={vi.fn()} onCustomize={vi.fn()} />
+        <MetconWorkspaceModal isOpen={true} onClose={vi.fn()} contextMode="standalone" />
       );
 
       expect(generateSpy).not.toHaveBeenCalled();
-      expect(screen.getByText('Inventario non configurato')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Salva' })).toBeDisabled();
-      expect(screen.getByRole('button', { name: 'Personalizza' })).toBeDisabled();
-      expect(screen.getByRole('button', { name: /Generazione Non Disponibile/i })).toBeDisabled();
+      expect(screen.getByTestId('workspace-inventory-block')).toBeInTheDocument();
+      expect(screen.getByText('Configura prima la tua attrezzatura')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Genera proposta/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /Salva in scheda/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /Avvia sessione/i })).toBeDisabled();
     });
 
-    it('2. Mount con inventory valido: genera automaticamente all avvio', () => {
+    it('2. Mount con inventory valido: nessuna generazione automatica all avvio (D2)', () => {
       writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
       const generateSpy = vi.spyOn(metconGenerator, 'generateRandomMetcon');
 
-      renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+      renderWithProviders(<MetconWorkspaceModal isOpen={true} onClose={vi.fn()} />);
 
-      expect(generateSpy).toHaveBeenCalledTimes(1);
+      expect(generateSpy).not.toHaveBeenCalled();
+      expect(screen.getByTestId('workspace-empty-proposal')).toBeInTheDocument();
     });
 
-    it('3. Configurazione successiva dell inventory: generazione scattata senza duplicazioni', () => {
+    it('3. Configurazione successiva dell inventory: rimuove il blocco ma attende comando esplicito', () => {
       localStorage.clear();
       let ctxApi!: ReturnType<typeof useWorkout>;
       const Harness = () => {
         ctxApi = useWorkout();
-        return <MetconGeneratorModal isOpen={true} onClose={vi.fn()} />;
+        return <MetconWorkspaceModal isOpen={true} onClose={vi.fn()} />;
       };
 
       const generateSpy = vi.spyOn(metconGenerator, 'generateRandomMetcon');
       renderWithProviders(<Harness />);
 
       expect(generateSpy).not.toHaveBeenCalled();
+      expect(screen.getByTestId('workspace-inventory-block')).toBeInTheDocument();
 
       act(() => {
         ctxApi.setMetconInventoryPreset('full_gym');
       });
 
+      expect(screen.queryByTestId('workspace-inventory-block')).not.toBeInTheDocument();
+      expect(generateSpy).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
       expect(generateSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('4. Rigenerazione manuale: chiama il generatore e aggiorna lo stato', () => {
+    it('4. Generazione e rigenerazione manuale: chiama il generatore e aggiorna lo stato', () => {
       writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
-      vi.useFakeTimers();
-
-      renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+      renderWithProviders(<MetconWorkspaceModal isOpen={true} onClose={vi.fn()} />);
       const generateSpy = vi.spyOn(metconGenerator, 'generateRandomMetcon');
 
-      fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
-      act(() => {
-        vi.advanceTimersByTime(200);
-      });
+      fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
+      expect(generateSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('workspace-proposal-card')).toBeInTheDocument();
 
-      expect(generateSpy).toHaveBeenCalled();
-      vi.useRealTimers();
+      fireEvent.click(screen.getByRole('button', { name: /Rigenera proposta/i }));
+      expect(generateSpy).toHaveBeenCalledTimes(2);
     });
   });
 
   describe('M.4.3.4-R5.1 — UI Durata contestuale e input personalizzato (OD-R5-01)', () => {
-    it('rimuove il badge e le etichette 9-15 MIN e adatta la label al protocollo selezionato', () => {
+    it('rimuove le etichette 9-15 MIN e adatta la label al protocollo selezionato', () => {
       writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
-      renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+      renderWithProviders(<MetconWorkspaceModal isOpen={true} onClose={vi.fn()} />);
 
       expect(screen.queryByText(/9-15 MIN/i)).not.toBeInTheDocument();
-      expect(screen.getByText(/DURATA LIBERA/i)).toBeInTheDocument();
-
-      fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
       expect(screen.queryByText(/range 9 - 15 minuti/i)).not.toBeInTheDocument();
       expect(screen.getByText(/Durata target \/ cap/i)).toBeInTheDocument();
 
@@ -857,12 +855,9 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
 
     it('invia durate personalizzate fuori 9-15 (es. 20 e 12,5) e preserva la selezione cambiando protocollo', () => {
       writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
-      vi.useFakeTimers();
-
-      renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+      renderWithProviders(<MetconWorkspaceModal isOpen={true} onClose={vi.fn()} />);
       const generateSpy = vi.spyOn(metconGenerator, 'generateRandomMetcon');
 
-      fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
       const customInput = screen.getByLabelText(/Durata target \/ cap/i) as HTMLInputElement;
       fireEvent.change(customInput, { target: { value: '20' } });
       expect(customInput.value).toBe('20');
@@ -870,11 +865,7 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
       fireEvent.click(screen.getByRole('button', { name: 'AMRAP' }));
       expect(customInput.value).toBe('20');
 
-      fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
-      act(() => {
-        vi.advanceTimersByTime(200);
-      });
-
+      fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
       expect(generateSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           preferredType: 'amrap',
@@ -883,30 +874,20 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
       );
 
       fireEvent.change(customInput, { target: { value: '12,5' } });
-      fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo Metcon/i }));
-      act(() => {
-        vi.advanceTimersByTime(200);
-      });
-
+      fireEvent.click(screen.getByRole('button', { name: /Rigenera proposta/i }));
       expect(generateSpy).toHaveBeenLastCalledWith(
         expect.objectContaining({
           preferredType: 'amrap',
           durationMin: 12.5
         })
       );
-
-      vi.useRealTimers();
     });
 
     it('mostra errore esplicito e blocca la generazione su input invalido senza coercizioni silenziose', () => {
       writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
-      vi.useFakeTimers();
-
-      renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+      renderWithProviders(<MetconWorkspaceModal isOpen={true} onClose={vi.fn()} />);
       const generateSpy = vi.spyOn(metconGenerator, 'generateRandomMetcon');
-      const generateBtn = screen.getByRole('button', { name: /Genera Nuovo Metcon/i });
-
-      fireEvent.click(screen.getByRole('button', { name: /Filtri/i }));
+      const generateBtn = screen.getByRole('button', { name: /Genera proposta/i });
       const customInput = screen.getByLabelText(/Durata target \/ cap/i) as HTMLInputElement;
 
       for (const bad of ['0', '-5', 'abc']) {
@@ -917,19 +898,12 @@ describe('FASE M.3.1 — Intervento B & D: integrità snapshot su modifica e pro
       }
 
       fireEvent.click(generateBtn);
-      act(() => {
-        vi.advanceTimersByTime(200);
-      });
       expect(generateSpy).not.toHaveBeenCalled();
 
       // Ripristino valido riabilita il pulsante
       fireEvent.change(customInput, { target: { value: '6' } });
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(generateBtn).not.toBeDisabled();
-
-      vi.useRealTimers();
     });
   });
 });
-
-

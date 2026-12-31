@@ -179,12 +179,11 @@ export function computeDraftForProtocolChange(
   const base: MetconResultLog = {
     ...current,
     type: nextType,
-    movements: current.movements.map(m => ({ ...m })),
-    timeCapSec: undefined,
-    targetRounds: undefined,
-    emomIntervalSec: undefined,
-    emomMode: undefined
+    movements: current.movements.map(m => ({ ...m }))
   };
+  delete base.timeCapSec;
+  delete base.emomIntervalSec;
+  delete base.emomMode;
 
   const prevPositiveCap =
     typeof current.timeCapSec === 'number' &&
@@ -197,6 +196,10 @@ export function computeDraftForProtocolChange(
     case 'amrap':
       return {
         ...base,
+        targetRounds:
+          current.type === 'for_time' || current.type === 'rounds_cap'
+            ? current.targetRounds
+            : undefined,
         timeCapSec:
           current.type === 'tabata'
             ? AMRAP_DEFAULT_DURATION_SEC
@@ -256,6 +259,7 @@ export function computeDraftForProtocolChange(
       };
     }
     case 'free':
+      delete base.targetRounds;
       return base;
   }
 }

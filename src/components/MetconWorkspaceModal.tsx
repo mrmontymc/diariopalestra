@@ -36,6 +36,10 @@ import {
   type MetconGenerationUiOptions
 } from '../utils/metconUiOptions';
 import {
+  loadMetconGeneratorUiPreferences,
+  saveMetconGeneratorUiPreferences
+} from '../utils/metconUiPreferences';
+import {
   applyExecutedSessionMetcon,
   applyPlannedMetconToRoutine,
   applyStandaloneMetcon
@@ -216,28 +220,26 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
   const [state, dispatch] = useReducer(
     metconWorkspaceReducer,
     undefined,
-    () =>
-      createInitialMetconWorkspaceState({
+    () => {
+      const resolvedInitialOptions = initialOptions ?? loadMetconGeneratorUiPreferences();
+      return createInitialMetconWorkspaceState({
         contextMode,
         existingMetcon,
         initialTab,
         initialFilters,
-        initialOptions,
+        initialOptions: resolvedInitialOptions,
         currentContextSnapshot:
           contextMode === 'planned' && routine
             ? createRoutineMetconContextSnapshot({
                 routine,
-                genOptions: initialOptions ?? {
-                  profileId: undefined,
-                  intensity: undefined,
-                  userLevel: 'intermediate'
-                },
+                genOptions: resolvedInitialOptions,
                 inventory: metconInventory,
                 playedVolleyballFriday,
                 variants
               })
             : null
-      })
+      });
+    }
   );
 
   const [customDurationError, setCustomDurationError] = useState<string | null>(null);
@@ -538,7 +540,8 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
       }
 
       commitGeneratedProposal(generated, draftMetcon, diagnostics, false);
-    } catch {
+    } catch (err) {
+      console.error('HANDLE_GENERATE_ERROR:', err);
       setGenerationErrorStatus('insufficient_candidates');
     } finally {
       setIsGenerating(false);
@@ -870,6 +873,7 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
                 onChangeOptions={options => {
                   setAdapterError(null);
                   dispatch({ type: 'UPDATE_GENERATOR_OPTIONS', options });
+                  saveMetconGeneratorUiPreferences(options);
                 }}
                 onGenerate={handleGenerate}
               />

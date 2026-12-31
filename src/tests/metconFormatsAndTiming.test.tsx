@@ -8,7 +8,7 @@ import { TabUiStateProvider } from '../context/TabUiStateContext';
 import { WorkoutProvider, useWorkout } from '../context/WorkoutContext';
 import { HeartRateProvider } from '../context/HeartRateContext';
 import { MetconSection } from '../components/MetconSection';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { RoutineEditorModal } from '../components/RoutineEditorModal';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { DEFAULT_WEEKLY_ROUTINES } from '../data/defaultProgram';
@@ -605,43 +605,70 @@ describe('FASE M.1.1b.4 — Consolidamento Tabata e separazione semantica For Ti
   });
 
   describe('5. Customizer, RoutineEditorModal, calorieCalculator e backupService end-to-end', () => {
-    it('MetconCustomizerModal gestisce Tabata, For Time (con/senza cap), Rounds Cap e Free senza trascinare campi stantii', () => {
+    it('MetconWorkspaceModal gestisce Tabata, For Time (con/senza cap), Rounds Cap e Free senza trascinare campi stantii', () => {
+      const makeExecSession = (log: MetconResultLog) => ({
+        id: 'sess_fmt_test',
+        routineId: 'r_fmt',
+        routineTitle: 'Seduta Format',
+        date: '2026-10-30',
+        startTime: 1_730_200_000_000,
+        durationSec: 0,
+        completed: false,
+        exerciseLogs: [],
+        metconLog: log,
+        totalActualRestSec: 0,
+        averageRestSec: 0,
+        restPeriods: []
+      });
       const onApply = vi.fn();
+      const tabata6 = makeMetcon({ type: 'tabata', targetRounds: 6, timeCapSec: 180 });
       const { rerender } = renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
+          session={makeExecSession(tabata6)}
+          existingMetcon={tabata6}
+          initialTab="edit"
           onClose={vi.fn()}
-          currentMetcon={makeMetcon({ type: 'tabata', targetRounds: 6, timeCapSec: 180 })}
-          onApply={onApply}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
-      expect(screen.getByTestId('tabata-customizer-summary').textContent).toContain('3 min (180s)');
-      fireEvent.change(screen.getByLabelText('Round Tabata'), { target: { value: '5' } });
-      expect(screen.getByTestId('tabata-customizer-summary').textContent).toContain('2m 30s (150s)');
+      expect(screen.getByTestId('workspace-editor-tabata-summary').textContent).toContain('3 min');
+      const tabataRoundsInput = screen.getByLabelText('Round Tabata');
+      fireEvent.focus(tabataRoundsInput);
+      fireEvent.change(tabataRoundsInput, { target: { value: '5' } });
+      fireEvent.blur(tabataRoundsInput);
+      expect(screen.getByTestId('workspace-editor-tabata-summary').textContent).toContain('2 min 30 s');
 
       // Cambio a For Time -> nessun cap di default, preserva targetRounds
-      fireEvent.change(screen.getByLabelText('Tipo di Circuito'), { target: { value: 'for_time' } });
-      expect(screen.getByText(/Nessun Time Cap/i)).toBeTruthy();
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.change(screen.getByTestId('workspace-editor-protocol-select'), {
+        target: { value: 'for_time' }
+      });
+      expect(screen.getByText(/Senza limite di tempo/i)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
       const appliedForTime = onApply.mock.calls[0][0] as MetconResultLog;
       expect(appliedForTime.type).toBe('for_time');
       expect(appliedForTime.timeCapSec).toBeUndefined();
       expect(appliedForTime.finishedBeforeCap).toBe(false);
 
-      // Riapre e salva Free -> pulisce timeCapSec e targetRounds
+      // Riapre con Rounds Cap e salva Free -> pulisce timeCapSec e targetRounds
       onApply.mockClear();
+      const roundsCap4 = makeMetcon({ type: 'rounds_cap', timeCapSec: 600, targetRounds: 4 });
       rerender(
         <ThemeProvider>
           <ToastProvider>
             <TabUiStateProvider>
               <WorkoutProvider>
                 <HeartRateProvider>
-                  <MetconCustomizerModal
+                  <MetconWorkspaceModal
                     isOpen={false}
+                    contextMode="executed"
+                    session={makeExecSession(appliedForTime)}
+                    existingMetcon={appliedForTime}
+                    initialTab="edit"
                     onClose={vi.fn()}
-                    currentMetcon={appliedForTime}
-                    onApply={onApply}
+                    onUpdateActiveSessionMetcon={onApply}
                   />
                 </HeartRateProvider>
               </WorkoutProvider>
@@ -655,11 +682,14 @@ describe('FASE M.1.1b.4 — Consolidamento Tabata e separazione semantica For Ti
             <TabUiStateProvider>
               <WorkoutProvider>
                 <HeartRateProvider>
-                  <MetconCustomizerModal
+                  <MetconWorkspaceModal
                     isOpen={true}
+                    contextMode="executed"
+                    session={makeExecSession(roundsCap4)}
+                    existingMetcon={roundsCap4}
+                    initialTab="edit"
                     onClose={vi.fn()}
-                    currentMetcon={makeMetcon({ type: 'rounds_cap', timeCapSec: 600, targetRounds: 4 })}
-                    onApply={onApply}
+                    onUpdateActiveSessionMetcon={onApply}
                   />
                 </HeartRateProvider>
               </WorkoutProvider>
@@ -668,8 +698,10 @@ describe('FASE M.1.1b.4 — Consolidamento Tabata e separazione semantica For Ti
         </ThemeProvider>
       );
 
-      fireEvent.change(screen.getByLabelText('Tipo di Circuito'), { target: { value: 'free' } });
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.change(screen.getByTestId('workspace-editor-protocol-select'), {
+        target: { value: 'free' }
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
       const appliedFree = onApply.mock.calls[0][0] as MetconResultLog;
       expect(appliedFree.type).toBe('free');
       expect(appliedFree.timeCapSec).toBeUndefined();
@@ -677,17 +709,21 @@ describe('FASE M.1.1b.4 — Consolidamento Tabata e separazione semantica For Ti
 
       // Riapre con Tabata corrotto (targetRounds: 0) -> Applica disabilitato, poi passaggio a rounds_cap senza targetRounds
       onApply.mockClear();
+      const invalidTabata = makeMetcon({ type: 'tabata', targetRounds: 0, timeCapSec: 240 });
       rerender(
         <ThemeProvider>
           <ToastProvider>
             <TabUiStateProvider>
               <WorkoutProvider>
                 <HeartRateProvider>
-                  <MetconCustomizerModal
+                  <MetconWorkspaceModal
                     isOpen={false}
+                    contextMode="executed"
+                    session={makeExecSession(appliedFree)}
+                    existingMetcon={appliedFree}
+                    initialTab="edit"
                     onClose={vi.fn()}
-                    currentMetcon={appliedFree}
-                    onApply={onApply}
+                    onUpdateActiveSessionMetcon={onApply}
                   />
                 </HeartRateProvider>
               </WorkoutProvider>
@@ -701,11 +737,14 @@ describe('FASE M.1.1b.4 — Consolidamento Tabata e separazione semantica For Ti
             <TabUiStateProvider>
               <WorkoutProvider>
                 <HeartRateProvider>
-                  <MetconCustomizerModal
+                  <MetconWorkspaceModal
                     isOpen={true}
+                    contextMode="executed"
+                    session={makeExecSession(invalidTabata)}
+                    existingMetcon={invalidTabata}
+                    initialTab="edit"
                     onClose={vi.fn()}
-                    currentMetcon={makeMetcon({ type: 'tabata', targetRounds: 0, timeCapSec: 240 })}
-                    onApply={onApply}
+                    onUpdateActiveSessionMetcon={onApply}
                   />
                 </HeartRateProvider>
               </WorkoutProvider>
@@ -713,11 +752,13 @@ describe('FASE M.1.1b.4 — Consolidamento Tabata e separazione semantica For Ti
           </ToastProvider>
         </ThemeProvider>
       );
-      const applyBtn = screen.getByRole('button', { name: /Applica alla Seduta/i }) as HTMLButtonElement;
+      const applyBtn = screen.getByRole('button', { name: /Applica alla sessione/i }) as HTMLButtonElement;
       expect(applyBtn.disabled).toBe(true);
-      expect(screen.getByText(/Il numero di round Tabata deve essere un intero/i)).toBeTruthy();
+      expect(screen.getByTestId('workspace-editor-tabata-error')).toBeTruthy();
 
-      fireEvent.change(screen.getByLabelText('Tipo di Circuito'), { target: { value: 'rounds_cap' } });
+      fireEvent.change(screen.getByTestId('workspace-editor-protocol-select'), {
+        target: { value: 'rounds_cap' }
+      });
       expect(applyBtn.disabled).toBe(false);
       fireEvent.click(applyBtn);
       const appliedRoundsCap = onApply.mock.calls[0][0] as MetconResultLog;
@@ -753,7 +794,7 @@ describe('FASE M.1.1b.4 — Consolidamento Tabata e separazione semantica For Ti
       };
       renderWithProviders(<RoutineHarness routine={baseRoutine} />);
 
-      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ WOD/i }));
       fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
       const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
       const typeSelect = within(workspace).getByTestId('workspace-editor-protocol-select');

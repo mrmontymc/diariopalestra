@@ -7,7 +7,7 @@ import { ToastProvider } from '../context/ToastContext';
 import { TabUiStateProvider } from '../context/TabUiStateContext';
 import { WorkoutProvider, useWorkout } from '../context/WorkoutContext';
 import { HeartRateProvider } from '../context/HeartRateContext';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { DEFAULT_WEEKLY_ROUTINES } from '../data/defaultProgram';
 import {
@@ -267,7 +267,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
     });
   });
 
-  describe('C. Flussi applicativi (WorkoutContext + MetconCustomizerModal)', () => {
+  describe('C. Flussi applicativi (WorkoutContext + MetconWorkspaceModal)', () => {
     it('mantiene generationMetadata attraverso applyMetconToRoutine -> startWorkout -> finishWorkout -> saveSessionAsRoutine -> duplicateRoutine', () => {
       let ctxApi!: ReturnType<typeof useWorkout>;
       const Harness = () => {
@@ -368,7 +368,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
       expect(ctxApi.activeSession?.metconLog?.generationMetadata).not.toBe(log.generationMetadata);
     });
 
-    it('in MetconCustomizerModal mantiene generationMetadata modificando titolo/note, lo aggiorna su Genera Casuale e lo azzera su preset o WOD storico', () => {
+    it('in MetconWorkspaceModal mantiene generationMetadata modificando titolo/note, lo aggiorna su Genera proposta e lo azzera su WOD da catalogo', () => {
       writePersistedMetconInventory(fullGymInventory);
       const gen = generateRandomMetcon({
         variants: INITIAL_EXERCISE_VARIANTS,
@@ -378,69 +378,61 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
         preferredType: 'amrap'
       });
       const initialLog = toMetconResultLog(gen);
+      const makeExecSession = (log?: MetconResultLog) => ({
+        id: 'sess_meta_test',
+        routineId: 'r_meta',
+        routineTitle: 'Seduta Meta',
+        date: '2026-10-30',
+        startTime: 1_730_200_000_000,
+        durationSec: 0,
+        completed: false,
+        exerciseLogs: [],
+        metconLog: log,
+        totalActualRestSec: 0,
+        averageRestSec: 0,
+        restPeriods: []
+      });
       const onApply = vi.fn();
       const onClose = vi.fn();
 
-      const { rerender } = renderWithProviders(
-        <MetconCustomizerModal
+      renderWithProviders(
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
+          session={makeExecSession(initialLog)}
+          existingMetcon={initialLog}
+          initialTab="edit"
           onClose={onClose}
-          currentMetcon={initialLog}
-          onApply={onApply}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
       // Modifica manuale del titolo mantenendo la provenienza generata
-      const titleInput = screen.getByPlaceholderText("Es. AMRAP 8', 3 giri a tempo, EMOM...");
-      fireEvent.change(titleInput, { target: { value: 'AMRAP 12 Personalizzato' } });
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.change(screen.getByTestId('workspace-editor-title'), {
+        target: { value: 'AMRAP 12 Personalizzato' }
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
 
       expect(onApply).toHaveBeenCalledTimes(1);
       const firstApplied = onApply.mock.calls[0][0] as MetconResultLog;
       expect(firstApplied.title).toBe('AMRAP 12 Personalizzato');
       expect(firstApplied.generationMetadata).toEqual(gen.generationMetadata);
 
-      // Riapri da zero e genera casualmente dentro il customizer
+      // Riapri da zero e genera dentro il workspace
+      cleanup();
       onApply.mockClear();
-      rerender(
-        <ThemeProvider>
-          <ToastProvider>
-            <TabUiStateProvider>
-              <WorkoutProvider>
-                <HeartRateProvider>
-                  <MetconCustomizerModal
-                    isOpen={false}
-                    onClose={onClose}
-                    currentMetcon={undefined}
-                    onApply={onApply}
-                  />
-                </HeartRateProvider>
-              </WorkoutProvider>
-            </TabUiStateProvider>
-          </ToastProvider>
-        </ThemeProvider>
-      );
-      rerender(
-        <ThemeProvider>
-          <ToastProvider>
-            <TabUiStateProvider>
-              <WorkoutProvider>
-                <HeartRateProvider>
-                  <MetconCustomizerModal
-                    isOpen={true}
-                    onClose={onClose}
-                    currentMetcon={undefined}
-                    onApply={onApply}
-                  />
-                </HeartRateProvider>
-              </WorkoutProvider>
-            </TabUiStateProvider>
-          </ToastProvider>
-        </ThemeProvider>
+      renderWithProviders(
+        <MetconWorkspaceModal
+          isOpen={true}
+          contextMode="standalone"
+          initialTab="generate"
+          onClose={onClose}
+          onStartStandaloneSession={onApply}
+        />
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /Genera Casuale/i }));
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^Genera proposta$/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Avvia sessione/i }));
 
       expect(onApply).toHaveBeenCalledTimes(1);
       const randomApplied = onApply.mock.calls[0][0] as MetconResultLog;
@@ -449,91 +441,31 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
       expect(randomApplied.generationMetadata?.rulesVersion).toBe(METCON_GENERATOR_RULES_VERSION);
       expect(randomApplied.generationMetadata?.seedOrigin).toBe('auto');
 
-      // Riapri con metadati generati, poi carica un preset: deve rimuovere generationMetadata
+      // Riapri con metadati generati, poi carica WOD dal catalogo: deve rimuovere generationMetadata
+      cleanup();
       onApply.mockClear();
-      rerender(
-        <ThemeProvider>
-          <ToastProvider>
-            <TabUiStateProvider>
-              <WorkoutProvider>
-                <HeartRateProvider>
-                  <MetconCustomizerModal
-                    isOpen={false}
-                    onClose={onClose}
-                    currentMetcon={initialLog}
-                    onApply={onApply}
-                  />
-                </HeartRateProvider>
-              </WorkoutProvider>
-            </TabUiStateProvider>
-          </ToastProvider>
-        </ThemeProvider>
-      );
-      rerender(
-        <ThemeProvider>
-          <ToastProvider>
-            <TabUiStateProvider>
-              <WorkoutProvider>
-                <HeartRateProvider>
-                  <MetconCustomizerModal
-                    isOpen={true}
-                    onClose={onClose}
-                    currentMetcon={initialLog}
-                    onApply={onApply}
-                  />
-                </HeartRateProvider>
-              </WorkoutProvider>
-            </TabUiStateProvider>
-          </ToastProvider>
-        </ThemeProvider>
+      renderWithProviders(
+        <MetconWorkspaceModal
+          isOpen={true}
+          contextMode="executed"
+          session={makeExecSession(initialLog)}
+          existingMetcon={initialLog}
+          initialTab="catalog"
+          onClose={onClose}
+          onUpdateActiveSessionMetcon={onApply}
+        />
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /PDF Originale AMRAP 8'/i }));
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
-      const presetApplied = onApply.mock.calls[0][0] as MetconResultLog;
-      expect('generationMetadata' in presetApplied).toBe(false);
-
-      // Riapri con metadati generati, poi carica WOD storico CrossFit/Navy SEAL: deve rimuovere generationMetadata
-      onApply.mockClear();
-      rerender(
-        <ThemeProvider>
-          <ToastProvider>
-            <TabUiStateProvider>
-              <WorkoutProvider>
-                <HeartRateProvider>
-                  <MetconCustomizerModal
-                    isOpen={false}
-                    onClose={onClose}
-                    currentMetcon={initialLog}
-                    onApply={onApply}
-                  />
-                </HeartRateProvider>
-              </WorkoutProvider>
-            </TabUiStateProvider>
-          </ToastProvider>
-        </ThemeProvider>
-      );
-      rerender(
-        <ThemeProvider>
-          <ToastProvider>
-            <TabUiStateProvider>
-              <WorkoutProvider>
-                <HeartRateProvider>
-                  <MetconCustomizerModal
-                    isOpen={true}
-                    onClose={onClose}
-                    currentMetcon={initialLog}
-                    onApply={onApply}
-                  />
-                </HeartRateProvider>
-              </WorkoutProvider>
-            </TabUiStateProvider>
-          </ToastProvider>
-        </ThemeProvider>
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: /^Carica WOD$/i }));
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      const firstCard = screen
+        .getByTestId('workspace-catalog-list')
+        .querySelector('[data-testid^="catalog-wod-card-"]')!;
+      fireEvent.click(firstCard);
+      fireEvent.click(screen.getByRole('button', { name: /Usa questo WOD/i }));
+      const confirmReplace = screen.queryByRole('button', { name: /Conferma sostituzione/i });
+      if (confirmReplace) {
+        fireEvent.click(confirmReplace);
+      }
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
       const wodApplied = onApply.mock.calls[0][0] as MetconResultLog;
       expect('generationMetadata' in wodApplied).toBe(false);
     });
@@ -766,7 +698,7 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
   });
 
   describe('E. Compatibilità preset benchmark, Navy SEAL e METCON manuali', () => {
-    it('non aggiunge generationMetadata a WOD Navy SEAL / CrossFit o flussi manuali in MetconCustomizerModal', () => {
+    it('non aggiunge generationMetadata a WOD Navy SEAL / CrossFit o flussi manuali in MetconWorkspaceModal', () => {
       const sealCfg = toNavySealMetconConfig(NAVY_SEAL_WORKOUTS[0]);
       const sealLog = toNavySealMetconResultLog(NAVY_SEAL_WORKOUTS[0]);
       expect('generationMetadata' in sealCfg).toBe(false);
@@ -775,15 +707,25 @@ describe('FASE M.1.1b.2 — rulesVersion e propagazione metadati generazione MET
       const onApply = vi.fn();
       const onClose = vi.fn();
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="standalone"
+          initialTab="edit"
           onClose={onClose}
-          currentMetcon={undefined}
-          onApply={onApply}
+          onStartStandaloneSession={onApply}
         />
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByTestId('workspace-editor-create-draft'));
+      fireEvent.click(screen.getByTestId('workspace-editor-add-movement'));
+      const pickerDialog = screen.getByRole('dialog', { name: /Aggiungi Esercizio/i });
+      const firstMovementBtn = pickerDialog.querySelector('button[data-variant-id]') as HTMLButtonElement | null;
+      if (firstMovementBtn) {
+        fireEvent.click(firstMovementBtn);
+      } else {
+        fireEvent.click(screen.getAllByRole('button', { name: /Push-up/i })[0]);
+      }
+      fireEvent.click(screen.getByRole('button', { name: /Avvia sessione/i }));
       expect(onApply).toHaveBeenCalledTimes(1);
       const manualApplied = onApply.mock.calls[0][0] as MetconResultLog;
       expect('generationMetadata' in manualApplied).toBe(false);

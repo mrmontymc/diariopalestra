@@ -6,7 +6,7 @@ import { ThemeProvider } from '../context/ThemeContext';
 import { WorkoutProvider, useWorkout } from '../context/WorkoutContext';
 import { HeartRateProvider, useHeartRate } from '../context/HeartRateContext';
 import { ActiveWorkoutView } from '../components/ActiveWorkoutView';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { STORAGE_KEYS } from '../utils/storagePersistence';
 import type { MetconResultLog, WorkoutSessionLog } from '../types/workout';
 
@@ -515,7 +515,7 @@ describe('C.1.1 — Lifecycle Cardio/METCON, executionStatus e isolamento HR', (
     expect(latestLogs[0].calorieSource).toBe('heart_rate');
   });
 
-  it('preserva lo stato di MetconCustomizerModal su un For Time completato e gestisce startMetconWorkout parziale/non avviato', () => {
+  it('preserva lo stato di MetconWorkspaceModal su un For Time completato e gestisce startMetconWorkout parziale/non avviato', () => {
     let workoutRef: ReturnType<typeof useWorkout> | null = null;
 
     const ModalHarness: React.FC = () => {
@@ -533,14 +533,34 @@ describe('C.1.1 — Lifecycle Cardio/METCON, executionStatus e isolamento HR', (
           executionStatus: 'completed',
         })
       );
+      const activeSessionFixture: WorkoutSessionLog = {
+        id: 'sess_c11_ft',
+        routineId: 'routine_c11',
+        routineTitle: 'Seduta C11',
+        date: '2026-10-30',
+        startTime: BASE_TIME,
+        durationSec: 0,
+        completed: false,
+        exerciseLogs: [],
+        metconLog: current,
+        totalActualRestSec: 0,
+        averageRestSec: 0,
+        restPeriods: []
+      };
 
       return (
         <div>
-          <MetconCustomizerModal
+          <MetconWorkspaceModal
             isOpen={isOpen}
+            contextMode="executed"
+            session={activeSessionFixture}
+            existingMetcon={current}
+            initialTab="edit"
             onClose={() => setIsOpen(false)}
-            currentMetcon={current}
-            onApply={updated => setCurrent(updated)}
+            onUpdateActiveSessionMetcon={updated => {
+              setCurrent(updated);
+              setIsOpen(false);
+            }}
           />
           <div data-testid="status">{current.executionStatus}</div>
           <div data-testid="finished">{String(current.finishedBeforeCap)}</div>
@@ -589,9 +609,9 @@ describe('C.1.1 — Lifecycle Cardio/METCON, executionStatus e isolamento HR', (
     renderWithProviders(<ModalHarness />);
 
     // 1. Cambia solo titolo su For Time completato -> finishedBeforeCap & completed preservati
-    const titleInput = screen.getByDisplayValue('For Time Originale');
+    const titleInput = screen.getByTestId('workspace-editor-title');
     fireEvent.change(titleInput, { target: { value: 'For Time Rinominato' } });
-    fireEvent.click(screen.getByText('Applica alla Seduta'));
+    fireEvent.click(screen.getByRole('button', { name: 'Applica alla sessione' }));
 
     expect(screen.getByTestId('status').textContent).toBe('completed');
     expect(screen.getByTestId('finished').textContent).toBe('true');
@@ -599,9 +619,10 @@ describe('C.1.1 — Lifecycle Cardio/METCON, executionStatus e isolamento HR', (
 
     // 2. Riapri modale e alza targetRounds da 3 a 5 (roundsCompleted è 3) -> passa a 'started'
     fireEvent.click(screen.getByText('Reopen Modal'));
-    const roundsInput = screen.getByDisplayValue('3');
+    const roundsInput = screen.getByLabelText('Giri target For Time');
     fireEvent.change(roundsInput, { target: { value: '5' } });
-    fireEvent.click(screen.getByText('Applica alla Seduta'));
+    fireEvent.blur(roundsInput);
+    fireEvent.click(screen.getByRole('button', { name: 'Applica alla sessione' }));
     expect(screen.getByTestId('status').textContent).toBe('started');
     expect(screen.getByTestId('finished').textContent).toBe('false');
 

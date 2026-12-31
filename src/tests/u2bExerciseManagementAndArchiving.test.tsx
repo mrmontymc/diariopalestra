@@ -11,7 +11,7 @@ import { ExercisePickerModal } from '../components/ExercisePickerModal';
 import { RoutineEditorModal } from '../components/RoutineEditorModal';
 import { ActiveWorkoutView } from '../components/ActiveWorkoutView';
 import { WeightTrackingView } from '../components/WeightTrackingView';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { ProgressionModal } from '../components/ProgressionModal';
 import { getActiveModalStack, getBodyScrollLockCount } from '../components/ui/modalStack';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
@@ -863,13 +863,14 @@ describe('U.2-B — ExercisePickerModal, ExerciseFormModal e archiviazione varia
       };
 
       const { unmount } = renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
           onClose={vi.fn()}
-          currentMetcon={currentMetcon}
-          onApply={vi.fn()}
+          contextMode="standalone"
+          existingMetcon={currentMetcon}
         />
       );
+      fireEvent.click(screen.getByRole('tab', { name: /Crea \/ Modifica/i }));
 
       // Existing movement shows readable input + non-blocking "Archiviato" badge
       expect(screen.getByDisplayValue(archivedEligible.name)).toBeInTheDocument();

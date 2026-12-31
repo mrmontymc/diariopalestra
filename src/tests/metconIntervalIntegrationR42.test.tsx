@@ -35,7 +35,7 @@ import {
   hasStructuralMetconConfigChange,
   RoutineEditorModal,
 } from '../components/RoutineEditorModal';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { MetconSection } from '../components/MetconSection';
 import { WorkoutHistoryView } from '../components/WorkoutHistoryView';
 import {
@@ -202,10 +202,10 @@ describe('FASE M.4.3.4-R4.2 — Integration Integrity & Regression Closure', () 
   });
 
   // =========================================================================
-  // F-01: MetconCustomizerModal — INTERVAL safety & edge cases
+  // F-01: MetconWorkspaceModal — INTERVAL safety & edge cases
   // =========================================================================
-  describe('F-01: MetconCustomizerModal INTERVAL safety', () => {
-    it('rende INTERVAL selezionabile e bloccato sui movimenti e preserva intervalState/elapsed/completionRecord su edit descrittivo', () => {
+  describe('F-01: MetconWorkspaceModal INTERVAL safety', () => {
+    it('rende INTERVAL protetto in sola lettura sui movimenti e preserva intervalState/elapsed/completionRecord su edit descrittivo', () => {
       const seq = makeMixedSequence();
       const planRes = buildIntervalExecutionPlan(seq);
       expect(planRes.ok).toBe(true);
@@ -246,34 +246,29 @@ describe('FASE M.4.3.4-R4.2 — Integration Integrity & Regression Closure', () 
       const onClose = vi.fn();
 
       renderWithAllProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
           onClose={onClose}
-          currentMetcon={currentMetcon}
-          onApply={onApply}
+          existingMetcon={currentMetcon}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
-      const typeSelect = screen.getByLabelText('Tipo di Circuito') as HTMLSelectElement;
-      expect(typeSelect.value).toBe('interval');
-      expect(screen.getByTestId('interval-customizer-summary')).toHaveTextContent('3 stazioni');
-      expect(screen.getByTestId('customizer-interval-locked-notice')).toBeInTheDocument();
+      expect(screen.getByTestId('workspace-editor-readonly-badge')).toBeInTheDocument();
+      expect(screen.getByTestId('workspace-editor-interval-summary')).toHaveTextContent('3 stazioni');
+      expect(screen.getByTestId('workspace-editor-interval-readonly-notice')).toBeInTheDocument();
+      expect(screen.queryByTestId('workspace-editor-add-movement')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('workspace-editor-protocol-select')).not.toBeInTheDocument();
+      expect(screen.getByTestId('workspace-editor-interval-stations')).toHaveTextContent('Assault Bike');
+      expect(screen.getByTestId('workspace-editor-interval-stations')).toHaveTextContent('Burpee');
+      expect(screen.getByTestId('workspace-editor-interval-stations')).toHaveTextContent('Plank Hold');
 
-      const addMovBtn = screen.getByRole('button', { name: /Aggiungi Movimento al Metcon/i });
-      expect(addMovBtn).toBeDisabled();
-
-      expect(screen.getByDisplayValue('Assault Bike')).toBeDisabled();
-      expect(screen.getByDisplayValue('Burpee')).toBeDisabled();
-      expect(screen.getByDisplayValue('Plank Hold')).toBeDisabled();
-
-      const removeBtns = screen.getAllByRole('button', { name: /Rimuovi movimento/i });
-      removeBtns.forEach(btn => expect(btn).toBeDisabled());
-
-      fireEvent.change(screen.getByPlaceholderText(/Es\. AMRAP 8'/i), {
+      fireEvent.change(screen.getByTestId('workspace-editor-title'), {
         target: { value: 'Interval Misto Rinominato' },
       });
 
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
       expect(onApply).toHaveBeenCalledTimes(1);
       const applied = onApply.mock.calls[0][0] as MetconResultLog;
       expect(applied.title).toBe('Interval Misto Rinominato');
@@ -284,7 +279,7 @@ describe('FASE M.4.3.4-R4.2 — Integration Integrity & Regression Closure', () 
       expect(applied.completionRecord?.completionState).toBe('completed');
     });
 
-    it('blocca Apply e mostra alert se intervalSequence è mancante o invalida', () => {
+    it('blocca Applica e mostra alert se intervalSequence è mancante o invalida', () => {
       const invalidSeq = {
         repeatMode: 'per_station',
         rounds: 2,
@@ -305,16 +300,17 @@ describe('FASE M.4.3.4-R4.2 — Integration Integrity & Regression Closure', () 
 
       const onApply = vi.fn();
       renderWithAllProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
           onClose={vi.fn()}
-          currentMetcon={invalidMetcon}
-          onApply={onApply}
+          existingMetcon={invalidMetcon}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
-      expect(screen.getByTestId('customizer-interval-invalid-alert')).toBeInTheDocument();
-      const applyBtn = screen.getByRole('button', { name: /Applica alla Seduta/i });
+      expect(screen.getByTestId('workspace-editor-interval-invalid')).toBeInTheDocument();
+      const applyBtn = screen.getByRole('button', { name: /Applica alla sessione/i });
       expect(applyBtn).toBeDisabled();
       fireEvent.click(applyBtn);
       expect(onApply).not.toHaveBeenCalled();
@@ -326,18 +322,19 @@ describe('FASE M.4.3.4-R4.2 — Integration Integrity & Regression Closure', () 
         intervalSequence: undefined,
       };
       renderWithAllProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
           onClose={vi.fn()}
-          currentMetcon={missingSeqMetcon}
-          onApply={onApply}
+          existingMetcon={missingSeqMetcon}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
-      expect(screen.getByTestId('customizer-interval-invalid-alert')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /Applica alla Seduta/i })).toBeDisabled();
+      expect(screen.getByTestId('workspace-editor-interval-invalid')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Applica alla sessione/i })).toBeDisabled();
     });
 
-    it('gestisce switch interval -> amrap (azzera elapsed/state/completionRecord e sblocca movimenti) e roundtrip interval -> amrap -> interval', () => {
+    it('sostituzione interval attivo tramite Catalogo WOD richiede conferma esplicita e azzera elapsed/state/completionRecord', () => {
       const seq = makeMixedSequence();
       const planRes = buildIntervalExecutionPlan(seq);
       expect(planRes.ok).toBe(true);
@@ -368,28 +365,29 @@ describe('FASE M.4.3.4-R4.2 — Integration Integrity & Regression Closure', () 
 
       const onApply = vi.fn();
       renderWithAllProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
           onClose={vi.fn()}
-          currentMetcon={activeMetcon}
-          onApply={onApply}
+          existingMetcon={activeMetcon}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
-      const typeSelect = screen.getByLabelText('Tipo di Circuito') as HTMLSelectElement;
-      // Switch to AMRAP
-      fireEvent.change(typeSelect, { target: { value: 'amrap' } });
-      expect(typeSelect.value).toBe('amrap');
-      expect(screen.getByRole('button', { name: /Aggiungi Movimento al Metcon/i })).not.toBeDisabled();
+      fireEvent.click(screen.getByRole('tab', { name: /Catalogo WOD/i }));
+      fireEvent.click(screen.getByTestId('catalog-wod-card-cf_cindy'));
+      fireEvent.click(screen.getByRole('button', { name: /Usa questo WOD/i }));
 
-      // Switch back to interval before Apply -> restores movements cleanly
-      fireEvent.change(typeSelect, { target: { value: 'interval' } });
-      expect(typeSelect.value).toBe('interval');
-      expect(screen.getByRole('button', { name: /Aggiungi Movimento al Metcon/i })).toBeDisabled();
+      const confirmDialog = screen.getByTestId('workspace-overwrite-confirm');
+      fireEvent.click(within(confirmDialog).getByRole('button', { name: /Conferma sostituzione/i }));
 
-      // Switch again to AMRAP and Apply -> resets all interval timing & state
-      fireEvent.change(typeSelect, { target: { value: 'amrap' } });
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      // Movements unlocked in Crea / Modifica
+      fireEvent.click(screen.getByRole('tab', { name: /Crea \/ Modifica/i }));
+      expect(screen.getByTestId('workspace-editor-add-movement')).not.toBeDisabled();
+
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
+      const confirmApply = screen.getByTestId('workspace-overwrite-confirm');
+      fireEvent.click(within(confirmApply).getByRole('button', { name: /Conferma sostituzione/i }));
 
       expect(onApply).toHaveBeenCalledTimes(1);
       const applied = onApply.mock.calls[0][0] as MetconResultLog;
@@ -402,30 +400,33 @@ describe('FASE M.4.3.4-R4.2 — Integration Integrity & Regression Closure', () 
       expect(applied.executionStatus).toBe('planned');
     });
 
-    it('resetta tipo, elapsed e stato quando si applica un preset da un circuito INTERVAL esistente', () => {
+    it('resetta tipo, elapsed e stato quando si carica un WOD dal catalogo su un circuito INTERVAL non avviato', () => {
       const seq = makeMixedSequence();
       const currentMetcon: MetconResultLog = {
-        title: 'Interval Pre-Preset',
+        title: 'Interval Pre-Catalogo',
         type: 'interval',
         movements: seq.stations.flatMap(s => s.movements),
         roundsCompleted: 0,
         partialReps: 0,
-        elapsedTimeSec: 120,
+        elapsedTimeSec: 0,
         sensations: '',
         intervalSequence: seq,
       };
       const onApply = vi.fn();
       renderWithAllProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
           onClose={vi.fn()}
-          currentMetcon={currentMetcon}
-          onApply={onApply}
+          existingMetcon={currentMetcon}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /PDF Originale AMRAP 8'/i }));
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('tab', { name: /Catalogo WOD/i }));
+      fireEvent.click(screen.getByTestId('catalog-wod-card-cf_cindy'));
+      fireEvent.click(screen.getByRole('button', { name: /Usa questo WOD/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
 
       const applied = onApply.mock.calls[0][0] as MetconResultLog;
       expect(applied.type).toBe('amrap');
@@ -479,7 +480,7 @@ describe('FASE M.4.3.4-R4.2 — Integration Integrity & Regression Closure', () 
       };
 
       renderWithAllProviders(<Harness />);
-      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ WOD/i }));
 
       expect(screen.getByTestId('routine-interval-summary')).toHaveTextContent('2 stazioni');
       expect(screen.getByTestId('routine-interval-locked-notice')).toBeInTheDocument();
@@ -536,7 +537,7 @@ describe('FASE M.4.3.4-R4.2 — Integration Integrity & Regression Closure', () 
       };
 
       renderWithAllProviders(<Harness />);
-      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ WOD/i }));
       fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
 
       const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
@@ -599,7 +600,7 @@ describe('FASE M.4.3.4-R4.2 — Integration Integrity & Regression Closure', () 
         <RoutineEditorModal routine={badRoutine} isOpen={true} onClose={onClose} />
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ WOD/i }));
       expect(screen.getByTestId('routine-interval-invalid-alert')).toBeInTheDocument();
       const saveBtn = screen.getByRole('button', { name: /Salva Modifiche/i });
       expect(saveBtn).toBeDisabled();

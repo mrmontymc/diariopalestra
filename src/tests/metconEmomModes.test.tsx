@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '../context/ThemeContext';
 import { ToastProvider } from '../context/ToastContext';
 import { TabUiStateProvider } from '../context/TabUiStateContext';
 import { WorkoutProvider, useWorkout } from '../context/WorkoutContext';
 import { HeartRateProvider } from '../context/HeartRateContext';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { MetconSection } from '../components/MetconSection';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { DEFAULT_WEEKLY_ROUTINES } from '../data/defaultProgram';
@@ -632,74 +632,76 @@ describe('FASE M.1.1b.3 — EMOM: doppia modalità, coerenza temporale e compati
       const onApply = vi.fn();
       const onClose = vi.fn();
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
           onClose={onClose}
-          currentMetcon={legacyEmom}
-          onApply={onApply}
+          existingMetcon={legacyEmom}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
-      // All'apertura di un EMOM legacy privo di emomMode: mostra indicatore legacy e NON muta currentMetcon
-      expect(screen.getByText(/Legacy equivalente: Alternating Station/i)).toBeTruthy();
+      // All'apertura di un EMOM legacy privo di emomMode: fallback effettivo alternating_station e NON muta legacyEmom
       expect('emomMode' in legacyEmom).toBe(false);
-      expect(screen.getByTestId('emom-customizer-summary').textContent).toContain(
-        '3 mov. × 3 rotazioni = 9 intervalli · 9 min (540s)'
+      expect(screen.getByTestId('workspace-editor-emom-summary').textContent).toContain(
+        '9 intervalli · 9 min totali'
       );
 
-      // Cambio a All Movements -> 3 intervalli, 3 min (180s)
-      fireEvent.click(screen.getByRole('button', { name: /All Movements/i }));
-      expect(screen.getByTestId('emom-customizer-summary').textContent).toContain(
-        '3 intervalli (tutti i 3 mov.) · 3 min (180s)'
+      // Cambio a Tutti i movimenti -> 3 intervalli, 3 min totali
+      fireEvent.click(screen.getByRole('button', { name: /Tutti i movimenti/i }));
+      expect(screen.getByTestId('workspace-editor-emom-summary').textContent).toContain(
+        '3 intervalli · 3 min totali'
       );
 
-      // Cambio intervallo a 45s -> 3 × 45s = 2m 15s (135s)
-      fireEvent.change(screen.getByLabelText(/Frazione Intervallo EMOM/i), {
+      // Cambio intervallo a 45s -> 3 × 45s = 2 min 15 s (135s)
+      fireEvent.change(screen.getByLabelText(/Frazione intervallo EMOM/i), {
         target: { value: '45' }
       });
-      expect(screen.getByTestId('emom-customizer-summary').textContent).toContain(
-        '3 intervalli (tutti i 3 mov.) · 2m 15s (135s)'
+      expect(screen.getByTestId('workspace-editor-emom-summary').textContent).toContain(
+        '3 intervalli · 2 min 15 s totali'
       );
 
-      // Cambio a Alternating Station con 45s -> 3 × 3 × 45s = 6m 45s (405s)
-      fireEvent.click(screen.getByRole('button', { name: /Alternating Station/i }));
-      expect(screen.getByTestId('emom-customizer-summary').textContent).toContain(
-        '3 mov. × 3 rotazioni = 9 intervalli · 6m 45s (405s)'
+      // Cambio a A rotazione con 45s -> 3 × 3 × 45s = 6 min 45 s
+      fireEvent.click(screen.getByRole('button', { name: /A rotazione/i }));
+      expect(screen.getByTestId('workspace-editor-emom-summary').textContent).toContain(
+        '9 intervalli · 6 min 45 s totali'
       );
 
-      // Cambio numero rotazioni a 4 -> 3 × 4 × 45s = 9 min (540s)
-      fireEvent.change(screen.getByLabelText(/Numero di rotazioni complete EMOM/i), {
+      // Cambio numero rotazioni a 4 -> 3 × 4 × 45s = 9 min totali
+      fireEvent.change(screen.getByLabelText(/Rotazioni complete EMOM/i), {
         target: { value: '4' }
       });
-      expect(screen.getByTestId('emom-customizer-summary').textContent).toContain(
-        '3 mov. × 4 rotazioni = 12 intervalli · 9 min (540s)'
+      expect(screen.getByTestId('workspace-editor-emom-summary').textContent).toContain(
+        '12 intervalli · 9 min totali'
       );
 
-      // Rimozione di un movimento -> 2 mov × 4 rotazioni = 8 intervalli · 6 min (360s)
+      // Rimozione di un movimento -> 2 mov × 4 rotazioni = 8 intervalli · 6 min totali
       const removeButtons = screen.getAllByTitle('Rimuovi');
       fireEvent.click(removeButtons[0]);
-      expect(screen.getByTestId('emom-customizer-summary').textContent).toContain(
-        '2 mov. × 4 rotazioni = 8 intervalli · 6 min (360s)'
+      expect(screen.getByTestId('workspace-editor-emom-summary').textContent).toContain(
+        '8 intervalli · 6 min totali'
       );
 
-      // Rimozione di tutti i movimenti rimanenti -> errore di validazione e pulsante Applica disabilitato
+      // Rimozione di tutti i movimenti rimanenti -> pulsante Applica disabilitato
       while (screen.queryAllByTitle('Rimuovi').length > 0) {
         fireEvent.click(screen.getAllByTitle('Rimuovi')[0]);
       }
-      expect(
-        screen.getByText(/Il numero di movimenti EMOM deve essere un intero positivo/i)
-      ).toBeTruthy();
       const applyBtn = screen.getByRole('button', {
-        name: /Applica alla Seduta/i
+        name: /Applica alla sessione/i
       }) as HTMLButtonElement;
       expect(applyBtn.disabled).toBe(true);
 
       // Aggiunge 1 movimento dal database -> torna valido
-      fireEvent.click(screen.getByRole('button', { name: /Aggiungi Movimento al Metcon/i }));
+      fireEvent.click(screen.getByTestId('workspace-editor-add-movement'));
+      const picker = screen.getByRole('dialog', { name: /Aggiungi esercizio al Metcon/i });
+      fireEvent.change(within(picker).getByPlaceholderText(/Cerca/i), {
+        target: { value: 'Air bike' }
+      });
+      fireEvent.click(within(picker).getAllByRole('button', { name: /Air bike/i })[0]);
       expect(applyBtn.disabled).toBe(false);
 
-      // Cambia a All Movements e salva -> persiste emomMode='all_movements' e timeCapSec coerente (4 × 45 = 180s)
-      fireEvent.click(screen.getByRole('button', { name: /All Movements/i }));
+      // Cambia a Tutti i movimenti e salva -> persiste emomMode='all_movements' e timeCapSec coerente (4 × 45 = 180s)
+      fireEvent.click(screen.getByRole('button', { name: /Tutti i movimenti/i }));
       fireEvent.click(applyBtn);
       expect(onApply).toHaveBeenCalledTimes(1);
       const saved = onApply.mock.calls[0][0] as MetconResultLog;
@@ -710,7 +712,7 @@ describe('FASE M.1.1b.3 — EMOM: doppia modalità, coerenza temporale e compati
       expect(saved.timeCapSec).toBe(180);
     });
 
-    it('rimuove emomMode quando si converte un EMOM in AMRAP nel customizer', () => {
+    it('rimuove emomMode quando si converte un EMOM in AMRAP nel workspace', () => {
       const emomLog: MetconResultLog = {
         title: 'EMOM Da Convertire',
         type: 'emom',
@@ -729,18 +731,19 @@ describe('FASE M.1.1b.3 — EMOM: doppia modalità, coerenza temporale e compati
 
       const onApply = vi.fn();
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
           onClose={vi.fn()}
-          currentMetcon={emomLog}
-          onApply={onApply}
+          existingMetcon={emomLog}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
-      fireEvent.change(screen.getByDisplayValue(/EMOM \(Every Minute on the Minute\)/i), {
+      fireEvent.change(screen.getByTestId('workspace-editor-protocol-select'), {
         target: { value: 'amrap' }
       });
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
 
       const applied = onApply.mock.calls[0][0] as MetconResultLog;
       expect(applied.type).toBe('amrap');

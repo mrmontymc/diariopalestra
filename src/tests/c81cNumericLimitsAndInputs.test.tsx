@@ -9,7 +9,7 @@ import { ActiveWorkoutView } from '../components/ActiveWorkoutView';
 import { WeightTrackingView } from '../components/WeightTrackingView';
 import { VariantSelectorModal } from '../components/VariantSelectorModal';
 import { RoutineEditorModal } from '../components/RoutineEditorModal';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { EditableNumberInput } from '../components/EditableNumberInput';
 import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 import { STORAGE_KEYS } from '../utils/storagePersistence';
@@ -770,15 +770,17 @@ describe('FASE C.8.1-C — Limiti numerici e integrità degli input (C81-06 & C8
       movements: [{ name: 'Run', repsOrDist: '400m', distanceMeters: 400 }]
     };
     renderWithProviders(
-      <MetconCustomizerModal
+      <MetconWorkspaceModal
         isOpen={true}
         onClose={vi.fn()}
-        currentMetcon={initialMetcon}
-        onApply={onApply}
+        contextMode="standalone"
+        existingMetcon={initialMetcon}
+        onStartStandaloneSession={onApply}
       />
     );
+    fireEvent.click(screen.getByRole('tab', { name: /Crea \/ Modifica/i }));
 
-    const inlineDistInput = screen.getByLabelText('Calorie o metri movimento 1') as HTMLInputElement;
+    const inlineDistInput = screen.getByLabelText('Distanza movimento 1 in metri') as HTMLInputElement;
     fireEvent.focus(inlineDistInput);
     fireEvent.change(inlineDistInput, { target: { value: '' } });
     fireEvent.blur(inlineDistInput);
@@ -786,23 +788,26 @@ describe('FASE C.8.1-C — Limiti numerici e integrità degli input (C81-06 & C8
     fireEvent.change(inlineDistInput, { target: { value: '1000' } });
     fireEvent.blur(inlineDistInput);
 
-    // Nuovo movimento: Calorie fino a 3000, Distanza fino a 50000
-    const newCalInput = screen.getByLabelText('Calorie nuovo movimento') as HTMLInputElement;
-    fireEvent.focus(newCalInput);
-    fireEvent.change(newCalInput, { target: { value: '1500' } });
-    fireEvent.blur(newCalInput);
-    expect(newCalInput.value).toBe('1500');
+    const movementUnitSelect = screen.getByLabelText('Unità movimento 1');
+    fireEvent.change(movementUnitSelect, { target: { value: 'calorie' } });
+    const calInput = screen.getByLabelText('Calorie movimento 1') as HTMLInputElement;
+    fireEvent.focus(calInput);
+    fireEvent.change(calInput, { target: { value: '1500' } });
+    fireEvent.blur(calInput);
+    expect(calInput.value).toBe('1500');
 
-    const newDistInput = screen.getByLabelText('Distanza nuovo movimento') as HTMLInputElement;
-    fireEvent.focus(newDistInput);
-    fireEvent.change(newDistInput, { target: { value: '25000' } });
-    fireEvent.blur(newDistInput);
-    expect(newDistInput.value).toBe('25000');
+    // Cambia unità a metri per testare input metri
+    fireEvent.change(movementUnitSelect, { target: { value: 'metri' } });
+    const distInput = screen.getByLabelText('Distanza movimento 1 in metri') as HTMLInputElement;
+    fireEvent.focus(distInput);
+    fireEvent.change(distInput, { target: { value: '25000' } });
+    fireEvent.blur(distInput);
+    expect(distInput.value).toBe('25000');
 
-    fireEvent.click(screen.getByRole('button', { name: /Applica/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Avvia sessione/i }));
     expect(onApply).toHaveBeenCalledTimes(1);
     const applied: MetconResultLog = onApply.mock.calls[0][0];
-    expect(applied.movements[0].distanceMeters).toBe(1000);
+    expect(applied.movements[0].distanceMeters).toBe(25000);
     expect(applied.movements[0].caloriesKcal).toBeUndefined();
   });
 

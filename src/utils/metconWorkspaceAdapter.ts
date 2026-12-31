@@ -26,6 +26,11 @@ import type {
   MetconMovementItem,
   MetconResultLog
 } from '../types/workout';
+import {
+  getEffectiveMetconTimeCapSec,
+  resolveMetconCompletionRecord,
+  resolveMetconExecutionStatus
+} from './calorieCalculator';
 import { buildIntervalExecutionPlan } from './intervalEngine';
 import {
   toMetconConfig,
@@ -458,9 +463,24 @@ export function applyExecutedSessionMetcon(params: {
     nextLog = cloneMetconResultLogPreservingEmpty(draft);
   }
 
+  if (sourceAction === 'replace') {
+    nextLog = {
+      ...nextLog,
+      executionStatus: nextLog.executionStatus ?? 'planned'
+    };
+  }
+
   if (sourceAction === 'edit' && currentSessionMetcon) {
     const sameProtocol = nextLog.type === currentSessionMetcon.type;
-    nextLog = {
+    const nowMs = Date.now();
+    let preservedFinishedBeforeCap = false;
+    if (sameProtocol && nextLog.type === 'for_time' && currentSessionMetcon.finishedBeforeCap) {
+      preservedFinishedBeforeCap = nextLog.targetRounds
+        ? (currentSessionMetcon.roundsCompleted || 0) >= nextLog.targetRounds
+        : true;
+    }
+
+    const baseEditedLog: MetconResultLog = {
       ...nextLog,
       elapsedTimeSec: currentSessionMetcon.elapsedTimeSec,
       roundsCompleted: currentSessionMetcon.roundsCompleted,
@@ -469,15 +489,7 @@ export function applyExecutedSessionMetcon(params: {
         typeof nextLog.sensations === 'string' && nextLog.sensations.length > 0
           ? nextLog.sensations
           : currentSessionMetcon.sensations,
-      ...(currentSessionMetcon.executionStatus !== undefined
-        ? { executionStatus: currentSessionMetcon.executionStatus }
-        : {}),
-      ...(currentSessionMetcon.finishedBeforeCap !== undefined
-        ? { finishedBeforeCap: currentSessionMetcon.finishedBeforeCap }
-        : {}),
-      ...(sameProtocol && currentSessionMetcon.completionRecord
-        ? { completionRecord: { ...currentSessionMetcon.completionRecord } }
-        : {}),
+      finishedBeforeCap: preservedFinishedBeforeCap,
       ...(nextLog.type === 'interval' &&
       currentSessionMetcon.type === 'interval' &&
       currentSessionMetcon.intervalState
@@ -490,6 +502,60 @@ export function applyExecutedSessionMetcon(params: {
             }
           }
         : {})
+    };
+
+    const prevMovs = currentSessionMetcon.movements || [];
+    const nextMovs = baseEditedLog.movements || [];
+    const sameMovements =
+      prevMovs.length === nextMovs.length &&
+      prevMovs.every((mv, i) => {
+        const other = nextMovs[i];
+        return (
+          mv.variantId === other.variantId &&
+          mv.name === other.name &&
+          mv.repsOrDist === other.repsOrDist &&
+          mv.weightKg === other.weightKg &&
+          mv.caloriesKcal === other.caloriesKcal &&
+          mv.distanceMeters === other.distanceMeters &&
+          mv.prescriptionUnit === other.prescriptionUnit &&
+          mv.durationSec === other.durationSec
+        );
+      });
+    const sameEmomMode =
+      baseEditedLog.type !== 'emom' ||
+      (currentSessionMetcon.emomMode ?? 'alternating_station') ===
+        (baseEditedLog.emomMode ?? 'alternating_station');
+    const isUnchangedForCompletion =
+      sameProtocol &&
+      getEffectiveMetconTimeCapSec(currentSessionMetcon) ===
+        getEffectiveMetconTimeCapSec(baseEditedLog) &&
+      currentSessionMetcon.targetRounds === baseEditedLog.targetRounds &&
+      currentSessionMetcon.emomIntervalSec === baseEditedLog.emomIntervalSec &&
+      sameEmomMode &&
+      currentSessionMetcon.roundsCompleted === baseEditedLog.roundsCompleted &&
+      currentSessionMetcon.partialReps === baseEditedLog.partialReps &&
+      sameMovements;
+
+    let nextCompletionRecord: MetconResultLog['completionRecord'] = undefined;
+    if (currentSessionMetcon.completionRecord) {
+      if (isUnchangedForCompletion) {
+        nextCompletionRecord = { ...currentSessionMetcon.completionRecord };
+      } else if (sameProtocol) {
+        const reevaluated = resolveMetconCompletionRecord(baseEditedLog, nowMs, {
+          userConfirmedComplete: false
+        });
+        nextCompletionRecord =
+          reevaluated.timerOutcome === 'running' || reevaluated.timerOutcome === 'not_started'
+            ? undefined
+            : reevaluated;
+      }
+    }
+
+    const { completionRecord: _ignored, ...logWithoutCompletion } = baseEditedLog;
+    nextLog = {
+      ...logWithoutCompletion,
+      executionStatus: resolveMetconExecutionStatus(baseEditedLog, nowMs),
+      ...(nextCompletionRecord ? { completionRecord: nextCompletionRecord } : {})
     };
   }
 

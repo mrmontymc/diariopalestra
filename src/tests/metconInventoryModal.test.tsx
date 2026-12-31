@@ -2,10 +2,8 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
-import { MetconGeneratorModal } from '../components/MetconGeneratorModal';
-import { MetconHubModal } from '../components/MetconHubModal';
 import { MetconInventoryModal } from '../components/MetconInventoryModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { RoutineEditorModal } from '../components/RoutineEditorModal';
 import { SettingsModal } from '../components/SettingsModal';
 import {
@@ -460,7 +458,7 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
     });
   });
 
-  describe('T9–T10 — Integrazione SettingsModal e MetconHubModal', () => {
+  describe('T9–T10 — Integrazione SettingsModal e MetconWorkspaceModal', () => {
     it('T9 — SettingsModal mostra sezione dedicata, apre MetconInventoryModal in stack LIFO, ripristina focus e aggiorna il riepilogo', () => {
       renderWithProviders(
         <SettingsModal
@@ -502,21 +500,24 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
       ).toBeGreaterThanOrEqual(1);
     });
 
-    it('T10 — MetconHubModal visualizza tutti i 5 stati e si aggiorna dopo configurazione', () => {
+    it('T10 — MetconWorkspaceModal visualizza tutti gli stati inventario e si aggiorna dopo configurazione', () => {
       const { unmount } = renderWithProviders(
-        <MetconHubModal isOpen={true} onClose={vi.fn()} onStartSession={vi.fn()} />
+        <MetconWorkspaceModal isOpen={true} onClose={vi.fn()} contextMode="standalone" />
       );
-      let hubDialog = screen.getByRole('dialog', { name: 'Metcon & WOD' });
-      expect(within(hubDialog).getByText('Non configurato')).toBeInTheDocument();
+      let wsDialog = screen.getByRole('dialog', { name: 'Metcon & WOD' });
+      expect(within(wsDialog).getByText('Non configurato')).toBeInTheDocument();
 
-      // Configura direttamente dal Hub -> Solo corpo libero
-      fireEvent.click(within(hubDialog).getByRole('button', { name: 'Configura' }));
+      // Configura direttamente dal workspace -> Solo corpo libero
+      fireEvent.click(within(wsDialog).getByRole('button', { name: 'Configura' }));
       const invDialog = screen.getByRole('dialog', { name: 'Inventario METCON' });
       fireEvent.click(within(invDialog).getByRole('button', { name: /Solo corpo libero/i }));
       fireEvent.click(within(invDialog).getByRole('button', { name: 'Salva inventario' }));
 
-      hubDialog = screen.getByRole('dialog', { name: 'Metcon & WOD' });
-      expect(within(hubDialog).getByText('Solo corpo libero')).toBeInTheDocument();
+      wsDialog = screen.getByRole('dialog', { name: 'Metcon & WOD' });
+      const invSection = within(wsDialog).getByRole('region', {
+        name: 'Attrezzatura disponibile',
+      });
+      expect(within(invSection).getByText('Solo corpo libero')).toBeInTheDocument();
       unmount();
 
       for (const [label, inv] of [
@@ -532,7 +533,7 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
       ] as const) {
         writePersistedMetconInventory(inv);
         const view = renderWithProviders(
-          <MetconHubModal isOpen={true} onClose={vi.fn()} onStartSession={vi.fn()} />
+          <MetconWorkspaceModal isOpen={true} onClose={vi.fn()} contextMode="standalone" />
         );
         expect(
           within(screen.getByRole('dialog', { name: 'Metcon & WOD' })).getByText(label)
@@ -542,14 +543,16 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
     });
   });
 
-  describe('T11 — CTA nei tre caller (MetconGeneratorModal, RoutineEditorModal, MetconCustomizerModal)', () => {
-    it('MetconGeneratorModal mostra CTA quando bloccato da inventario, apre MetconInventoryModal e sblocca al salvataggio; nasconde CTA su missing_cardio', () => {
-      renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
+  describe('T11 — CTA nei tre contesti (standalone, RoutineEditorModal planned, executed)', () => {
+    it('MetconWorkspaceModal (standalone) mostra CTA quando bloccato da inventario, apre MetconInventoryModal e sblocca al salvataggio; nasconde CTA su missing_cardio', () => {
+      renderWithProviders(
+        <MetconWorkspaceModal isOpen={true} onClose={vi.fn()} contextMode="standalone" />
+      );
 
-      const genDialog = screen.getByRole('dialog', { name: /Cardio & Funzionale/i });
-      expect(within(genDialog).queryByText(/\(unspecified\)/i)).not.toBeInTheDocument();
+      const wsDialog = screen.getByRole('dialog', { name: 'Metcon & WOD' });
+      expect(within(wsDialog).queryByText(/\(unspecified\)/i)).not.toBeInTheDocument();
 
-      const cta = within(genDialog).getByRole('button', { name: 'Configura inventario' });
+      const cta = within(wsDialog).getByRole('button', { name: 'Configura inventario' });
       fireEvent.click(cta);
 
       expect(getActiveModalStack()).toHaveLength(2);
@@ -558,9 +561,9 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
       fireEvent.click(within(invDialog).getByRole('button', { name: 'Salva inventario' }));
 
       expect(getActiveModalStack()).toHaveLength(1);
-      expect(within(genDialog).queryByText('Inventario non configurato')).not.toBeInTheDocument();
+      expect(within(wsDialog).queryByTestId('workspace-inventory-block')).not.toBeInTheDocument();
       expect(
-        within(genDialog).queryByRole('button', { name: 'Configura inventario' })
+        within(wsDialog).queryByRole('button', { name: 'Configura inventario' })
       ).not.toBeInTheDocument();
 
       // Caso non-inventario (missing_cardio) -> nessuna CTA inventario
@@ -582,8 +585,11 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
         .spyOn(metconGeneratorModule, 'generateRandomMetcon')
         .mockReturnValue(missingCardioResult);
 
-      renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
-      const noCardioDialog = screen.getByRole('dialog', { name: /Cardio & Funzionale/i });
+      renderWithProviders(
+        <MetconWorkspaceModal isOpen={true} onClose={vi.fn()} contextMode="standalone" />
+      );
+      const noCardioDialog = screen.getByRole('dialog', { name: 'Metcon & WOD' });
+      fireEvent.click(within(noCardioDialog).getByRole('button', { name: /Genera proposta/i }));
       expect(within(noCardioDialog).getByText('Cardio non disponibile')).toBeInTheDocument();
       expect(
         within(noCardioDialog).queryByRole('button', { name: 'Configura inventario' })
@@ -611,7 +617,7 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
       const titleInput = screen.getByDisplayValue('Scheda Test M.3.2.7.1');
       fireEvent.change(titleInput, { target: { value: 'Scheda Modificata Non Salvata' } });
 
-      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ WOD/i }));
       expect(screen.getByTestId('routine-metcon-summary')).toHaveTextContent('AMRAP Protetto Test');
 
       fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
@@ -659,7 +665,7 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
         <RoutineEditorModal routine={makeTestRoutine({ metcon: undefined })} isOpen={true} onClose={vi.fn()} />
       );
       const routineDialog = screen.getByRole('dialog', { name: /Scheda Test M\.3\.2\.7\.1/i });
-      fireEvent.click(within(routineDialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(within(routineDialog).getByRole('button', { name: /Metcon \/ WOD/i }));
       fireEvent.click(within(routineDialog).getByTestId('routine-open-metcon-workspace'));
       const workspace2 = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
       fireEvent.click(within(workspace2).getByRole('button', { name: /Genera proposta/i }));
@@ -677,29 +683,46 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
       routineGenSpy.mockRestore();
     });
 
-    it('MetconCustomizerModal mostra CTA su blocco inventario, preserva il WOD corrente, sblocca dopo configurazione e non mostra CTA su errore non-inventario', () => {
+    it('MetconWorkspaceModal (executed) mostra CTA su blocco inventario, preserva il WOD corrente, sblocca dopo configurazione e non mostra CTA su errore non-inventario', () => {
+      const existingExecutedMetcon = {
+        title: "AMRAP 10' Funzionale",
+        type: 'amrap' as const,
+        timeCapSec: 600,
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 0,
+        sensations: '',
+        movements: [{ name: 'Push-up', repsOrDist: '10 rip' }],
+      };
+
       renderWithProviders(
-        <MetconCustomizerModal isOpen={true} onClose={vi.fn()} onApply={vi.fn()} />
+        <MetconWorkspaceModal
+          isOpen={true}
+          contextMode="executed"
+          existingMetcon={existingExecutedMetcon}
+          onClose={vi.fn()}
+          onUpdateActiveSessionMetcon={vi.fn()}
+        />
       );
 
-      const customizerDialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-      fireEvent.click(within(customizerDialog).getByRole('button', { name: /Genera Casuale/i }));
-      const statusBox = within(customizerDialog).getByRole('status');
-      expect(within(statusBox).queryByText(/\(unspecified\)/i)).not.toBeInTheDocument();
-      expect(within(customizerDialog).getByDisplayValue("AMRAP 10' Funzionale")).toBeInTheDocument();
+      const wsDialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+      fireEvent.click(within(wsDialog).getByRole('tab', { name: /Genera/i }));
+      const invBlock = within(wsDialog).getByTestId('workspace-inventory-block');
+      expect(within(invBlock).queryByText(/\(unspecified\)/i)).not.toBeInTheDocument();
+      expect(within(wsDialog).getByText("AMRAP 10' Funzionale")).toBeInTheDocument();
 
-      const cta = within(customizerDialog).getByRole('button', { name: 'Configura inventario' });
+      const cta = within(invBlock).getByRole('button', { name: 'Configura inventario' });
       fireEvent.click(cta);
 
       const invDialog = screen.getByRole('dialog', { name: 'Inventario METCON' });
       fireEvent.click(within(invDialog).getByRole('button', { name: /Solo corpo libero/i }));
       fireEvent.click(within(invDialog).getByRole('button', { name: 'Salva inventario' }));
 
-      // Stato sottostante preservato e feedback di blocco rimosso
-      expect(within(customizerDialog).getByDisplayValue("AMRAP 10' Funzionale")).toBeInTheDocument();
-      expect(within(customizerDialog).queryByRole('status')).not.toBeInTheDocument();
+      // Stato sottostante preservato e blocco rimosso
+      expect(within(wsDialog).getByText("AMRAP 10' Funzionale")).toBeInTheDocument();
+      expect(within(wsDialog).queryByTestId('workspace-inventory-block')).not.toBeInTheDocument();
       expect(
-        within(customizerDialog).queryByRole('button', { name: 'Configura inventario' })
+        within(wsDialog).queryByRole('button', { name: 'Configura inventario' })
       ).not.toBeInTheDocument();
 
       // Caso non-inventario (missing_cardio) -> nessuna CTA inventario
@@ -717,23 +740,28 @@ describe('M.3.2.7.1 — UI Inventario METCON, Dizionario, Modale e Integrazioni'
         status: 'missing_cardio',
         error: 'Nessun esercizio cardio compatibile disponibile.',
       };
-      const customizerGenSpy = vi
+      const execGenSpy = vi
         .spyOn(metconGeneratorModule, 'generateRandomMetcon')
         .mockReturnValue(missingCardioResult);
 
       renderWithProviders(
-        <MetconCustomizerModal isOpen={true} onClose={vi.fn()} onApply={vi.fn()} />
+        <MetconWorkspaceModal
+          isOpen={true}
+          contextMode="executed"
+          onClose={vi.fn()}
+          onUpdateActiveSessionMetcon={vi.fn()}
+        />
       );
-      const nonInvDialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-      fireEvent.click(within(nonInvDialog).getByRole('button', { name: /Genera Casuale/i }));
-      const nonInvAlert = within(nonInvDialog).getByRole('alert');
+      const nonInvDialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+      fireEvent.click(within(nonInvDialog).getByRole('button', { name: /Genera proposta/i }));
+      const nonInvAlert = within(nonInvDialog).getByTestId('workspace-generation-error');
       expect(
         within(nonInvAlert).getByText(/Non è stato trovato un movimento cardio compatibile/i)
       ).toBeInTheDocument();
       expect(
-        within(nonInvDialog).queryByRole('button', { name: 'Configura inventario' })
+        within(nonInvAlert).queryByRole('button', { name: 'Configura inventario' })
       ).not.toBeInTheDocument();
-      customizerGenSpy.mockRestore();
+      execGenSpy.mockRestore();
     });
   });
 

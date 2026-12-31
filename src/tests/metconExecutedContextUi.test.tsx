@@ -3,9 +3,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActiveWorkoutView } from '../components/ActiveWorkoutView';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
-import { MetconGeneratorModal } from '../components/MetconGeneratorModal';
-import { MetconHubModal } from '../components/MetconHubModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { MetconSection } from '../components/MetconSection';
 import { RoutineEditorModal } from '../components/RoutineEditorModal';
 import { getActiveModalStack } from '../components/ui/modalStack';
@@ -124,7 +122,7 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     vi.restoreAllMocks();
   });
 
-  it('T1: ActiveWorkoutView -> MetconCustomizerModal usa analyzeMetconContext con mode="executed" e applica il WOD generato senza alterare le serie eseguite', () => {
+  it('T1: ActiveWorkoutView -> MetconWorkspaceModal usa analyzeMetconContext con mode="executed" e applica il WOD generato senza alterare le serie eseguite', () => {
     writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
     writeActiveSessionToStorage(makeActiveSessionFixture());
     const analyzeSpy = vi.spyOn(metconContextAnalyzerModule, 'analyzeMetconContext');
@@ -172,7 +170,7 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     expect(updatedSession?.exerciseLogs[0]?.sets[1]?.completed).toBe(false);
   });
 
-  it('T2: MetconCustomizerModal riceve lo stato aggiornato della seduta sia dopo completamento serie in ActiveWorkoutView sia su rerender a modale aperta', () => {
+  it('T2: MetconWorkspaceModal riceve lo stato aggiornato della seduta sia dopo completamento serie in ActiveWorkoutView sia su rerender a modale aperta', () => {
     writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
     const analyzeSpy = vi.spyOn(metconContextAnalyzerModule, 'analyzeMetconContext');
 
@@ -209,7 +207,7 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     expect(analysisA.exercises).toHaveLength(1);
     expect(analysisA.exercises[0]?.setsCompleted).toBe(1);
 
-    // 2B: Aggiornamento della prop session mentre la modale MetconCustomizerModal è già aperta
+    // 2B: Aggiornamento della prop session mentre la modale MetconWorkspaceModal è già aperta
     cleanup();
     analyzeSpy.mockClear();
     const sessionBefore = makeActiveSessionFixture({
@@ -243,11 +241,12 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     });
 
     const view = renderWithProviders(
-      <MetconCustomizerModal
+      <MetconWorkspaceModal
         isOpen={true}
+        contextMode="executed"
         session={sessionBefore}
         onClose={vi.fn()}
-        onApply={vi.fn()}
+        onUpdateActiveSessionMetcon={vi.fn()}
       />
     );
 
@@ -257,11 +256,12 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
           <TabUiStateProvider>
             <WorkoutProvider>
               <HeartRateProvider>
-                <MetconCustomizerModal
+                <MetconWorkspaceModal
                   isOpen={true}
+                  contextMode="executed"
                   session={sessionAfter}
                   onClose={vi.fn()}
-                  onApply={vi.fn()}
+                  onUpdateActiveSessionMetcon={vi.fn()}
                 />
               </HeartRateProvider>
             </WorkoutProvider>
@@ -270,57 +270,45 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
       </ThemeProvider>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Genera Casuale/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
     expect(analyzeSpy).toHaveBeenCalledTimes(1);
     const analysisB = analyzeSpy.mock.results[0]?.value as MetconContextAnalysis;
     expect(analysisB.identity.mode).toBe('executed');
     expect(analysisB.exercises.map(e => e.variantId)).toEqual(['back_squat', 'panca_piana']);
   });
 
-  it('T3: Flussi standalone (MetconCustomizerModal senza session, MetconHubModal, MetconGeneratorModal) usano mode="standalone" e MAI mode="executed"', () => {
+  it('T3: Flussi standalone in MetconWorkspaceModal usano mode="standalone" e MAI mode="executed"', () => {
     writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
     const analyzeSpy = vi.spyOn(metconContextAnalyzerModule, 'analyzeMetconContext');
     const genSpy = vi.spyOn(metconGeneratorModule, 'generateRandomMetcon');
 
-    // 1. MetconCustomizerModal standalone
+    // 1. Apertura standalone (tab Genera)
     renderWithProviders(
-      <MetconCustomizerModal isOpen={true} onClose={vi.fn()} onApply={vi.fn()} />
+      <MetconWorkspaceModal
+        isOpen={true}
+        contextMode="standalone"
+        onClose={vi.fn()}
+        onStartStandaloneSession={vi.fn()}
+      />
     );
-    fireEvent.click(screen.getByRole('button', { name: /Genera Casuale/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
     expect(analyzeSpy).toHaveBeenCalledTimes(1);
     expect(analyzeSpy.mock.calls[0]?.[0]?.mode).toBe('standalone');
     expect(genSpy).toHaveBeenCalledTimes(1);
     expect(genSpy.mock.calls[0]?.[0]?.contextAnalysis?.identity.mode).toBe('standalone');
 
-    cleanup();
-    analyzeSpy.mockClear();
-    genSpy.mockClear();
-
-    // 2. MetconHubModal -> Editor personalizzato
-    renderWithProviders(<MetconHubModal isOpen={true} onClose={vi.fn()} onStartSession={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: /Editor personalizzato/i }));
-    const customizerDialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-    const callsBeforeClick = genSpy.mock.calls.length;
-    fireEvent.click(within(customizerDialog).getByRole('button', { name: /Genera Casuale/i }));
-    expect(analyzeSpy).toHaveBeenCalled();
+    // 2. Passaggio a Catalogo -> Edit -> ritorno a Genera conserva mode="standalone"
+    fireEvent.click(screen.getByRole('tab', { name: /Catalogo WOD/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Crea \/ Modifica/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Genera/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Rigenera proposta/i }));
+    expect(analyzeSpy).toHaveBeenCalledTimes(2);
     for (const call of analyzeSpy.mock.calls) {
       expect(call[0]?.mode).toBe('standalone');
     }
-    expect(genSpy).toHaveBeenCalledTimes(callsBeforeClick + 1);
     for (const call of genSpy.mock.calls) {
       expect(call[0]?.contextAnalysis?.identity.mode).toBe('standalone');
     }
-
-    cleanup();
-    analyzeSpy.mockClear();
-    genSpy.mockClear();
-
-    // 3. MetconGeneratorModal standalone
-    renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
-    expect(analyzeSpy).toHaveBeenCalledTimes(1);
-    expect(analyzeSpy.mock.calls[0]?.[0]?.mode).toBe('standalone');
-    expect(genSpy).toHaveBeenCalledTimes(1);
-    expect(genSpy.mock.calls[0]?.[0]?.contextAnalysis?.identity.mode).toBe('standalone');
   });
 
   it('T4: RoutineEditorModal continua a usare esclusivamente mode="planned" e non "executed"', () => {
@@ -337,7 +325,7 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     );
 
     const dialog = screen.getByRole('dialog', { name: /Scheda Test M\.3\.2\.7\.3/i });
-    fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ WOD/i }));
     fireEvent.click(within(dialog).getByTestId('routine-open-metcon-workspace'));
     const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
     fireEvent.click(within(workspace).getByRole('button', { name: /Genera proposta/i }));
@@ -486,26 +474,38 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
 
     cleanup();
 
-    // 2. MetconCustomizerModal controlli mobile + stack LIFO su Configura inventario
+    // 2. MetconWorkspaceModal controlli mobile + stack LIFO su Configura inventario
     localStorage.clear(); // unspecified -> abilita CTA Configura inventario
     renderWithProviders(
-      <MetconCustomizerModal
+      <MetconWorkspaceModal
         isOpen={true}
+        contextMode="executed"
         session={makeActiveSessionFixture()}
+        existingMetcon={{
+          title: 'AMRAP Test Touch',
+          type: 'amrap',
+          timeCapSec: 600,
+          roundsCompleted: 0,
+          partialReps: 0,
+          elapsedTimeSec: 0,
+          sensations: '',
+          movements: [{ name: 'Push-up', repsOrDist: '10 rip' }]
+        }}
+        initialTab="edit"
         onClose={vi.fn()}
-        onApply={vi.fn()}
+        onUpdateActiveSessionMetcon={vi.fn()}
       />
     );
 
-    const customizerDialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-    expect(within(customizerDialog).getByRole('button', { name: /Genera Casuale/i }).className).toContain('min-h-[44px]');
-    expect(within(customizerDialog).getByRole('button', { name: /Carica WOD/i }).className).toContain('min-h-[44px]');
-    expect(within(customizerDialog).getByRole('button', { name: 'Rimuovi movimento 1' }).className).toContain('min-h-[44px]');
-    expect(within(customizerDialog).getByRole('button', { name: 'Annulla' }).className).toContain('min-h-[44px]');
-    expect(within(customizerDialog).getByRole('button', { name: /Applica alla Seduta/i }).className).toContain('min-h-[44px]');
+    const workspaceDialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+    expect(within(workspaceDialog).getByRole('tab', { name: /Genera/i }).className).toContain('min-h-[44px]');
+    expect(within(workspaceDialog).getByRole('tab', { name: /Catalogo WOD/i }).className).toContain('min-h-[44px]');
+    expect(within(workspaceDialog).getByRole('tab', { name: /Crea \/ Modifica/i }).className).toContain('min-h-[44px]');
+    expect(within(workspaceDialog).getByRole('button', { name: 'Rimuovi movimento 1' }).className).toContain('min-h-[44px]');
+    expect(within(workspaceDialog).getByRole('button', { name: /Applica alla sessione/i }).className).toContain('min-h-[44px]');
 
-    fireEvent.click(within(customizerDialog).getByRole('button', { name: /Genera Casuale/i }));
-    const invCta = within(customizerDialog).getByRole('button', { name: 'Configura inventario' });
+    fireEvent.click(within(workspaceDialog).getByRole('tab', { name: /Genera/i }));
+    const invCta = within(workspaceDialog).getByRole('button', { name: 'Configura inventario' });
     expect(invCta.className).toContain('min-h-[44px]');
     fireEvent.click(invCta);
 
@@ -513,7 +513,7 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     const invDialog = screen.getByRole('dialog', { name: 'Inventario METCON' });
     fireEvent.click(within(invDialog).getByRole('button', { name: 'Annulla' }));
     expect(getActiveModalStack()).toHaveLength(1);
-    expect(screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: /Metcon della Sessione/i })).toBeInTheDocument();
 
     cleanup();
 
@@ -527,9 +527,9 @@ describe('M.3.2.7.3 — Generazione contestuale executed in seduta attiva, separ
     );
     const routineDialog = screen.getByRole('dialog', { name: /Scheda Test M\.3\.2\.7\.3/i });
     expect(within(routineDialog).getByRole('button', { name: /Struttura/i }).className).toContain('min-h-[44px]');
-    expect(within(routineDialog).getByRole('button', { name: /Metcon \/ SEAL/i }).className).toContain('min-h-[44px]');
+    expect(within(routineDialog).getByRole('button', { name: /Metcon \/ WOD/i }).className).toContain('min-h-[44px]');
     expect(within(routineDialog).getByRole('button', { name: /Cardio & Info/i }).className).toContain('min-h-[44px]');
-    fireEvent.click(within(routineDialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
+    fireEvent.click(within(routineDialog).getByRole('button', { name: /Metcon \/ WOD/i }));
     expect(within(routineDialog).getByTestId('routine-edit-metcon-workspace').className).toContain('min-h-[44px]');
     expect(within(routineDialog).getByTestId('routine-remove-metcon').className).toContain('min-h-[44px]');
   });

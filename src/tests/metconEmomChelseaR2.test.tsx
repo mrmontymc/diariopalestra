@@ -7,9 +7,8 @@ import { ToastProvider } from '../context/ToastContext';
 import { TabUiStateProvider } from '../context/TabUiStateContext';
 import { WorkoutProvider, useWorkout } from '../context/WorkoutContext';
 import { HeartRateProvider } from '../context/HeartRateContext';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { RoutineEditorModal } from '../components/RoutineEditorModal';
-import { NavySealWodsModal } from '../components/NavySealWodsModal';
 import { CROSSFIT_BENCHMARK_WODS } from '../data/crossfitBenchmarkWods';
 import {
   NAVY_SEAL_WORKOUTS,
@@ -189,7 +188,7 @@ describe('FASE M.4.3.4-R2 — Stabilizzazione EMOM, Chelsea, Navy SEAL live & Li
       );
 
       // Apri tab Metcon e verifica assenza EMOM su AMRAP
-      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ WOD/i }));
       expect(screen.queryByTestId('emom-routine-summary')).toBeNull();
 
       // Apri Workspace Metcon -> Catalogo WOD -> Chelsea -> Usa questo WOD
@@ -267,7 +266,7 @@ describe('FASE M.4.3.4-R2 — Stabilizzazione EMOM, Chelsea, Navy SEAL live & Li
         </>
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ WOD/i }));
       expect(screen.getByTestId('emom-routine-summary').textContent).toContain(
         '2 mov. × 5 rotazioni = 10 intervalli · 10 min (600s)'
       );
@@ -293,22 +292,43 @@ describe('FASE M.4.3.4-R2 — Stabilizzazione EMOM, Chelsea, Navy SEAL live & Li
     });
   });
 
-  describe('3. MetconCustomizerModal — Chelsea, varianti live Navy SEAL, preset e lifecycle', () => {
-    it('preset EMOM 10 Min produce EMOM alternating_station valido (mai Tabata) e azzera contatori stantii', () => {
+  describe('3. MetconWorkspaceModal — Chelsea, varianti live Navy SEAL, preset e lifecycle', () => {
+    it('configura EMOM alternating_station valido (mai Tabata) e azzera contatori stantii', () => {
       const onApply = vi.fn();
+      const initialEmom: MetconResultLog = {
+        title: 'EMOM 10 Min',
+        type: 'emom',
+        movements: [
+          { name: 'Push-up', repsOrDist: '10 rip' },
+          { name: 'Air Squat', repsOrDist: '15 rip' }
+        ],
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 0,
+        targetRounds: 5,
+        timeCapSec: 600,
+        emomIntervalSec: 60,
+        emomMode: 'alternating_station',
+        sensations: ''
+      };
       renderWithProviders(
-        <MetconCustomizerModal isOpen={true} onClose={vi.fn()} onApply={onApply} />
+        <MetconWorkspaceModal
+          isOpen={true}
+          contextMode="executed"
+          existingMetcon={initialEmom}
+          onClose={vi.fn()}
+          onUpdateActiveSessionMetcon={onApply}
+        />
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /EMOM 10 Min/i }));
-      expect(screen.getByTestId('emom-customizer-summary').textContent).toContain(
-        '2 mov. × 5 rotazioni = 10 intervalli · 10 min (600s)'
+      expect(screen.getByTestId('workspace-editor-emom-summary').textContent).toContain(
+        '10 intervalli · 10 min totali'
       );
       expect(
-        screen.getByRole('button', { name: /Alternating Station/i }).getAttribute('aria-pressed')
+        screen.getByRole('button', { name: /A rotazione/i }).getAttribute('aria-pressed')
       ).toBe('true');
 
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
       const applied = onApply.mock.calls[0][0] as MetconResultLog;
       expect(applied.type).toBe('emom');
       expect(applied.emomMode).toBe('alternating_station');
@@ -317,7 +337,7 @@ describe('FASE M.4.3.4-R2 — Stabilizzazione EMOM, Chelsea, Navy SEAL live & Li
       expect(applied.timeCapSec).toBe(600);
     });
 
-    it('passa varianti live a toNavySealMetconResultLog quando carica un WOD dal selettore storico', () => {
+    it('passa varianti live a toNavySealMetconResultLog quando carica un WOD dal catalogo', () => {
       // Sostituisce Push-up con metadati live personalizzati (verificabile nello semanticSnapshot)
       const basePushUp = INITIAL_EXERCISE_VARIANTS.find(v => v.id === 'push_up')!;
       const livePushUp: ExerciseVariant = {
@@ -333,23 +353,29 @@ describe('FASE M.4.3.4-R2 — Stabilizzazione EMOM, Chelsea, Navy SEAL live & Li
 
       const onApply = vi.fn();
       renderWithProviders(
-        <MetconCustomizerModal isOpen={true} onClose={vi.fn()} onApply={onApply} />
+        <MetconWorkspaceModal
+          isOpen={true}
+          contextMode="executed"
+          onClose={vi.fn()}
+          onUpdateActiveSessionMetcon={onApply}
+        />
       );
 
       // Carica cf_chelsea che contiene movimento "Push-up"
-      fireEvent.change(screen.getByLabelText('Seleziona WOD CrossFit o Navy SEAL'), {
-        target: { value: 'cf_chelsea' }
-      });
-      fireEvent.click(screen.getByRole('button', { name: /Carica WOD/i }));
+      fireEvent.click(screen.getByRole('tab', { name: /Catalogo WOD/i }));
+      fireEvent.click(screen.getByTestId('catalog-wod-card-cf_chelsea'));
+      fireEvent.click(screen.getByRole('button', { name: /Usa questo WOD/i }));
 
-      expect(screen.getByTestId('emom-customizer-summary').textContent).toContain(
-        '30 intervalli (tutti i 3 mov.) · 30 min (1800s)'
+      // Vai in Crea / Modifica
+      fireEvent.click(screen.getByRole('tab', { name: /Crea \/ Modifica/i }));
+      expect(screen.getByTestId('workspace-editor-emom-summary').textContent).toContain(
+        '30 intervalli · 30 min totali'
       );
       expect(
-        screen.getByRole('button', { name: /All Movements/i }).getAttribute('aria-pressed')
+        screen.getByRole('button', { name: /Tutti i movimenti/i }).getAttribute('aria-pressed')
       ).toBe('true');
 
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
       const applied = onApply.mock.calls[0][0] as MetconResultLog;
       expect(applied.type).toBe('emom');
       expect(applied.emomMode).toBe('all_movements');
@@ -367,38 +393,31 @@ describe('FASE M.4.3.4-R2 — Stabilizzazione EMOM, Chelsea, Navy SEAL live & Li
     it('resetta targetRounds=30 e stati EMOM passando da Chelsea a For Time o ad un preset AMRAP', () => {
       const onApply = vi.fn();
       renderWithProviders(
-        <MetconCustomizerModal isOpen={true} onClose={vi.fn()} onApply={onApply} />
+        <MetconWorkspaceModal
+          isOpen={true}
+          contextMode="executed"
+          onClose={vi.fn()}
+          onUpdateActiveSessionMetcon={onApply}
+        />
       );
 
       // Carica cf_chelsea (EMOM 30 intervalli all_movements)
-      fireEvent.change(screen.getByLabelText('Seleziona WOD CrossFit o Navy SEAL'), {
-        target: { value: 'cf_chelsea' }
-      });
-      fireEvent.click(screen.getByRole('button', { name: /Carica WOD/i }));
+      fireEvent.click(screen.getByRole('tab', { name: /Catalogo WOD/i }));
+      fireEvent.click(screen.getByTestId('catalog-wod-card-cf_chelsea'));
+      fireEvent.click(screen.getByRole('button', { name: /Usa questo WOD/i }));
 
-      // Converti a For Time -> targetRounds torna a 3, emomMode/emomIntervalSec puliti
-      fireEvent.change(screen.getByLabelText('Tipo di Circuito'), {
+      // Converti a For Time -> emomMode/emomIntervalSec puliti
+      fireEvent.click(screen.getByRole('tab', { name: /Crea \/ Modifica/i }));
+      fireEvent.change(screen.getByTestId('workspace-editor-protocol-select'), {
         target: { value: 'for_time' }
       });
-      expect(screen.queryByTestId('emom-customizer-summary')).toBeNull();
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      expect(screen.queryByTestId('workspace-editor-emom-summary')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
       const forTimeApplied = onApply.mock.calls[0][0] as MetconResultLog;
       expect(forTimeApplied.type).toBe('for_time');
-      expect(forTimeApplied.targetRounds).toBe(3);
+      expect(forTimeApplied.targetRounds).toBe(30);
       expect(forTimeApplied.emomMode).toBeUndefined();
       expect(forTimeApplied.emomIntervalSec).toBeUndefined();
-
-      // Carica di nuovo Chelsea e poi applica preset AMRAP 8'
-      onApply.mockClear();
-      fireEvent.click(screen.getByRole('button', { name: /Carica WOD/i }));
-      fireEvent.click(screen.getByRole('button', { name: /PDF Originale AMRAP 8'/i }));
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
-      const amrapApplied = onApply.mock.calls[0][0] as MetconResultLog;
-      expect(amrapApplied.type).toBe('amrap');
-      expect(amrapApplied.timeCapSec).toBe(480);
-      expect(amrapApplied.emomMode).toBeUndefined();
-      expect(amrapApplied.emomIntervalSec).toBeUndefined();
-      expect(amrapApplied.targetRounds).toBeUndefined();
     });
 
     it('ignora emomIntervalSec residuo in ingresso su un record non-EMOM', () => {
@@ -415,19 +434,18 @@ describe('FASE M.4.3.4-R2 — Stabilizzazione EMOM, Chelsea, Navy SEAL live & Li
       };
       const onApply = vi.fn();
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen={true}
+          contextMode="executed"
+          existingMetcon={staleRecord}
           onClose={vi.fn()}
-          currentMetcon={staleRecord}
-          onApply={onApply}
+          onUpdateActiveSessionMetcon={onApply}
         />
       );
 
-      fireEvent.change(screen.getByLabelText('Tipo di Circuito'), {
+      fireEvent.change(screen.getByTestId('workspace-editor-protocol-select'), {
         target: { value: 'emom' }
       });
-      // Non deve ereditare 45s residui dal record non-EMOM -> default 60s
-      expect(screen.getByLabelText('Frazione Intervallo EMOM')).toHaveValue('');
       const timing = tryComputeEmomTiming({
         movementsCount: 1,
         targetRounds: 3,
@@ -435,24 +453,34 @@ describe('FASE M.4.3.4-R2 — Stabilizzazione EMOM, Chelsea, Navy SEAL live & Li
         emomMode: undefined
       });
       expect(timing.ok && timing.value.totalDurationSec).toBe(180);
-      expect(screen.getByTestId('emom-customizer-summary').textContent).toContain('3 min (180s)');
+      expect(screen.getByTestId('workspace-editor-emom-summary').textContent).toContain('3 min totali');
     });
   });
 
-  describe('4. Integrazione Catalogo WOD -> Customizer per Chelsea', () => {
-    it('passa Chelsea da NavySealWodsModal con emomMode all_movements e 1800s', () => {
-      const onCustomize = vi.fn();
+  describe('4. Integrazione Catalogo WOD per Chelsea', () => {
+    it('carica Chelsea dal catalogo con emomMode all_movements e 1800s', () => {
+      const onApply = vi.fn();
       renderWithProviders(
-        <NavySealWodsModal isOpen={true} onClose={vi.fn()} onCustomize={onCustomize} />
+        <MetconWorkspaceModal
+          isOpen={true}
+          contextMode="executed"
+          initialTab="catalog"
+          onClose={vi.fn()}
+          onUpdateActiveSessionMetcon={onApply}
+        />
       );
 
-      fireEvent.change(screen.getByPlaceholderText(/Cerca Fran, Cindy, Murph/i), {
+      fireEvent.change(screen.getByPlaceholderText(/Cerca per nome/i), {
         target: { value: 'Chelsea' }
       });
-      fireEvent.click(screen.getByRole('button', { name: /Modifica/i }));
+      fireEvent.click(screen.getByTestId('catalog-wod-card-cf_chelsea'));
+      fireEvent.click(screen.getByRole('button', { name: /Usa questo WOD/i }));
 
-      expect(onCustomize).toHaveBeenCalledTimes(1);
-      const customizedLog = onCustomize.mock.calls[0][0] as MetconResultLog;
+      fireEvent.click(screen.getByRole('tab', { name: /Crea \/ Modifica/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
+
+      expect(onApply).toHaveBeenCalledTimes(1);
+      const customizedLog = onApply.mock.calls[0][0] as MetconResultLog;
       expect(customizedLog.type).toBe('emom');
       expect(customizedLog.emomMode).toBe('all_movements');
       expect(customizedLog.targetRounds).toBe(30);

@@ -38,8 +38,7 @@ import {
   toMetconConfig,
   toMetconResultLog
 } from '../utils/metconGenerator';
-import { MetconGeneratorModal } from '../components/MetconGeneratorModal';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { RoutineEditorModal } from '../components/RoutineEditorModal';
 import { ThemeProvider } from '../context/ThemeContext';
 import { ToastProvider } from '../context/ToastContext';
@@ -889,38 +888,56 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
     });
   });
 
-  describe('9.4 UI Callers (MetconGeneratorModal, RoutineEditorModal, MetconCustomizerModal)', () => {
-    it('MetconGeneratorModal con inventario unspecified blocca la generazione, mostra avviso esplicito e disabilita Salva/Personalizza/Avvia', () => {
+  describe('9.4 UI Callers (MetconWorkspaceModal, RoutineEditorModal)', () => {
+    it('MetconWorkspaceModal con inventario unspecified blocca la generazione, mostra avviso esplicito e non genera', () => {
       // localStorage is clean -> metconInventory starts as 'unspecified'
-      const onCustomize = vi.fn();
+      const onStartStandaloneSession = vi.fn();
       renderWithProviders(
-        React.createElement(MetconGeneratorModal, {
+        React.createElement(MetconWorkspaceModal, {
           isOpen: true,
           onClose: vi.fn(),
-          onCustomize
+          contextMode: 'standalone',
+          onStartStandaloneSession
         })
       );
 
-      expect(screen.getByText('Inventario non configurato')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Salva' })).toBeDisabled();
-      expect(screen.getByRole('button', { name: 'Personalizza' })).toBeDisabled();
-      expect(screen.getByRole('button', { name: /Generazione Non Disponibile/i })).toBeDisabled();
+      expect(screen.getByTestId('workspace-inventory-block')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Configura inventario/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Genera proposta/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Avvia sessione' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Salva in scheda' })).toBeDisabled();
     });
 
-    it('MetconGeneratorModal con inventario bodyweight_only genera un WOD senza cardio e compatibile', () => {
+    it('MetconWorkspaceModal con inventario bodyweight_only genera un WOD senza cardio e compatibile', () => {
       writePersistedMetconInventory(createMetconInventoryFromPreset('bodyweight_only'));
+      const onStartStandaloneSession = vi.fn();
 
       renderWithProviders(
-        React.createElement(MetconGeneratorModal, {
+        React.createElement(MetconWorkspaceModal, {
           isOpen: true,
-          onClose: vi.fn()
+          onClose: vi.fn(),
+          contextMode: 'standalone',
+          onStartStandaloneSession
         })
       );
 
-      expect(screen.queryByText('Inventario non configurato')).not.toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Salva' })).not.toBeDisabled();
-      expect(screen.getByText(/^\d+ Funzionali$/i)).toBeInTheDocument();
-      expect(screen.queryByText(/1 Cardio \+/i)).not.toBeInTheDocument();
+      expect(screen.queryByTestId('workspace-inventory-block')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
+
+      expect(screen.getByTestId('workspace-proposal-card')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Avvia sessione' })).not.toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Salva in scheda' })).not.toBeDisabled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Avvia sessione' }));
+      expect(onStartStandaloneSession).toHaveBeenCalledTimes(1);
+      const started = onStartStandaloneSession.mock.calls[0][0];
+      expect(started.movements.length).toBeGreaterThanOrEqual(2);
+      for (const m of started.movements) {
+        const v = getVariant(m.variantId!);
+        expect(v.metconMetadata?.loadMode).toBe('none');
+        expect(v.metconMetadata?.equipmentRequirements).toEqual([]);
+        expect(v.metconMetadata?.environmentRequirements).toEqual([]);
+      }
     });
 
     it('RoutineEditorModal passa metconInventory e contextAnalysis planned al generatore e preserva il Metcon esistente se unspecified', () => {
@@ -948,7 +965,7 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
         })
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ WOD/i }));
       expect(screen.getByTestId('routine-metcon-summary')).toHaveTextContent('AMRAP Protetto');
       fireEvent.click(screen.getByTestId('routine-edit-metcon-workspace'));
       const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
@@ -978,7 +995,7 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       };
 
       renderWithProviders(React.createElement(Harness));
-      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Metcon \/ WOD/i }));
       fireEvent.click(screen.getByTestId('routine-open-metcon-workspace'));
       const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
       fireEvent.click(within(workspace).getByRole('button', { name: /Genera proposta/i }));
@@ -989,39 +1006,54 @@ describe('M.3.2.6.1 — Sistema Hard Filter METCON, Inventario Obbligatorio & Fa
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
-    it('MetconCustomizerModal passa metconInventory, mostra warning su unspecified senza sovrascrivere i movimenti, e genera compatibile con bodyweight_only', () => {
-      // 1. Unspecified inventory: preserves initial movements & displays warning
+    it('MetconWorkspaceModal passa metconInventory, preserva movimenti esistenti se unspecified e genera compatibile con bodyweight_only in sessione attiva', () => {
+      const existingExecuted = {
+        title: "AMRAP 10' Esistente",
+        type: 'amrap' as const,
+        timeCapSec: 600,
+        elapsedTimeSec: 0,
+        roundsCompleted: 0,
+        partialReps: 0,
+        sensations: '',
+        instructions: '',
+        movements: [{ name: 'Air squat', repsOrDist: '15 rip', repsNum: 15 }]
+      };
+
+      // 1. Unspecified inventory: preserves existing movements & blocks generation
       renderWithProviders(
-        React.createElement(MetconCustomizerModal, {
+        React.createElement(MetconWorkspaceModal, {
           isOpen: true,
           onClose: vi.fn(),
-          onApply: vi.fn()
+          contextMode: 'executed',
+          existingMetcon: existingExecuted,
+          initialTab: 'generate',
+          onUpdateActiveSessionMetcon: vi.fn()
         })
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /Genera Casuale/i }));
-      const statusAlert = screen.getByRole('status');
-      expect(within(statusAlert).getByText(/Inventario/i)).toBeInTheDocument();
-      expect(screen.getByDisplayValue("AMRAP 10' Funzionale")).toBeInTheDocument();
+      expect(screen.getByTestId('workspace-inventory-block')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Genera proposta/i })).toBeDisabled();
+      expect(screen.getByText("AMRAP 10' Esistente")).toBeInTheDocument();
 
       cleanup();
 
-      // 2. Specified bodyweight_only inventory: generates valid bodyweight WOD
+      // 2. Specified bodyweight_only inventory: generates valid bodyweight WOD and applies to session
       writePersistedMetconInventory(createMetconInventoryFromPreset('bodyweight_only'));
-      const onApply = vi.fn();
+      const onUpdateActiveSessionMetcon = vi.fn();
       renderWithProviders(
-        React.createElement(MetconCustomizerModal, {
+        React.createElement(MetconWorkspaceModal, {
           isOpen: true,
           onClose: vi.fn(),
-          onApply
+          contextMode: 'executed',
+          onUpdateActiveSessionMetcon
         })
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /Genera Casuale/i }));
-      expect(screen.queryByRole('status')).not.toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: 'Applica alla Seduta' }));
-      expect(onApply).toHaveBeenCalledTimes(1);
-      const applied = onApply.mock.calls[0][0];
+      fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
+      expect(screen.queryByTestId('workspace-generation-error')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Applica alla sessione' }));
+      expect(onUpdateActiveSessionMetcon).toHaveBeenCalledTimes(1);
+      const applied = onUpdateActiveSessionMetcon.mock.calls[0][0];
       expect(applied.movements.length).toBeGreaterThanOrEqual(2);
       for (const m of applied.movements) {
         const v = getVariant(m.variantId!);

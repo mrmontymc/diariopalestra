@@ -42,11 +42,6 @@ import {
   hasStructuralMetconMovementChange as routineReExportHasMetconMovChange
 } from '../components/RoutineEditorModal';
 import {
-  hasMetconExecutionEvidence as customizerReExportHasEvidence,
-  hasStructuralMovementChange as customizerReExportHasMovChange,
-  resolveIntervalTimeCapSecForEdit as customizerReExportResolveIntervalCap
-} from '../components/MetconCustomizerModal';
-import {
   canCustomizeWorkspaceProposal,
   createInitialMetconWorkspaceState,
   isWorkspaceProposalStale,
@@ -716,7 +711,7 @@ describe('UX-2A — metconWorkspaceFoundations', () => {
     expect(updated.intervalState).toEqual(intervalState);
   });
 
-  it('10. compatibilità re-export da RoutineEditorModal e MetconCustomizerModal e semantica distinta', () => {
+  it('10. compatibilità re-export da RoutineEditorModal e semantica distinta', () => {
     // Referential identity of re-exports
     expect(routineReExportCreateSnapshot).toBe(createRoutineMetconContextSnapshot);
     expect(routineReExportAreSnapshotsEqual).toBe(areRoutineMetconContextSnapshotsEqual);
@@ -724,10 +719,6 @@ describe('UX-2A — metconWorkspaceFoundations', () => {
     expect(routineReExportAreIntervalSequencesEqual).toBe(areIntervalSequencesEqual);
     expect(routineReExportHasConfigChange).toBe(hasStructuralMetconConfigChange);
     expect(routineReExportComputeTypeChange).toBe(computeNextRoutineMetconForTypeChange);
-
-    expect(customizerReExportHasMovChange).toBe(hasStructuralMovementChange);
-    expect(customizerReExportHasEvidence).toBe(hasMetconExecutionEvidence);
-    expect(customizerReExportResolveIntervalCap).toBe(resolveIntervalTimeCapSecForEdit);
 
     // Deliberately distinct semantics between Routine and Customizer movement comparators
     const movA = makeMovement({ variantId: 'push-up', repsNum: 10 });

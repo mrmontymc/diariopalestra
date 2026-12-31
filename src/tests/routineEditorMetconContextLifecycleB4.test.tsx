@@ -181,7 +181,7 @@ function expectStaleNoticeAbsent(ws: HTMLElement, prefix: 'workspace' | 'workspa
 }
 
 function openMetconWorkspaceFromRoutineDialog(dialog: HTMLElement, hasExisting = false): HTMLElement {
-  fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
+  fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ WOD/i }));
   fireEvent.click(
     within(dialog).getByTestId(
       hasExisting ? 'routine-edit-metcon-workspace' : 'routine-open-metcon-workspace'
@@ -601,14 +601,14 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       ensureAdvancedOptionsOpen(ws);
 
       // 1. Cambio opzione profilo -> D3 appare e diagnostica originale resta visibile
-      fireEvent.change(within(ws).getByLabelText('Profilo di condizionamento'), {
+      fireEvent.change(within(ws).getByLabelText('Obiettivo di condizionamento'), {
         target: { value: 'strength_endurance' }
       });
       expectStaleNoticeVisible(ws);
       expect(within(ws).getByTestId('workspace-profile-source')).toBeInTheDocument();
 
       // Ripristino profilo -> D3 scompare
-      fireEvent.change(within(ws).getByLabelText('Profilo di condizionamento'), {
+      fireEvent.change(within(ws).getByLabelText('Obiettivo di condizionamento'), {
         target: { value: '' }
       });
       expectStaleNoticeAbsent(ws);
@@ -670,7 +670,7 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
 
       // Cambio intensità -> D3 appare anche senza altre diagnostiche
       ensureAdvancedOptionsOpen(ws);
-      fireEvent.change(within(ws).getByLabelText('Intensità generatore'), {
+      fireEvent.change(within(ws).getByLabelText('Livello di sforzo'), {
         target: { value: 'challenging' }
       });
       expect(
@@ -791,7 +791,7 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test B4/i });
       const ws = openMetconWorkspaceFromRoutineDialog(dialog);
       ensureAdvancedOptionsOpen(ws);
-      fireEvent.change(within(ws).getByLabelText('Profilo di condizionamento'), {
+      fireEvent.change(within(ws).getByLabelText('Obiettivo di condizionamento'), {
         target: { value: 'strength_endurance' }
       });
       fireEvent.click(within(ws).getByRole('button', { name: /^Genera proposta$/i }));
@@ -805,7 +805,7 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       expect(l3Toggle).toHaveAttribute('aria-expanded', 'true');
 
       // Modifica opzione -> D3 attivo, L3 ancora aperto
-      fireEvent.change(within(ws).getByLabelText('Livello utente generatore'), {
+      fireEvent.change(within(ws).getByLabelText('Esperienza'), {
         target: { value: 'advanced' }
       });
       expectStaleNoticeVisible(ws);
@@ -834,7 +834,7 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       ).toHaveAttribute('aria-expanded', 'false');
 
       // Caricamento WOD da Catalogo WOD -> azzera diagnostica e snapshot
-      fireEvent.change(within(ws).getByLabelText('Intensità generatore'), {
+      fireEvent.change(within(ws).getByLabelText('Livello di sforzo'), {
         target: { value: 'peak' }
       });
       expectStaleNoticeVisible(ws);
@@ -869,7 +869,7 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test B4/i });
       const ws = openMetconWorkspaceFromRoutineDialog(dialog);
       ensureAdvancedOptionsOpen(ws);
-      fireEvent.change(within(ws).getByLabelText('Profilo di condizionamento'), {
+      fireEvent.change(within(ws).getByLabelText('Obiettivo di condizionamento'), {
         target: { value: 'strength_endurance' }
       });
       fireEvent.click(within(ws).getByRole('button', { name: /^Genera proposta$/i }));
@@ -951,7 +951,7 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test B4/i });
       const ws = openMetconWorkspaceFromRoutineDialog(dialog);
       ensureAdvancedOptionsOpen(ws);
-      fireEvent.change(within(ws).getByLabelText('Profilo di condizionamento'), {
+      fireEvent.change(within(ws).getByLabelText('Obiettivo di condizionamento'), {
         target: { value: 'strength_endurance' }
       });
       fireEvent.click(within(ws).getByRole('button', { name: /^Genera proposta$/i }));
@@ -967,7 +967,7 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
         })
       );
 
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ WOD/i }));
       expect(within(dialog).getByTestId('routine-metcon-summary')).toHaveTextContent(
         tplWithMetcon!.metcon!.title
       );
@@ -1015,7 +1015,7 @@ describe('FASE M.4.3.3.7-B4 — RoutineEditor Context Snapshot & Lifecycle', () 
 
       // Attiva D3, applica e salva
       ensureAdvancedOptionsOpen(ws);
-      fireEvent.change(within(ws).getByLabelText('Intensità generatore'), {
+      fireEvent.change(within(ws).getByLabelText('Livello di sforzo'), {
         target: { value: 'peak' }
       });
       expectStaleNoticeVisible(ws);
@@ -1112,6 +1112,7 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
     generated: metconGeneratorModule.GeneratedMetcon,
     onMutator?: (mutator: ContextMutator) => void
   ) {
+    localStorage.clear();
     writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
     vi.spyOn(metconGeneratorModule, 'generateRandomMetcon').mockReturnValue(generated);
 
@@ -1127,7 +1128,7 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
     const dialog = screen.getByRole('dialog', { name: /Scheda Test B4/i });
     const ws = openMetconWorkspaceFromRoutineDialog(dialog);
     ensureAdvancedOptionsOpen(ws);
-    fireEvent.change(within(ws).getByLabelText('Profilo di condizionamento'), {
+    fireEvent.change(within(ws).getByLabelText('Obiettivo di condizionamento'), {
       target: { value: 'strength_endurance' }
     });
     fireEvent.click(within(ws).getByRole('button', { name: /^Genera proposta$/i }));
@@ -1137,7 +1138,7 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
     ).toBeInTheDocument();
 
     // Attiva anche D3 prima della modifica manuale per verificare azzeramento snapshot + diagnostica
-    fireEvent.change(within(ws).getByLabelText('Intensità generatore'), {
+    fireEvent.change(within(ws).getByLabelText('Livello di sforzo'), {
       target: { value: 'peak' }
     });
     expectStaleNoticeVisible(ws);
@@ -1160,7 +1161,7 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
     // Ulteriore cambio opzione di generazione NON deve riattivare D3 (snapshot azzerato)
     fireEvent.click(within(ws).getByRole('tab', { name: /^Genera$/i }));
     ensureAdvancedOptionsOpen(ws);
-    fireEvent.change(within(ws).getByLabelText('Livello utente generatore'), {
+    fireEvent.change(within(ws).getByLabelText('Esperienza'), {
       target: { value: 'advanced' }
     });
     expectStaleNoticeAbsent(ws);
@@ -1338,7 +1339,7 @@ describe('FASE M.4.3.3.7-B6 — RoutineEditor Structural Invalidation (D1)', () 
       fireEvent.click(within(ws).getByRole('button', { name: /^Genera proposta$/i }));
 
       ensureAdvancedOptionsOpen(ws);
-      fireEvent.change(within(ws).getByLabelText('Intensità generatore'), {
+      fireEvent.change(within(ws).getByLabelText('Livello di sforzo'), {
         target: { value: 'peak' }
       });
       expectStaleNoticeVisible(ws);

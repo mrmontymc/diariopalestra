@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MetconGeneratorModal } from '../components/MetconGeneratorModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { HeartRateProvider } from '../context/HeartRateContext';
 import { TabUiStateProvider } from '../context/TabUiStateContext';
 import { ThemeProvider } from '../context/ThemeContext';
@@ -104,9 +104,10 @@ function renderModal() {
             React.createElement(
               HeartRateProvider,
               null,
-              React.createElement(MetconGeneratorModal, {
+              React.createElement(MetconWorkspaceModal, {
                 isOpen: true,
                 onClose: vi.fn(),
+                contextMode: 'standalone'
               })
             )
           )
@@ -469,12 +470,12 @@ describe('MCP-2-C — Multi-Movement Generator, Validation & UI Integration', ()
     });
   });
 
-  describe('MetconGeneratorModal rendering of 0 / 1 / 2 / 3 cardio & legacy/canonical edge cases', () => {
+  describe('MetconWorkspaceModal rendering of 0 / 1 / 2 / 3 cardio & legacy/canonical edge cases', () => {
     it.each([
       {
         label: '0 cardio canonical',
         metcon: makeModalMetcon({ cardioMovements: [] }),
-        expectedSummary: '2 Funzionali',
+        expectedCount: 2,
         expectedCardios: [],
         absentCardios: ['Air bike'],
       },
@@ -484,7 +485,7 @@ describe('MCP-2-C — Multi-Movement Generator, Validation & UI Integration', ()
           cardioMovements: [makeCardioItem('air_bike', 'Air bike', 12)],
           cardioMovement: makeCardioItem('air_bike', 'Air bike', 12),
         }),
-        expectedSummary: '1 Cardio + 2 Funzionali',
+        expectedCount: 3,
         expectedCardios: ['Air bike'],
         absentCardios: [],
       },
@@ -496,7 +497,7 @@ describe('MCP-2-C — Multi-Movement Generator, Validation & UI Integration', ()
             makeCardioItem('skierg', 'SkiErg', 10),
           ],
         }),
-        expectedSummary: '2 Cardio + 2 Funzionali',
+        expectedCount: 4,
         expectedCardios: ['Air bike', 'SkiErg'],
         absentCardios: [],
       },
@@ -509,7 +510,7 @@ describe('MCP-2-C — Multi-Movement Generator, Validation & UI Integration', ()
             makeCardioItem('vogatore_metcon', 'Vogatore (Row)', 14),
           ],
         }),
-        expectedSummary: '3 Cardio + 2 Funzionali',
+        expectedCount: 5,
         expectedCardios: ['Air bike', 'SkiErg', 'Vogatore (Row)'],
         absentCardios: [],
       },
@@ -518,7 +519,7 @@ describe('MCP-2-C — Multi-Movement Generator, Validation & UI Integration', ()
         metcon: makeModalMetcon({
           cardioMovement: makeCardioItem('air_bike', 'Air bike', 12),
         }),
-        expectedSummary: '1 Cardio + 2 Funzionali',
+        expectedCount: 3,
         expectedCardios: ['Air bike'],
         absentCardios: [],
       },
@@ -528,28 +529,29 @@ describe('MCP-2-C — Multi-Movement Generator, Validation & UI Integration', ()
           cardioMovements: [],
           cardioMovement: makeCardioItem('air_bike', 'Air bike', 12),
         }),
-        expectedSummary: '2 Funzionali',
+        expectedCount: 2,
         expectedCardios: [],
         absentCardios: ['Air bike'],
       },
-    ])('$label', ({ metcon, expectedSummary, expectedCardios, absentCardios }) => {
+    ])('$label', ({ metcon, expectedCount, expectedCardios, absentCardios }) => {
       vi.spyOn(metconGenerator, 'generateRandomMetcon').mockReturnValue(
         metcon as GeneratedMetcon
       );
 
       renderModal();
+      fireEvent.click(screen.getByRole('button', { name: 'Genera proposta' }));
 
-      expect(screen.getByText(expectedSummary)).toBeInTheDocument();
+      const card = screen.getByTestId('workspace-proposal-card');
+      expect(within(card).getAllByRole('listitem')).toHaveLength(expectedCount);
       for (const name of expectedCardios) {
-        expect(screen.getByText(name)).toBeInTheDocument();
+        expect(within(card).getByText(name)).toBeInTheDocument();
       }
       for (const name of absentCardios) {
-        expect(screen.queryByText(name)).toBeNull();
+        expect(within(card).queryByText(name)).toBeNull();
       }
 
-      fireEvent.click(screen.getByTitle('Filtri & Opzioni di generazione'));
-      expect(screen.getByText('Max 6 movimenti')).toBeInTheDocument();
-      expect(screen.getByText('🎲 Auto')).toBeInTheDocument();
+      expect(screen.getByText('Movimenti funzionali')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Auto' })).toBeInTheDocument();
     });
   });
 

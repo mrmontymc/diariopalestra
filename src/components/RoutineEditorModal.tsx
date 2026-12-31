@@ -834,7 +834,7 @@ export const RoutineEditorModal: React.FC<RoutineEditorModalProps> = ({
             }`}
           >
             <Flame className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">Metcon / SEAL</span>
+            <span className="truncate">Metcon / WOD</span>
           </button>
 
           <button

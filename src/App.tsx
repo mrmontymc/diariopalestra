@@ -692,7 +692,7 @@ const MainNavigation: React.FC = () => {
                   </div>
 
                   <p className="text-xs text-zinc-400 leading-relaxed">
-                    Sfoglia WOD CrossFit e Navy SEAL, genera circuiti guidati 9-15&apos; o crea un Metcon personalizzato.
+                    Scegli un WOD CrossFit o Navy SEAL, genera una proposta su misura o crea un Metcon personalizzato.
                   </p>
 
                   <button

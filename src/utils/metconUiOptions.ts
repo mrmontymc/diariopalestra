@@ -208,19 +208,19 @@ export const METCON_INTENSITY_OPTIONS: readonly {
   value: MetconIntensityLevel | '';
   label: string;
 }[] = [
-  { value: '', label: 'Non specificata' },
-  { value: 'controlled', label: 'Controlled' },
-  { value: 'challenging', label: 'Challenging' },
-  { value: 'peak', label: 'Peak' }
+  { value: '', label: 'Non specificato' },
+  { value: 'controlled', label: 'Moderata (controllata)' },
+  { value: 'challenging', label: 'Impegnativa' },
+  { value: 'peak', label: 'Massima (picco)' }
 ];
 
 export const METCON_USER_LEVEL_OPTIONS: readonly {
   value: TechnicalComplexityLevel;
   label: string;
 }[] = [
-  { value: 'beginner', label: 'Beginner' },
-  { value: 'intermediate', label: 'Intermediate' },
-  { value: 'advanced', label: 'Advanced' }
+  { value: 'beginner', label: 'Principiante' },
+  { value: 'intermediate', label: 'Intermedio' },
+  { value: 'advanced', label: 'Avanzato' }
 ];
 
 const METCON_FORMAT_HUMAN_LABELS: Readonly<Record<MetconProtocolType, string>> = {

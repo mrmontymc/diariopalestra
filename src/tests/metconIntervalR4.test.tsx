@@ -50,7 +50,10 @@ import { ThemeProvider } from '../context/ThemeContext';
 import { WorkoutProvider, useWorkout } from '../context/WorkoutContext';
 import { MetconSection } from '../components/MetconSection';
 import { WorkoutHistoryView } from '../components/WorkoutHistoryView';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
+import { TabUiStateProvider } from '../context/TabUiStateContext';
+import { ToastProvider } from '../context/ToastContext';
+import { HeartRateProvider } from '../context/HeartRateContext';
 
 vi.mock('../utils/audio', () => ({
   playTimerFinishBeep: vi.fn(),
@@ -766,7 +769,7 @@ describe('FASE M.4.3.4-R4 — Protocollo generico INTERVAL', () => {
       expect(okRes.manualConfirmationApplied).toBe(false);
     });
 
-    it('edit strutturale in MetconCustomizerModal invalida intervalState e completionRecord obsoleti', () => {
+    it('sostituzione in MetconWorkspaceModal invalida intervalState e completionRecord obsoleti', () => {
       const seq: MetconIntervalSequenceSpec = {
         repeatMode: 'full_sequence',
         rounds: 1,
@@ -809,20 +812,38 @@ describe('FASE M.4.3.4-R4 — Protocollo generico INTERVAL', () => {
       const onApply = vi.fn();
       render(
         <ThemeProvider>
-          <WorkoutProvider>
-            <MetconCustomizerModal
-              isOpen={true}
-              onClose={vi.fn()}
-              currentMetcon={completedMetcon}
-              onApply={onApply}
-            />
-          </WorkoutProvider>
+          <ToastProvider>
+            <TabUiStateProvider>
+              <WorkoutProvider>
+                <HeartRateProvider>
+                  <MetconWorkspaceModal
+                    isOpen={true}
+                    contextMode="executed"
+                    onClose={vi.fn()}
+                    existingMetcon={completedMetcon}
+                    onUpdateActiveSessionMetcon={onApply}
+                  />
+                </HeartRateProvider>
+              </WorkoutProvider>
+            </TabUiStateProvider>
+          </ToastProvider>
         </ThemeProvider>
       );
 
-      // Cambio formato da interval -> amrap: deve invalidare completionRecord precedente
-      fireEvent.change(screen.getByLabelText('Tipo di Circuito'), { target: { value: 'amrap' } });
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      // Sostituzione interval -> amrap via Catalogo WOD: deve richiedere conferma e invalidare completionRecord precedente
+      fireEvent.click(screen.getByRole('tab', { name: /Catalogo WOD/i }));
+      fireEvent.click(screen.getByTestId('catalog-wod-card-cf_cindy'));
+      fireEvent.click(screen.getByRole('button', { name: /Usa questo WOD/i }));
+      const confirmSelect = screen.getByTestId('workspace-overwrite-confirm');
+      fireEvent.click(
+        confirmSelect.querySelectorAll('button')[1] as HTMLButtonElement
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
+      const confirmApply = screen.getByTestId('workspace-overwrite-confirm');
+      fireEvent.click(
+        confirmApply.querySelectorAll('button')[1] as HTMLButtonElement
+      );
 
       expect(onApply).toHaveBeenCalledTimes(1);
       const applied = onApply.mock.calls[0][0] as MetconResultLog;

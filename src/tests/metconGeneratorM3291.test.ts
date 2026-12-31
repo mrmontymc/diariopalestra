@@ -2,8 +2,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
-import { MetconGeneratorModal } from '../components/MetconGeneratorModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { RoutineEditorModal } from '../components/RoutineEditorModal';
 import { HeartRateProvider } from '../context/HeartRateContext';
 import { TabUiStateProvider } from '../context/TabUiStateContext';
@@ -663,15 +662,17 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
   });
 
   describe('C. Propagazione di playedVolleyballFriday e modalità esplicite nei caller UI', () => {
-    it('C1. MetconGeneratorModal propaga mode="standalone" e playedVolleyballFriday=true/false', () => {
+    it('C1. MetconWorkspaceModal (standalone) propaga mode="standalone" e playedVolleyballFriday=true/false', () => {
       writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
       const analyzeSpy = vi.spyOn(metconContextAnalyzerModule, 'analyzeMetconContext');
       const genSpy = vi.spyOn(metconGeneratorModule, 'generateRandomMetcon');
 
       localStorage.setItem(STORAGE_KEYS.VOLLEYBALL_FRIDAY, 'true');
-      vi.useFakeTimers();
-      renderWithProviders(el(MetconGeneratorModal, { isOpen: true, onClose: vi.fn() }));
+      renderWithProviders(
+        el(MetconWorkspaceModal, { isOpen: true, onClose: vi.fn(), contextMode: 'standalone' })
+      );
 
+      fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
       expect(analyzeSpy).toHaveBeenCalledTimes(1);
       expect(analyzeSpy.mock.calls[0]?.[0]?.mode).toBe('standalone');
       expect(analyzeSpy.mock.calls[0]?.[0]?.context?.playedVolleyballFriday).toBe(true);
@@ -684,11 +685,7 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
         })
       ).toBe(true);
 
-      fireEvent.click(screen.getByRole('button', { name: /Genera Nuovo/i }));
-      act(() => {
-        vi.advanceTimersByTime(150);
-      });
-
+      fireEvent.click(screen.getByRole('button', { name: /Rigenera proposta/i }));
       expect(analyzeSpy).toHaveBeenCalledTimes(2);
       expect(analyzeSpy.mock.calls[1]?.[0]?.context?.playedVolleyballFriday).toBe(true);
       expect(
@@ -700,7 +697,10 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
       genSpy.mockClear();
 
       localStorage.setItem(STORAGE_KEYS.VOLLEYBALL_FRIDAY, 'false');
-      renderWithProviders(el(MetconGeneratorModal, { isOpen: true, onClose: vi.fn() }));
+      renderWithProviders(
+        el(MetconWorkspaceModal, { isOpen: true, onClose: vi.fn(), contextMode: 'standalone' })
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
       expect(analyzeSpy).toHaveBeenCalledTimes(1);
       expect(analyzeSpy.mock.calls[0]?.[0]?.mode).toBe('standalone');
       expect(analyzeSpy.mock.calls[0]?.[0]?.context?.playedVolleyballFriday).toBe(false);
@@ -714,7 +714,7 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
       ).toBe(false);
     });
 
-    it('C2. MetconCustomizerModal propaga playedVolleyballFriday sia in standalone (senza session) che in executed (con session)', () => {
+    it('C2. MetconWorkspaceModal propaga playedVolleyballFriday sia in standalone (senza session) che in executed (con session)', () => {
       writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
       localStorage.setItem(STORAGE_KEYS.VOLLEYBALL_FRIDAY, 'true');
       const analyzeSpy = vi.spyOn(metconContextAnalyzerModule, 'analyzeMetconContext');
@@ -722,9 +722,9 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
 
       // Standalone (no session)
       renderWithProviders(
-        el(MetconCustomizerModal, { isOpen: true, onClose: vi.fn(), onApply: vi.fn() })
+        el(MetconWorkspaceModal, { isOpen: true, onClose: vi.fn(), contextMode: 'standalone' })
       );
-      fireEvent.click(screen.getByRole('button', { name: /Genera Casuale/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
       expect(analyzeSpy).toHaveBeenCalledTimes(1);
       expect(analyzeSpy.mock.calls[0]?.[0]?.mode).toBe('standalone');
       expect(analyzeSpy.mock.calls[0]?.[0]?.context?.playedVolleyballFriday).toBe(true);
@@ -739,14 +739,15 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
       // Executed (with session)
       const session = makeSessionFixture();
       renderWithProviders(
-        el(MetconCustomizerModal, {
+        el(MetconWorkspaceModal, {
           isOpen: true,
+          contextMode: 'executed',
           session,
           onClose: vi.fn(),
-          onApply: vi.fn()
+          onUpdateActiveSessionMetcon: vi.fn()
         })
       );
-      fireEvent.click(screen.getByRole('button', { name: /Genera Casuale/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Genera proposta/i }));
       expect(analyzeSpy).toHaveBeenCalledTimes(1);
       expect(analyzeSpy.mock.calls[0]?.[0]?.mode).toBe('executed');
       expect(analyzeSpy.mock.calls[0]?.[0]?.context?.playedVolleyballFriday).toBe(true);
@@ -793,7 +794,7 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
       );
 
       const dialog = screen.getByRole('dialog', { name: /Scheda Test M\.3\.2\.9\.1/i });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ WOD/i }));
       fireEvent.click(within(dialog).getByTestId('routine-edit-metcon-workspace'));
 
       const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
@@ -825,7 +826,7 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
         })
       );
       const dialog2 = screen.getByRole('dialog', { name: /Scheda Test M\.3\.2\.9\.1/i });
-      fireEvent.click(within(dialog2).getByRole('button', { name: /Metcon \/ SEAL/i }));
+      fireEvent.click(within(dialog2).getByRole('button', { name: /Metcon \/ WOD/i }));
       fireEvent.click(within(dialog2).getByTestId('routine-open-metcon-workspace'));
       const workspace2 = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
       fireEvent.click(within(workspace2).getByRole('button', { name: /Genera proposta/i }));
@@ -835,7 +836,7 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
     });
   });
 
-  describe('D. Protezione dei risultati METCON già registrati in MetconCustomizerModal', () => {
+  describe('D. Protezione dei risultati METCON già registrati in MetconWorkspaceModal', () => {
     const baseMovements = [
       {
         variantId: 'air_squat',
@@ -948,31 +949,13 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
           instructions: 'Original instructions',
           movements: baseMovements
         }
-      },
-      {
-        label: 'evidenza su session.metconLog anche se currentMetcon è undefined',
-        useSessionLog: true,
-        metcon: {
-          title: 'WOD In Session MetconLog',
-          type: 'amrap',
-          timeCapSec: 600,
-          roundsCompleted: 1,
-          partialReps: 0,
-          elapsedTimeSec: 90,
-          sensations: '',
-          instructions: 'Original instructions',
-          movements: baseMovements,
-          executionStatus: 'started'
-        }
       }
     ];
 
     it.each(blockedCases)(
-      'D1. Blocca Genera Casuale su $label preservando tutti i campi e non invocando generatore né onApply',
-      ({ metcon, useSessionLog }) => {
+      'D1. Richiede conferma esplicita prima di sostituire su $label preservando tutti i campi e non invocando onUpdateActiveSessionMetcon',
+      ({ metcon }) => {
         writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
-        const analyzeSpy = vi.spyOn(metconContextAnalyzerModule, 'analyzeMetconContext');
-        const genSpy = vi.spyOn(metconGeneratorModule, 'generateRandomMetcon');
         const onApply = vi.fn();
 
         const session = makeSessionFixture({
@@ -980,45 +963,44 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
         });
 
         renderWithProviders(
-          el(MetconCustomizerModal, {
+          el(MetconWorkspaceModal, {
             isOpen: true,
-            currentMetcon: useSessionLog ? undefined : metcon,
+            contextMode: 'executed',
+            existingMetcon: metcon,
             session,
             onClose: vi.fn(),
-            onApply
+            onUpdateActiveSessionMetcon: onApply
           })
         );
 
-        const dialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-        fireEvent.click(within(dialog).getByRole('button', { name: /Genera Casuale/i }));
+        const dialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+        fireEvent.click(within(dialog).getByRole('tab', { name: /^Genera$/i }));
+        fireEvent.click(within(dialog).getByRole('button', { name: /Rigenera proposta|Genera proposta/i }));
 
-        expect(analyzeSpy).not.toHaveBeenCalled();
-        expect(genSpy).not.toHaveBeenCalled();
         expect(onApply).not.toHaveBeenCalled();
 
-        const alertEl = within(dialog).getByRole('alert');
-        expect(alertEl).toBeInTheDocument();
-        expect(
-          within(dialog).queryByRole('button', { name: 'Configura inventario' })
-        ).not.toBeInTheDocument();
+        const confirmDialog = within(dialog).getByTestId('workspace-overwrite-confirm');
+        expect(confirmDialog).toHaveTextContent(/dati di esecuzione/i);
+        fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Annulla' }));
 
-        if (!useSessionLog) {
-          expect(within(dialog).getByDisplayValue(metcon.title)).toBeInTheDocument();
-          expect(within(dialog).getByDisplayValue('Air squat')).toBeInTheDocument();
-          fireEvent.click(within(dialog).getByRole('button', { name: /Applica alla Seduta/i }));
-          expect(onApply).toHaveBeenCalledTimes(1);
-          const applied = onApply.mock.calls[0]?.[0] as MetconResultLog;
-          expect(applied.title).toBe(metcon.title);
-          expect(applied.type).toBe(metcon.type);
-          expect(applied.instructions).toBe('Original instructions');
-          expect(applied.movements.map(m => m.name)).toEqual(['Air squat']);
-          expect(applied.timeCapSec).toBe(metcon.timeCapSec);
-          expect(applied.roundsCompleted).toBe(metcon.roundsCompleted);
-        }
+        expect(within(dialog).getByText(metcon.title)).toBeInTheDocument();
+        fireEvent.click(within(dialog).getByRole('tab', { name: /Crea \/ Modifica/i }));
+        expect(within(dialog).getByDisplayValue(metcon.title)).toBeInTheDocument();
+        expect(within(dialog).getByDisplayValue('Air squat')).toBeInTheDocument();
+
+        fireEvent.click(within(dialog).getByRole('button', { name: /Applica alla sessione/i }));
+        expect(onApply).toHaveBeenCalledTimes(1);
+        const applied = onApply.mock.calls[0]?.[0] as MetconResultLog;
+        expect(applied.title).toBe(metcon.title);
+        expect(applied.type).toBe(metcon.type);
+        expect(applied.instructions).toBe('Original instructions');
+        expect(applied.movements.map(m => m.name)).toEqual(['Air squat']);
+        expect(applied.timeCapSec).toBe(metcon.timeCapSec);
+        expect(applied.roundsCompleted).toBe(metcon.roundsCompleted);
       }
     );
 
-    it('D2. Consente comunque modifica manuale e Applica alla Seduta su METCON avviato senza alterare la protezione', () => {
+    it('D2. Consente comunque modifica manuale e Applica alla sessione su METCON avviato preservando la protezione', () => {
       writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
       const onApply = vi.fn();
       const startedMetcon: MetconResultLog = {
@@ -1042,23 +1024,23 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
       };
 
       renderWithProviders(
-        el(MetconCustomizerModal, {
+        el(MetconWorkspaceModal, {
           isOpen: true,
-          currentMetcon: startedMetcon,
+          contextMode: 'executed',
+          existingMetcon: startedMetcon,
           session: makeSessionFixture({ metconLog: startedMetcon }),
+          initialTab: 'edit',
           onClose: vi.fn(),
-          onApply
+          onUpdateActiveSessionMetcon: onApply
         })
       );
 
-      const dialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Casuale/i }));
-      expect(within(dialog).getByRole('alert')).toBeInTheDocument();
+      const dialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
 
       // Modifica manuale resta disponibile
       const titleInput = within(dialog).getByDisplayValue('WOD Started Manual Edit');
       fireEvent.change(titleInput, { target: { value: 'WOD Modificato Manualmente' } });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Applica alla sessione/i }));
 
       expect(onApply).toHaveBeenCalledTimes(1);
       expect(onApply.mock.calls[0]?.[0]?.title).toBe('WOD Modificato Manualmente');
@@ -1066,7 +1048,7 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
       expect(onApply.mock.calls[0]?.[0]?.generationMetadata?.seed).toBe('manual-keep');
     });
 
-    it('D3. Consente sostituzione via Genera Casuale quando il METCON è planned o legacy con contatori a zero', () => {
+    it('D3. Consente sostituzione via Genera proposta quando il METCON è planned o legacy con contatori a zero', () => {
       writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
       const genSpy = vi.spyOn(metconGeneratorModule, 'generateRandomMetcon');
 
@@ -1083,19 +1065,21 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
       };
 
       renderWithProviders(
-        el(MetconCustomizerModal, {
+        el(MetconWorkspaceModal, {
           isOpen: true,
-          currentMetcon: plannedMetcon,
+          contextMode: 'executed',
+          existingMetcon: plannedMetcon,
           session: makeSessionFixture({ metconLog: plannedMetcon }),
           onClose: vi.fn(),
-          onApply: vi.fn()
+          onUpdateActiveSessionMetcon: vi.fn()
         })
       );
 
-      const dialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-      fireEvent.click(within(dialog).getByRole('button', { name: /Genera Casuale/i }));
+      const dialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+      fireEvent.click(within(dialog).getByRole('tab', { name: /^Genera$/i }));
+      fireEvent.click(within(dialog).getByRole('button', { name: /Rigenera proposta|Genera proposta/i }));
       expect(genSpy).toHaveBeenCalledTimes(1);
-      expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+      expect(within(dialog).queryByTestId('workspace-overwrite-confirm')).not.toBeInTheDocument();
 
       cleanup();
       genSpy.mockClear();
@@ -1113,19 +1097,21 @@ describe('M.3.2.9.1 — Restriction-aware Hard Filter, contesto UI e protezione 
       };
 
       renderWithProviders(
-        el(MetconCustomizerModal, {
+        el(MetconWorkspaceModal, {
           isOpen: true,
-          currentMetcon: legacyUnstartedMetcon,
+          contextMode: 'executed',
+          existingMetcon: legacyUnstartedMetcon,
           session: makeSessionFixture({ metconLog: legacyUnstartedMetcon }),
           onClose: vi.fn(),
-          onApply: vi.fn()
+          onUpdateActiveSessionMetcon: vi.fn()
         })
       );
 
-      const dialog2 = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-      fireEvent.click(within(dialog2).getByRole('button', { name: /Genera Casuale/i }));
+      const dialog2 = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+      fireEvent.click(within(dialog2).getByRole('tab', { name: /^Genera$/i }));
+      fireEvent.click(within(dialog2).getByRole('button', { name: /Rigenera proposta|Genera proposta/i }));
       expect(genSpy).toHaveBeenCalledTimes(1);
-      expect(within(dialog2).queryByRole('alert')).not.toBeInTheDocument();
+      expect(within(dialog2).queryByTestId('workspace-overwrite-confirm')).not.toBeInTheDocument();
     });
   });
 });

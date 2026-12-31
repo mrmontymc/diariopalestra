@@ -2,8 +2,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
-import { MetconGeneratorModal } from '../components/MetconGeneratorModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { RoutineEditorModal } from '../components/RoutineEditorModal';
 import { HeartRateProvider } from '../context/HeartRateContext';
 import { TabUiStateProvider } from '../context/TabUiStateContext';
@@ -88,7 +87,7 @@ function makeActiveSessionFixture(overrides?: Partial<WorkoutSessionLog>): Worko
   };
 }
 
-describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', () => {
+describe('FASE M.4.2 (migrated UX-2F) — UI Integration, Generation Options & Input Integrity', () => {
   beforeEach(() => {
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
@@ -115,15 +114,17 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
     vi.restoreAllMocks();
   });
 
-  it('1 & 4 & 7 & 8. MetconGeneratorModal: default standalone_default (Aerobic Endurance), selezione profilo esplicita, profileSource e filteredUnsupportedProfileFormats', () => {
-    vi.useFakeTimers();
+  it('1 & 4 & 7 & 8. MetconWorkspaceModal (standalone): default standalone_default (Aerobic Endurance), selezione profilo esplicita, profileSource e filteredUnsupportedProfileFormats', () => {
     writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
     const genSpy = vi.spyOn(metconGeneratorModule, 'generateRandomMetcon');
 
-    renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
-    const dialog = screen.getByRole('dialog', { name: /Cardio & Funzionale/i });
+    renderWithProviders(
+      <MetconWorkspaceModal isOpen={true} onClose={vi.fn()} contextMode="standalone" />
+    );
+    const dialog = screen.getByRole('dialog', { name: /Metcon & WOD/i });
 
-    // Mount iniziale standalone senza profilo esplicito -> profilo undefined al motore -> standalone_default + aerobic_endurance
+    // Generazione standalone senza profilo esplicito -> standalone_default + aerobic_endurance
+    fireEvent.click(within(dialog).getByRole('button', { name: /Genera proposta/i }));
     expect(genSpy).toHaveBeenCalledTimes(1);
     const mountOpts = genSpy.mock.calls[0]?.[0];
     expect(mountOpts?.mode).toBe('standalone');
@@ -137,27 +138,24 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
     expect(mountRes.profileId).toBe('aerobic_endurance');
 
     // UI espone chiaramente standalone_default (Aerobic Endurance) e l'avviso per rounds_cap non supportato
-    const defaultProfileBanner = within(dialog).getByTestId('generator-profile-source');
+    const defaultProfileBanner = within(dialog).getByTestId('workspace-profile-source');
     expect(defaultProfileBanner).toHaveAttribute('data-profile-source', 'standalone_default');
     expect(defaultProfileBanner).toHaveTextContent(/Aerobic Endurance/i);
     expect(defaultProfileBanner).toHaveTextContent(
       CONDITIONING_PROFILE_REGISTRY.aerobic_endurance.label
     );
 
-    const unsupportedNotice = within(dialog).getByTestId('generator-unsupported-formats-notice');
+    const unsupportedNotice = within(dialog).getByTestId('workspace-unsupported-formats-notice');
     expect(unsupportedNotice).toHaveTextContent(/Giri a tempo/i);
     expect(unsupportedNotice).toHaveTextContent(/non sono state applicate/i);
     expect(unsupportedNotice.textContent).not.toMatch(/rounds_cap|\[|\]/);
 
-    // Apri filtri e seleziona esplicitamente power_sprint
-    fireEvent.click(within(dialog).getByRole('button', { name: /Filtri/i }));
-    const profileSelect = within(dialog).getByLabelText('Profilo di condizionamento');
+    // Apri opzioni avanzate e seleziona esplicitamente power_sprint
+    fireEvent.click(within(dialog).getByRole('button', { name: /Opzioni avanzate/i }));
+    const profileSelect = within(dialog).getByLabelText('Obiettivo di condizionamento');
     fireEvent.change(profileSelect, { target: { value: 'power_sprint' } });
 
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Nuovo Metcon/i }));
-    act(() => {
-      vi.advanceTimersByTime(150);
-    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Rigenera proposta/i }));
 
     expect(genSpy).toHaveBeenCalledTimes(2);
     expect(genSpy.mock.calls[1]?.[0]?.profileId).toBe('power_sprint');
@@ -167,47 +165,45 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
     expect(explicitRes.profileSource).toBe('explicit_user');
     expect(explicitRes.profileId).toBe('power_sprint');
 
-    const explicitBanner = within(dialog).getByTestId('generator-profile-source');
+    const explicitBanner = within(dialog).getByTestId('workspace-profile-source');
     expect(explicitBanner).toHaveAttribute('data-profile-source', 'explicit_user');
     expect(explicitBanner).toHaveTextContent(
       CONDITIONING_PROFILE_REGISTRY.power_sprint.label
     );
 
     // power_sprint preferisce tabata (non supportato): deve comparire l'avviso su Tabata, mai presentato come formato generato
-    const tabataNotice = within(dialog).getByTestId('generator-unsupported-formats-notice');
+    const tabataNotice = within(dialog).getByTestId('workspace-unsupported-formats-notice');
     expect(tabataNotice).toHaveTextContent(/Tabata/i);
     expect(tabataNotice).toHaveTextContent(/non sono state applicate/i);
     expect(['amrap', 'for_time', 'emom']).toContain(explicitRes.type);
   });
 
   it('2 & 3. Selezione intensity (controlled/peak) e userLevel (beginner/advanced) si propagano al motore e producono effetti reali su istruzioni e complessità', () => {
-    vi.useFakeTimers();
     writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
     const genSpy = vi.spyOn(metconGeneratorModule, 'generateRandomMetcon');
 
-    renderWithProviders(<MetconGeneratorModal isOpen={true} onClose={vi.fn()} />);
-    const dialog = screen.getByRole('dialog', { name: /Cardio & Funzionale/i });
+    renderWithProviders(
+      <MetconWorkspaceModal isOpen={true} onClose={vi.fn()} contextMode="standalone" />
+    );
+    const dialog = screen.getByRole('dialog', { name: /Metcon & WOD/i });
 
-    fireEvent.click(within(dialog).getByRole('button', { name: /Filtri/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Opzioni avanzate/i }));
 
     // 1. Intensity = controlled, userLevel = beginner
-    fireEvent.change(within(dialog).getByLabelText('Intensità generatore'), {
+    fireEvent.change(within(dialog).getByLabelText('Livello di sforzo'), {
       target: { value: 'controlled' }
     });
-    fireEvent.change(within(dialog).getByLabelText('Livello utente generatore'), {
+    fireEvent.change(within(dialog).getByLabelText('Esperienza'), {
       target: { value: 'beginner' }
     });
 
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Nuovo Metcon/i }));
-    act(() => {
-      vi.advanceTimersByTime(150);
-    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Genera proposta/i }));
 
-    const callBeginner = genSpy.mock.calls[1]?.[0];
+    const callBeginner = genSpy.mock.calls[0]?.[0];
     expect(callBeginner?.intensity).toBe('controlled');
     expect(callBeginner?.userLevel).toBe('beginner');
 
-    const resBeginner = genSpy.mock.results[1]?.value as metconGeneratorModule.GeneratedMetcon;
+    const resBeginner = genSpy.mock.results[0]?.value as metconGeneratorModule.GeneratedMetcon;
     expect(resBeginner.status).toBe('complete');
     expect(resBeginner.intensity).toBe('controlled');
     expect(resBeginner.instructions).toMatch(/Ritmo controllato/i);
@@ -226,29 +222,26 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
     }
 
     // 2. Intensity = peak, userLevel = advanced
-    fireEvent.change(within(dialog).getByLabelText('Intensità generatore'), {
+    fireEvent.change(within(dialog).getByLabelText('Livello di sforzo'), {
       target: { value: 'peak' }
     });
-    fireEvent.change(within(dialog).getByLabelText('Livello utente generatore'), {
+    fireEvent.change(within(dialog).getByLabelText('Esperienza'), {
       target: { value: 'advanced' }
     });
 
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Nuovo Metcon/i }));
-    act(() => {
-      vi.advanceTimersByTime(150);
-    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Rigenera proposta/i }));
 
-    const callAdvanced = genSpy.mock.calls[2]?.[0];
+    const callAdvanced = genSpy.mock.calls[1]?.[0];
     expect(callAdvanced?.intensity).toBe('peak');
     expect(callAdvanced?.userLevel).toBe('advanced');
 
-    const resAdvanced = genSpy.mock.results[2]?.value as metconGeneratorModule.GeneratedMetcon;
+    const resAdvanced = genSpy.mock.results[1]?.value as metconGeneratorModule.GeneratedMetcon;
     expect(resAdvanced.status).toBe('complete');
     expect(resAdvanced.intensity).toBe('peak');
     expect(resAdvanced.instructions).toMatch(/Ritmo di picco/i);
   });
 
-  it('5 & 8 & 13 & 15. RoutineEditorModal: default planned (unspecified), propagazione opzioni, azzeramento su WOD SEAL e preservazione Metcon/diagnostica in caso di errore', () => {
+  it('5 & 8 & 13 & 15. RoutineEditorModal: default planned (unspecified), propagazione opzioni, azzeramento su WOD Catalogo e preservazione Metcon/diagnostica in caso di errore', () => {
     writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
     const genSpy = vi.spyOn(metconGeneratorModule, 'generateRandomMetcon');
 
@@ -260,7 +253,7 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
       />
     );
     const dialog = screen.getByRole('dialog', { name: /Scheda Test M\.4\.2/i });
-    fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ SEAL/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Metcon \/ WOD/i }));
     fireEvent.click(within(dialog).getByTestId('routine-open-metcon-workspace'));
     const workspace = screen.getByRole('dialog', { name: /Metcon della Scheda/i });
 
@@ -285,13 +278,13 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
 
     // 2. Selezione profilo strength_endurance + intensity challenging + userLevel advanced
     fireEvent.click(within(workspace).getByRole('button', { name: /Opzioni avanzate/i }));
-    fireEvent.change(within(workspace).getByLabelText('Profilo di condizionamento'), {
+    fireEvent.change(within(workspace).getByLabelText('Obiettivo di condizionamento'), {
       target: { value: 'strength_endurance' }
     });
-    fireEvent.change(within(workspace).getByLabelText('Intensità generatore'), {
+    fireEvent.change(within(workspace).getByLabelText('Livello di sforzo'), {
       target: { value: 'challenging' }
     });
-    fireEvent.change(within(workspace).getByLabelText('Livello utente generatore'), {
+    fireEvent.change(within(workspace).getByLabelText('Esperienza'), {
       target: { value: 'advanced' }
     });
 
@@ -350,45 +343,42 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
     expect(within(dialog).getByTestId('routine-metcon-empty')).toBeInTheDocument();
   });
 
-  it('6 & 9 & 10 & 12 & 15. MetconCustomizerModal: executed unspecified, propagazione opzioni, zero RPE 8 statico (init + applyPreset + gen), reset su preset/SEAL e blocco evidenza esecuzione', () => {
+  it('6 & 9 & 10 & 12 & 15. MetconWorkspaceModal (executed): unspecified, propagazione opzioni, zero RPE 8 statico, reset su Catalogo WOD e conferma evidenza esecuzione', () => {
     writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
     const onApply = vi.fn<(metcon: MetconResultLog) => void>();
     const genSpy = vi.spyOn(metconGeneratorModule, 'generateRandomMetcon');
 
-    // A. Apertura senza currentMetcon (in seduta attiva): nessuna istruzione statica con RPE 8
+    // A. Apertura senza existingMetcon in Crea / Modifica: bozza manuale vuota senza istruzioni statiche RPE 8
     const session = makeActiveSessionFixture();
     renderWithProviders(
-      <MetconCustomizerModal
+      <MetconWorkspaceModal
         isOpen={true}
         onClose={vi.fn()}
+        contextMode="executed"
         session={session}
-        onApply={onApply}
+        onUpdateActiveSessionMetcon={onApply}
       />
     );
 
-    const dialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
+    const emptyDialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+    fireEvent.click(within(emptyDialog).getByRole('tab', { name: /Crea \/ Modifica/i }));
+    expect(within(emptyDialog).getByTestId('workspace-editor-empty')).toBeInTheDocument();
+    fireEvent.click(within(emptyDialog).getByTestId('workspace-editor-create-draft'));
+    expect(within(emptyDialog).getByTestId('workspace-editor-instructions')).toHaveValue('');
+    cleanup();
 
-    // Verifica tutti i 4 preset: ciascuno aggiorna coerentemente instructions senza lasciare default precedenti o RPE 8
-    const presetButtons = [
-      /PDF Originale AMRAP 8'/i,
-      /Thruster \+ Air Bike/i,
-      /Pallof \+ Plank \+ SkiErg/i,
-      /EMOM 10 Min/i
-    ];
-    const observedInstructions: string[] = [];
-    for (const labelRegex of presetButtons) {
-      fireEvent.click(within(dialog).getByRole('button', { name: labelRegex }));
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Applica alla Seduta' }));
-      const appliedPreset = onApply.mock.calls[onApply.mock.calls.length - 1]?.[0];
-      expect(appliedPreset.instructions).toBeTruthy();
-      expect(appliedPreset.instructions).not.toContain('RPE 8');
-      expect(appliedPreset.instructions).not.toMatch(/Lavoro metabolico costante/i);
-      observedInstructions.push(appliedPreset.instructions!);
-    }
-    expect(new Set(observedInstructions).size).toBe(4);
-
-    // B. Generazione in executed senza profilo esplicito -> unspecified
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Casuale/i }));
+    // B. Generazione in executed senza profilo esplicito -> unspecified e zero RPE 8
+    renderWithProviders(
+      <MetconWorkspaceModal
+        isOpen={true}
+        onClose={vi.fn()}
+        contextMode="executed"
+        session={session}
+        onUpdateActiveSessionMetcon={onApply}
+      />
+    );
+    const dialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Genera proposta/i }));
     expect(genSpy).toHaveBeenCalledTimes(1);
     expect(genSpy.mock.calls[0]?.[0]?.mode).toBe('executed');
     expect(genSpy.mock.calls[0]?.[0]?.profileId).toBeUndefined();
@@ -397,20 +387,21 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
     expect(execRes.profileSource).toBe('unspecified');
     expect(execRes.instructions).not.toContain('RPE 8');
 
-    const execDiag = within(dialog).getByTestId('customizer-metcon-profile-source');
+    const execDiag = within(dialog).getByTestId('workspace-profile-source');
     expect(execDiag).toHaveAttribute('data-profile-source', 'unspecified');
 
-    // C. Selezione opzioni -> propagazione al motore + cambio diagnostica, poi reset applicando preset
-    fireEvent.change(within(dialog).getByLabelText('Profilo di condizionamento'), {
+    // C. Selezione opzioni -> propagazione al motore + cambio diagnostica, poi reset selezionando dal Catalogo WOD
+    fireEvent.click(within(dialog).getByRole('button', { name: /Opzioni avanzate/i }));
+    fireEvent.change(within(dialog).getByLabelText('Obiettivo di condizionamento'), {
       target: { value: 'low_impact_aerobic' }
     });
-    fireEvent.change(within(dialog).getByLabelText('Intensità generatore'), {
+    fireEvent.change(within(dialog).getByLabelText('Livello di sforzo'), {
       target: { value: 'controlled' }
     });
-    fireEvent.change(within(dialog).getByLabelText('Livello utente generatore'), {
+    fireEvent.change(within(dialog).getByLabelText('Esperienza'), {
       target: { value: 'beginner' }
     });
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Casuale/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Rigenera proposta/i }));
 
     expect(genSpy).toHaveBeenCalledTimes(2);
     expect(genSpy.mock.calls[1]?.[0]).toMatchObject({
@@ -419,25 +410,20 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
       intensity: 'controlled',
       userLevel: 'beginner'
     });
-    expect(within(dialog).getByTestId('customizer-metcon-profile-source')).toHaveAttribute(
+    expect(within(dialog).getByTestId('workspace-profile-source')).toHaveAttribute(
       'data-profile-source',
       'explicit_user'
     );
 
-    // Applicando un preset manuale la diagnostica transiente viene azzerata
-    fireEvent.click(within(dialog).getByRole('button', { name: /Thruster \+ Air Bike/i }));
-    expect(within(dialog).queryByTestId('customizer-metcon-generation-diagnostics')).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('tab', { name: /Catalogo WOD/i }));
+    fireEvent.click(within(dialog).getByTestId('catalog-wod-card-cf_fran'));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Usa questo WOD/i }));
+    fireEvent.click(within(dialog).getByRole('tab', { name: /Crea \/ Modifica/i }));
+    expect(
+      within(dialog).queryByTestId('workspace-editor-generation-diagnostics')
+    ).not.toBeInTheDocument();
 
-    // Verifica stato iniziale senza currentMetcon e senza click su preset: zero RPE 8 su Applica alla Seduta
-    cleanup();
-    const freshApply = vi.fn<(metcon: MetconResultLog) => void>();
-    renderWithProviders(
-      <MetconCustomizerModal isOpen={true} onClose={vi.fn()} onApply={freshApply} />
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Applica alla Seduta' }));
-    expect(freshApply.mock.calls[0]?.[0]?.instructions).not.toContain('RPE 8');
-
-    // D. Blocco rigenerazione quando esiste evidenza di esecuzione (anche cambiando opzioni UI)
+    // D. Protezione evidenza di esecuzione su METCON avviato -> chiede conferma esplicita prima di sostituire
     cleanup();
     genSpy.mockClear();
     const startedMetcon: MetconResultLog = {
@@ -452,27 +438,33 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
       movements: [{ variantId: 'push_up', name: 'Push-up', repsOrDist: '10 rip' }]
     };
     renderWithProviders(
-      <MetconCustomizerModal
+      <MetconWorkspaceModal
         isOpen={true}
         onClose={vi.fn()}
-        currentMetcon={startedMetcon}
+        contextMode="executed"
+        existingMetcon={startedMetcon}
         session={makeActiveSessionFixture({ metconLog: startedMetcon })}
-        onApply={vi.fn()}
+        onUpdateActiveSessionMetcon={vi.fn()}
       />
     );
 
-    const protectedDialog = screen.getByRole('dialog', { name: /Crea o Modifica Metcon/i });
-    fireEvent.change(within(protectedDialog).getByLabelText('Profilo di condizionamento'), {
+    const protectedDialog = screen.getByRole('dialog', { name: /Metcon della Sessione/i });
+    fireEvent.click(within(protectedDialog).getByRole('tab', { name: /^Genera$/i }));
+    fireEvent.click(within(protectedDialog).getByRole('button', { name: /Opzioni avanzate/i }));
+    fireEvent.change(within(protectedDialog).getByLabelText('Obiettivo di condizionamento'), {
       target: { value: 'power_sprint' }
     });
-    fireEvent.click(within(protectedDialog).getByRole('button', { name: /Genera Casuale/i }));
+    fireEvent.click(
+      within(protectedDialog).getByRole('button', { name: /Rigenera proposta|Genera proposta/i })
+    );
 
-    expect(genSpy).not.toHaveBeenCalled();
-    expect(within(protectedDialog).getByTestId('customizer-metcon-execution-protection')).toBeInTheDocument();
+    const confirmBox = within(protectedDialog).getByTestId('workspace-overwrite-confirm');
+    expect(confirmBox).toHaveTextContent(/dati di esecuzione/i);
+    fireEvent.click(within(confirmBox).getByRole('button', { name: 'Annulla' }));
+    expect(within(protectedDialog).getByText('AMRAP Avviato')).toBeInTheDocument();
   });
 
   it('11 & 14. Preserva gate R4 senza inventario e propaga playedVolleyballFriday assieme alle nuove opzioni', () => {
-    vi.useFakeTimers();
     localStorage.clear();
     const genSpy = vi.spyOn(metconGeneratorModule, 'generateRandomMetcon');
     const analyzeSpy = vi.spyOn(metconContextAnalyzerModule, 'analyzeMetconContext');
@@ -480,31 +472,31 @@ describe('FASE M.4.2 — UI Integration, Generation Options & Input Integrity', 
     let ctxApi!: ReturnType<typeof useWorkout>;
     const Harness: React.FC = () => {
       ctxApi = useWorkout();
-      return <MetconGeneratorModal isOpen={true} onClose={vi.fn()} />;
+      return (
+        <MetconWorkspaceModal isOpen={true} onClose={vi.fn()} contextMode="standalone" />
+      );
     };
 
     renderWithProviders(<Harness />);
     // R4: nessuna generazione automatica all'avvio senza inventario
     expect(genSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId('workspace-inventory-block')).toBeInTheDocument();
 
     act(() => {
       ctxApi.setMetconInventoryPreset('full_gym');
       ctxApi.setPlayedVolleyballFriday(true);
     });
 
-    const dialog = screen.getByRole('dialog', { name: /Cardio & Funzionale/i });
-    fireEvent.click(within(dialog).getByRole('button', { name: /Filtri/i }));
-    fireEvent.change(within(dialog).getByLabelText('Profilo di condizionamento'), {
+    const dialog = screen.getByRole('dialog', { name: /Metcon & WOD/i });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Opzioni avanzate/i }));
+    fireEvent.change(within(dialog).getByLabelText('Obiettivo di condizionamento'), {
       target: { value: 'metabolic_threshold' }
     });
 
     genSpy.mockClear();
     analyzeSpy.mockClear();
 
-    fireEvent.click(within(dialog).getByRole('button', { name: /Genera Nuovo Metcon/i }));
-    act(() => {
-      vi.advanceTimersByTime(150);
-    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Genera proposta/i }));
 
     expect(analyzeSpy).toHaveBeenCalledTimes(1);
     expect(analyzeSpy.mock.calls[0]?.[0]?.context?.playedVolleyballFriday).toBe(true);

@@ -75,11 +75,11 @@ export const MetconGenerationOptionsPanel: React.FC<MetconGenerationOptionsPanel
           htmlFor={profileSelectId}
           className="block text-[10px] text-zinc-400 font-semibold mb-1"
         >
-          Profilo di condizionamento
+          Obiettivo di condizionamento
         </label>
         <select
           id={profileSelectId}
-          aria-label="Profilo di condizionamento"
+          aria-label="Obiettivo di condizionamento"
           disabled={disabled}
           value={value.profileId ?? ''}
           onChange={e =>
@@ -112,11 +112,11 @@ export const MetconGenerationOptionsPanel: React.FC<MetconGenerationOptionsPanel
             htmlFor={intensitySelectId}
             className="block text-[10px] text-zinc-400 font-semibold mb-1"
           >
-            Intensità
+            Livello di sforzo
           </label>
           <select
             id={intensitySelectId}
-            aria-label="Intensità generatore"
+            aria-label="Livello di sforzo"
             disabled={disabled}
             value={value.intensity ?? ''}
             onChange={e =>
@@ -142,11 +142,11 @@ export const MetconGenerationOptionsPanel: React.FC<MetconGenerationOptionsPanel
             htmlFor={userLevelSelectId}
             className="block text-[10px] text-zinc-400 font-semibold mb-1"
           >
-            Livello utente
+            Esperienza
           </label>
           <select
             id={userLevelSelectId}
-            aria-label="Livello utente generatore"
+            aria-label="Esperienza"
             disabled={disabled}
             value={value.userLevel}
             onChange={e =>

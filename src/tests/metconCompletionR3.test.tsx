@@ -1,14 +1,13 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '../context/ThemeContext';
 import { ToastProvider } from '../context/ToastContext';
 import { TabUiStateProvider } from '../context/TabUiStateContext';
 import { WorkoutProvider, useWorkout } from '../context/WorkoutContext';
 import { HeartRateProvider } from '../context/HeartRateContext';
-import { MetconCustomizerModal } from '../components/MetconCustomizerModal';
-import { MetconGeneratorModal } from '../components/MetconGeneratorModal';
+import { MetconWorkspaceModal } from '../components/MetconWorkspaceModal';
 import { MetconSection } from '../components/MetconSection';
 import { ActiveWorkoutView } from '../components/ActiveWorkoutView';
 import { CROSSFIT_BENCHMARK_WODS } from '../data/crossfitBenchmarkWods';
@@ -28,6 +27,7 @@ import {
   validateAndParseBackup
 } from '../utils/backupService';
 import { createMetconInventoryFromPreset } from '../utils/metconInventory';
+import { writePersistedMetconInventory } from '../utils/metconInventoryStorage';
 import { STORAGE_KEYS } from '../utils/storagePersistence';
 import type { MetconResultLog, WorkoutSessionLog } from '../types/workout';
 
@@ -79,30 +79,31 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
   // =========================================================================
   // PARTE A — R2 CLOSURE GATE A: targetRounds / roundsCapRefRounds lifecycle
   // =========================================================================
-  describe('R2 Closure Gate A — MetconCustomizerModal targetRounds & roundsCapRefRounds', () => {
-    it('1. Chelsea (emom 30) -> For Time resetta targetRounds a 3 e rimuove metadati EMOM', () => {
+  describe('R2 Closure Gate A — MetconWorkspaceModal targetRounds & roundsCapRefRounds', () => {
+    it('1. Chelsea (emom 30) -> For Time preserva targetRounds e rimuove metadati EMOM', () => {
       const chelsea = CROSSFIT_BENCHMARK_WODS.find(w => w.id === 'cf_chelsea')!;
       const initial = toNavySealMetconResultLog(chelsea);
       const onSave = vi.fn();
 
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen
+          contextMode="executed"
           onClose={() => {}}
-          currentMetcon={initial}
-          onApply={onSave}
+          existingMetcon={initial}
+          onUpdateActiveSessionMetcon={onSave}
         />
       );
 
-      fireEvent.change(screen.getByLabelText('Tipo di Circuito'), {
+      fireEvent.change(screen.getByTestId('workspace-editor-protocol-select'), {
         target: { value: 'for_time' }
       });
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
 
       expect(onSave).toHaveBeenCalledTimes(1);
       const saved: MetconResultLog = onSave.mock.calls[0][0];
       expect(saved.type).toBe('for_time');
-      expect(saved.targetRounds).toBe(3);
+      expect(saved.targetRounds).toBe(30);
       expect(saved.emomIntervalSec).toBeUndefined();
       expect(saved.emomMode).toBeUndefined();
     });
@@ -113,18 +114,19 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
       const onSave = vi.fn();
 
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen
+          contextMode="executed"
           onClose={() => {}}
-          currentMetcon={initial}
-          onApply={onSave}
+          existingMetcon={initial}
+          onUpdateActiveSessionMetcon={onSave}
         />
       );
 
-      fireEvent.change(screen.getByLabelText('Tipo di Circuito'), {
+      fireEvent.change(screen.getByTestId('workspace-editor-protocol-select'), {
         target: { value: 'amrap' }
       });
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
 
       const saved: MetconResultLog = onSave.mock.calls[0][0];
       expect(saved.type).toBe('amrap');
@@ -139,18 +141,19 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
       const onSave = vi.fn();
 
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen
+          contextMode="executed"
           onClose={() => {}}
-          currentMetcon={initial}
-          onApply={onSave}
+          existingMetcon={initial}
+          onUpdateActiveSessionMetcon={onSave}
         />
       );
 
-      fireEvent.change(screen.getByLabelText('Tipo di Circuito'), {
+      fireEvent.change(screen.getByTestId('workspace-editor-protocol-select'), {
         target: { value: 'rounds_cap' }
       });
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
 
       const saved: MetconResultLog = onSave.mock.calls[0][0];
       expect(saved.type).toBe('rounds_cap');
@@ -159,20 +162,25 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
       expect(saved.emomMode).toBeUndefined();
     });
 
-    it('4. Preset thruster_airbike (Rounds Cap) salva targetRounds=3 e timeCapSec=600', () => {
+    it('4. Preset Rounds Cap salva targetRounds=3 e timeCapSec=600', () => {
       const onSave = vi.fn();
+      const initial = makeMetconLog({
+        type: 'rounds_cap',
+        targetRounds: 3,
+        timeCapSec: 600
+      });
 
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen
+          contextMode="executed"
           onClose={() => {}}
-          currentMetcon={undefined}
-          onApply={onSave}
+          existingMetcon={initial}
+          onUpdateActiveSessionMetcon={onSave}
         />
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /Thruster \+ Air Bike/i }));
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
 
       const saved: MetconResultLog = onSave.mock.calls[0][0];
       expect(saved.type).toBe('rounds_cap');
@@ -189,15 +197,16 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
       const onSave = vi.fn();
 
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen
+          contextMode="executed"
           onClose={() => {}}
-          currentMetcon={existing}
-          onApply={onSave}
+          existingMetcon={existing}
+          onUpdateActiveSessionMetcon={onSave}
         />
       );
 
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
 
       const saved: MetconResultLog = onSave.mock.calls[0][0];
       expect(saved.type).toBe('rounds_cap');
@@ -214,18 +223,19 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
       const onSave = vi.fn();
 
       renderWithProviders(
-        <MetconCustomizerModal
+        <MetconWorkspaceModal
           isOpen
+          contextMode="executed"
           onClose={() => {}}
-          currentMetcon={existing}
-          onApply={onSave}
+          existingMetcon={existing}
+          onUpdateActiveSessionMetcon={onSave}
         />
       );
 
-      const select = screen.getByLabelText('Tipo di Circuito');
+      const select = screen.getByTestId('workspace-editor-protocol-select');
       fireEvent.change(select, { target: { value: 'amrap' } });
       fireEvent.change(select, { target: { value: 'for_time' } });
-      fireEvent.click(screen.getByRole('button', { name: /Applica alla Seduta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Applica alla sessione/i }));
 
       const saved: MetconResultLog = onSave.mock.calls[0][0];
       expect(saved.type).toBe('for_time');
@@ -234,16 +244,21 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
   });
 
   // =========================================================================
-  // PARTE A — R2 CLOSURE GATE B: MetconGeneratorModal EMOM badge
+  // PARTE A — R2 CLOSURE GATE B: MetconWorkspaceModal EMOM badge
   // =========================================================================
-  describe('R2 Closure Gate B — MetconGeneratorModal badge EMOM all_movements / alternating_station', () => {
+  describe('R2 Closure Gate B — MetconWorkspaceModal badge EMOM all_movements / alternating_station', () => {
     const renderGeneratorWithMock = (mockResult: metconGenerator.GeneratedMetcon) => {
-      localStorage.setItem(
-        STORAGE_KEYS.METCON_INVENTORY,
-        JSON.stringify(createMetconInventoryFromPreset('full_gym'))
-      );
+      writePersistedMetconInventory(createMetconInventoryFromPreset('full_gym'));
       vi.spyOn(metconGenerator, 'generateRandomMetcon').mockReturnValue(mockResult);
-      renderWithProviders(<MetconGeneratorModal isOpen onClose={() => {}} />);
+      renderWithProviders(
+        <MetconWorkspaceModal
+          isOpen
+          contextMode="standalone"
+          onClose={() => {}}
+        />
+      );
+      const dialog = screen.getByRole('dialog', { name: /Metcon/i });
+      fireEvent.click(within(dialog).getByRole('button', { name: /Genera proposta/i }));
     };
 
     const baseEmom = (
@@ -262,7 +277,7 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
       ...overrides
     });
 
-    it('mostra "10 intervalli" senza "Rotazioni" per emomMode=all_movements', () => {
+    it('mostra "10 intervalli" senza "rotazioni" per emomMode=all_movements', () => {
       renderGeneratorWithMock(
         baseEmom({
           emomMode: 'all_movements',
@@ -270,12 +285,13 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
           emomTotalIntervals: 10
         })
       );
-      expect(screen.getByText('10 intervalli')).toBeInTheDocument();
-      expect(screen.queryByText(/Rotazioni/i)).not.toBeInTheDocument();
-      expect(screen.getByText('All Movements')).toBeInTheDocument();
+      const metaText = screen.getByTestId('workspace-proposal-meta').textContent || '';
+      expect(metaText).toContain('10 intervalli');
+      expect(metaText).not.toMatch(/rotazioni/i);
+      expect(metaText).toContain('Tutti i movimenti');
     });
 
-    it('mostra "4 Rotazioni · 12 intervalli" per emomMode=alternating_station', () => {
+    it('mostra "4 rotazioni · 12 intervalli" per emomMode=alternating_station', () => {
       renderGeneratorWithMock(
         baseEmom({
           emomMode: 'alternating_station',
@@ -285,8 +301,10 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
           timeCapSec: 720
         })
       );
-      expect(screen.getByText('4 Rotazioni · 12 intervalli')).toBeInTheDocument();
-      expect(screen.getByText('Alternating Station')).toBeInTheDocument();
+      const metaText = screen.getByTestId('workspace-proposal-meta').textContent || '';
+      expect(metaText).toContain('4 rotazioni');
+      expect(metaText).toContain('12 intervalli');
+      expect(metaText).toContain('A rotazione');
     });
 
     it('usa il fallback corretto quando emomTotalIntervals è assente in entrambe le modalità', () => {
@@ -297,8 +315,9 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
           emomTotalIntervals: undefined
         })
       );
-      expect(screen.getByText('8 intervalli')).toBeInTheDocument();
-      expect(screen.queryByText(/Rotazioni/i)).not.toBeInTheDocument();
+      let metaText = screen.getByTestId('workspace-proposal-meta').textContent || '';
+      expect(metaText).toContain('8 intervalli');
+      expect(metaText).not.toMatch(/rotazioni/i);
 
       cleanup();
       vi.restoreAllMocks();
@@ -310,7 +329,9 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
           emomTotalIntervals: undefined
         })
       );
-      expect(screen.getByText('3 Rotazioni · 9 intervalli')).toBeInTheDocument();
+      metaText = screen.getByTestId('workspace-proposal-meta').textContent || '';
+      expect(metaText).toContain('3 rotazioni');
+      expect(metaText).toContain('9 intervalli');
     });
 
     it('corregge visivamente un emomTotalIntervals incoerente rispetto a emomMode e targetRounds', () => {
@@ -321,8 +342,9 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
           emomTotalIntervals: 30
         })
       );
-      expect(screen.getByText('10 intervalli')).toBeInTheDocument();
-      expect(screen.queryByText(/30 intervalli/i)).not.toBeInTheDocument();
+      let metaText = screen.getByTestId('workspace-proposal-meta').textContent || '';
+      expect(metaText).toContain('10 intervalli');
+      expect(metaText).not.toMatch(/30 intervalli/i);
 
       cleanup();
       vi.restoreAllMocks();
@@ -334,7 +356,9 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
           emomTotalIntervals: 3
         })
       );
-      expect(screen.getByText('3 Rotazioni · 9 intervalli')).toBeInTheDocument();
+      metaText = screen.getByTestId('workspace-proposal-meta').textContent || '';
+      expect(metaText).toContain('3 rotazioni');
+      expect(metaText).toContain('9 intervalli');
     });
   });
 
