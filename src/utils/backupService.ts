@@ -1935,6 +1935,16 @@ function validateActiveProgression(value: unknown, path: string): string | null 
         'weeklyDistribution consentito solo per il programma tidow_distribuito'
       );
     }
+    if (
+      !Number.isInteger(value.daysPerWeek) ||
+      (value.daysPerWeek as number) < 1 ||
+      (value.daysPerWeek as number) > 3
+    ) {
+      return failValidation(
+        `${path}.daysPerWeek`,
+        'daysPerWeek deve essere un intero tra 1 e 3 quando weeklyDistribution è specificata'
+      );
+    }
   }
   if (!isFiniteNumber(value.currentWeek) || value.currentWeek < 1 || value.currentWeek > value.totalWeeks) {
     return failValidation(`${path}.currentWeek`, 'currentWeek incoerente rispetto a totalWeeks');

@@ -271,6 +271,13 @@ describe('TIDOW-2 — Resolver centralizzato, validazione percentuali e calcolo 
     expect(resolveEffectiveDayPrescription(dup, dup.weeks[0], 2, 3, 'two_same_third_light')).toBe(
       getDayPrescription(dup.weeks[0], 2)
     );
+    // TIDOW-2-R1: programmi non-Tidow e piani Tidow legacy non subiscono le nuove restrizioni su daysPerWeek
+    expect(resolveEffectiveDayPrescription(dup, dup.weeks[0], 2, 4, 'two_same_third_light')).toBe(
+      getDayPrescription(dup.weeks[0], 2)
+    );
+    expect(resolveEffectiveDayPrescription(tidow, w6, 2, 2.5, undefined)).toBe(
+      getDayPrescription(w6, 2)
+    );
   });
 
   it('applica la riduzione di 5 pp prima della conversione in kg e dell’arrotondamento', () => {
@@ -328,8 +335,13 @@ describe('TIDOW-2 — Resolver centralizzato, validazione percentuali e calcolo 
       resolveEffectiveDayPrescription(tidow, lowPercentWeek, 3, 3, 'two_same_third_light')
     ).toThrow(RangeError);
 
-    // Parametri non validi sul resolver
+    // Parametri non validi sul resolver per Tidow con weeklyDistribution esplicita
     expect(() => resolveEffectiveDayPrescription(tidow, w6, 3, 2, 'two_same_third_light')).toThrow(RangeError);
+    expect(() => resolveEffectiveDayPrescription(tidow, w6, 1, 2.5, 'uniform')).toThrow(RangeError);
+    expect(() =>
+      resolveEffectiveDayPrescription(tidow, w6, 1, 2.5, 'two_same_third_light')
+    ).toThrow(RangeError);
+    expect(() => resolveEffectiveDayPrescription(tidow, w6, 1, 4, 'uniform')).toThrow(RangeError);
     expect(() =>
       resolveEffectiveDayPrescription(tidow, w6, 1, 3, 'invalid' as TidowWeeklyDistribution)
     ).toThrow(RangeError);
@@ -674,5 +686,78 @@ describe('TIDOW-2 — Backup V2 e compatibilità legacy', () => {
     const resNonTidow = validateAndParseBackup(JSON.stringify(nonTidowDist), backupFallbacks);
     expect(resNonTidow.ok).toBe(false);
     if (!resNonTidow.ok) expect(resNonTidow.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('TIDOW-2-R1: preserva i backup legacy con daysPerWeek storici e valida 1–3 interi con weeklyDistribution esplicita', () => {
+    const basePlan = (
+      daysPerWeek: number,
+      weeklyDistribution?: TidowWeeklyDistribution
+    ): ActiveProgressionPlan => ({
+      id: 'prog_bk_r1',
+      approachId: 'tidow_distribuito',
+      approachName: 'Metodo Distribuito (Tidow)',
+      startedAt: '2026-12-01T09:00:00.000Z',
+      totalWeeks: 12,
+      daysPerWeek,
+      ...(weeklyDistribution !== undefined ? { weeklyDistribution } : {}),
+      currentWeek: 1,
+      currentDayInWeek: 1,
+      status: 'active',
+      lifts: [sampleLift],
+      completedSessions: []
+    });
+
+    // Legacy senza weeklyDistribution: accetta valori storici (4 e 2.5) senza nuove restrizioni
+    for (const legacyDays of [4, 2.5]) {
+      const legacyExport = createBackupExport(makeBackupBase(basePlan(legacyDays, undefined)));
+      expect(legacyExport.ok).toBe(true);
+      if (!legacyExport.ok) return;
+
+      const parsedLegacy = validateAndParseBackup(legacyExport.json, backupFallbacks);
+      expect(parsedLegacy.ok).toBe(true);
+      if (!parsedLegacy.ok) return;
+
+      expect(parsedLegacy.payload.backup.data.progressions.activeProgression?.daysPerWeek).toBe(
+        legacyDays
+      );
+      expect(
+        parsedLegacy.payload.backup.data.progressions.activeProgression?.weeklyDistribution
+      ).toBeUndefined();
+    }
+
+    // Tidow con weeklyDistribution esplicita e daysPerWeek non intero (2.5) o > 3 (4): rifiutato
+    for (const dist of ['uniform', 'two_same_third_light'] as const) {
+      const validTemplate = createBackupExport(makeBackupBase(basePlan(3, dist)));
+      expect(validTemplate.ok).toBe(true);
+      if (!validTemplate.ok) return;
+
+      for (const badDays of [2.5, 4]) {
+        const badPayload = JSON.parse(validTemplate.json);
+        badPayload.data.progressions.activeProgression.daysPerWeek = badDays;
+        const parsedBad = validateAndParseBackup(JSON.stringify(badPayload), backupFallbacks);
+        expect(parsedBad.ok).toBe(false);
+        if (!parsedBad.ok) expect(parsedBad.code).toBe('VALIDATION_ERROR');
+      }
+    }
+
+    // Tidow valido con weeklyDistribution esplicita e 1, 2 o 3 sedute: accettato
+    for (const dist of ['uniform', 'two_same_third_light'] as const) {
+      for (const validDays of [1, 2, 3]) {
+        const validExport = createBackupExport(makeBackupBase(basePlan(validDays, dist)));
+        expect(validExport.ok).toBe(true);
+        if (!validExport.ok) return;
+
+        const parsedValid = validateAndParseBackup(validExport.json, backupFallbacks);
+        expect(parsedValid.ok).toBe(true);
+        if (!parsedValid.ok) return;
+
+        expect(parsedValid.payload.backup.data.progressions.activeProgression?.daysPerWeek).toBe(
+          validDays
+        );
+        expect(
+          parsedValid.payload.backup.data.progressions.activeProgression?.weeklyDistribution
+        ).toBe(dist);
+      }
+    }
   });
 });

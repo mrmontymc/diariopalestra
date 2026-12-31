@@ -864,6 +864,11 @@ export function resolveEffectiveDayPrescription(
   if (!program || !week || !Array.isArray(week.days) || week.days.length === 0) {
     throw new RangeError('Prescrizione settimanale non valida o priva di giornate.');
   }
+
+  if (program.id !== 'tidow_distribuito' || weeklyDistribution === undefined) {
+    return getDayPrescription(week, dayInWeek);
+  }
+
   if (typeof dayInWeek !== 'number' || !Number.isInteger(dayInWeek) || dayInWeek < 1) {
     throw new RangeError(`Giorno settimanale non valido: ricevuto ${String(dayInWeek)}`);
   }
@@ -874,10 +879,6 @@ export function resolveEffectiveDayPrescription(
     daysPerWeek > 3
   ) {
     throw new RangeError(`Numero sedute settimanali non valido: ricevuto ${String(daysPerWeek)}`);
-  }
-
-  if (program.id !== 'tidow_distribuito' || weeklyDistribution === undefined) {
-    return getDayPrescription(week, dayInWeek);
   }
 
   if (weeklyDistribution !== 'uniform' && weeklyDistribution !== 'two_same_third_light') {
