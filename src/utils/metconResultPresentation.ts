@@ -290,20 +290,58 @@ export function buildMetconResultPresentation(
       statusKind = 'manual_confirmed';
     } else if (cr.timerOutcome === 'protocol_finished') {
       if (metcon.type === 'emom' || metcon.type === 'tabata') {
-        statusKind = 'awaiting_verification';
-      } else if (metcon.type === 'interval') {
         statusKind =
+          cr.completionState === 'partial' ||
+          cr.evidenceKind === 'objective_incomplete'
+            ? 'partial'
+            : 'awaiting_verification';
+      } else if (metcon.type === 'interval') {
+        if (
+          cr.completionState === 'partial' ||
+          cr.evidenceKind === 'objective_incomplete'
+        ) {
+          statusKind = 'partial';
+        } else if (
+          cr.completionState === 'completed' &&
+          cr.evidenceKind === 'objective_complete' &&
           stationSummary !== null &&
           stationSummary.total > 0 &&
           stationSummary.completed === stationSummary.total
-            ? 'completed'
-            : 'partial';
+        ) {
+          statusKind = 'completed';
+        } else if (
+          cr.completionState === 'unverified' ||
+          cr.evidenceKind === 'insufficient_evidence'
+        ) {
+          statusKind = 'awaiting_verification';
+        } else if (
+          stationSummary !== null &&
+          stationSummary.total > 0 &&
+          (stationSummary.completed > 0 || stationSummary.skipped > 0)
+        ) {
+          statusKind = 'partial';
+        } else {
+          statusKind = 'awaiting_verification';
+        }
       } else if (metcon.type === 'free') {
+        statusKind =
+          cr.completionState === 'unverified' ||
+          cr.evidenceKind === 'insufficient_evidence'
+            ? 'awaiting_verification'
+            : 'partial';
+      } else if (
+        cr.completionState === 'partial' ||
+        cr.evidenceKind === 'objective_incomplete'
+      ) {
         statusKind = 'partial';
-      } else if (cr.completionState === 'partial') {
-        statusKind = 'partial';
-      } else {
+      } else if (
+        cr.completionState === 'completed' &&
+        cr.evidenceKind === 'objective_complete'
+      ) {
         statusKind = 'completed';
+      } else {
+        // Timer completion with `unverified` / `insufficient_evidence` never proves completion.
+        statusKind = 'awaiting_verification';
       }
     } else if (hasProgress) {
       statusKind = 'partial';

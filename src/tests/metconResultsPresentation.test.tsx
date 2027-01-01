@@ -18,6 +18,7 @@ import {
   buildIntervalExecutionPlan,
   createInitialIntervalExecutionState
 } from '../utils/intervalEngine';
+import { resolveCompletionOutcome } from '../utils/metconDomainContracts';
 
 const BASE_TIME = new Date('2027-01-01T12:00:00.000Z').getTime();
 
@@ -533,3 +534,405 @@ describe('METCON-RESULTS-1 — Riepilogo pre-salvataggio, score e storico P0', (
     expect(within(dialog).queryByText(/Metcon/)).toBeNull();
   });
 });
+
+describe('METCON-RESULTS-1-R1 — Evidenza di completamento e ramo protocol_finished', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(BASE_TIME);
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('T1 — AMRAP terminato senza lavoro: stato neutro awaiting_verification, mai completed e mai 100%', () => {
+    const completionRecord = resolveCompletionOutcome({
+      protocolKind: 'amrap',
+      timerOutcome: 'protocol_finished',
+      roundsCompleted: 0,
+      partialReps: 0
+    });
+    expect(completionRecord.completionState).toBe('unverified');
+    expect(completionRecord.evidenceKind).toBe('insufficient_evidence');
+
+    const amrapZeroWork: MetconResultLog = {
+      title: 'AMRAP Vuoto',
+      type: 'amrap',
+      movements: [{ name: 'Burpee', repsOrDist: '10 rip' }],
+      roundsCompleted: 0,
+      partialReps: 0,
+      timeCapSec: 600,
+      elapsedTimeSec: 600,
+      sensations: '',
+      executionStatus: 'completed',
+      completionRecord
+    };
+
+    const historyPres = buildMetconResultPresentation(amrapZeroWork, { context: 'history' });
+    expect(historyPres.statusKind).toBe('awaiting_verification');
+    expect(historyPres.statusLabel).toBe('Timer terminato · da verificare');
+    expect(historyPres.statusTone).toBe('warning');
+    expect(historyPres.forTimeScoreSec).toBeNull();
+    expect(historyPres.roundsText).toBe('0');
+
+    const preSavePres = buildMetconResultPresentation(amrapZeroWork, {
+      context: 'pre_save',
+      nowMs: BASE_TIME
+    });
+    expect(preSavePres.statusKind).toBe('awaiting_verification');
+    expect(preSavePres.statusLabel).toBe('Timer terminato · da verificare');
+
+    const { container } = renderActiveSession(
+      makeSession({
+        id: 'sess-amrap-empty',
+        routineTitle: 'AMRAP Zero Lavoro',
+        completed: false,
+        endTime: undefined,
+        startTime: BASE_TIME - 600_000,
+        metconLog: amrapZeroWork
+      })
+    );
+    const progressBar = container.querySelector('header .bg-emerald-500.h-full') as HTMLElement | null;
+    expect(progressBar).not.toBeNull();
+    expect(progressBar!.style.width).toBe('0%');
+    expect(screen.getByText(/AMRAP · 10:00/)).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: /Termina/i })[0]);
+    const dialog = screen.getByRole('alertdialog');
+    expect(within(dialog).queryByText(/Completato/)).toBeNull();
+    expect(within(dialog).getByText(/Timer terminato · da verificare/)).toBeTruthy();
+
+    cleanup();
+
+    renderHistory([
+      makeSession({
+        id: 'sess-amrap-empty-hist',
+        routineTitle: 'AMRAP Zero Storico',
+        durationSec: 605,
+        metconLog: amrapZeroWork
+      })
+    ]);
+    const card = screen.getByText('AMRAP Zero Storico').closest('article')!;
+    expect(within(card).queryByText('Completato')).toBeNull();
+    expect(within(card).getByText('Timer terminato · da verificare')).toBeTruthy();
+    expect(within(card).getByText('10:00')).toBeTruthy();
+  });
+
+  it('T2 — Caso generico unverified / insufficient_evidence sul ramo protocol_finished non diventa mai completed', () => {
+    const inconsistentAmrap: MetconResultLog = {
+      title: 'AMRAP Incoerente',
+      type: 'amrap',
+      movements: [{ name: 'Air Squat', repsOrDist: '15 rip' }],
+      roundsCompleted: 2,
+      partialReps: 0,
+      timeCapSec: 480,
+      elapsedTimeSec: 480,
+      sensations: '',
+      completionRecord: {
+        timerOutcome: 'protocol_finished',
+        completionState: 'completed',
+        evidenceKind: 'insufficient_evidence',
+        manualConfirmationApplied: false,
+        roundsCompleted: 2,
+        partialReps: 0
+      }
+    };
+    const pres = buildMetconResultPresentation(inconsistentAmrap, { context: 'history' });
+    expect(pres.statusKind).toBe('awaiting_verification');
+    expect(pres.statusKind).not.toBe('completed');
+    expect(pres.statusLabel).toBe('Timer terminato · da verificare');
+  });
+
+  it('T3 — Completamento oggettivo valido resta completed (AMRAP con lavoro, rounds_cap con target raggiunto, interval completo)', () => {
+    const amrapDone: MetconResultLog = {
+      title: 'AMRAP Valido',
+      type: 'amrap',
+      movements: [{ name: 'Push-up', repsOrDist: '10 rip' }],
+      roundsCompleted: 3,
+      partialReps: 4,
+      timeCapSec: 600,
+      elapsedTimeSec: 600,
+      sensations: '',
+      completionRecord: resolveCompletionOutcome({
+        protocolKind: 'amrap',
+        timerOutcome: 'protocol_finished',
+        roundsCompleted: 3,
+        partialReps: 4
+      })
+    };
+    expect(amrapDone.completionRecord?.completionState).toBe('completed');
+    expect(amrapDone.completionRecord?.evidenceKind).toBe('objective_complete');
+    const amrapPres = buildMetconResultPresentation(amrapDone, { context: 'history' });
+    expect(amrapPres.statusKind).toBe('completed');
+    expect(amrapPres.statusLabel).toBe('Completato');
+    expect(amrapPres.roundsText).toBe('3 +4');
+
+    const roundsCapDone: MetconResultLog = {
+      title: 'Rounds Cap Valido',
+      type: 'rounds_cap',
+      movements: [{ name: 'Kettlebell Swing', repsOrDist: '15 rip' }],
+      roundsCompleted: 5,
+      targetRounds: 5,
+      partialReps: 0,
+      timeCapSec: 600,
+      elapsedTimeSec: 540,
+      sensations: '',
+      completionRecord: resolveCompletionOutcome({
+        protocolKind: 'rounds_cap',
+        timerOutcome: 'protocol_finished',
+        roundsCompleted: 5,
+        targetRounds: 5
+      })
+    };
+    const rcPres = buildMetconResultPresentation(roundsCapDone, { context: 'history' });
+    expect(rcPres.statusKind).toBe('completed');
+    expect(rcPres.statusLabel).toBe('Completato');
+    expect(rcPres.roundsText).toBe('5/5');
+  });
+
+  it('T4 — Completamento confermato manualmente resta manual_confirmed distinto da completed', () => {
+    const amrapManual: MetconResultLog = {
+      title: 'AMRAP Confermato',
+      type: 'amrap',
+      movements: [{ name: 'Row', repsOrDist: '200 m' }],
+      roundsCompleted: 0,
+      partialReps: 0,
+      timeCapSec: 600,
+      elapsedTimeSec: 600,
+      sensations: '',
+      completionRecord: resolveCompletionOutcome({
+        protocolKind: 'amrap',
+        timerOutcome: 'protocol_finished',
+        roundsCompleted: 0,
+        partialReps: 0,
+        userConfirmedComplete: true
+      })
+    };
+    expect(amrapManual.completionRecord?.evidenceKind).toBe('user_confirmed');
+    const pres = buildMetconResultPresentation(amrapManual, { context: 'history' });
+    expect(pres.statusKind).toBe('manual_confirmed');
+    expect(pres.statusLabel).toBe('Confermato manualmente');
+    expect(pres.statusTone).toBe('info');
+  });
+
+  it('T5 — Risultato parziale con evidenza valida resta partial', () => {
+    const roundsCapPartial: MetconResultLog = {
+      title: 'Rounds Cap Parziale',
+      type: 'rounds_cap',
+      movements: [{ name: 'Air Squat', repsOrDist: '20 rip' }],
+      roundsCompleted: 3,
+      targetRounds: 5,
+      partialReps: 0,
+      timeCapSec: 600,
+      elapsedTimeSec: 600,
+      sensations: '',
+      completionRecord: resolveCompletionOutcome({
+        protocolKind: 'rounds_cap',
+        timerOutcome: 'protocol_finished',
+        roundsCompleted: 3,
+        targetRounds: 5
+      })
+    };
+    expect(roundsCapPartial.completionRecord?.completionState).toBe('partial');
+    const rcPres = buildMetconResultPresentation(roundsCapPartial, { context: 'history' });
+    expect(rcPres.statusKind).toBe('partial');
+    expect(rcPres.statusLabel).toBe('Parziale');
+
+    const emomPartial: MetconResultLog = {
+      title: 'EMOM Parziale',
+      type: 'emom',
+      movements: [{ name: 'Burpee', repsOrDist: '8 rip' }],
+      roundsCompleted: 4,
+      partialReps: 0,
+      elapsedTimeSec: 360,
+      sensations: '',
+      completionRecord: resolveCompletionOutcome({
+        protocolKind: 'emom',
+        timerOutcome: 'protocol_finished',
+        roundsCompleted: 4,
+        missingVolumeKnown: true
+      })
+    };
+    expect(emomPartial.completionRecord?.completionState).toBe('partial');
+    const emomPres = buildMetconResultPresentation(emomPartial, { context: 'history' });
+    expect(emomPres.statusKind).toBe('partial');
+    expect(emomPres.statusLabel).toBe('Parziale');
+  });
+
+  it('T6 — Altri protocolli con protocol_finished ed evidenza insufficiente non vengono mai classificati completed', () => {
+    // rounds_cap without targetRounds -> resolveCompletionOutcome returns unverified / insufficient_evidence
+    const rcUnverifiedRec = resolveCompletionOutcome({
+      protocolKind: 'rounds_cap',
+      timerOutcome: 'protocol_finished',
+      roundsCompleted: 2
+    });
+    expect(rcUnverifiedRec.completionState).toBe('unverified');
+    expect(rcUnverifiedRec.evidenceKind).toBe('insufficient_evidence');
+    const rcPres = buildMetconResultPresentation(
+      {
+        title: 'Rounds Cap Senza Target',
+        type: 'rounds_cap',
+        movements: [{ name: 'Push-up', repsOrDist: '10 rip' }],
+        roundsCompleted: 2,
+        partialReps: 0,
+        timeCapSec: 600,
+        elapsedTimeSec: 600,
+        sensations: '',
+        completionRecord: rcUnverifiedRec
+      },
+      { context: 'history' }
+    );
+    expect(rcPres.statusKind).toBe('awaiting_verification');
+    expect(rcPres.statusLabel).toBe('Timer terminato · da verificare');
+
+    // interval without stationResults -> unverified / insufficient_evidence (not completed, not falsely partial)
+    const intervalUnverifiedRec = resolveCompletionOutcome({
+      protocolKind: 'interval',
+      timerOutcome: 'protocol_finished'
+    });
+    expect(intervalUnverifiedRec.completionState).toBe('unverified');
+    expect(intervalUnverifiedRec.evidenceKind).toBe('insufficient_evidence');
+    const intervalPres = buildMetconResultPresentation(
+      {
+        title: 'Interval Senza Stazioni',
+        type: 'interval',
+        movements: [{ name: 'Row', repsOrDist: '30s' }],
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 120,
+        sensations: '',
+        completionRecord: intervalUnverifiedRec
+      },
+      { context: 'history' }
+    );
+    expect(intervalPres.statusKind).toBe('awaiting_verification');
+    expect(intervalPres.statusLabel).toBe('Timer terminato · da verificare');
+
+    // free with unverified / insufficient_evidence -> awaiting_verification (not falsely partial/completed)
+    const freeUnverifiedRec = resolveCompletionOutcome({
+      protocolKind: 'free',
+      timerOutcome: 'protocol_finished',
+      roundsCompleted: 0
+    });
+    expect(freeUnverifiedRec.completionState).toBe('unverified');
+    const freePres = buildMetconResultPresentation(
+      {
+        title: 'Libero Non Verificato',
+        type: 'free',
+        movements: [{ name: 'Air Squat', repsOrDist: '10 rip' }],
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 180,
+        sensations: '',
+        completionRecord: freeUnverifiedRec
+      },
+      { context: 'history' }
+    );
+    expect(freePres.statusKind).toBe('awaiting_verification');
+
+    // emom / tabata with unverified / insufficient_evidence -> awaiting_verification
+    const emomUnverified = buildMetconResultPresentation(
+      {
+        title: 'EMOM Terminato',
+        type: 'emom',
+        movements: [{ name: 'Kettlebell Swing', repsOrDist: '12 rip' }],
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 600,
+        sensations: '',
+        completionRecord: resolveCompletionOutcome({
+          protocolKind: 'emom',
+          timerOutcome: 'protocol_finished',
+          roundsCompleted: 0
+        })
+      },
+      { context: 'history' }
+    );
+    expect(emomUnverified.statusKind).toBe('awaiting_verification');
+
+    const tabataUnverified = buildMetconResultPresentation(
+      {
+        title: 'Tabata Terminato',
+        type: 'tabata',
+        movements: [{ name: 'Burpee', repsOrDist: '20s' }],
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 240,
+        sensations: '',
+        completionRecord: resolveCompletionOutcome({
+          protocolKind: 'tabata',
+          timerOutcome: 'protocol_finished',
+          roundsCompleted: 0
+        })
+      },
+      { context: 'history' }
+    );
+    expect(tabataUnverified.statusKind).toBe('awaiting_verification');
+
+    // interval with completed stationResults but inconsistent completionRecord -> awaiting_verification
+    const intervalInconsistent = buildMetconResultPresentation(
+      {
+        title: 'Interval Incoerente',
+        type: 'interval',
+        movements: [{ name: 'Row', repsOrDist: '30s' }],
+        roundsCompleted: 1,
+        partialReps: 0,
+        elapsedTimeSec: 30,
+        sensations: '',
+        completionRecord: {
+          timerOutcome: 'protocol_finished',
+          completionState: 'unverified',
+          evidenceKind: 'insufficient_evidence',
+          manualConfirmationApplied: false,
+          stationResults: [
+            {
+              stepIndex: 0,
+              stationId: 'st_1',
+              stationOrder: 0,
+              roundNumber: 1,
+              stationRepetition: 1,
+              totalStationRepetitions: 1,
+              completionTrigger: 'duration',
+              status: 'completed_by_timer'
+            }
+          ]
+        }
+      },
+      { context: 'history' }
+    );
+    expect(intervalInconsistent.statusKind).toBe('awaiting_verification');
+  });
+
+  it('T7 — Regressioni legacy: record senza completionRecord o incompleti restano prudenti', () => {
+    const legacyAmrapZero: MetconResultLog = {
+      title: 'AMRAP Legacy Vuoto',
+      type: 'amrap',
+      movements: [{ name: 'Burpee', repsOrDist: '10 rip' }],
+      roundsCompleted: 0,
+      partialReps: 0,
+      elapsedTimeSec: 0,
+      sensations: ''
+    };
+    const zeroPres = buildMetconResultPresentation(legacyAmrapZero, { context: 'history' });
+    expect(zeroPres.statusKind).toBe('undetermined');
+    expect(zeroPres.statusLabel).toBeNull();
+    expect(zeroPres.explicitTimeCapSec).toBeNull();
+
+    const legacyRoundsCap: MetconResultLog = {
+      title: 'Rounds Cap Legacy',
+      type: 'rounds_cap',
+      movements: [{ name: 'Air Squat', repsOrDist: '15 rip' }],
+      roundsCompleted: 2,
+      partialReps: 0,
+      elapsedTimeSec: 300,
+      sensations: ''
+    };
+    const rcLegacyPres = buildMetconResultPresentation(legacyRoundsCap, { context: 'history' });
+    expect(rcLegacyPres.statusKind).toBe('partial');
+    expect(rcLegacyPres.explicitTimeCapSec).toBeNull();
+    expect(rcLegacyPres.forTimeScoreSec).toBeNull();
+  });
+});
+
