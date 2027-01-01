@@ -36,6 +36,7 @@ import type {
   WorkoutRoutine
 } from '../types/workout';
 import type { MetconIntervalSequenceSpec } from '../types/metconDomain';
+import { hasIntervalExecutionProgress } from './intervalEngine';
 import { normalizeMetconUserInventory } from './metconInventory';
 import {
   TABATA_CYCLE_SEC,
@@ -788,15 +789,43 @@ export function hasMetconExecutionEvidence(metcon?: MetconResultLog): boolean {
   ) {
     return true;
   }
-  if (
-    metcon.intervalState &&
-    (metcon.intervalState.stationResults.length > 0 ||
-      metcon.intervalState.cursorIndex > 0 ||
-      metcon.intervalState.phase === 'completed' ||
-      metcon.intervalState.phase === 'work' ||
-      metcon.intervalState.phase === 'rest')
-  ) {
-    return true;
+  if (metcon.intervalState) {
+    const intervalState = metcon.intervalState;
+    const normalizedStartedAtMs =
+      typeof intervalState.phaseStartedAtMs === 'number' &&
+      Number.isFinite(intervalState.phaseStartedAtMs) &&
+      intervalState.phaseStartedAtMs > 0
+        ? intervalState.phaseStartedAtMs
+        : undefined;
+    const candidateState =
+      normalizedStartedAtMs === intervalState.phaseStartedAtMs
+        ? intervalState
+        : { ...intervalState, phaseStartedAtMs: normalizedStartedAtMs };
+
+    if (hasIntervalExecutionProgress(candidateState)) {
+      return true;
+    }
+    if (
+      typeof intervalState.totalRestSecExecuted === 'number' &&
+      Number.isFinite(intervalState.totalRestSecExecuted) &&
+      intervalState.totalRestSecExecuted > 0
+    ) {
+      return true;
+    }
+    if (
+      Array.isArray(intervalState.stationResults) &&
+      intervalState.stationResults.some(
+        sr =>
+          (typeof sr.actualWorkSec === 'number' &&
+            Number.isFinite(sr.actualWorkSec) &&
+            sr.actualWorkSec > 0) ||
+          (typeof sr.completedAtMs === 'number' &&
+            Number.isFinite(sr.completedAtMs) &&
+            sr.completedAtMs > 0)
+      )
+    ) {
+      return true;
+    }
   }
   return false;
 }

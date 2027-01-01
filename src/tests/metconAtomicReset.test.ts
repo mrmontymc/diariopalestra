@@ -5,8 +5,18 @@ import type {
   MetconResultLog
 } from '../types/workout';
 import type {
+  MetconIntervalExecutionState,
   MetconIntervalSequenceSpec
 } from '../types/metconDomain';
+import {
+  advanceIntervalStateByTime,
+  buildIntervalExecutionPlan,
+  confirmPrescriptionStation,
+  createInitialIntervalExecutionState,
+  pauseIntervalState,
+  resetIntervalState,
+  startOrResumeIntervalState
+} from '../utils/intervalEngine';
 import {
   hasMetconExecutionEvidence
 } from '../utils/metconContextLifecycle';
@@ -825,6 +835,424 @@ describe('IRONTRACK / METCON — FASE 1: Reset atomico alla riconfigurazione', (
       expect(rehydrated.executionStatus).toBe('planned');
       expect(resolveMetconExecutionStatus(rehydrated)).toBe('planned');
       expect(resolveMetconElapsedSec(rehydrated)).toBe(0);
+    });
+  });
+
+  describe('6. METCON-RESET-ATOMIC-1-R1: Evidenze di esecuzione INTERVAL (stato iniziale vs progresso reale)', () => {
+    function makeValidTimedIntervalSequence(): MetconIntervalSequenceSpec {
+      return {
+        repeatMode: 'full_sequence',
+        rounds: 3,
+        restMode: 'after_each_station',
+        stations: [
+          {
+            id: 'st_1',
+            order: 0,
+            label: 'Stazione 1',
+            completionTrigger: 'duration',
+            workSec: 40,
+            restAfterSec: 20,
+            movements: [
+              makeMovement({
+                variantId: 'vogatore_metcon',
+                name: 'Vogatore',
+                repsOrDist: '40s',
+                prescriptionUnit: 'secondi',
+                repsNum: undefined,
+                durationSec: 40
+              })
+            ]
+          }
+        ]
+      };
+    }
+
+    function makePrescriptionIntervalSequence(): MetconIntervalSequenceSpec {
+      return {
+        repeatMode: 'full_sequence',
+        rounds: 2,
+        restMode: 'after_each_station',
+        stations: [
+          {
+            id: 'st_rx_1',
+            order: 0,
+            label: 'Stazione Rx',
+            completionTrigger: 'prescription',
+            restAfterSec: 15,
+            movements: [makeMovement({ name: 'Burpee', repsOrDist: '10 rip', repsNum: 10 })]
+          }
+        ]
+      };
+    }
+
+    function makeIntervalLog(
+      seq: MetconIntervalSequenceSpec,
+      intervalState: MetconIntervalExecutionState
+    ): MetconResultLog {
+      return {
+        title: 'Interval Test',
+        type: 'interval',
+        movements: seq.stations.flatMap(s => s.movements),
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 0,
+        sensations: '',
+        executionStatus: 'planned',
+        intervalSequence: seq,
+        intervalState
+      };
+    }
+
+    function makeBuiltPlan(seq: MetconIntervalSequenceSpec) {
+      const planRes = buildIntervalExecutionPlan(seq);
+      if (!planRes.ok) {
+        throw new Error(`Impossibile costruire il piano INTERVAL: ${planRes.error}`);
+      }
+      return planRes.value;
+    }
+
+    it('1. createInitialIntervalExecutionState() su sequenza temporizzata non produce evidenza', () => {
+      const seq = makeValidTimedIntervalSequence();
+      const plan = makeBuiltPlan(seq);
+      const initialState = createInitialIntervalExecutionState(plan);
+
+      expect(initialState.cursorIndex).toBe(0);
+      expect(initialState.phase).toBe('work');
+      expect(initialState.phaseStartedAtMs).toBeUndefined();
+      expect(hasMetconExecutionEvidence(makeIntervalLog(seq, initialState))).toBe(false);
+    });
+
+    it('2. resetIntervalState() su sequenza temporizzata non produce evidenza', () => {
+      const seq = makeValidTimedIntervalSequence();
+      const resetState = resetIntervalState(seq);
+      expect(resetState).not.toBeNull();
+
+      expect(hasMetconExecutionEvidence(makeIntervalLog(seq, resetState!))).toBe(false);
+    });
+
+    it('3. stato iniziale con phase work, cursorIndex 0 e senza timestamp non produce evidenza', () => {
+      const seq = makeValidTimedIntervalSequence();
+      const plan = makeBuiltPlan(seq);
+      const base = createInitialIntervalExecutionState(plan);
+      const workInitial: MetconIntervalExecutionState = {
+        ...base,
+        phase: 'work',
+        cursorIndex: 0,
+        phaseDurationSec: 40,
+        phaseRemainingSec: 40,
+        phaseStartedAtMs: undefined,
+        totalRestSecExecuted: 0
+      };
+
+      expect(hasMetconExecutionEvidence(makeIntervalLog(seq, workInitial))).toBe(false);
+    });
+
+    it('4. stato iniziale con phase rest, cursorIndex 0 e senza timestamp non produce evidenza', () => {
+      const seq = makeValidTimedIntervalSequence();
+      const plan = makeBuiltPlan(seq);
+      const base = createInitialIntervalExecutionState(plan);
+      const restInitial: MetconIntervalExecutionState = {
+        ...base,
+        phase: 'rest',
+        cursorIndex: 0,
+        phaseDurationSec: 20,
+        phaseRemainingSec: 20,
+        phaseStartedAtMs: undefined,
+        totalRestSecExecuted: 0
+      };
+
+      expect(hasMetconExecutionEvidence(makeIntervalLog(seq, restInitial))).toBe(false);
+    });
+
+    it('5. stato iniziale con stationResults popolato ma tutte le stazioni pending non produce evidenza', () => {
+      const seq = makeValidTimedIntervalSequence();
+      const plan = makeBuiltPlan(seq);
+      const initialState = createInitialIntervalExecutionState(plan);
+
+      expect(initialState.stationResults.length).toBeGreaterThan(0);
+      expect(initialState.stationResults.every(sr => sr.status === 'pending')).toBe(true);
+      expect(hasMetconExecutionEvidence(makeIntervalLog(seq, initialState))).toBe(false);
+
+      // Verifica anche che phaseStartedAtMs non valido (0, -1, NaN) non crei falsi positivi
+      for (const badTs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+        expect(
+          hasMetconExecutionEvidence(
+            makeIntervalLog(seq, { ...initialState, phaseStartedAtMs: badTs })
+          )
+        ).toBe(false);
+      }
+
+      // Verifica anche stato iniziale awaiting_prescription non avviato
+      const rxSeq = makePrescriptionIntervalSequence();
+      const rxInitial = createInitialIntervalExecutionState(makeBuiltPlan(rxSeq));
+      expect(rxInitial.phase).toBe('awaiting_prescription');
+      expect(hasMetconExecutionEvidence(makeIntervalLog(rxSeq, rxInitial))).toBe(false);
+    });
+
+    it('6. INTERVAL avviato con phaseStartedAtMs valido produce evidenza', () => {
+      const seq = makeValidTimedIntervalSequence();
+      const plan = makeBuiltPlan(seq);
+      const initialState = createInitialIntervalExecutionState(plan);
+      const startedState = startOrResumeIntervalState(plan, initialState, 1_700_000_000_000);
+
+      expect(startedState.phaseStartedAtMs).toBe(1_700_000_000_000);
+      expect(hasMetconExecutionEvidence(makeIntervalLog(seq, startedState))).toBe(true);
+    });
+
+    it('7. INTERVAL con cursorIndex > 0 produce evidenza', () => {
+      const seq = makeValidTimedIntervalSequence();
+      const plan = makeBuiltPlan(seq);
+      const initialState = createInitialIntervalExecutionState(plan);
+      const advancedCursorState: MetconIntervalExecutionState = {
+        ...initialState,
+        cursorIndex: 1,
+        phase: 'rest',
+        phaseDurationSec: 20,
+        phaseRemainingSec: 20,
+        phaseStartedAtMs: undefined
+      };
+
+      expect(hasMetconExecutionEvidence(makeIntervalLog(seq, advancedCursorState))).toBe(true);
+    });
+
+    it('8. INTERVAL con stazione completata manualmente (confirmed_manual) produce evidenza', () => {
+      const seq = makePrescriptionIntervalSequence();
+      const plan = makeBuiltPlan(seq);
+      const initialState = createInitialIntervalExecutionState(plan);
+      const confirmedState = confirmPrescriptionStation(
+        plan,
+        initialState,
+        1_700_000_010_000,
+        false
+      );
+
+      expect(confirmedState.stationResults[0].status).toBe('confirmed_manual');
+      expect(hasMetconExecutionEvidence(makeIntervalLog(seq, confirmedState))).toBe(true);
+    });
+
+    it('9. INTERVAL con stazione completata dal timer (completed_by_timer) produce evidenza', () => {
+      const seq = makeValidTimedIntervalSequence();
+      const plan = makeBuiltPlan(seq);
+      const startMs = 1_700_000_000_000;
+      const startedState = startOrResumeIntervalState(
+        plan,
+        createInitialIntervalExecutionState(plan),
+        startMs
+      );
+      const afterWork = advanceIntervalStateByTime(plan, startedState, startMs + 40_000);
+
+      expect(afterWork.stationResults[0].status).toBe('completed_by_timer');
+      expect(hasMetconExecutionEvidence(makeIntervalLog(seq, afterWork))).toBe(true);
+    });
+
+    it('10. INTERVAL completato (phase completed) produce evidenza', () => {
+      const seq = makeValidTimedIntervalSequence();
+      const plan = makeBuiltPlan(seq);
+      const startMs = 1_700_000_000_000;
+      const startedState = startOrResumeIntervalState(
+        plan,
+        createInitialIntervalExecutionState(plan),
+        startMs
+      );
+      const completedState = advanceIntervalStateByTime(plan, startedState, startMs + 600_000);
+
+      expect(completedState.phase).toBe('completed');
+      expect(hasMetconExecutionEvidence(makeIntervalLog(seq, completedState))).toBe(true);
+    });
+
+    it('11. INTERVAL interrotto dopo progresso reale produce evidenza', () => {
+      const seq = makeValidTimedIntervalSequence();
+      const plan = makeBuiltPlan(seq);
+      const startMs = 1_700_000_000_000;
+      const startedState = startOrResumeIntervalState(
+        plan,
+        createInitialIntervalExecutionState(plan),
+        startMs
+      );
+      const pausedState = pauseIntervalState(plan, startedState, startMs + 12_000);
+
+      expect(pausedState.cursorIndex).toBe(0);
+      expect(pausedState.phaseStartedAtMs).toBeUndefined();
+      expect(pausedState.phaseRemainingSec).toBeLessThan(pausedState.phaseDurationSec!);
+      expect(pausedState.stationResults.every(sr => sr.status === 'pending')).toBe(true);
+
+      // Evidenza rilevata solo dal progresso parziale in pausa (phaseRemainingSec < phaseDurationSec)
+      expect(hasMetconExecutionEvidence(makeIntervalLog(seq, pausedState))).toBe(true);
+
+      // Evidenza rilevata anche con completionRecord interrupted
+      const interruptedLog: MetconResultLog = {
+        ...makeIntervalLog(seq, pausedState),
+        completionRecord: {
+          timerOutcome: 'interrupted',
+          completionState: 'partial',
+          evidenceKind: 'objective_incomplete',
+          manualConfirmationApplied: false,
+          roundsCompleted: 0,
+          partialReps: 0
+        }
+      };
+      expect(hasMetconExecutionEvidence(interruptedLog)).toBe(true);
+    });
+
+    it('rileva evidenza anche da totalRestSecExecuted, actualWorkSec e completedAtMs finiti e positivi', () => {
+      const seq = makeValidTimedIntervalSequence();
+      const base = createInitialIntervalExecutionState(makeBuiltPlan(seq));
+
+      expect(
+        hasMetconExecutionEvidence(
+          makeIntervalLog(seq, { ...base, totalRestSecExecuted: 5 })
+        )
+      ).toBe(true);
+
+      expect(
+        hasMetconExecutionEvidence(
+          makeIntervalLog(seq, {
+            ...base,
+            stationResults: base.stationResults.map((sr, i) =>
+              i === 0 ? { ...sr, actualWorkSec: 15 } : sr
+            )
+          })
+        )
+      ).toBe(true);
+
+      expect(
+        hasMetconExecutionEvidence(
+          makeIntervalLog(seq, {
+            ...base,
+            stationResults: base.stationResults.map((sr, i) =>
+              i === 0 ? { ...sr, completedAtMs: 1_700_000_001_000 } : sr
+            )
+          })
+        )
+      ).toBe(true);
+    });
+
+    it('12. riconfigurare un INTERVAL iniziale mai avviato in AMRAP non restituisce execution_evidence_protected', () => {
+      const seq = makeValidTimedIntervalSequence();
+      const initialState = createInitialIntervalExecutionState(makeBuiltPlan(seq));
+      const unstartedInterval = makeIntervalLog(seq, initialState);
+
+      const amrapDraft: MetconResultLog = {
+        title: 'Nuovo AMRAP',
+        type: 'amrap',
+        movements: [makeMovement()],
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 0,
+        sensations: '',
+        timeCapSec: 600,
+        executionStatus: 'planned'
+      };
+
+      const update = vi.fn();
+      const res = applyExecutedSessionMetcon({
+        currentSessionMetcon: unstartedInterval,
+        draft: amrapDraft,
+        sourceAction: 'replace',
+        draftOrigin: 'generated',
+        confirmOverwriteExecutionEvidence: false,
+        callbacks: { updateActiveSessionMetcon: update }
+      });
+
+      expect(res.ok).toBe(true);
+      expect(update).toHaveBeenCalledTimes(1);
+      const applied = update.mock.calls[0][0] as MetconResultLog;
+      expect(applied.type).toBe('amrap');
+      expect(applied.elapsedTimeSec).toBe(0);
+      expect(applied.executionStatus).toBe('planned');
+      expect(applied.intervalSequence).toBeUndefined();
+      expect(applied.intervalState).toBeUndefined();
+    });
+
+    it('13. riconfigurare un INTERVAL con progresso reale in AMRAP senza conferma restituisce execution_evidence_protected', () => {
+      const seq = makeValidTimedIntervalSequence();
+      const plan = makeBuiltPlan(seq);
+      const startMs = 1_700_000_000_000;
+      const startedState = startOrResumeIntervalState(
+        plan,
+        createInitialIntervalExecutionState(plan),
+        startMs
+      );
+      const pausedWithProgress = pauseIntervalState(plan, startedState, startMs + 10_000);
+      const activeInterval = makeIntervalLog(seq, pausedWithProgress);
+
+      const amrapDraft: MetconResultLog = {
+        title: 'Nuovo AMRAP',
+        type: 'amrap',
+        movements: [makeMovement()],
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 0,
+        sensations: '',
+        timeCapSec: 600,
+        executionStatus: 'planned'
+      };
+
+      const update = vi.fn();
+      const res = applyExecutedSessionMetcon({
+        currentSessionMetcon: activeInterval,
+        draft: amrapDraft,
+        sourceAction: 'replace',
+        draftOrigin: 'generated',
+        confirmOverwriteExecutionEvidence: false,
+        callbacks: { updateActiveSessionMetcon: update }
+      });
+
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.code).toBe('execution_evidence_protected');
+      }
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('14. riconfigurare un INTERVAL con progresso reale in AMRAP con conferma esplicita applica stato AMRAP pulito', () => {
+      const seq = makeValidTimedIntervalSequence();
+      const plan = makeBuiltPlan(seq);
+      const startMs = 1_700_000_000_000;
+      const startedState = startOrResumeIntervalState(
+        plan,
+        createInitialIntervalExecutionState(plan),
+        startMs
+      );
+      const pausedWithProgress = pauseIntervalState(plan, startedState, startMs + 10_000);
+      const activeInterval = makeIntervalLog(seq, pausedWithProgress);
+
+      const amrapDraft: MetconResultLog = {
+        title: 'Nuovo AMRAP',
+        type: 'amrap',
+        movements: [makeMovement()],
+        roundsCompleted: 0,
+        partialReps: 0,
+        elapsedTimeSec: 0,
+        sensations: '',
+        timeCapSec: 600,
+        executionStatus: 'planned'
+      };
+
+      const update = vi.fn();
+      const res = applyExecutedSessionMetcon({
+        currentSessionMetcon: activeInterval,
+        draft: amrapDraft,
+        sourceAction: 'replace',
+        draftOrigin: 'generated',
+        confirmOverwriteExecutionEvidence: true,
+        callbacks: { updateActiveSessionMetcon: update }
+      });
+
+      expect(res.ok).toBe(true);
+      expect(update).toHaveBeenCalledTimes(1);
+      const applied = update.mock.calls[0][0] as MetconResultLog;
+      expect(applied.type).toBe('amrap');
+      expect(applied.elapsedTimeSec).toBe(0);
+      expect(applied.roundsCompleted).toBe(0);
+      expect(applied.partialReps).toBe(0);
+      expect(applied.sensations).toBe('');
+      expect(applied.executionStatus).toBe('planned');
+      expect(applied.activeTimerStartedAt).toBeUndefined();
+      expect(applied.completionRecord).toBeUndefined();
+      expect(applied.finishedBeforeCap).toBeUndefined();
+      expect(applied.intervalSequence).toBeUndefined();
+      expect(applied.intervalState).toBeUndefined();
     });
   });
 });
