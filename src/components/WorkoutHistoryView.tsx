@@ -18,6 +18,10 @@ import { ConfirmDialog } from './ui/ConfirmDialog';
 import { ModalCloseButton, ModalShell } from './ui/ModalShell';
 import { formatMetconMovementMeta } from '../utils/metconTiming';
 import {
+  buildMetconResultPresentation,
+  type MetconDisplayStatusTone
+} from '../utils/metconResultPresentation';
+import {
   ExerciseTypeFilterOption,
   generateWorkoutStatisticsPdf,
   getIntervalMetconStationMetrics,
@@ -133,6 +137,13 @@ const formatCompactZoneTime = (seconds: number): string => {
   const secs = Math.floor(seconds % 60);
   if (mins === 0) return `${secs}s`;
   return secs > 0 ? `${mins}m${secs < 10 ? '0' : ''}${secs}s` : `${mins}m`;
+};
+
+const METCON_STATUS_TEXT_CLASSES: Record<MetconDisplayStatusTone, string> = {
+  success: 'text-emerald-400',
+  info: 'text-sky-300',
+  warning: 'text-amber-400',
+  neutral: 'text-zinc-400'
 };
 
 export const WorkoutHistoryView: React.FC = () => {
@@ -1168,6 +1179,12 @@ export const WorkoutHistoryView: React.FC = () => {
 
                     const hasExecutedCardio = isExecutedCardioLog(log.cardioLog);
                     const hasExecutedMetcon = isExecutedMetconLog(log.metconLog);
+                    const metconPresentation =
+                      hasExecutedMetcon && log.metconLog
+                        ? buildMetconResultPresentation(log.metconLog, {
+                            context: 'history'
+                          })
+                        : null;
                     const isPureCardio =
                       log.exerciseLogs.length === 0 && hasExecutedCardio && !hasExecutedMetcon;
                     const isPureMetcon =
@@ -1344,52 +1361,62 @@ export const WorkoutHistoryView: React.FC = () => {
                                 ) : null}
                               </div>
                             </>
-                          ) : isPureMetcon && hasExecutedMetcon && log.metconLog ? (
+                          ) : isPureMetcon && hasExecutedMetcon && log.metconLog && metconPresentation ? (
                             <>
                               <div className="px-3 py-2.5 text-center">
-                                <div className="text-[11px] text-zinc-500">Durata</div>
-                                <div className="text-sm font-semibold text-white tabular-nums mt-0.5">
-                                  {formatSecsToDuration(log.durationSec)}
+                                <div className="text-[11px] text-zinc-500">
+                                  {metconPresentation.formattedForTimeScore !== null
+                                    ? 'Score'
+                                    : 'Tempo Metcon'}
+                                </div>
+                                <div
+                                  className={`text-sm font-semibold tabular-nums mt-0.5 ${
+                                    metconPresentation.formattedForTimeScore !== null
+                                      ? 'text-emerald-400'
+                                      : metconPresentation.formattedElapsed !== null
+                                      ? 'text-white'
+                                      : 'text-zinc-500'
+                                  }`}
+                                >
+                                  {metconPresentation.formattedForTimeScore ??
+                                    metconPresentation.formattedElapsed ??
+                                    '—'}
                                 </div>
                               </div>
-                              {log.metconLog.type === 'interval' ? (
-                                <div className="px-3 py-2.5 text-center">
-                                  <div className="text-[11px] text-zinc-500">Stazioni</div>
-                                  {(() => {
-                                    const mStats = getIntervalMetconStationMetrics(log.metconLog);
-                                    if (!mStats) {
-                                      return (
-                                        <div className="text-sm font-semibold text-amber-400 tabular-nums mt-0.5">
-                                          —
-                                        </div>
-                                      );
-                                    }
-                                    return (
-                                      <div className="text-sm font-semibold text-amber-400 tabular-nums mt-0.5">
-                                        {mStats.completedCount}/{mStats.totalCount}
-                                        {mStats.skippedCount > 0 ? (
-                                          <span className="text-[10px] text-zinc-400 font-normal ml-1">
-                                            ({mStats.skippedCount} salt.)
-                                          </span>
-                                        ) : null}
-                                      </div>
-                                    );
-                                  })()}
+                              <div className="px-3 py-2.5 text-center">
+                                <div className="text-[11px] text-zinc-500">
+                                  {metconPresentation.roundsLabel}
                                 </div>
-                              ) : (
-                                <div className="px-3 py-2.5 text-center">
-                                  <div className="text-[11px] text-zinc-500">Giri chiusi</div>
-                                  <div className="text-sm font-semibold text-amber-400 tabular-nums mt-0.5">
-                                    {log.metconLog.roundsCompleted}
-                                    {log.metconLog.partialReps > 0 ? ` +${log.metconLog.partialReps}` : ''}
-                                  </div>
+                                <div className="text-sm font-semibold text-amber-400 tabular-nums mt-0.5">
+                                  {metconPresentation.stationSummary ? (
+                                    <>
+                                      {metconPresentation.stationSummary.completed}/
+                                      {metconPresentation.stationSummary.total}
+                                      {metconPresentation.stationSummary.skipped > 0 ? (
+                                        <span className="text-[10px] text-zinc-400 font-normal ml-1">
+                                          ({metconPresentation.stationSummary.skipped} salt.)
+                                        </span>
+                                      ) : null}
+                                    </>
+                                  ) : (
+                                    metconPresentation.roundsText ?? '—'
+                                  )}
                                 </div>
-                              )}
+                              </div>
                               <div className="px-3 py-2.5 text-center">
                                 <div className="text-[11px] text-zinc-500">Formato</div>
-                                <div className="text-sm font-semibold text-zinc-200 uppercase truncate mt-0.5">
-                                  {log.metconLog.type.replace('_', ' ')}
+                                <div className="text-sm font-semibold text-zinc-200 truncate mt-0.5">
+                                  {metconPresentation.protocolLabel}
                                 </div>
+                                {metconPresentation.statusLabel && (
+                                  <div
+                                    className={`text-[10px] truncate ${
+                                      METCON_STATUS_TEXT_CLASSES[metconPresentation.statusTone]
+                                    }`}
+                                  >
+                                    {metconPresentation.statusLabel}
+                                  </div>
+                                )}
                               </div>
                             </>
                           ) : (
@@ -1821,60 +1848,122 @@ export const WorkoutHistoryView: React.FC = () => {
                             )}
 
                             {/* Metcon Details */}
-                            {hasExecutedMetcon && log.metconLog && (
-                              <div className="px-4 py-3 space-y-2">
+                            {hasExecutedMetcon && log.metconLog && metconPresentation && (
+                              <div className="px-4 py-3 space-y-2.5">
                                 <div className="flex items-baseline justify-between gap-2">
                                   <span className="text-xs font-semibold text-amber-400 truncate">
                                     Metcon · {log.metconLog.title}
                                   </span>
-                                  <span className="text-xs font-mono text-zinc-300 shrink-0 tabular-nums">
-                                    {log.metconLog.type === 'interval'
-                                      ? (() => {
-                                          const results =
-                                            log.metconLog.intervalState?.stationResults ??
-                                            log.metconLog.completionRecord?.stationResults;
-                                          if (!results || results.length === 0) {
-                                            return 'INTERVAL';
-                                          }
-                                          const done = results.filter(
-                                            s =>
-                                              s.status === 'completed_by_timer' ||
-                                              s.status === 'confirmed_manual'
-                                          ).length;
-                                          const skipped = results.filter(
-                                            s => s.status === 'skipped'
-                                          ).length;
-                                          return `${done}/${results.length} stazioni${
-                                            skipped > 0 ? ` · ${skipped} saltate` : ''
-                                          }`;
-                                        })()
-                                      : `${log.metconLog.roundsCompleted} giri${
-                                          log.metconLog.partialReps > 0
-                                            ? ` +${log.metconLog.partialReps}`
-                                            : ''
-                                        }`}
+                                  {metconPresentation.statusLabel && (
+                                    <span
+                                      className={`text-[11px] font-medium shrink-0 ${
+                                        METCON_STATUS_TEXT_CLASSES[metconPresentation.statusTone]
+                                      }`}
+                                    >
+                                      {metconPresentation.statusLabel}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-400 tabular-nums">
+                                  <span>
+                                    Formato:{' '}
+                                    <strong className="text-zinc-200 font-medium">
+                                      {metconPresentation.protocolLabel}
+                                    </strong>
+                                  </span>
+                                  {metconPresentation.formattedForTimeScore !== null && (
+                                    <span>
+                                      Score For Time:{' '}
+                                      <strong className="text-emerald-400 font-mono font-semibold">
+                                        {metconPresentation.formattedForTimeScore}
+                                      </strong>
+                                    </span>
+                                  )}
+                                  {metconPresentation.formattedElapsed !== null && (
+                                    <span>
+                                      Tempo effettivo:{' '}
+                                      <strong className="text-zinc-200 font-mono font-medium">
+                                        {metconPresentation.formattedElapsed}
+                                      </strong>
+                                    </span>
+                                  )}
+                                  {metconPresentation.formattedTimeCap !== null && (
+                                    <span>
+                                      Time Cap:{' '}
+                                      <strong className="text-zinc-200 font-mono font-medium">
+                                        {metconPresentation.formattedTimeCap}
+                                      </strong>
+                                    </span>
+                                  )}
+                                  {metconPresentation.formattedTimeCap === null &&
+                                    metconPresentation.formattedPrescribedDuration !== null && (
+                                      <span>
+                                        Durata prescritta:{' '}
+                                        <strong className="text-zinc-200 font-mono font-medium">
+                                          {metconPresentation.formattedPrescribedDuration}
+                                        </strong>
+                                      </span>
+                                    )}
+                                  {metconPresentation.roundsText !== null && (
+                                    <span>
+                                      {metconPresentation.roundsLabel}:{' '}
+                                      <strong className="text-zinc-200 font-mono font-medium">
+                                        {metconPresentation.roundsText}
+                                      </strong>
+                                    </span>
+                                  )}
+                                  <span>
+                                    Durata seduta:{' '}
+                                    <strong className="text-zinc-300 font-medium">
+                                      {formatSecsToDuration(log.durationSec)}
+                                    </strong>
                                   </span>
                                 </div>
 
-                                {log.metconLog.movements && log.metconLog.movements.length > 0 && (
-                                  <div className="space-y-1">
-                                    {log.metconLog.movements.map((m, mi) => (
-                                      <div
-                                        key={mi}
-                                        className="flex items-baseline justify-between gap-2 text-xs"
-                                      >
-                                        <span className="text-zinc-300 truncate">{m.name}</span>
-                                        <span className="font-mono text-zinc-400 shrink-0 tabular-nums">
-                                          {formatMetconMovementMeta(m, { calorieUnit: 'kcal' })}
-                                        </span>
-                                      </div>
-                                    ))}
+                                {metconPresentation.instructionsText && (
+                                  <div className="text-xs text-zinc-400 leading-snug pt-0.5">
+                                    <span className="text-zinc-500 font-medium">
+                                      Istruzioni circuito:{' '}
+                                    </span>
+                                    <span className="text-zinc-300">
+                                      {metconPresentation.instructionsText}
+                                    </span>
                                   </div>
                                 )}
 
-                                {log.metconLog.sensations && (
-                                  <p className="text-xs text-zinc-400 italic pt-1">
-                                    "{log.metconLog.sensations}"
+                                {log.metconLog.movements && log.metconLog.movements.length > 0 && (
+                                  <div className="space-y-1.5">
+                                    {log.metconLog.movements.map((m, mi) => {
+                                      const movementNote =
+                                        typeof m.note === 'string' && m.note.trim().length > 0
+                                          ? m.note.trim()
+                                          : null;
+                                      return (
+                                        <div key={mi} className="space-y-0.5">
+                                          <div className="flex items-baseline justify-between gap-2 text-xs">
+                                            <span className="text-zinc-300 truncate">{m.name}</span>
+                                            <span className="font-mono text-zinc-400 shrink-0 tabular-nums">
+                                              {formatMetconMovementMeta(m, { calorieUnit: 'kcal' })}
+                                            </span>
+                                          </div>
+                                          {movementNote && (
+                                            <p className="text-[11px] text-zinc-500 leading-snug">
+                                              {movementNote}
+                                            </p>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                {metconPresentation.sensationsText && (
+                                  <p className="text-xs text-zinc-400 leading-snug pt-0.5">
+                                    <span className="text-zinc-500 font-medium">Sensazioni: </span>
+                                    <span className="italic">
+                                      "{metconPresentation.sensationsText}"
+                                    </span>
                                   </p>
                                 )}
                               </div>

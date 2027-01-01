@@ -21,6 +21,10 @@ import {
   isLiveCardioTargetCompleted,
   resolveMetconExecutionStatus
 } from '../utils/calorieCalculator';
+import {
+  buildMetconResultPresentation,
+  type MetconDisplayStatusTone
+} from '../utils/metconResultPresentation';
 import { isValidHeartRateBpm } from '../utils/heartRateZones';
 import { evaluateProgression } from '../utils/progression';
 import {
@@ -1230,7 +1234,27 @@ export const ActiveWorkoutView: React.FC = () => {
     (acc, log) => acc + log.sets.filter(s => s.completed).length,
     0
   );
-  const workoutProgressPercent = totalSets > 0 ? Math.round((completedSets / totalSets) * 100) : 0;
+  const metconPresentation = activeSession.metconLog
+    ? buildMetconResultPresentation(activeSession.metconLog, {
+        context: 'pre_save',
+        nowMs: now
+      })
+    : null;
+  const isPureMetconSession = totalSets === 0 && Boolean(metconPresentation);
+  const metconStatusToneClasses: Record<MetconDisplayStatusTone, string> = {
+    success: 'text-emerald-400',
+    info: 'text-sky-300',
+    warning: 'text-amber-400',
+    neutral: 'text-zinc-400'
+  };
+  const workoutProgressPercent =
+    totalSets > 0
+      ? Math.round((completedSets / totalSets) * 100)
+      : isPureMetconSession &&
+        (metconPresentation?.statusKind === 'completed' ||
+          metconPresentation?.statusKind === 'manual_confirmed')
+      ? 100
+      : 0;
   const isSessionEmpty =
     pairGroups.length === 0 &&
     standaloneItems.length === 0 &&
@@ -1351,7 +1375,14 @@ export const ActiveWorkoutView: React.FC = () => {
             <span>~{calorieEstimate.totalKcal} kcal</span>
           </button>
           <span className="text-[10px] font-mono text-zinc-500 shrink-0 tabular-nums">
-            {completedSets}/{totalSets} · Rip. {formatSecs(totalActualRestSec)}
+            {isPureMetconSession && metconPresentation
+              ? `${metconPresentation.protocolLabel} · ${
+                  metconPresentation.formattedForTimeScore ??
+                  metconPresentation.formattedElapsed ??
+                  metconPresentation.statusLabel ??
+                  '—'
+                }`
+              : `${completedSets}/${totalSets} · Rip. ${formatSecs(totalActualRestSec)}`}
           </span>
         </div>
 
@@ -3751,16 +3782,101 @@ export const ActiveWorkoutView: React.FC = () => {
         icon={<CheckCircle2 className="w-6 h-6" />}
         title="Ottimo lavoro!"
         description={
-          <>
-            Completate {completedSets} serie su {totalSets} in {formatSecs(workoutDurationSec)}.{' '}
-            <span className="text-emerald-400 font-semibold">
-              Riposo effettivo: {formatSecs(totalActualRestSec)}
+          isPureMetconSession && metconPresentation ? (
+            <span className="block space-y-1">
+              <span className="block text-zinc-200 font-medium">
+                {metconPresentation.protocolLabel}
+                {metconPresentation.statusLabel ? (
+                  <>
+                    {' · '}
+                    <span className={metconStatusToneClasses[metconPresentation.statusTone]}>
+                      {metconPresentation.statusLabel}
+                    </span>
+                  </>
+                ) : null}
+              </span>
+              {!metconPresentation.willBeArchived ? (
+                <span className="block text-amber-400">
+                  {metconPresentation.statusKind === 'skipped'
+                    ? 'Metcon saltato: non verrà archiviato nello storico.'
+                    : 'Metcon non avviato: non verrà archiviato nello storico.'}
+                </span>
+              ) : (
+                <span className="block text-zinc-300 tabular-nums">
+                  {[
+                    metconPresentation.formattedForTimeScore !== null
+                      ? `Score ${metconPresentation.formattedForTimeScore}`
+                      : null,
+                    metconPresentation.roundsText !== null
+                      ? `${metconPresentation.roundsLabel}: ${metconPresentation.roundsText}`
+                      : null,
+                    metconPresentation.formattedElapsed !== null
+                      ? `Tempo Metcon: ${metconPresentation.formattedElapsed}`
+                      : null,
+                    metconPresentation.formattedTimeCap !== null
+                      ? `Time Cap: ${metconPresentation.formattedTimeCap}`
+                      : null
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              )}
+              <span className="block text-zinc-400 tabular-nums">
+                Durata seduta: {formatSecs(workoutDurationSec)}
+                {' · '}
+                <span className="text-amber-400 font-semibold">
+                  ~{calorieEstimate.totalKcal} kcal stimate
+                </span>
+              </span>
             </span>
-            {' · '}
-            <span className="text-amber-400 font-semibold">
-              ~{calorieEstimate.totalKcal} kcal stimate
+          ) : (
+            <span className="block space-y-1.5">
+              <span className="block">
+                Completate {completedSets} serie su {totalSets} in {formatSecs(workoutDurationSec)}.{' '}
+                <span className="text-emerald-400 font-semibold">
+                  Riposo effettivo: {formatSecs(totalActualRestSec)}
+                </span>
+                {' · '}
+                <span className="text-amber-400 font-semibold">
+                  ~{calorieEstimate.totalKcal} kcal stimate
+                </span>
+              </span>
+              {metconPresentation && (
+                <span className="block text-xs text-zinc-300 tabular-nums">
+                  <span className="text-amber-400 font-semibold">
+                    Metcon ({metconPresentation.protocolLabel})
+                  </span>
+                  {metconPresentation.statusLabel ? (
+                    <>
+                      {' · '}
+                      <span className={metconStatusToneClasses[metconPresentation.statusTone]}>
+                        {metconPresentation.statusLabel}
+                      </span>
+                    </>
+                  ) : null}
+                  {!metconPresentation.willBeArchived ? (
+                    <span className="text-amber-400">
+                      {metconPresentation.statusKind === 'skipped'
+                        ? ' — saltato, non verrà archiviato.'
+                        : ' — non avviato, non verrà archiviato.'}
+                    </span>
+                  ) : (
+                    <>
+                      {metconPresentation.formattedForTimeScore !== null
+                        ? ` · Score ${metconPresentation.formattedForTimeScore}`
+                        : null}
+                      {metconPresentation.roundsText !== null
+                        ? ` · ${metconPresentation.roundsLabel}: ${metconPresentation.roundsText}`
+                        : null}
+                      {metconPresentation.formattedElapsed !== null
+                        ? ` · Tempo Metcon: ${metconPresentation.formattedElapsed}`
+                        : null}
+                    </>
+                  )}
+                </span>
+              )}
             </span>
-          </>
+          )
         }
         cancelLabel="Continua"
         confirmLabel="Conferma e Salva"
