@@ -551,7 +551,9 @@ describe('UX-2B — MetconWorkspaceModal (Shell UI & modalità Genera)', () => {
     expect(screen.getByTestId('workspace-overwrite-confirm')).toBeTruthy();
     expect(onUpdateActiveSessionMetcon).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Conferma sostituzione' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /Scarta e applica|Conferma sostituzione/i })
+    );
     expect(onUpdateActiveSessionMetcon).toHaveBeenCalledTimes(1);
   });
 

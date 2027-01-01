@@ -6,8 +6,13 @@ import type {
   MetconPrescriptionUnit
 } from '../../types/workout';
 import { isVariantArchived } from '../../utils/exerciseSemantics';
-import { METRIC_LIMITS } from '../../utils/numericInputRules';
-import { EditableNumberInput } from '../EditableNumberInput';
+import {
+  getMovementFieldErrorKey,
+  getMovementPrimaryConstraint,
+  getMovementWeightConstraint,
+  validateMetconMovementName
+} from '../../utils/metconInputValidation';
+import { StrictNumericInput } from './StrictNumericInput';
 import {
   PRESCRIPTION_UNIT_OPTIONS,
   getMovementCoherenceWarning,
@@ -22,6 +27,7 @@ export interface MetconEditorMovementRowProps {
   variants: readonly ExerciseVariant[];
   readOnly?: boolean;
   onUpdate: (index: number, patch: Partial<MetconMovementItem>) => void;
+  onFieldErrorChange?: (fieldKey: string, error: string | null) => void;
   onMoveUp: (index: number) => void;
   onMoveDown: (index: number) => void;
   onRemove: (index: number) => void;
@@ -34,11 +40,13 @@ export const MetconEditorMovementRow: React.FC<MetconEditorMovementRowProps> = (
   variants,
   readOnly = false,
   onUpdate,
+  onFieldErrorChange,
   onMoveUp,
   onMoveDown,
   onRemove
 }) => {
   const nameId = useId();
+  const nameErrorId = useId();
   const unitId = useId();
   const repsOrDistId = useId();
   const noteId = useId();
@@ -51,61 +59,64 @@ export const MetconEditorMovementRow: React.FC<MetconEditorMovementRowProps> = (
 
   const unit = inferMovementPrescriptionUnit(movement);
   const coherenceWarning = getMovementCoherenceWarning(movement, variants);
+  const nameError = !readOnly ? validateMetconMovementName(movement.name, index) : null;
 
-  const primaryNumericValue = (() => {
+  const primaryNumericValue: number | undefined = (() => {
     if (unit === 'metri') {
-      return movement.distanceMeters ?? parsePrescribedValueForUnit(movement.repsOrDist, 'metri') ?? 0;
+      return movement.distanceMeters ?? parsePrescribedValueForUnit(movement.repsOrDist, 'metri') ?? undefined;
     }
     if (unit === 'calorie') {
-      return movement.caloriesKcal ?? parsePrescribedValueForUnit(movement.repsOrDist, 'calorie') ?? 0;
+      return movement.caloriesKcal ?? parsePrescribedValueForUnit(movement.repsOrDist, 'calorie') ?? undefined;
     }
     if (unit === 'secondi') {
-      return movement.durationSec ?? parsePrescribedValueForUnit(movement.repsOrDist, 'secondi') ?? 0;
+      return movement.durationSec ?? parsePrescribedValueForUnit(movement.repsOrDist, 'secondi') ?? undefined;
     }
-    return movement.repsNum ?? parsePrescribedValueForUnit(movement.repsOrDist, 'ripetizioni') ?? 0;
+    return movement.repsNum ?? parsePrescribedValueForUnit(movement.repsOrDist, 'ripetizioni') ?? undefined;
   })();
+
+  const primaryConstraint = getMovementPrimaryConstraint(unit, index);
+  const weightConstraint = getMovementWeightConstraint(index);
 
   const primaryNumericConfig = (() => {
     if (unit === 'metri') {
       return {
         label: 'Distanza (m)',
-        max: METRIC_LIMITS.DISTANCE_METERS_MAX,
         placeholder: 'Es. 400',
         ariaLabel: `Distanza movimento ${index + 1} in metri`,
-        testId: `workspace-editor-mov-${index}-distance`
+        testId: `workspace-editor-mov-${index}-distance`,
+        hintText: `1–${primaryConstraint.max} m`
       };
     }
     if (unit === 'calorie') {
       return {
         label: 'Calorie (kcal)',
-        max: METRIC_LIMITS.CALORIES_MAX,
         placeholder: 'Es. 15',
         ariaLabel: `Calorie movimento ${index + 1}`,
-        testId: `workspace-editor-mov-${index}-calories`
+        testId: `workspace-editor-mov-${index}-calories`,
+        hintText: `1–${primaryConstraint.max} kcal`
       };
     }
     if (unit === 'secondi') {
       return {
         label: 'Durata (s)',
-        max: METRIC_LIMITS.ISOMETRIC_SECONDS_MAX,
         placeholder: 'Es. 30',
         ariaLabel: `Durata movimento ${index + 1} in secondi`,
-        testId: `workspace-editor-mov-${index}-duration`
+        testId: `workspace-editor-mov-${index}-duration`,
+        hintText: `1–${primaryConstraint.max} s`
       };
     }
     return {
       label: 'Ripetizioni',
-      max: METRIC_LIMITS.REPS_OR_INTERVALS_MAX,
       placeholder: 'Es. 10',
       ariaLabel: `Ripetizioni movimento ${index + 1}`,
-      testId: `workspace-editor-mov-${index}-reps`
+      testId: `workspace-editor-mov-${index}-reps`,
+      hintText: `1–${primaryConstraint.max}`
     };
   })();
 
-  const handlePrimaryNumberChange = (val: number) => {
-    const normalized = val > 0 ? val : undefined;
-    const current = primaryNumericValue > 0 ? primaryNumericValue : undefined;
-    // Prevent empty blur on custom/non-numeric prescriptions from emitting a redundant patch
+  const handlePrimaryNumberChange = (val: number | undefined) => {
+    const normalized = val !== undefined && val > 0 ? val : undefined;
+    const current = primaryNumericValue !== undefined && primaryNumericValue > 0 ? primaryNumericValue : undefined;
     if (normalized === current) return;
     if (unit === 'metri') {
       onUpdate(index, { distanceMeters: normalized });
@@ -122,7 +133,9 @@ export const MetconEditorMovementRow: React.FC<MetconEditorMovementRowProps> = (
     onUpdate(index, { repsNum: normalized });
   };
 
-  const isPrescriptionEmpty = !movement.repsOrDist.trim() && primaryNumericValue === 0;
+  const isPrescriptionEmpty = !movement.repsOrDist.trim() && primaryNumericValue === undefined;
+  const primaryFieldKey = getMovementFieldErrorKey(index, 'primary');
+  const weightFieldKey = getMovementFieldErrorKey(index, 'weightKg');
 
   return (
     <div
@@ -138,7 +151,7 @@ export const MetconEditorMovementRow: React.FC<MetconEditorMovementRowProps> = (
           {index + 1}
         </span>
 
-        <div className="flex-1 min-w-0 space-y-1.5">
+        <div className="flex-1 min-w-0 space-y-1">
           <div className="flex items-center gap-1.5 flex-wrap">
             <label htmlFor={nameId} className="sr-only">
               Nome movimento {index + 1}
@@ -148,11 +161,18 @@ export const MetconEditorMovementRow: React.FC<MetconEditorMovementRowProps> = (
               type="text"
               value={movement.name}
               disabled={readOnly}
+              aria-invalid={nameError !== null}
+              aria-describedby={nameError ? nameErrorId : undefined}
+              aria-required={true}
               onFocus={e => e.currentTarget.select()}
               onChange={e => onUpdate(index, { name: e.target.value })}
               data-testid={`workspace-editor-mov-${index}-name`}
-              placeholder="Nome esercizio"
-              className="flex-1 min-w-[140px] min-h-[44px] bg-zinc-950 border border-zinc-700/80 rounded-xl px-3 py-2 text-xs font-semibold text-white disabled:opacity-60 disabled:cursor-not-allowed focus:outline-none focus:border-orange-500"
+              placeholder="Nome esercizio (obbligatorio)"
+              className={`flex-1 min-w-[140px] min-h-[44px] bg-zinc-950 border rounded-xl px-3 py-2 text-xs font-semibold text-white disabled:opacity-60 disabled:cursor-not-allowed focus:outline-none ${
+                nameError
+                  ? 'border-red-500 focus:border-red-400 ring-1 ring-red-500/40'
+                  : 'border-zinc-700/80 focus:border-orange-500'
+              }`}
             />
             {isArchived && (
               <span
@@ -171,6 +191,16 @@ export const MetconEditorMovementRow: React.FC<MetconEditorMovementRowProps> = (
               </span>
             )}
           </div>
+          {nameError && (
+            <p
+              id={nameErrorId}
+              role="alert"
+              data-testid={`workspace-editor-mov-${index}-name-error`}
+              className="text-[11px] text-red-300 leading-snug"
+            >
+              {nameError}
+            </p>
+          )}
         </div>
 
         {!readOnly && (
@@ -209,7 +239,7 @@ export const MetconEditorMovementRow: React.FC<MetconEditorMovementRowProps> = (
       </div>
 
       {/* Unit + separated numeric prescription + weight */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:pl-8">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:pl-8 items-start">
         <div>
           <label
             htmlFor={unitId}
@@ -243,15 +273,21 @@ export const MetconEditorMovementRow: React.FC<MetconEditorMovementRowProps> = (
             {primaryNumericConfig.label}
           </label>
           <div data-testid={primaryNumericConfig.testId}>
-            <EditableNumberInput
-              min={0}
-              max={primaryNumericConfig.max}
-              allowEmptyZero={true}
+            <StrictNumericInput
+              key={`${index}-${unit}`}
+              min={primaryConstraint.min}
+              max={primaryConstraint.max}
+              allowEmpty={true}
               disabled={readOnly}
+              fieldLabel={primaryConstraint.fieldLabel}
+              unitLabel={primaryConstraint.unitLabel}
               placeholder={primaryNumericConfig.placeholder}
+              hintText={primaryNumericConfig.hintText}
               value={primaryNumericValue}
-              onChange={handlePrimaryNumberChange}
+              onValidChange={handlePrimaryNumberChange}
+              onErrorChange={err => onFieldErrorChange?.(primaryFieldKey, err)}
               ariaLabel={primaryNumericConfig.ariaLabel}
+              errorTestId={`workspace-editor-mov-${index}-primary-error`}
               className="w-full min-h-[44px] bg-zinc-950 border border-zinc-700/80 rounded-xl px-2.5 py-2 text-xs font-mono font-semibold text-white text-center tabular-nums disabled:opacity-60 disabled:cursor-not-allowed focus:outline-none focus:border-orange-500"
             />
           </div>
@@ -261,16 +297,23 @@ export const MetconEditorMovementRow: React.FC<MetconEditorMovementRowProps> = (
           <label className="block text-[10px] font-semibold text-zinc-400 mb-1">
             Carico (kg)
           </label>
-          <EditableNumberInput
-            min={0}
-            max={METRIC_LIMITS.METCON_WEIGHT_KG_MAX}
+          <StrictNumericInput
+            min={weightConstraint.min}
+            max={weightConstraint.max}
             allowDecimal={true}
-            allowEmptyZero={true}
+            allowEmpty={true}
             disabled={readOnly}
+            fieldLabel={weightConstraint.fieldLabel}
+            unitLabel={weightConstraint.unitLabel}
             placeholder="—"
-            value={movement.weightKg ?? 0}
-            onChange={val => onUpdate(index, { weightKg: val > 0 ? val : undefined })}
+            hintText={`0–${weightConstraint.max} kg`}
+            value={movement.weightKg}
+            onValidChange={val =>
+              onUpdate(index, { weightKg: val !== undefined && val > 0 ? val : undefined })
+            }
+            onErrorChange={err => onFieldErrorChange?.(weightFieldKey, err)}
             ariaLabel={`Carico movimento ${index + 1}`}
+            errorTestId={`workspace-editor-mov-${index}-weight-error`}
             className="w-full min-h-[44px] bg-zinc-950 border border-zinc-700/80 rounded-xl px-2.5 py-2 text-xs font-mono font-semibold text-white text-center tabular-nums disabled:opacity-60 disabled:cursor-not-allowed focus:outline-none focus:border-orange-500"
           />
         </div>

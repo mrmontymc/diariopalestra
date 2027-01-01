@@ -30,6 +30,10 @@ import {
   classifyMetconMovementSemanticSnapshot
 } from '../../utils/metconSemanticSnapshot';
 import {
+  validateMetconDraftFields,
+  type MetconFieldErrorMap
+} from '../../utils/metconInputValidation';
+import {
   AMRAP_DEFAULT_DURATION_SEC,
   ROUNDS_CAP_DEFAULT_WINDOW_SEC,
   TABATA_CYCLE_SEC,
@@ -168,9 +172,9 @@ export function buildEmptyProtocolDraft(
 }
 
 /**
- * Transitions a non-`interval` draft to another editable protocol while preserving
- * all movements (including > 6 movements), metadata, execution counters, and valid
- * caps (> 35 min preserved verbatim without clamping).
+ * Transitions a non-`interval` draft to another editable protocol with an atomic reset
+ * of runtime execution state (elapsed time, score, status, timer state, sensations),
+ * preserving all movements and updating format-specific configuration and title.
  */
 export function computeDraftForProtocolChange(
   current: MetconResultLog,
@@ -180,14 +184,45 @@ export function computeDraftForProtocolChange(
     return current;
   }
 
+  const currentDefaultTitle = getDefaultTitleForProtocol(current.type);
+  const trimmedTitle = (current.title ?? '').trim();
+  const shouldUpdateTitle =
+    !trimmedTitle ||
+    trimmedTitle === currentDefaultTitle ||
+    trimmedTitle.toLowerCase() === current.type.toLowerCase() ||
+    trimmedTitle === 'Tabata' ||
+    trimmedTitle === 'AMRAP' ||
+    trimmedTitle === 'EMOM' ||
+    trimmedTitle === 'For Time' ||
+    trimmedTitle === 'Rounds Cap' ||
+    trimmedTitle === 'Giri a tempo' ||
+    trimmedTitle === 'Metcon Libero' ||
+    trimmedTitle === 'Libero';
+
+  const nextTitle = shouldUpdateTitle
+    ? getDefaultTitleForProtocol(nextType)
+    : current.title;
+
   const base: MetconResultLog = {
     ...current,
+    title: nextTitle,
     type: nextType,
-    movements: current.movements.map(m => ({ ...m }))
+    movements: Array.isArray(current.movements) ? current.movements.map(m => ({ ...m })) : [],
+    elapsedTimeSec: 0,
+    roundsCompleted: 0,
+    partialReps: 0,
+    sensations: '',
+    executionStatus: 'planned'
   };
   delete base.timeCapSec;
   delete base.emomIntervalSec;
   delete base.emomMode;
+  delete base.targetRounds;
+  delete base.finishedBeforeCap;
+  delete base.activeTimerStartedAt;
+  delete base.completionRecord;
+  delete base.intervalSequence;
+  delete base.intervalState;
 
   const prevPositiveCap =
     typeof current.timeCapSec === 'number' &&
@@ -201,7 +236,7 @@ export function computeDraftForProtocolChange(
       return {
         ...base,
         targetRounds:
-          current.type === 'for_time' || current.type === 'rounds_cap'
+          current.type === 'for_time'
             ? current.targetRounds
             : undefined,
         timeCapSec:
@@ -226,15 +261,23 @@ export function computeDraftForProtocolChange(
         ...base,
         timeCapSec: current.type === 'for_time' ? prevPositiveCap : undefined,
         targetRounds:
-          current.targetRounds && current.targetRounds >= 1 ? current.targetRounds : 3
+          current.type === 'tabata'
+            ? 3
+            : current.targetRounds && current.targetRounds >= 1
+              ? current.targetRounds
+              : 3
       };
     case 'emom': {
       const nextRounds =
-        current.targetRounds && current.targetRounds >= 1 ? current.targetRounds : 3;
+        current.type === 'tabata'
+          ? 3
+          : current.targetRounds && current.targetRounds >= 1
+            ? current.targetRounds
+            : 3;
       const nextEmom: MetconResultLog = {
         ...base,
         targetRounds: nextRounds,
-        emomIntervalSec: current.type === 'emom' ? current.emomIntervalSec : 60,
+        emomIntervalSec: current.type === 'emom' && current.emomIntervalSec ? current.emomIntervalSec : 60,
         emomMode:
           current.type === 'emom'
             ? resolveEffectiveEmomMode(current.emomMode)
@@ -263,7 +306,6 @@ export function computeDraftForProtocolChange(
       };
     }
     case 'free':
-      delete base.targetRounds;
       return base;
   }
 }
@@ -817,7 +859,12 @@ export type EditorDraftApplicabilityResult =
   | { readonly ok: true }
   | {
       readonly ok: false;
-      readonly code: 'no_draft' | 'empty_movements' | 'invalid_timing';
+      readonly code:
+        | 'no_draft'
+        | 'empty_movements'
+        | 'invalid_movement_name'
+        | 'invalid_fields'
+        | 'invalid_timing';
       readonly error: string;
     };
 
@@ -869,9 +916,12 @@ export function validateEditorDraftTiming(
  * Checks whether the workspace draft can be applied or started as a workout.
  * Deliberately separated from `validateEditorDraftTiming` so structural emptiness
  * (`movements.length === 0`) is never conflated with protocol timing math.
+ * Enforces required movement names, strict numeric bounds, and active UI raw-input errors.
  */
 export function validateEditorDraftApplicability(
-  draft: MetconResultLog | null
+  draft: MetconResultLog | null,
+  externalFieldErrors?: MetconFieldErrorMap,
+  options?: { readonly allowCatalogRepCounts?: boolean }
 ): EditorDraftApplicabilityResult {
   if (!draft) {
     return {
@@ -892,6 +942,17 @@ export function validateEditorDraftApplicability(
       ok: false,
       code: 'empty_movements',
       error: EMPTY_METCON_MOVEMENTS_MESSAGE
+    };
+  }
+
+  const fieldValidation = validateMetconDraftFields(draft, externalFieldErrors, options);
+  if (!fieldValidation.ok && fieldValidation.firstError) {
+    const firstKey = Object.keys(fieldValidation.errors)[0];
+    const isMovementNameErr = firstKey?.endsWith(':name');
+    return {
+      ok: false,
+      code: isMovementNameErr ? 'invalid_movement_name' : 'invalid_fields',
+      error: fieldValidation.firstError
     };
   }
 

@@ -376,7 +376,10 @@ export function getEmomIntervalSnapshot(
     timing.totalIntervals,
     Math.floor(safeElapsed / timing.intervalSec) + 1
   );
-  const secondsLeftInCurrentInterval = timing.intervalSec - (safeElapsed % timing.intervalSec);
+  const isFinished = safeElapsed >= timing.totalDurationSec;
+  const secondsLeftInCurrentInterval = isFinished
+    ? 0
+    : timing.intervalSec - (safeElapsed % timing.intervalSec);
   const currentRotation =
     timing.effectiveMode === 'alternating_station'
       ? Math.floor((currentInterval - 1) / timing.movementsCount) + 1
@@ -385,8 +388,9 @@ export function getEmomIntervalSnapshot(
     timing.effectiveMode === 'alternating_station'
       ? (currentInterval - 1) % timing.movementsCount
       : 0;
-  const progressPct = ((timing.intervalSec - secondsLeftInCurrentInterval) / timing.intervalSec) * 100;
-  const isFinished = safeElapsed >= timing.totalDurationSec;
+  const progressPct = isFinished
+    ? 100
+    : ((timing.intervalSec - secondsLeftInCurrentInterval) / timing.intervalSec) * 100;
 
   return {
     currentInterval,

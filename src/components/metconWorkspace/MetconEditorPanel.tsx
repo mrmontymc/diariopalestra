@@ -1,4 +1,4 @@
-import React, { useId, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Lock,
@@ -29,7 +29,7 @@ import type {
   MetconDraftMetadataPatch,
   MetconDraftOrigin
 } from '../../utils/metconWorkspaceState';
-import { EditableNumberInput } from '../EditableNumberInput';
+import { StrictNumericInput } from './StrictNumericInput';
 import { ExerciseFormModal, type ExerciseFormPayload } from '../ExerciseFormModal';
 import { ExercisePickerModal } from '../ExercisePickerModal';
 import { MetconGenerationDiagnosticsBanner } from '../MetconGenerationOptionsPanel';
@@ -60,6 +60,7 @@ export interface MetconEditorPanelProps {
   onAddCustomVariant: (payload: Omit<ExerciseVariant, 'id'>) => ExerciseVariant;
   onUpdateMetadata: (patch: MetconDraftMetadataPatch) => void;
   onUpdateStructure: (nextDraft: MetconResultLog) => void;
+  onFieldErrorsChange?: (errors: Record<string, string>) => void;
 }
 
 const ORIGIN_LABEL_IT: Record<MetconDraftOrigin, string> = {
@@ -83,7 +84,8 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
   prsResetAt,
   onAddCustomVariant,
   onUpdateMetadata,
-  onUpdateStructure
+  onUpdateStructure,
+  onFieldErrorsChange
 }) => {
   const titleInputId = useId();
   const instructionsInputId = useId();
@@ -98,6 +100,43 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
     isOpen: boolean;
     prefillName: string;
   }>({ isOpen: false, prefillName: '' });
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [movementListVersion, setMovementListVersion] = useState(0);
+
+  const onFieldErrorsChangeRef = useRef(onFieldErrorsChange);
+  onFieldErrorsChangeRef.current = onFieldErrorsChange;
+
+  useEffect(() => {
+    onFieldErrorsChangeRef.current?.(fieldErrors);
+  }, [fieldErrors]);
+
+  const handleFieldErrorChange = useCallback((fieldKey: string, error: string | null) => {
+    setFieldErrors(prev => {
+      if (error === null) {
+        if (!(fieldKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[fieldKey];
+        return next;
+      }
+      if (prev[fieldKey] === error) return prev;
+      return { ...prev, [fieldKey]: error };
+    });
+  }, []);
+
+  const clearMovementFieldErrors = useCallback(() => {
+    setFieldErrors(prev => {
+      const next: Record<string, string> = {};
+      let changed = false;
+      for (const [k, v] of Object.entries(prev)) {
+        if (k.startsWith('mov:')) {
+          changed = true;
+        } else {
+          next[k] = v;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
 
   const isIntervalReadOnly = draftMetcon?.type === 'interval';
 
@@ -256,6 +295,8 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
       ...draftMetcon,
       movements: nextMovements
     };
+    clearMovementFieldErrors();
+    setMovementListVersion(v => v + 1);
     onUpdateStructure(
       nextDraft.type === 'emom' ? syncDraftEmomTimeCap(nextDraft) : nextDraft
     );
@@ -269,6 +310,8 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
       ...draftMetcon,
       movements: nextMovements
     };
+    clearMovementFieldErrors();
+    setMovementListVersion(v => v + 1);
     onUpdateStructure(
       nextDraft.type === 'emom' ? syncDraftEmomTimeCap(nextDraft) : nextDraft
     );
@@ -492,26 +535,37 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
               </div>
 
               {(draftMetcon.type === 'amrap' || draftMetcon.type === 'rounds_cap') && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
                   <div>
                     <label className="block text-xs font-semibold text-zinc-300 mb-1">
                       {draftMetcon.type === 'amrap'
                         ? 'Durata (min)'
                         : 'Finestra massima (min)'}
                     </label>
-                    <EditableNumberInput
+                    <StrictNumericInput
+                      key={`${draftMetcon.type}-timecap`}
                       min={1}
                       max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
-                      fallbackValue={draftMetcon.type === 'amrap' ? 8 : 10}
+                      allowEmpty={false}
+                      fieldLabel={
+                        draftMetcon.type === 'amrap'
+                          ? 'Durata'
+                          : 'Finestra massima'
+                      }
+                      unitLabel="min"
+                      hintText={`Intervallo: 1–${METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX} min`}
                       value={timeCapMinValue || (draftMetcon.type === 'amrap' ? 8 : 10)}
-                      onChange={val => {
-                        if (val <= 0) return;
+                      onValidChange={val => {
+                        if (val === undefined || val <= 0) return;
                         onUpdateStructure({
                           ...draftMetcon,
-                          timeCapSec: Math.round(val) * 60
+                          timeCapSec: val * 60
                         });
                       }}
+                      onErrorChange={err => handleFieldErrorChange('timeCapMin', err)}
                       ariaLabel="Durata in minuti"
+                      testId="workspace-editor-duration-min"
+                      errorTestId="workspace-editor-duration-error"
                       className="w-full min-h-[44px] bg-zinc-950 border border-zinc-700/80 rounded-xl px-3 py-2 text-xs font-mono font-bold text-white text-center tabular-nums focus:outline-none focus:border-orange-500"
                     />
                   </div>
@@ -521,19 +575,25 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
                       <label className="block text-xs font-semibold text-zinc-300 mb-1">
                         Giri di riferimento (opz.)
                       </label>
-                      <EditableNumberInput
+                      <StrictNumericInput
+                        key="rounds_cap-rounds"
                         min={0}
                         max={METRIC_LIMITS.METCON_ROUNDS_MAX}
-                        allowEmptyZero={true}
+                        allowEmpty={true}
+                        fieldLabel="Giri di riferimento"
                         placeholder="Nessuno"
-                        value={draftMetcon.targetRounds ?? 0}
-                        onChange={val =>
+                        hintText={`0–${METRIC_LIMITS.METCON_ROUNDS_MAX} (0 o vuoto = nessuno)`}
+                        value={draftMetcon.targetRounds}
+                        onValidChange={val =>
                           onUpdateStructure({
                             ...draftMetcon,
-                            targetRounds: val > 0 ? Math.round(val) : undefined
+                            targetRounds: val !== undefined && val > 0 ? val : undefined
                           })
                         }
+                        onErrorChange={err => handleFieldErrorChange('targetRounds', err)}
                         ariaLabel="Giri di riferimento Rounds Cap"
+                        testId="workspace-editor-roundscap-rounds"
+                        errorTestId="workspace-editor-roundscap-rounds-error"
                         className="w-full min-h-[44px] bg-zinc-950 border border-zinc-700/80 rounded-xl px-3 py-2 text-xs font-mono font-bold text-white text-center tabular-nums focus:outline-none focus:border-orange-500"
                       />
                     </div>
@@ -542,24 +602,30 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
               )}
 
               {draftMetcon.type === 'for_time' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
                   <div>
                     <label className="block text-xs font-semibold text-zinc-300 mb-1">
                       Giri target
                     </label>
-                    <EditableNumberInput
+                    <StrictNumericInput
+                      key="for_time-rounds"
                       min={0}
                       max={METRIC_LIMITS.METCON_ROUNDS_MAX}
-                      allowEmptyZero={true}
+                      allowEmpty={true}
+                      fieldLabel="Giri target"
                       placeholder="Nessuno"
-                      value={draftMetcon.targetRounds ?? 0}
-                      onChange={val =>
+                      hintText={`0–${METRIC_LIMITS.METCON_ROUNDS_MAX} (0 o vuoto = nessuno)`}
+                      value={draftMetcon.targetRounds}
+                      onValidChange={val =>
                         onUpdateStructure({
                           ...draftMetcon,
-                          targetRounds: val > 0 ? Math.round(val) : undefined
+                          targetRounds: val !== undefined && val > 0 ? val : undefined
                         })
                       }
+                      onErrorChange={err => handleFieldErrorChange('targetRounds', err)}
                       ariaLabel="Giri target For Time"
+                      testId="workspace-editor-fortime-rounds"
+                      errorTestId="workspace-editor-fortime-rounds-error"
                       className="w-full min-h-[44px] bg-zinc-950 border border-zinc-700/80 rounded-xl px-3 py-2 text-xs font-mono font-bold text-white text-center tabular-nums focus:outline-none focus:border-orange-500"
                     />
                   </div>
@@ -589,19 +655,26 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
                       </label>
                     </div>
                     {hasForTimeCap ? (
-                      <EditableNumberInput
+                      <StrictNumericInput
+                        key="for_time-timecap"
                         min={1}
                         max={METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX}
-                        fallbackValue={15}
+                        allowEmpty={false}
+                        fieldLabel="Limite di tempo"
+                        unitLabel="min"
+                        hintText={`Intervallo: 1–${METRIC_LIMITS.METCON_TIME_CAP_MIN_MAX} min`}
                         value={timeCapMinValue || 15}
-                        onChange={val => {
-                          if (val <= 0) return;
+                        onValidChange={val => {
+                          if (val === undefined || val <= 0) return;
                           onUpdateStructure({
                             ...draftMetcon,
-                            timeCapSec: Math.round(val) * 60
+                            timeCapSec: val * 60
                           });
                         }}
+                        onErrorChange={err => handleFieldErrorChange('timeCapMin', err)}
                         ariaLabel="Limite di tempo For Time in minuti"
+                        testId="workspace-editor-fortime-timecap"
+                        errorTestId="workspace-editor-fortime-timecap-error"
                         className="w-full min-h-[44px] bg-zinc-950 border border-zinc-700/80 rounded-xl px-3 py-2 text-xs font-mono font-bold text-white text-center tabular-nums focus:outline-none focus:border-orange-500"
                       />
                     ) : (
@@ -651,25 +724,35 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
                           ? 'Rotazioni complete'
                           : 'Numero di intervalli'}
                       </label>
-                      <EditableNumberInput
+                      <StrictNumericInput
+                        key="emom-rounds"
                         min={1}
                         max={METRIC_LIMITS.METCON_ROUNDS_MAX}
-                        fallbackValue={3}
+                        allowEmpty={false}
+                        fieldLabel={
+                          effectiveEmomMode === 'alternating_station'
+                            ? 'Rotazioni complete'
+                            : 'Numero di intervalli'
+                        }
+                        hintText={`Intervallo: 1–${METRIC_LIMITS.METCON_ROUNDS_MAX}`}
                         value={draftMetcon.targetRounds ?? 3}
-                        onChange={val => {
-                          if (val < 1) return;
+                        onValidChange={val => {
+                          if (val === undefined || val < 1) return;
                           onUpdateStructure(
                             syncDraftEmomTimeCap({
                               ...draftMetcon,
-                              targetRounds: Math.round(val)
+                              targetRounds: val
                             })
                           );
                         }}
+                        onErrorChange={err => handleFieldErrorChange('targetRounds', err)}
                         ariaLabel={
                           effectiveEmomMode === 'alternating_station'
                             ? 'Rotazioni complete EMOM'
                             : 'Numero di intervalli EMOM'
                         }
+                        testId="workspace-editor-emom-rounds"
+                        errorTestId="workspace-editor-emom-rounds-error"
                         className="w-full min-h-[44px] bg-zinc-950 border border-zinc-700/80 rounded-xl px-3 py-2 text-xs font-mono font-bold text-white text-center tabular-nums focus:outline-none focus:border-orange-500"
                       />
                     </div>
@@ -722,7 +805,18 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
                     </button>
                   </div>
 
-                  {emomTimingState?.ok ? (
+                  {fieldErrors.targetRounds ? (
+                    <div
+                      role="alert"
+                      data-testid="workspace-editor-emom-error"
+                      className="p-2.5 rounded-xl bg-red-500/10 border border-red-500/35 text-[11px] text-red-200 flex items-start gap-2"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>
+                        Riepilogo non disponibile finché il valore di rotazioni/intervalli non viene corretto.
+                      </span>
+                    </div>
+                  ) : emomTimingState?.ok ? (
                     <p
                       data-testid="workspace-editor-emom-summary"
                       className="text-[11px] font-mono text-orange-300 tabular-nums"
@@ -745,38 +839,51 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
 
               {draftMetcon.type === 'tabata' && (
                 <div className="space-y-2.5">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
                     <div>
                       <label className="block text-xs font-semibold text-zinc-300 mb-1">
                         Round Tabata
                       </label>
-                      <EditableNumberInput
+                      <StrictNumericInput
+                        key="tabata-rounds"
                         min={1}
                         max={METRIC_LIMITS.METCON_ROUNDS_MAX}
-                        fallbackValue={TABATA_DEFAULT_ROUNDS}
+                        allowEmpty={false}
+                        fieldLabel="Round Tabata"
+                        hintText={`Intervallo: 1–${METRIC_LIMITS.METCON_ROUNDS_MAX}`}
                         value={tabataRoundsValue}
-                        onChange={val => {
-                          if (val < 1) return;
-                          const rounds = Math.round(val);
-                          const computed = resolveTabataTimingForRuntime({ targetRounds: rounds });
+                        onValidChange={val => {
+                          if (val === undefined || val < 1) return;
+                          const computed = resolveTabataTimingForRuntime({ targetRounds: val });
                           onUpdateStructure({
                             ...draftMetcon,
-                            targetRounds: rounds,
+                            targetRounds: val,
                             timeCapSec: computed.ok ? computed.value.totalDurationSec : undefined
                           });
                         }}
+                        onErrorChange={err => handleFieldErrorChange('tabataRounds', err)}
                         ariaLabel="Round Tabata"
+                        testId="workspace-editor-tabata-rounds"
+                        errorTestId="workspace-editor-tabata-rounds-error"
                         className="w-full min-h-[44px] bg-zinc-950 border border-zinc-700/80 rounded-xl px-3 py-2 text-xs font-mono font-bold text-white text-center tabular-nums focus:outline-none focus:border-orange-500"
                       />
                     </div>
-                    <div className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-950/60 border border-zinc-800 flex items-center justify-between text-[11px] font-mono text-zinc-300 tabular-nums">
+                    <div className="min-h-[44px] sm:mt-5 px-3 py-2 rounded-xl bg-zinc-950/60 border border-zinc-800 flex items-center justify-between text-[11px] font-mono text-zinc-300 tabular-nums">
                       <span>Ciclo fisso</span>
                       <span>
                         {TABATA_WORK_SEC} s / {TABATA_REST_SEC} s
                       </span>
                     </div>
                   </div>
-                  {tabataTimingState?.ok ? (
+                  {fieldErrors.tabataRounds ? (
+                    <div
+                      role="alert"
+                      data-testid="workspace-editor-tabata-error"
+                      className="p-2.5 rounded-xl bg-red-500/10 border border-red-500/35 text-[11px] text-red-200"
+                    >
+                      Riepilogo non disponibile finché il numero di round Tabata non viene corretto.
+                    </div>
+                  ) : tabataTimingState?.ok ? (
                     <p
                       data-testid="workspace-editor-tabata-summary"
                       className="text-[11px] font-mono text-orange-300 tabular-nums"
@@ -879,12 +986,13 @@ export const MetconEditorPanel: React.FC<MetconEditorPanelProps> = ({
             <div className="space-y-2.5">
               {draftMetcon.movements.map((mov, idx) => (
                 <MetconEditorMovementRow
-                  key={`${mov.variantId ?? 'custom'}-${idx}`}
+                  key={`${movementListVersion}-${mov.variantId ?? 'custom'}-${idx}`}
                   movement={mov}
                   index={idx}
                   totalCount={draftMetcon.movements.length}
                   variants={variants}
                   onUpdate={handleUpdateMovement}
+                  onFieldErrorChange={handleFieldErrorChange}
                   onMoveUp={i => handleMoveMovement(i, i - 1)}
                   onMoveDown={i => handleMoveMovement(i, i + 1)}
                   onRemove={handleRemoveMovement}

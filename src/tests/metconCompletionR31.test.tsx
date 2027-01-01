@@ -323,7 +323,7 @@ describe('FASE M.4.3.4-R3.1 — Semantica Rounds Cap e validità conferma manual
       });
     });
 
-    it('Scenario 2 & 3: modifying roundsCompleted or partialReps invalidates prior manual confirmation', () => {
+    it('Scenario 2 & 3: modifying roundsCompleted or partialReps invalidates prior manual confirmation (domain) and UI blocks post-confirmation scoring (Phase 2)', () => {
       const Controlled: React.FC<{ initial: MetconResultLog }> = ({ initial }) => {
         const [log, setLog] = React.useState(initial);
         return (
@@ -335,57 +335,87 @@ describe('FASE M.4.3.4-R3.1 — Semantica Rounds Cap e validità conferma manual
         );
       };
 
-      // Scenario 2: Rounds Cap without target -> confirm -> +1 Giro -> confirmation invalidated (unverified!)
-      const { container } = render(
-        <Controlled
-          initial={makeLog({
-            type: 'rounds_cap',
-            targetRounds: undefined,
-            timeCapSec: 600,
-            elapsedTimeSec: 600,
-            roundsCompleted: 0,
-            partialReps: 0
-          })}
-        />
-      );
+      // Scenario 2: Rounds Cap without target -> confirm -> scoring buttons are disabled in UI
+      const roundsCapBase = makeLog({
+        type: 'rounds_cap',
+        targetRounds: undefined,
+        timeCapSec: 600,
+        elapsedTimeSec: 600,
+        roundsCompleted: 0,
+        partialReps: 0
+      });
+      const { container } = render(<Controlled initial={roundsCapBase} />);
       const root = () => container.querySelector('[data-timer-outcome]')!;
       fireEvent.click(screen.getByRole('button', { name: 'Conferma completamento' }));
       expect(root().getAttribute('data-evidence-kind')).toBe('user_confirmed');
+      expect(root().getAttribute('data-execution-phase')).toBe('completed');
 
+      expect(screen.getByRole('button', { name: /\+1 Giro Completo/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /Correggi Giro \(-1\)/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Aumenta ripetizioni parziali' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Diminuisci ripetizioni parziali' })).toBeDisabled();
       fireEvent.click(screen.getByRole('button', { name: /\+1 Giro Completo/i }));
-      expect(root().getAttribute('data-completion-state')).toBe('unverified');
-      expect(root().getAttribute('data-evidence-kind')).toBe('insufficient_evidence');
-      expect(screen.getByRole('button', { name: 'Conferma completamento' })).toBeInTheDocument();
-
-      // Re-confirm -> Scenario 3: +1 partialReps -> confirmation invalidated again!
-      fireEvent.click(screen.getByRole('button', { name: 'Conferma completamento' }));
       expect(root().getAttribute('data-evidence-kind')).toBe('user_confirmed');
 
-      fireEvent.click(screen.getByRole('button', { name: 'Aumenta ripetizioni parziali' }));
-      expect(root().getAttribute('data-completion-state')).toBe('unverified');
-      expect(root().getAttribute('data-evidence-kind')).toBe('insufficient_evidence');
+      // Domain-level invariant preserved: changing rounds/partialReps with reset confirmation re-evaluates to unverified
+      const confirmedRoundsCap = resolveMetconCompletionRecord(roundsCapBase, Date.now(), {
+        userConfirmedComplete: true
+      });
+      expect(confirmedRoundsCap.evidenceKind).toBe('user_confirmed');
+      expect(
+        resolveMetconCompletionRecord(
+          { ...roundsCapBase, completionRecord: confirmedRoundsCap, roundsCompleted: 1 },
+          Date.now(),
+          { userConfirmedComplete: false }
+        )
+      ).toMatchObject({
+        completionState: 'unverified',
+        evidenceKind: 'insufficient_evidence'
+      });
+      expect(
+        resolveMetconCompletionRecord(
+          { ...roundsCapBase, completionRecord: confirmedRoundsCap, partialReps: 1 },
+          Date.now(),
+          { userConfirmedComplete: false }
+        )
+      ).toMatchObject({
+        completionState: 'unverified',
+        evidenceKind: 'insufficient_evidence'
+      });
 
       cleanup();
 
-      // Scenario 3b: AMRAP 0 work -> confirm (user_confirmed) -> +1 partialReps -> re-evaluated to objective_complete (not stale user_confirmed)
-      const amrapRender = render(
-        <Controlled
-          initial={makeLog({
-            type: 'amrap',
-            timeCapSec: 300,
-            elapsedTimeSec: 300,
-            roundsCompleted: 0,
-            partialReps: 0
-          })}
-        />
-      );
+      // Scenario 3b: AMRAP 0 work -> confirm (user_confirmed) -> UI blocks further score edits
+      const amrapBase = makeLog({
+        type: 'amrap',
+        timeCapSec: 300,
+        elapsedTimeSec: 300,
+        roundsCompleted: 0,
+        partialReps: 0
+      });
+      const amrapRender = render(<Controlled initial={amrapBase} />);
       const amrapRoot = () => amrapRender.container.querySelector('[data-timer-outcome]')!;
       fireEvent.click(screen.getByRole('button', { name: 'Conferma completamento' }));
       expect(amrapRoot().getAttribute('data-evidence-kind')).toBe('user_confirmed');
+      expect(amrapRoot().getAttribute('data-execution-phase')).toBe('completed');
 
-      fireEvent.click(screen.getByRole('button', { name: 'Aumenta ripetizioni parziali' }));
-      expect(amrapRoot().getAttribute('data-completion-state')).toBe('completed');
-      expect(amrapRoot().getAttribute('data-evidence-kind')).toBe('objective_complete');
+      expect(screen.getByRole('button', { name: /\+1 Giro Completo/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Aumenta ripetizioni parziali' })).toBeDisabled();
+
+      // Domain-level invariant preserved: positive partialReps re-evaluates to objective_complete
+      const confirmedAmrap = resolveMetconCompletionRecord(amrapBase, Date.now(), {
+        userConfirmedComplete: true
+      });
+      expect(
+        resolveMetconCompletionRecord(
+          { ...amrapBase, completionRecord: confirmedAmrap, partialReps: 1 },
+          Date.now(),
+          { userConfirmedComplete: false }
+        )
+      ).toMatchObject({
+        completionState: 'completed',
+        evidenceKind: 'objective_complete'
+      });
     });
 
     it('Scenario 4: structural edit in MetconWorkspaceModal invalidates manual confirmation', () => {

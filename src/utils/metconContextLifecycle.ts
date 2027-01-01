@@ -782,6 +782,22 @@ export function hasMetconExecutionEvidence(metcon?: MetconResultLog): boolean {
   ) {
     return true;
   }
+  if (
+    metcon.completionRecord &&
+    metcon.completionRecord.timerOutcome !== 'not_started'
+  ) {
+    return true;
+  }
+  if (
+    metcon.intervalState &&
+    (metcon.intervalState.stationResults.length > 0 ||
+      metcon.intervalState.cursorIndex > 0 ||
+      metcon.intervalState.phase === 'completed' ||
+      metcon.intervalState.phase === 'work' ||
+      metcon.intervalState.phase === 'rest')
+  ) {
+    return true;
+  }
   return false;
 }
 

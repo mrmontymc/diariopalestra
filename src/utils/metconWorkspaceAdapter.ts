@@ -27,11 +27,10 @@ import type {
   MetconResultLog
 } from '../types/workout';
 import {
-  getEffectiveMetconTimeCapSec,
   resolveMetconCompletionRecord,
   resolveMetconExecutionStatus
 } from './calorieCalculator';
-import { buildIntervalExecutionPlan } from './intervalEngine';
+import { buildIntervalExecutionPlan, resetIntervalState } from './intervalEngine';
 import {
   toMetconConfig,
   toMetconResultLog,
@@ -41,7 +40,10 @@ import {
   hasMetconExecutionEvidence,
   sanitizeExplicitPositiveTimeCapSec
 } from './metconContextLifecycle';
-import type { MetconDraftOrigin } from './metconWorkspaceState';
+import {
+  hasStructuralDraftChange,
+  type MetconDraftOrigin
+} from './metconWorkspaceState';
 
 export type WorkspaceAdapterErrorCode =
   | 'execution_evidence_protected'
@@ -338,6 +340,17 @@ export function applyStandaloneMetcon(params: {
     payload = cloneMetconResultLogPreservingEmpty(draft);
   }
 
+  payload = {
+    ...payload,
+    elapsedTimeSec: 0,
+    roundsCompleted: 0,
+    partialReps: 0,
+    finishedBeforeCap: false,
+    activeTimerStartedAt: undefined,
+    completionRecord: undefined,
+    executionStatus: 'planned'
+  };
+
   callbacks.startMetconWorkout(payload, sessionTitle);
   return { ok: true, value: payload };
 }
@@ -384,11 +397,15 @@ export function applyPlannedMetconToRoutine(params: {
  *
  * Guarantees:
  * - Never starts a second workout session.
- * - Blocks full replacement (`sourceAction === 'replace'`) when `currentSessionMetcon`
- *   contains execution evidence unless `confirmOverwriteExecutionEvidence === true`.
- * - During in-place edits (`sourceAction === 'edit'`), preserves `elapsedTimeSec`,
- *   `roundsCompleted`, `partialReps`, `sensations` (unless explicitly provided non-empty),
- *   `completionRecord` (when protocol matches), and `intervalState` (when both are `'interval'`).
+ * - Blocks reconfiguration (`sourceAction === 'replace'` or protocol transition)
+ *   when `currentSessionMetcon` contains execution evidence unless `confirmOverwriteExecutionEvidence === true`.
+ * - On reconfiguration: enforces ATOMIC RESET of execution state (`elapsedTimeSec: 0`,
+ *   `roundsCompleted: 0`, `partialReps: 0`, `activeTimerStartedAt: undefined`,
+ *   `completionRecord: undefined`, `executionStatus: 'planned'`, interval state reset,
+ *   sensations cleared unless explicitly replaced, format-specific cleanup).
+ * - During in-place same-protocol edits (`sourceAction === 'edit'`), preserves `elapsedTimeSec`,
+ *   `roundsCompleted`, `partialReps`, `sensations`, and `intervalState` (for `interval`),
+ *   and invalidates/reevaluates `completionRecord` on structural changes.
  */
 export function applyExecutedSessionMetcon(params: {
   readonly currentSessionMetcon?: MetconResultLog;
@@ -413,8 +430,15 @@ export function applyExecutedSessionMetcon(params: {
     callbacks
   } = params;
 
+  const isProtocolChange =
+    currentSessionMetcon !== undefined && draft.type !== currentSessionMetcon.type;
+  const isReconfiguration =
+    !currentSessionMetcon ||
+    sourceAction === 'replace' ||
+    isProtocolChange;
+
   if (
-    sourceAction === 'replace' &&
+    isReconfiguration &&
     hasMetconExecutionEvidence(currentSessionMetcon) &&
     confirmOverwriteExecutionEvidence !== true
   ) {
@@ -463,14 +487,54 @@ export function applyExecutedSessionMetcon(params: {
     nextLog = cloneMetconResultLogPreservingEmpty(draft);
   }
 
-  if (sourceAction === 'replace') {
+  if (isReconfiguration) {
+    const freshIntervalState =
+      nextLog.type === 'interval' && nextLog.intervalSequence
+        ? resetIntervalState(nextLog.intervalSequence) ?? undefined
+        : undefined;
+
+    const sanitizedSensations =
+      isProtocolChange || sourceAction === 'replace'
+        ? typeof draft.sensations === 'string' &&
+          draft.sensations.length > 0 &&
+          draft.sensations !== currentSessionMetcon?.sensations
+          ? draft.sensations
+          : ''
+        : typeof draft.sensations === 'string'
+          ? draft.sensations
+          : '';
+
     nextLog = {
       ...nextLog,
-      executionStatus: nextLog.executionStatus ?? 'planned'
+      elapsedTimeSec: 0,
+      roundsCompleted: 0,
+      partialReps: 0,
+      finishedBeforeCap: false,
+      activeTimerStartedAt: undefined,
+      completionRecord: undefined,
+      executionStatus: 'planned',
+      sensations: sanitizedSensations,
+      ...(nextLog.type === 'interval' ? { intervalState: freshIntervalState } : {})
     };
-  }
 
-  if (sourceAction === 'edit' && currentSessionMetcon) {
+    if (nextLog.type !== 'emom') {
+      delete nextLog.emomIntervalSec;
+      delete nextLog.emomMode;
+    }
+    if (nextLog.type !== 'interval') {
+      delete nextLog.intervalSequence;
+      delete nextLog.intervalState;
+    }
+    if (nextLog.type === 'free') {
+      delete nextLog.timeCapSec;
+      delete nextLog.targetRounds;
+    } else if (nextLog.type === 'amrap') {
+      delete nextLog.targetRounds;
+    }
+    if (nextLog.type !== 'for_time') {
+      delete nextLog.finishedBeforeCap;
+    }
+  } else if (currentSessionMetcon) {
     const sameProtocol = nextLog.type === currentSessionMetcon.type;
     const nowMs = Date.now();
     let preservedFinishedBeforeCap = false;
@@ -490,6 +554,7 @@ export function applyExecutedSessionMetcon(params: {
           ? nextLog.sensations
           : currentSessionMetcon.sensations,
       finishedBeforeCap: preservedFinishedBeforeCap,
+      activeTimerStartedAt: currentSessionMetcon.activeTimerStartedAt,
       ...(nextLog.type === 'interval' &&
       currentSessionMetcon.type === 'interval' &&
       currentSessionMetcon.intervalState
@@ -504,37 +569,10 @@ export function applyExecutedSessionMetcon(params: {
         : {})
     };
 
-    const prevMovs = currentSessionMetcon.movements || [];
-    const nextMovs = baseEditedLog.movements || [];
-    const sameMovements =
-      prevMovs.length === nextMovs.length &&
-      prevMovs.every((mv, i) => {
-        const other = nextMovs[i];
-        return (
-          mv.variantId === other.variantId &&
-          mv.name === other.name &&
-          mv.repsOrDist === other.repsOrDist &&
-          mv.weightKg === other.weightKg &&
-          mv.caloriesKcal === other.caloriesKcal &&
-          mv.distanceMeters === other.distanceMeters &&
-          mv.prescriptionUnit === other.prescriptionUnit &&
-          mv.durationSec === other.durationSec
-        );
-      });
-    const sameEmomMode =
-      baseEditedLog.type !== 'emom' ||
-      (currentSessionMetcon.emomMode ?? 'alternating_station') ===
-        (baseEditedLog.emomMode ?? 'alternating_station');
     const isUnchangedForCompletion =
-      sameProtocol &&
-      getEffectiveMetconTimeCapSec(currentSessionMetcon) ===
-        getEffectiveMetconTimeCapSec(baseEditedLog) &&
-      currentSessionMetcon.targetRounds === baseEditedLog.targetRounds &&
-      currentSessionMetcon.emomIntervalSec === baseEditedLog.emomIntervalSec &&
-      sameEmomMode &&
+      !hasStructuralDraftChange(currentSessionMetcon, baseEditedLog) &&
       currentSessionMetcon.roundsCompleted === baseEditedLog.roundsCompleted &&
-      currentSessionMetcon.partialReps === baseEditedLog.partialReps &&
-      sameMovements;
+      currentSessionMetcon.partialReps === baseEditedLog.partialReps;
 
     let nextCompletionRecord: MetconResultLog['completionRecord'] = undefined;
     if (currentSessionMetcon.completionRecord) {

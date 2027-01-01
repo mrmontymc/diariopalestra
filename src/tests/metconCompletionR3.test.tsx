@@ -734,17 +734,16 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
       expect(screen.queryByRole('button', { name: 'Conferma completamento' })).not.toBeInTheDocument();
     });
 
-    it('AMRAP terminato con 0 lavoro mostra stato unverified e passa a objective_complete aggiungendo un giro', () => {
+    it('AMRAP terminato con 0 lavoro mostra stato unverified, blocca modifiche punteggio in UI e risolve objective_complete a livello dominio con lavoro positivo', () => {
+      const expiredEmptyLog = makeMetconLog({
+        type: 'amrap',
+        timeCapSec: 300,
+        elapsedTimeSec: 300,
+        roundsCompleted: 0,
+        partialReps: 0
+      });
       const Controlled: React.FC = () => {
-        const [log, setLog] = React.useState(
-          makeMetconLog({
-            type: 'amrap',
-            timeCapSec: 300,
-            elapsedTimeSec: 300,
-            roundsCompleted: 0,
-            partialReps: 0
-          })
-        );
+        const [log, setLog] = React.useState(expiredEmptyLog);
         return (
           <MetconSection
             metconLog={log}
@@ -758,11 +757,21 @@ describe('FASE M.4.3.4-R3 — R2 Closure Gate & Separazione operativa timerOutco
       const root = container.querySelector('[data-timer-outcome]')!;
       expect(screen.getByText('Finestra AMRAP terminata — nessun lavoro registrato')).toBeInTheDocument();
       expect(root.getAttribute('data-completion-state')).toBe('unverified');
+      expect(root.getAttribute('data-execution-phase')).toBe('expired');
 
-      fireEvent.click(screen.getByRole('button', { name: /\+1 Giro Completo/i }));
-      expect(root.getAttribute('data-completion-state')).toBe('completed');
-      expect(root.getAttribute('data-evidence-kind')).toBe('objective_complete');
-      expect(screen.getByText(/AMRAP completato! \(1 giri\)/i)).toBeInTheDocument();
+      // Fase 2: dopo la scadenza i normali controlli di punteggio restano disabilitati
+      const addRoundBtn = screen.getByRole('button', { name: /\+1 Giro Completo/i });
+      expect(addRoundBtn).toBeDisabled();
+      fireEvent.click(addRoundBtn);
+      expect(root.getAttribute('data-completion-state')).toBe('unverified');
+
+      // Invariante di dominio preservata: lavoro positivo a cap scaduto -> objective_complete
+      const resolvedWithWork = resolveMetconCompletionRecord({
+        ...expiredEmptyLog,
+        roundsCompleted: 1
+      });
+      expect(resolvedWithWork.completionState).toBe('completed');
+      expect(resolvedWithWork.evidenceKind).toBe('objective_complete');
     });
 
     it('WorkoutContext marca For Time al Time Cap come partial e la chiusura anticipata come interrupted senza bloccare il salvataggio', () => {

@@ -283,7 +283,7 @@ function computeProposalStaleness(params: {
   return false;
 }
 
-function hasStructuralDraftChange(
+export function hasStructuralDraftChange(
   prev: MetconResultLog,
   next: MetconResultLog
 ): boolean {
@@ -307,12 +307,15 @@ function hasStructuralDraftChange(
     return true;
   }
 
-  if (prev.movements.length !== next.movements.length) {
+  const prevMovs = Array.isArray(prev.movements) ? prev.movements : [];
+  const nextMovs = Array.isArray(next.movements) ? next.movements : [];
+
+  if (prevMovs.length !== nextMovs.length) {
     return true;
   }
 
-  for (let i = 0; i < prev.movements.length; i += 1) {
-    if (hasStructuralMetconMovementChange(prev.movements[i], next.movements[i])) {
+  for (let i = 0; i < prevMovs.length; i += 1) {
+    if (hasStructuralMetconMovementChange(prevMovs[i], nextMovs[i])) {
       return true;
     }
   }

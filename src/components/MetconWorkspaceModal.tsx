@@ -254,6 +254,7 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
   );
   const [pendingOverwriteConfirm, setPendingOverwriteConfirm] =
     useState<PendingOverwriteConfirmState | null>(null);
+  const [editorFieldErrors, setEditorFieldErrors] = useState<Record<string, string>>({});
 
   const proposalContextKeyRef = useRef<string | null>(null);
 
@@ -390,6 +391,7 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
     setAdapterError(null);
     setAppliedFeedback(null);
     setPendingOverwriteConfirm(null);
+    setEditorFieldErrors({});
   };
 
   const commitCatalogWod = (
@@ -407,6 +409,7 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
     setAdapterError(null);
     setAppliedFeedback(null);
     setPendingOverwriteConfirm(null);
+    setEditorFieldErrors({});
   };
 
   const handleUseCatalogWod = (wod: NavySealWorkout) => {
@@ -559,9 +562,22 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
     [state.draftMetcon]
   );
 
+  const applicabilityOptions = useMemo(
+    () => ({
+      allowCatalogRepCounts:
+        state.draftOrigin === 'wod_catalog' || state.draftOrigin === 'existing'
+    }),
+    [state.draftOrigin]
+  );
+
   const draftApplicability = useMemo(
-    () => validateEditorDraftApplicability(state.draftMetcon),
-    [state.draftMetcon]
+    () =>
+      validateEditorDraftApplicability(
+        state.draftMetcon,
+        editorFieldErrors,
+        applicabilityOptions
+      ),
+    [state.draftMetcon, editorFieldErrors, applicabilityOptions]
   );
 
   const canSaveToRoutine =
@@ -580,7 +596,11 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
       : null;
 
   const ensureDraftApplicable = (): boolean => {
-    const applicability = validateEditorDraftApplicability(state.draftMetcon);
+    const applicability = validateEditorDraftApplicability(
+      state.draftMetcon,
+      editorFieldErrors,
+      applicabilityOptions
+    );
     if (!applicability.ok) {
       setAdapterError(applicability.error);
       return false;
@@ -687,11 +707,20 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
     setAdapterError(null);
     const currentSessionMetcon = existingMetcon ?? undefined;
     const isReplacing =
-      state.draftOrigin === 'generated' || state.draftOrigin === 'wod_catalog';
+      state.draftOrigin === 'generated' ||
+      state.draftOrigin === 'wod_catalog' ||
+      state.draftOrigin === 'template';
+    const isProtocolChange =
+      currentSessionMetcon !== undefined && state.draftMetcon.type !== currentSessionMetcon.type;
+    const isReconfiguration =
+      !currentSessionMetcon ||
+      isReplacing ||
+      isProtocolChange;
+
     const res = applyExecutedSessionMetcon({
       currentSessionMetcon,
       draft: state.draftMetcon,
-      sourceAction: isReplacing ? 'replace' : 'edit',
+      sourceAction: isReconfiguration ? 'replace' : 'edit',
       draftOrigin: state.draftOrigin,
       hasStructuralManualEdits: state.hasStructuralManualEdits,
       lastGeneratedResult: state.lastGeneratedResult,
@@ -723,8 +752,17 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
     if (!state.draftMetcon || !hasValidDraft) return;
     const currentSessionMetcon = existingMetcon ?? undefined;
     const isReplacing =
-      state.draftOrigin === 'generated' || state.draftOrigin === 'wod_catalog';
-    if (isReplacing && hasMetconExecutionEvidence(currentSessionMetcon)) {
+      state.draftOrigin === 'generated' ||
+      state.draftOrigin === 'wod_catalog' ||
+      state.draftOrigin === 'template';
+    const isProtocolChange =
+      currentSessionMetcon !== undefined && state.draftMetcon.type !== currentSessionMetcon.type;
+    const isReconfiguration =
+      !currentSessionMetcon ||
+      isReplacing ||
+      isProtocolChange;
+
+    if (isReconfiguration && hasMetconExecutionEvidence(currentSessionMetcon)) {
       setPendingOverwriteConfirm({
         kind: 'apply_executed',
         reason: 'execution_evidence'
@@ -822,7 +860,7 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
                   <p className="text-xs text-zinc-200 leading-snug">
                     {pendingOverwriteConfirm.reason === 'structural_edits'
                       ? 'Confermando sostituirai la bozza modificata con il nuovo Metcon selezionato.'
-                      : 'Confermando sostituirai il Metcon corrente della seduta attiva. I tuoi filtri resteranno invariati.'}
+                      : 'Confermando scarterai i progressi registrati e applicherai la nuova configurazione con stato pulito.'}
                   </p>
                 </div>
               </div>
@@ -837,9 +875,16 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
                 <button
                   type="button"
                   onClick={handleConfirmOverwrite}
+                  aria-label={
+                    pendingOverwriteConfirm.kind === 'apply_executed'
+                      ? 'Conferma sostituzione: Scarta e applica'
+                      : 'Conferma sostituzione'
+                  }
                   className="min-h-[44px] px-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold transition-colors"
                 >
-                  Conferma sostituzione
+                  {pendingOverwriteConfirm.kind === 'apply_executed'
+                    ? 'Scarta e applica'
+                    : 'Conferma sostituzione'}
                 </button>
               </div>
             </div>
@@ -927,6 +972,7 @@ const MetconWorkspaceModalContent: React.FC<MetconWorkspaceModalProps> = ({
                   setAppliedFeedback(null);
                   dispatch({ type: 'UPDATE_DRAFT_STRUCTURE', nextDraft });
                 }}
+                onFieldErrorsChange={setEditorFieldErrors}
               />
             </div>
           )}

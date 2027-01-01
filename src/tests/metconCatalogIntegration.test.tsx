@@ -513,7 +513,9 @@ describe('UX-2C — MetconWorkspaceModal: Integrazione Catalogo WOD e verifiche 
     expect(screen.getByTestId('workspace-overwrite-confirm')).toBeTruthy();
     expect(onUpdateActiveSessionMetcon).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Conferma sostituzione' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /Scarta e applica|Conferma sostituzione/i })
+    );
     expect(onUpdateActiveSessionMetcon).toHaveBeenCalledTimes(1);
     expect(onUpdateActiveSessionMetcon.mock.calls[0][0].title).toBe('CrossFit: Fran');
   });

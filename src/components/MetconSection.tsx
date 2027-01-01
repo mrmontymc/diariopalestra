@@ -43,7 +43,10 @@ import {
   skipCurrentIntervalStep,
   startOrResumeIntervalState
 } from '../utils/intervalEngine';
-import { hasIntervalExecutionProgress } from '../utils/intervalEngine';
+import {
+  resolveEmomSkipTransition,
+  resolveMetconExecutionGuards
+} from '../utils/metconExecutionGuards';
 
 interface MetconSectionProps {
   metconLog: MetconResultLog;
@@ -86,8 +89,9 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   const tabataTimingError =
     tabataTimingResult && !tabataTimingResult.ok ? tabataTimingResult.error : null;
 
-  const elapsedSec = resolveMetconElapsedSec(metconLog, tickNow);
-  const completionRecord = resolveMetconCompletionRecord(metconLog, tickNow);
+  const guards = resolveMetconExecutionGuards(metconLog, tickNow);
+  const elapsedSec = guards.elapsedSec;
+  const completionRecord = guards.completionRecord;
   const tabataSnapshot =
     metconLog.type === 'tabata' && tabataTiming
       ? tryComputeTabataSnapshot(metconLog, elapsedSec)
@@ -147,6 +151,11 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
     metconLog.intervalState?.phase
   ]);
 
+  // Clear pending reset confirmation if the protocol changes underneath
+  useEffect(() => {
+    setConfirmReset(false);
+  }, [metconLog.type]);
+
   // Pure local visual ticker when running (WorkoutContext handles background cap stop, audio cues & persistence without unmount pause)
   useEffect(() => {
     if (!isRunning) return;
@@ -191,7 +200,10 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
     if (metconLog.type === 'interval') {
       if (!intervalPlan) return;
       if (isRunning) {
+        if (!guards.canPause) return;
         onUpdate(prev => {
+          const prevGuards = resolveMetconExecutionGuards(prev, nowMs);
+          if (!prev.activeTimerStartedAt || !prevGuards.canPause) return prev;
           const planRes = prev.intervalSequence
             ? buildIntervalExecutionPlan(prev.intervalSequence)
             : null;
@@ -206,21 +218,14 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             ...prev,
             elapsedTimeSec: resolveMetconElapsedSec(prev, nowMs),
             activeTimerStartedAt: undefined,
-            intervalState: pausedState,
-            ...(prev.completionRecord?.timerOutcome === 'interrupted'
-              ? { completionRecord: undefined }
-              : {})
+            intervalState: pausedState
           };
         });
       } else {
-        if (
-          !liveIntervalState ||
-          liveIntervalState.phase === 'completed' ||
-          liveIntervalState.phase === 'awaiting_prescription'
-        ) {
-          return;
-        }
+        if (!guards.canStartOrResume) return;
         onUpdate(prev => {
+          const prevGuards = resolveMetconExecutionGuards(prev, nowMs);
+          if (prev.activeTimerStartedAt || !prevGuards.canStartOrResume) return prev;
           const planRes = prev.intervalSequence
             ? buildIntervalExecutionPlan(prev.intervalSequence)
             : null;
@@ -236,10 +241,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             ...prev,
             activeTimerStartedAt: shouldStartTimer ? nowMs : undefined,
             executionStatus: 'started',
-            intervalState: resumedState,
-            ...(prev.completionRecord?.timerOutcome === 'interrupted'
-              ? { completionRecord: undefined }
-              : {})
+            intervalState: resumedState
           };
         });
       }
@@ -247,51 +249,39 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
     }
 
     if (isRunning) {
-      onUpdate(prev => ({
-        ...prev,
-        elapsedTimeSec: resolveMetconElapsedSec(prev, nowMs),
-        activeTimerStartedAt: undefined,
-        ...(prev.completionRecord?.timerOutcome === 'interrupted'
-          ? { completionRecord: undefined }
-          : {})
-      }));
+      if (!guards.canPause) return;
+      onUpdate(prev => {
+        const prevGuards = resolveMetconExecutionGuards(prev, nowMs);
+        if (!prev.activeTimerStartedAt || !prevGuards.canPause) return prev;
+        return {
+          ...prev,
+          elapsedTimeSec: resolveMetconElapsedSec(prev, nowMs),
+          activeTimerStartedAt: undefined
+        };
+      });
     } else {
-      if (metconLog.type === 'emom' && !emomTiming) {
-        return;
-      }
-      if (metconLog.type === 'tabata' && !tabataTiming) {
-        return;
-      }
-      const currentCap = effectiveCapSec;
-      const alreadyAtCap =
-        metconLog.type !== 'free' &&
-        Boolean(currentCap && elapsedSec >= currentCap);
-      if (alreadyAtCap) return;
-      if (
-        metconLog.type === 'for_time' &&
-        (metconLog.finishedBeforeCap || metconLog.roundsCompleted >= targetRounds)
-      ) {
-        return;
-      }
-
-      onUpdate(prev => ({
-        ...prev,
-        activeTimerStartedAt: nowMs,
-        executionStatus: 'started',
-        ...(prev.completionRecord?.timerOutcome === 'interrupted'
-          ? { completionRecord: undefined }
-          : {})
-      }));
+      if (!guards.canStartOrResume) return;
+      onUpdate(prev => {
+        const prevGuards = resolveMetconExecutionGuards(prev, nowMs);
+        if (prev.activeTimerStartedAt || !prevGuards.canStartOrResume) return prev;
+        return {
+          ...prev,
+          activeTimerStartedAt: nowMs,
+          executionStatus: 'started'
+        };
+      });
     }
   };
 
   const handleConfirmIntervalStation = () => {
-    if (!intervalPlan) return;
+    if (!intervalPlan || !guards.canConfirmIntervalStation) return;
     const nowMs = Date.now();
     setTickNow(nowMs);
     setConfirmReset(false);
     playShortBeep(880, 0.12);
     onUpdate(prev => {
+      const prevGuards = resolveMetconExecutionGuards(prev, nowMs);
+      if (!prevGuards.canConfirmIntervalStation) return prev;
       const planRes = prev.intervalSequence
         ? buildIntervalExecutionPlan(prev.intervalSequence)
         : null;
@@ -324,11 +314,13 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   };
 
   const handleSkipIntervalStep = () => {
-    if (!intervalPlan) return;
+    if (!intervalPlan || !guards.canSkipIntervalStep) return;
     const nowMs = Date.now();
     setTickNow(nowMs);
     setConfirmReset(false);
     onUpdate(prev => {
+      const prevGuards = resolveMetconExecutionGuards(prev, nowMs);
+      if (!prevGuards.canSkipIntervalStep) return prev;
       const planRes = prev.intervalSequence
         ? buildIntervalExecutionPlan(prev.intervalSequence)
         : null;
@@ -375,10 +367,13 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   };
 
   const handleInterruptMetcon = () => {
+    if (!guards.canInterrupt) return;
     const nowMs = Date.now();
     setTickNow(nowMs);
     setConfirmReset(false);
     onUpdate(prev => {
+      const prevGuards = resolveMetconExecutionGuards(prev, nowMs);
+      if (!prevGuards.canInterrupt) return prev;
       let nextIntervalState = prev.intervalState;
       if (prev.type === 'interval' && prev.intervalSequence && prev.intervalState) {
         const { phaseStartedAtMs: _removed, ...restState } = prev.intervalState;
@@ -400,11 +395,12 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   };
 
   const handleConfirmManualCompletion = () => {
+    if (!guards.canConfirmManualCompletion) return;
     const nowMs = Date.now();
     setTickNow(nowMs);
     onUpdate(prev => {
-      const current = resolveMetconCompletionRecord(prev, nowMs);
-      if (current.completionState !== 'unverified') {
+      const prevGuards = resolveMetconExecutionGuards(prev, nowMs);
+      if (!prevGuards.canConfirmManualCompletion) {
         return prev;
       }
       return {
@@ -463,9 +459,12 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
 
   // Quick set AMRAP Cap
   const setAmrapCapMinutes = (mins: number) => {
+    if (!guards.canEditStructure) return;
     const nowMs = Date.now();
     setTickNow(nowMs);
     onUpdate(prev => {
+      const prevGuards = resolveMetconExecutionGuards(prev, nowMs);
+      if (!prevGuards.canEditStructure) return prev;
       const next: MetconResultLog = { ...prev, timeCapSec: mins * 60, finishedBeforeCap: false };
       if (!prev.completionRecord) return next;
       const nextRecord = resolveMetconCompletionRecord(next, nowMs, {
@@ -502,34 +501,32 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
 
   // Skip to next interval in EMOM
   const handleSkipToNextEmomInterval = () => {
-    if (!emomTiming) return;
+    if (!emomTiming || !guards.canSkipEmomInterval) return;
     const nowMs = Date.now();
+    const expectedIntervalIdx = Math.floor(elapsedSec / intervalSec);
+    const preview = resolveEmomSkipTransition(metconLog, nowMs, expectedIntervalIdx);
+    if (!preview) return;
     setTickNow(nowMs);
-    const currentElapsed = resolveMetconElapsedSec(metconLog, nowMs);
-    const currentIntervalIdx = Math.floor(currentElapsed / intervalSec);
-    const nextIntervalStartSec = Math.min(
-      totalEmomDurationSec,
-      (currentIntervalIdx + 1) * intervalSec
-    );
-    const reachedEnd = nextIntervalStartSec >= totalEmomDurationSec;
 
-    if (reachedEnd) {
+    if (preview.reachedEnd) {
       playTimerFinishBeep();
     } else {
       playShortBeep(880, 0.1);
     }
 
     onUpdate(prev => {
+      const transition = resolveEmomSkipTransition(prev, nowMs, expectedIntervalIdx);
+      if (!transition) return prev;
       const next: MetconResultLog = {
         ...prev,
-        elapsedTimeSec: nextIntervalStartSec,
-        activeTimerStartedAt: reachedEnd
+        elapsedTimeSec: transition.nextIntervalStartSec,
+        activeTimerStartedAt: transition.reachedEnd
           ? undefined
           : prev.activeTimerStartedAt
           ? nowMs
           : undefined
       };
-      return reachedEnd
+      return transition.reachedEnd
         ? {
             ...next,
             completionRecord: resolveMetconCompletionRecord(next, nowMs)
@@ -540,9 +537,12 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
 
   // Set EMOM interval fraction (e.g. 30s, 45s, 60s, 90s, 120s)
   const setEmomIntervalFraction = (secs: number) => {
+    if (!guards.canEditStructure) return;
     const nowMs = Date.now();
     setTickNow(nowMs);
     onUpdate(prev => {
+      const prevGuards = resolveMetconExecutionGuards(prev, nowMs);
+      if (!prevGuards.canEditStructure) return prev;
       const next: MetconResultLog = { ...prev, emomIntervalSec: secs };
       if (!prev.completionRecord) return next;
       const nextRecord = resolveMetconCompletionRecord(next, nowMs, {
@@ -560,10 +560,15 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
 
   // Adjust EMOM Target Rounds (M rounds x N exercises)
   const adjustEmomRounds = (delta: number) => {
-    const newRounds = Math.max(1, effectiveEmomRounds + delta);
+    if (!guards.canEditStructure) return;
     const nowMs = Date.now();
     setTickNow(nowMs);
     onUpdate(prev => {
+      const prevGuards = resolveMetconExecutionGuards(prev, nowMs);
+      if (!prevGuards.canEditStructure) return prev;
+      const prevTimingRes = resolveEmomTimingForRuntime(prev);
+      const baseRounds = prevTimingRes.ok ? prevTimingRes.value.targetRounds : prev.targetRounds || 1;
+      const newRounds = Math.max(1, baseRounds + delta);
       const next: MetconResultLog = { ...prev, targetRounds: newRounds };
       if (!prev.completionRecord) return next;
       const nextRecord = resolveMetconCompletionRecord(next, nowMs, {
@@ -589,6 +594,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
     Boolean(effectiveCapSec && elapsedSec >= effectiveCapSec);
 
   const handleForTimeRoundComplete = () => {
+    if (!guards.canCompleteForTimeRound) return;
     const nowMs = Date.now();
     setTickNow(nowMs);
     const nextRounds = metconLog.roundsCompleted + 1;
@@ -601,8 +607,13 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
     }
 
     onUpdate(prev => {
-      const target = prev.targetRounds || 3;
-      const resolvedElapsed = resolveMetconElapsedSec(prev, nowMs);
+      const prevGuards = resolveMetconExecutionGuards(prev, nowMs);
+      if (!prevGuards.canCompleteForTimeRound) return prev;
+      const target =
+        typeof prev.targetRounds === 'number' && Number.isFinite(prev.targetRounds)
+          ? prev.targetRounds
+          : 3;
+      const resolvedElapsed = prevGuards.elapsedSec;
       const updatedRounds = prev.roundsCompleted + 1;
       const done = updatedRounds >= target;
       const cap = getEffectiveMetconTimeCapSec(prev);
@@ -630,10 +641,17 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
   };
 
   const adjustForTimeRounds = (delta: number) => {
-    const newRounds = Math.max(1, targetRounds + delta);
+    if (!guards.canEditStructure) return;
     const nowMs = Date.now();
     setTickNow(nowMs);
     onUpdate(prev => {
+      const prevGuards = resolveMetconExecutionGuards(prev, nowMs);
+      if (!prevGuards.canEditStructure) return prev;
+      const baseTarget =
+        typeof prev.targetRounds === 'number' && Number.isFinite(prev.targetRounds)
+          ? prev.targetRounds
+          : 3;
+      const newRounds = Math.max(1, baseTarget + delta);
       const next: MetconResultLog = {
         ...prev,
         targetRounds: newRounds,
@@ -654,24 +672,18 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
     });
   };
 
-  const canInterruptTimer =
-    !isRunning &&
-    (elapsedSec > 0 ||
-      (metconLog.type === 'interval' && hasIntervalExecutionProgress(liveIntervalState ?? undefined))) &&
-    completionRecord.timerOutcome === 'running';
-
-  const canConfirmManualCompletion =
-    completionRecord.completionState === 'unverified' &&
-    (completionRecord.timerOutcome === 'protocol_finished' ||
-      completionRecord.timerOutcome === 'time_cap_reached' ||
-      completionRecord.timerOutcome === 'interrupted');
+  const canInterruptTimer = guards.canInterrupt;
+  const canConfirmManualCompletion = guards.canConfirmManualCompletion;
 
   const updateWorkWithCompletionSync = (
     patchFn: (prev: MetconResultLog) => MetconResultLog
   ) => {
+    if (!guards.canScoreWork) return;
     const nowMs = Date.now();
     setTickNow(nowMs);
     onUpdate(prev => {
+      const prevGuards = resolveMetconExecutionGuards(prev, nowMs);
+      if (!prevGuards.canScoreWork) return prev;
       const next = patchFn(prev);
       const countersChanged =
         next.roundsCompleted !== prev.roundsCompleted ||
@@ -697,6 +709,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
 
   return (
     <div
+      data-execution-phase={guards.phase}
       data-timer-outcome={completionRecord.timerOutcome}
       data-completion-state={completionRecord.completionState}
       data-evidence-kind={completionRecord.evidenceKind}
@@ -878,8 +891,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             <button
               type="button"
               onClick={toggleTimer}
-              disabled={isAmrapDone}
-              className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 shrink-0 ${
+              disabled={!guards.canToggleTimer}
+              className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 disabled:cursor-not-allowed shrink-0 ${
                 isRunning
                   ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-amber-500/20'
                   : 'bg-orange-500 hover:bg-orange-400 text-zinc-950 shadow-orange-500/20'
@@ -938,7 +951,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 key={m}
                 type="button"
                 onClick={() => setAmrapCapMinutes(m)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold transition-all ${
+                disabled={!guards.canEditStructure}
+                className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                   amrapCapSec === m * 60
                     ? 'bg-orange-500 text-zinc-950 shadow-sm'
                     : 'bg-zinc-800/80 text-zinc-400 hover:text-white border border-zinc-700/60'
@@ -962,14 +976,16 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               {/* Big +1 Round button */}
               <button
                 type="button"
+                disabled={!guards.canScoreWork}
                 onClick={() => {
+                  if (!guards.canScoreWork) return;
                   playShortBeep(880, 0.08);
                   updateWorkWithCompletionSync(prev => ({
                     ...prev,
                     roundsCompleted: prev.roundsCompleted + 1
                   }));
                 }}
-                className="min-h-[44px] py-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-md shadow-orange-500/20"
+                className="min-h-[44px] py-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-md shadow-orange-500/20 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Plus className="w-4 h-4 stroke-[3]" />
                 +1 Giro Completo
@@ -978,13 +994,14 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               {/* -1 Round button */}
               <button
                 type="button"
+                disabled={!guards.canScoreWork}
                 onClick={() =>
                   updateWorkWithCompletionSync(prev => ({
                     ...prev,
                     roundsCompleted: Math.max(0, prev.roundsCompleted - 1)
                   }))
                 }
-                className="min-h-[44px] py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1 border border-zinc-700"
+                className="min-h-[44px] py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1 border border-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Minus className="w-3.5 h-3.5" />
                 Correggi Giro (-1)
@@ -999,6 +1016,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
+                  disabled={!guards.canScoreWork}
                   onClick={() =>
                     updateWorkWithCompletionSync(prev => ({
                       ...prev,
@@ -1006,7 +1024,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                     }))
                   }
                   aria-label="Diminuisci ripetizioni parziali"
-                  className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm"
+                  className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   -
                 </button>
@@ -1015,6 +1033,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 </span>
                 <button
                   type="button"
+                  disabled={!guards.canScoreWork}
                   onClick={() =>
                     updateWorkWithCompletionSync(prev => ({
                       ...prev,
@@ -1022,7 +1041,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                     }))
                   }
                   aria-label="Aumenta ripetizioni parziali"
-                  className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm"
+                  className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   +
                 </button>
@@ -1054,8 +1073,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             <button
               type="button"
               onClick={toggleTimer}
-              disabled={isForTimeDone || isForTimeCapReached}
-              className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 shrink-0 ${
+              disabled={!guards.canToggleTimer}
+              className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 disabled:cursor-not-allowed shrink-0 ${
                 isRunning
                   ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-amber-500/20'
                   : 'bg-orange-500 hover:bg-orange-400 text-zinc-950 shadow-orange-500/20'
@@ -1082,8 +1101,9 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <div className="flex items-center gap-1">
                 <button
                   type="button"
+                  disabled={!guards.canEditStructure}
                   onClick={() => adjustForTimeRounds(-1)}
-                  className="min-w-[36px] min-h-[36px] rounded-lg bg-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center text-xs font-bold"
+                  className="min-w-[36px] min-h-[36px] rounded-lg bg-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed"
                   title="Diminuisci giri"
                   aria-label="Diminuisci giri target For Time"
                 >
@@ -1094,8 +1114,9 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 </span>
                 <button
                   type="button"
+                  disabled={!guards.canEditStructure}
                   onClick={() => adjustForTimeRounds(1)}
-                  className="min-w-[36px] min-h-[36px] rounded-lg bg-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center text-xs font-bold"
+                  className="min-w-[36px] min-h-[36px] rounded-lg bg-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed"
                   title="Aumenta giri"
                   aria-label="Aumenta giri target For Time"
                 >
@@ -1150,8 +1171,16 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             ) : (
               <button
                 type="button"
+                disabled={!guards.canCompleteForTimeRound}
                 onClick={handleForTimeRoundComplete}
-                className="w-full py-3 bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 active:scale-98 text-zinc-950 font-black rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20"
+                title={
+                  !guards.canCompleteForTimeRound
+                    ? guards.phase === 'interrupted'
+                      ? 'Timer interrotto: impossibile registrare altri giri'
+                      : 'Avvia il cronometro prima di completare un giro'
+                    : undefined
+                }
+                className="w-full py-3 bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 active:scale-98 text-zinc-950 font-black rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Check className="w-4 h-4 stroke-[3]" />
                 {metconLog.roundsCompleted + 1 === targetRounds
@@ -1185,8 +1214,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             <button
               type="button"
               onClick={toggleTimer}
-              disabled={isRoundsCapDone}
-              className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 shrink-0 ${
+              disabled={!guards.canToggleTimer}
+              className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 disabled:cursor-not-allowed shrink-0 ${
                 isRunning
                   ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-amber-500/20'
                   : 'bg-orange-500 hover:bg-orange-400 text-zinc-950 shadow-orange-500/20'
@@ -1271,7 +1300,9 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
+                disabled={!guards.canScoreWork}
                 onClick={() => {
+                  if (!guards.canScoreWork) return;
                   playShortBeep(880, 0.08);
                   updateWorkWithCompletionSync(prev => ({
                     ...prev,
@@ -1279,7 +1310,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                     finishedBeforeCap: false
                   }));
                 }}
-                className="min-h-[44px] py-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-md shadow-orange-500/20"
+                className="min-h-[44px] py-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 active:scale-98 text-zinc-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-md shadow-orange-500/20 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Plus className="w-4 h-4 stroke-[3]" />
                 +1 Giro Completo
@@ -1287,6 +1318,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
 
               <button
                 type="button"
+                disabled={!guards.canScoreWork}
                 onClick={() =>
                   updateWorkWithCompletionSync(prev => ({
                     ...prev,
@@ -1294,7 +1326,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                     finishedBeforeCap: false
                   }))
                 }
-                className="min-h-[44px] py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1 border border-zinc-700"
+                className="min-h-[44px] py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1 border border-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Minus className="w-3.5 h-3.5" />
                 Correggi Giro (-1)
@@ -1308,6 +1340,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
+                  disabled={!guards.canScoreWork}
                   onClick={() =>
                     updateWorkWithCompletionSync(prev => ({
                       ...prev,
@@ -1315,7 +1348,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                     }))
                   }
                   aria-label="Diminuisci ripetizioni parziali"
-                  className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm"
+                  className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   -
                 </button>
@@ -1324,6 +1357,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 </span>
                 <button
                   type="button"
+                  disabled={!guards.canScoreWork}
                   onClick={() =>
                     updateWorkWithCompletionSync(prev => ({
                       ...prev,
@@ -1331,7 +1365,7 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                     }))
                   }
                   aria-label="Aumenta ripetizioni parziali"
-                  className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm"
+                  className="min-w-[44px] min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold flex items-center justify-center text-sm disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   +
                 </button>
@@ -1401,8 +1435,9 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 <button
                   key={opt.val}
                   type="button"
+                  disabled={!guards.canEditStructure}
                   onClick={() => setEmomIntervalFraction(opt.val)}
-                  className={`min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold transition-all ${
+                  className={`min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                     intervalSec === opt.val
                       ? 'bg-orange-500 text-zinc-950 shadow-sm'
                       : 'bg-zinc-800 text-zinc-400 hover:text-white'
@@ -1436,9 +1471,10 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               </span>
               <button
                 type="button"
+                disabled={!guards.canEditStructure}
                 onClick={() => adjustEmomRounds(-1)}
                 aria-label="Diminuisci rotazioni EMOM"
-                className="min-w-[36px] min-h-[36px] rounded-lg bg-zinc-800 text-zinc-300 hover:text-white flex items-center justify-center text-xs font-bold"
+                className="min-w-[36px] min-h-[36px] rounded-lg bg-zinc-800 text-zinc-300 hover:text-white flex items-center justify-center text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 -
               </button>
@@ -1447,9 +1483,10 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               </span>
               <button
                 type="button"
+                disabled={!guards.canEditStructure}
                 onClick={() => adjustEmomRounds(1)}
                 aria-label="Aumenta rotazioni EMOM"
-                className="min-w-[36px] min-h-[36px] rounded-lg bg-zinc-800 text-zinc-300 hover:text-white flex items-center justify-center text-xs font-bold"
+                className="min-w-[36px] min-h-[36px] rounded-lg bg-zinc-800 text-zinc-300 hover:text-white flex items-center justify-center text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 +
               </button>
@@ -1577,7 +1614,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <button
                 type="button"
                 onClick={toggleTimer}
-                className={`flex-1 min-h-[44px] py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-md ${
+                disabled={!guards.canToggleTimer}
+                className={`flex-1 min-h-[44px] py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-md disabled:opacity-40 disabled:cursor-not-allowed ${
                   isRunning
                     ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-amber-500/20'
                     : 'bg-orange-500 hover:bg-orange-400 text-zinc-950 shadow-orange-500/20'
@@ -1590,9 +1628,13 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               <button
                 type="button"
                 onClick={handleSkipToNextEmomInterval}
-                disabled={isEmomFinished}
-                className="min-w-[44px] min-h-[44px] px-3 py-2.5 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1 border border-zinc-700"
-                title="Salta subito al prossimo intervallo"
+                disabled={!guards.canSkipEmomInterval}
+                className="min-w-[44px] min-h-[44px] px-3 py-2.5 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1 border border-zinc-700"
+                title={
+                  !guards.canSkipEmomInterval && guards.phase === 'not_started'
+                    ? 'Avvia il timer EMOM prima di saltare un intervallo'
+                    : 'Salta subito al prossimo intervallo'
+                }
                 aria-label="Salta al prossimo intervallo EMOM"
               >
                 <FastForward className="w-4 h-4 text-orange-400" />
@@ -1721,8 +1763,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             <button
               type="button"
               onClick={toggleTimer}
-              disabled={tabataSnapshot.isCompleted}
-              className={`w-full min-h-[44px] py-2.5 px-4 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-lg disabled:opacity-40 ${
+              disabled={!guards.canToggleTimer}
+              className={`w-full min-h-[44px] py-2.5 px-4 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-lg disabled:opacity-40 disabled:cursor-not-allowed ${
                 isRunning
                   ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
                   : 'bg-orange-500 hover:bg-orange-400 text-zinc-950'
@@ -1906,7 +1948,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
                 <button
                   type="button"
                   onClick={toggleTimer}
-                  className={`flex-1 min-h-[44px] py-2.5 px-4 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-lg ${
+                  disabled={!guards.canToggleTimer}
+                  className={`flex-1 min-h-[44px] py-2.5 px-4 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-lg disabled:opacity-40 disabled:cursor-not-allowed ${
                     isRunning
                       ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
                       : 'bg-orange-500 hover:bg-orange-400 text-zinc-950'
@@ -1930,8 +1973,9 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               {liveIntervalState.phase === 'awaiting_prescription' && (
                 <button
                   type="button"
+                  disabled={!guards.canConfirmIntervalStation}
                   onClick={handleConfirmIntervalStation}
-                  className="flex-1 min-h-[44px] py-2.5 px-4 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-lg"
+                  className="flex-1 min-h-[44px] py-2.5 px-4 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-lg disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <Check className="w-4 h-4" />
                   Conferma stazione
@@ -1941,8 +1985,9 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
               {liveIntervalState.phase !== 'completed' && (
                 <button
                   type="button"
+                  disabled={!guards.canSkipIntervalStep}
                   onClick={handleSkipIntervalStep}
-                  className="min-w-[44px] min-h-[44px] px-3 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 border border-zinc-700"
+                  className="min-w-[44px] min-h-[44px] px-3 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 border border-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <FastForward className="w-4 h-4 text-orange-400" />
                   <span>
@@ -2082,7 +2127,8 @@ export const MetconSection: React.FC<MetconSectionProps> = ({
             <button
               type="button"
               onClick={toggleTimer}
-              className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg shrink-0 ${
+              disabled={!guards.canToggleTimer}
+              className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-lg disabled:opacity-40 disabled:cursor-not-allowed shrink-0 ${
                 isRunning
                   ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
                   : 'bg-orange-500 hover:bg-orange-400 text-zinc-950'
