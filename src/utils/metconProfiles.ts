@@ -8,7 +8,10 @@ import type {
   MetconIntensityInput,
   MetconIntensityLevel,
   MetconIntensityResolution,
+  MetconMissingAthleticCapacityDeclaration,
   MetconMovementCountValue,
+  MetconEffectiveIntensityState,
+  MetconPrescriptionDimensionContract,
   MetconProfileResolution,
   NormalizedMetconGenerationRequest,
 } from '../types/metconEngine';
@@ -889,3 +892,75 @@ export function normalizeMetconGenerationRequest(
     diagnostics: frozenDiagnostics,
   };
 }
+
+/**
+ * Canonical declaration confirming that athletic/work capacity is missing
+ * and never inferred from `userLevel`, bodyweight, or strength logs (M.PS-1 D1).
+ */
+export const MISSING_ATHLETIC_CAPACITY_DECLARATION: MetconMissingAthleticCapacityDeclaration =
+  deepFreeze({
+    status: 'missing',
+    inferredFromUserLevel: false,
+    inferredFromBodyweightOrStrengthLogs: false,
+    fallbackBaseline: 'conservative_neutral',
+  });
+
+/**
+ * Canonical role map across the conditioning dimensions (M.PS-1 D1).
+ */
+export const METCON_PRESCRIPTION_DIMENSION_CONTRACT: MetconPrescriptionDimensionContract =
+  deepFreeze({
+    userLevelRole: 'technical_complexity_gate_and_execution_guardrail',
+    profileRole: 'conditioning_stimulus_intent',
+    intensityRole: 'operational_effort_modulation',
+    athleticCapacity: MISSING_ATHLETIC_CAPACITY_DECLARATION,
+  });
+
+/**
+ * Resolves `MetconEffectiveIntensityState` from an intensity resolution or level
+ * while keeping `intensity === null` explicitly distinct from `'challenging'` (M.PS-1 D1).
+ */
+export function resolveEffectiveIntensityState(
+  input:
+    | Pick<MetconIntensityResolution, 'intensity' | 'source'>
+    | MetconIntensityLevel
+    | null
+    | undefined
+): MetconEffectiveIntensityState {
+  if (input === null || input === undefined) {
+    return deepFreeze({
+      status: 'unspecified',
+      level: null,
+      source: 'unspecified',
+      operationalBaseline: 'neutral_unspecified_baseline',
+      baselineKind: 'neutral_unspecified_baseline',
+    });
+  }
+
+  if (typeof input === 'string') {
+    return deepFreeze({
+      status: 'specified',
+      level: input,
+      source: 'explicit_canonical',
+      baselineKind: 'explicit',
+    });
+  }
+
+  if (input.intensity === null) {
+    return deepFreeze({
+      status: 'unspecified',
+      level: null,
+      source: 'unspecified',
+      operationalBaseline: 'neutral_unspecified_baseline',
+      baselineKind: 'neutral_unspecified_baseline',
+    });
+  }
+
+  return deepFreeze({
+    status: 'specified',
+    level: input.intensity,
+    source: input.source === 'legacy_mapped' ? 'legacy_mapped' : 'explicit_canonical',
+    baselineKind: 'explicit',
+  });
+}
+

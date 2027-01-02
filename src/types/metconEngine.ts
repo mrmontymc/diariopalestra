@@ -684,3 +684,337 @@ export interface MetconProtocolProfileCoherenceReport {
   readonly summary: string;
   readonly rationale: readonly string[];
 }
+
+/* ============================================================================
+ * METCON Prescription Domain Contracts & Profile × Format Spec (M.PS-1)
+ * Additive contracts only: zero numeric scaling coefficients, zero invented
+ * physiological thresholds, zero modifications to legacy types or `workout.ts`.
+ * ========================================================================== */
+
+/**
+ * Formats governed by the canonical METCON prescription model (D-P1).
+ * Derived directly from `MetconProtocolType` without duplicating literals.
+ */
+export type MetconPrescriptionFormat = Extract<
+  MetconProtocolType,
+  'amrap' | 'for_time' | 'emom' | 'interval'
+>;
+
+/**
+ * Operational effort contract separating an explicit intensity selection from
+ * an unspecified input (`null`), which maps to an explicit neutral baseline
+ * without falsely promoting `null` to `'challenging'` (D1).
+ */
+export type MetconEffectiveIntensityState =
+  | {
+      readonly status: 'specified';
+      readonly level: MetconIntensityLevel;
+      readonly source: Extract<MetconIntensitySource, 'explicit_canonical' | 'legacy_mapped'>;
+      readonly baselineKind: 'explicit';
+    }
+  | {
+      readonly status: 'unspecified';
+      readonly level: null;
+      readonly source: 'unspecified';
+      readonly operationalBaseline: 'neutral_unspecified_baseline';
+      readonly baselineKind: 'neutral_unspecified_baseline';
+    };
+
+/**
+ * Explicit declaration that athletic/work capacity is absent in the current domain.
+ * Prevents silent derivation from `userLevel`, bodyweight, or strength logs (D1).
+ */
+export interface MetconMissingAthleticCapacityDeclaration {
+  readonly status: 'missing';
+  readonly inferredFromUserLevel: false;
+  readonly inferredFromBodyweightOrStrengthLogs: false;
+  readonly fallbackBaseline: 'conservative_neutral';
+}
+
+/**
+ * Canonical role separation across conditioning prescription dimensions (D1).
+ */
+export interface MetconPrescriptionDimensionContract {
+  readonly userLevelRole: 'technical_complexity_gate_and_execution_guardrail';
+  readonly profileRole: 'conditioning_stimulus_intent';
+  readonly intensityRole: 'operational_effort_modulation';
+  readonly athleticCapacity: MetconMissingAthleticCapacityDeclaration;
+}
+
+/**
+ * Movement descriptor consumed by `MetconPrescriptionContext` (D2).
+ * Reuses canonical `workout.ts` metadata contracts without duplicating catalog schemas
+ * or importing gym strength loads (`suggestedStepKg` / `variantWeights`).
+ */
+export interface MetconPrescriptionMovementDescriptor {
+  readonly variantId: string;
+  readonly name: string;
+  readonly isCardio: boolean;
+  readonly isBodyweight: boolean;
+  readonly primaryPattern: MovementPattern;
+  readonly secondaryPatterns: readonly MovementPattern[];
+  readonly technicalComplexity: TechnicalComplexityLevel;
+  readonly jointImpact: JointImpactLevel;
+  readonly lumbarLoad: StressLoadLevel;
+  readonly axialLoad: StressLoadLevel;
+  readonly loadMode: 'none' | 'optional' | 'required';
+  readonly laterality?: 'bilateral' | 'composite_symmetric' | 'unilateral' | 'alternating';
+  readonly eligibilityRestrictions: readonly MetconEligibilityRestriction[];
+  readonly allowedFormats?: readonly MetconProtocolType[];
+  readonly availablePrescriptions: readonly {
+    readonly unit: MetconPrescriptionUnit;
+    readonly min: number;
+    readonly max: number;
+  }[];
+}
+
+/**
+ * Format-discriminated time horizon passed into prescription calibration (D2 / D5).
+ * Explicitly separates AMRAP work window, For Time upper ceiling (`timeCapSec`),
+ * EMOM interval/mode structure, and INTERVAL target/cap fields.
+ */
+export type MetconPrescriptionTimeWindow =
+  | {
+      readonly format: 'amrap';
+      /** Total continuous work window; distinct from completed rounds. */
+      readonly windowDurationSec: number;
+    }
+  | {
+      readonly format: 'for_time';
+      /** Hard upper ceiling only (`cap`), never a target completion duration. */
+      readonly timeCapSec: number;
+    }
+  | {
+      readonly format: 'emom';
+      readonly emomMode: MetconEmomMode;
+      readonly emomIntervalSec: number;
+      readonly totalDurationSec: number;
+    }
+  | {
+      readonly format: 'interval';
+      /** Desired exact total duration when explicitly requested; `null` if omitted. */
+      readonly desiredDurationSec: number | null;
+      /** Optional upper cap strictly distinct from `desiredDurationSec`; `null` if omitted. */
+      readonly timeCapSec: number | null;
+    };
+
+/**
+ * Minimal subset of already-resolved pipeline constraints forwarded into prescription (D2).
+ */
+export interface MetconPrescriptionResolvedConstraints {
+  readonly mode: MetconContextMode;
+  readonly bodyweightOnly: boolean;
+  readonly allowConditional: boolean;
+  readonly excludeHighImpactPostFatigue: boolean;
+  readonly declaredLimitations: readonly string[];
+  readonly excludedRedundancyGroups: readonly string[];
+  readonly cardioPolicy?: 'preferred' | 'optional' | 'required' | 'prohibited';
+}
+
+/**
+ * Pure input context for the future `metconPrescriptionEngine.ts` module (D2).
+ */
+export interface MetconPrescriptionContext {
+  readonly format: MetconPrescriptionFormat;
+  readonly profileId: ConditioningProfileId | null;
+  readonly profileSource: MetconProfileSource;
+  readonly profileRuleSet: ConditioningProfileRuleSet | null;
+  readonly effectiveIntensity: MetconEffectiveIntensityState;
+  readonly userLevel: TechnicalComplexityLevel;
+  readonly userLevelSource: MetconUserLevelSource;
+  readonly athleticCapacity: MetconMissingAthleticCapacityDeclaration;
+  /** Distinct station/movement count (`1..6`, aligned with `METCON_MAX_TOTAL_MOVEMENTS`). */
+  readonly stationsCount: number;
+  readonly movements: readonly MetconPrescriptionMovementDescriptor[];
+  readonly timeWindow: MetconPrescriptionTimeWindow;
+  readonly intervalOptions: MetconIntervalOptions | null;
+  readonly resolvedConstraints: MetconPrescriptionResolvedConstraints;
+}
+
+/**
+ * Explicit temporal evaluability of a prescription result (D3).
+ * Preserves `MetconDurationEvaluability` and distinguishes `'not_applicable'`.
+ */
+export type MetconPrescriptionTemporalEvaluability =
+  | 'evaluable'
+  | 'partially_evaluable'
+  | 'not_evaluable'
+  | 'not_applicable';
+
+export type MetconPrescriptionStationShareScope =
+  | 'independent_station'
+  | 'shared_cumulative_slot'
+  | 'per_round_cycle'
+  | 'interval_station';
+
+export type MetconPrescriptionRoundsSemantics =
+  | 'target_rounds'
+  | 'emom_rotations'
+  | 'emom_intervals'
+  | 'interval_rounds'
+  | 'not_applicable';
+
+/**
+ * Prescribed dose outcome for a single station/movement (D3).
+ * Missing/incompatible quantities remain `null` and are never coerced to `0`.
+ */
+export interface MetconPrescriptionStationTarget {
+  readonly stationIndex: number;
+  readonly variantId: string;
+  readonly chosenUnit: MetconPrescriptionUnit;
+  readonly prescribedQuantity: number | null;
+  readonly evenParityRequired: boolean;
+  readonly appliedTechnicalGuardrail: boolean;
+  readonly stationShareScope: MetconPrescriptionStationShareScope;
+  /** Allocated work budget in seconds only when station timing is `'secondi'`/`'duration'`; otherwise `null`. */
+  readonly allocatedWindowSec: number | null;
+  readonly rationaleNote?: string;
+}
+
+export type MetconPrescriptionSharedBudgetModel =
+  | 'independent_per_station'
+  | 'shared_cumulative_slot'
+  | 'cycle_per_round'
+  | 'structured_interval_sequence';
+
+export type MetconPrescriptionArithmeticVerificationKind =
+  | 'exact_seconds_sum'
+  | 'unverifiable_non_timed_units'
+  | 'not_applicable';
+
+/**
+ * Explicit representation of station-level vs cumulative slot/round budgeting (D3 / D5).
+ */
+export interface MetconPrescriptionSharedStationBudget {
+  readonly model: MetconPrescriptionSharedBudgetModel;
+  readonly stationsCount: number;
+  readonly slotWindowSec: number | null;
+  readonly perStationNominalWindowSec: number | null;
+  readonly arithmeticVerificationKind: MetconPrescriptionArithmeticVerificationKind;
+}
+
+export type MetconPrescriptionCompatibilitySeverity =
+  | 'info'
+  | 'warning'
+  | 'incompatible';
+
+export interface MetconPrescriptionCompatibilityIssue {
+  readonly code: string;
+  readonly severity: MetconPrescriptionCompatibilitySeverity;
+  readonly message: string;
+  readonly stationIndex?: number;
+  readonly variantId?: string;
+}
+
+/**
+ * Pure prescription result contract returned by `metconPrescriptionEngine.ts` (D3).
+ * Strictly separates prescribed quantities, structural rounds, prescribed deterministic
+ * duration, and unestimated completion time (`estimatedDurationSec: null` when non-timed).
+ */
+export interface MetconPrescriptionResult {
+  readonly status: 'prescribed' | 'prescribed_with_warnings' | 'incompatible';
+  readonly format: MetconPrescriptionFormat;
+  readonly stations: readonly MetconPrescriptionStationTarget[];
+  readonly structuralRounds: number | null;
+  readonly roundsSemantics: MetconPrescriptionRoundsSemantics;
+  readonly sharedStationBudget: MetconPrescriptionSharedStationBudget;
+  readonly temporalEvaluability: MetconPrescriptionTemporalEvaluability;
+  /** Deterministic prescribed clock duration (`EMOM`/`INTERVAL` all-timed only); `null` otherwise. */
+  readonly prescribedDurationSec: number | null;
+  /** Completion time estimate: strictly `null` unless verified timing data exists. */
+  readonly estimatedDurationSec: number | null;
+  readonly profileFormatCompatibility: MetconProtocolWorkRestCompatibility | null;
+  readonly compatibilityIssues: readonly MetconPrescriptionCompatibilityIssue[];
+  readonly decisionSummary: string;
+  readonly rationale: readonly string[];
+}
+
+/* ----------------------------------------------------------------------------
+ * Declarative Profile × Format Specification Contracts (D4 & D5)
+ * Purely semantic categories — zero numeric coefficients, percentages, or W:R ratios.
+ * -------------------------------------------------------------------------- */
+
+export type MetconPrescriptionDoseBand =
+  | 'compact_low'
+  | 'moderate_sustainable'
+  | 'balanced_central'
+  | 'moderate_high_density'
+  | 'short_explosive';
+
+export type MetconPrescriptionWorkStyle =
+  | 'continuous_steady'
+  | 'sustained_threshold'
+  | 'controlled_muscular_sets'
+  | 'short_burst_with_recovery'
+  | 'low_impact_continuous';
+
+export type MetconPrescriptionRecoveryMarginIntent =
+  | 'minimal_transition'
+  | 'controlled_margin'
+  | 'ample_recovery_margin'
+  | 'explicit_rest_required';
+
+export type MetconPrescriptionStationDensityIntent =
+  | 'low_station_count_preferred'
+  | 'balanced_stations'
+  | 'high_turnover_couplet_triplet'
+  | 'alternating_preferred_over_all_movements';
+
+export type MetconPrescriptionDurationScalingIntent =
+  | 'sustainability_over_long_windows_non_linear'
+  | 'cap_bounded_rounds_and_dose'
+  | 'slot_arithmetic_and_cumulative_budget'
+  | 'grid_calibrated_to_target_duration';
+
+export type MetconPrescriptionUnitPreferenceHint =
+  | 'natural_movement_unit'
+  | 'favor_cyclic_distance_or_calories'
+  | 'favor_timed_seconds_when_available'
+  | 'favor_reps_for_resistance';
+
+export type MetconPrescriptionIntensityModulationMode =
+  | 'dose_and_pace_within_profile'
+  | 'rounds_and_dose_joint_within_cap'
+  | 'slot_margin_and_dose_within_window'
+  | 'burst_duration_vs_sustainable_duration';
+
+export type MetconPrescriptionEmomModePreference =
+  | 'alternating_station_preferred'
+  | 'all_movements_with_cumulative_cap'
+  | 'not_applicable';
+
+export interface MetconProfileFormatPrescriptionRule {
+  readonly profileId: ConditioningProfileId | null;
+  readonly format: MetconPrescriptionFormat;
+  readonly coherenceStatus: MetconProtocolWorkRestCompatibility | null;
+  readonly isCoherentCombination: boolean;
+  /** Explicit user format choice is never blocked automatically by profile mismatch. */
+  readonly explicitUserOverrideAllowed: true;
+  readonly operationalIntent: string;
+  readonly doseBandIntent: MetconPrescriptionDoseBand;
+  readonly workStyle: MetconPrescriptionWorkStyle;
+  readonly recoveryMarginIntent: MetconPrescriptionRecoveryMarginIntent;
+  readonly stationDensityIntent: MetconPrescriptionStationDensityIntent;
+  readonly durationScalingIntent: MetconPrescriptionDurationScalingIntent;
+  readonly unitPreferenceHint: MetconPrescriptionUnitPreferenceHint;
+  readonly intensityModulationMode: MetconPrescriptionIntensityModulationMode;
+  readonly emomModePreference: MetconPrescriptionEmomModePreference;
+  readonly intensityDoseBands: Readonly<
+    Record<MetconIntensityLevel, MetconPrescriptionDoseBand>
+  >;
+  readonly unspecifiedIntensityDoseBand: MetconPrescriptionDoseBand;
+  readonly engineLevers: readonly string[];
+  readonly formatConstraintNotes: readonly string[];
+}
+
+export interface MetconFormatDomainPolicySpec {
+  readonly format: MetconPrescriptionFormat;
+  readonly prescribesTotalRoundsInAdvance: boolean;
+  readonly treatsDurationInputAsUpperCap: boolean;
+  readonly supportsCumulativeSlotSharing: boolean;
+  readonly supportsExplicitStationRestStructure: boolean;
+  readonly temporalEvaluabilityScope: string;
+  readonly coreResponsibilities: readonly string[];
+  readonly forbiddenShortcuts: readonly string[];
+}
+
