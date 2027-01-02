@@ -22,14 +22,24 @@ import type {
   MetconProfileFormatPrescriptionRule,
   NormalizedMetconGenerationRequest,
 } from '../types/metconEngine';
+import type { MetconPrescriptionUnit } from '../types/workout';
 import {
   CONDITIONING_PROFILE_REGISTRY,
   METCON_MAX_TOTAL_MOVEMENTS,
   MISSING_ATHLETIC_CAPACITY_DECLARATION,
   resolveEffectiveIntensityState,
 } from './metconProfiles';
-import { requiresEvenRepCount } from './metconCatalog';
-import { evaluateWorkRestCharacterFormatCoherence } from './metconTiming';
+import {
+  VALID_METCON_PRESCRIPTION_UNIT_SET,
+  getEvenIntegersInRange,
+  isPrescriptionParityValid,
+  isValidMetconLaterality,
+  requiresEvenRepCount,
+} from './metconCatalog';
+import {
+  VALID_METCON_EMOM_MODES,
+  evaluateWorkRestCharacterFormatCoherence,
+} from './metconTiming';
 
 function deepFreeze<T>(value: T): T {
   if (value === null || typeof value !== 'object') {
@@ -823,6 +833,10 @@ function isPositiveFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /**
  * Pure structural validator for `MetconPrescriptionContext` (D1 / D2 / D5).
  * Ensures missing data is never coerced to zero and `timeWindow.format` matches `format`.
@@ -841,12 +855,35 @@ export function validateMetconPrescriptionContext(
     });
   }
 
+  if (
+    context.profileId !== null &&
+    (typeof context.profileId !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(CONDITIONING_PROFILE_REGISTRY, context.profileId))
+  ) {
+    diagnostics.push({
+      code: 'invalid_profile_id',
+      severity: 'error',
+      field: 'profileId',
+      message: `Profilo di condizionamento non riconosciuto: "${String(context.profileId)}".`,
+    });
+  }
+
   if (context.timeWindow.format !== context.format) {
     diagnostics.push({
       code: 'invalid_format',
       severity: 'error',
       field: 'timeWindow.format',
       message: `Incoerenza tra format ("${context.format}") e timeWindow.format ("${context.timeWindow.format}").`,
+    });
+  }
+
+  const movementsArray = Array.isArray(context.movements) ? context.movements : null;
+  if (!movementsArray) {
+    diagnostics.push({
+      code: 'invalid_request_object',
+      severity: 'error',
+      field: 'movements',
+      message: 'Campo movements deve essere un array.',
     });
   }
 
@@ -861,12 +898,21 @@ export function validateMetconPrescriptionContext(
       field: 'stationsCount',
       message: `stationsCount deve essere un intero tra 1 e ${METCON_MAX_TOTAL_MOVEMENTS}.`,
     });
-  } else if (context.movements.length !== context.stationsCount) {
+  } else if (movementsArray && movementsArray.length !== context.stationsCount) {
     diagnostics.push({
       code: 'invalid_movement_count',
       severity: 'error',
       field: 'movements',
-      message: `movements.length (${context.movements.length}) deve coincidere con stationsCount (${context.stationsCount}).`,
+      message: `movements.length (${movementsArray.length}) deve coincidere con stationsCount (${context.stationsCount}).`,
+    });
+  }
+
+  if (movementsArray && movementsArray.length > METCON_MAX_TOTAL_MOVEMENTS) {
+    diagnostics.push({
+      code: 'invalid_movement_count',
+      severity: 'error',
+      field: 'movements',
+      message: `Numero movimenti (${movementsArray.length}) superiore al massimo consentito (${METCON_MAX_TOTAL_MOVEMENTS}).`,
     });
   }
 
@@ -919,6 +965,14 @@ export function validateMetconPrescriptionContext(
       });
     }
   } else if (context.timeWindow.format === 'emom') {
+    if (!VALID_METCON_EMOM_MODES.has(context.timeWindow.emomMode)) {
+      diagnostics.push({
+        code: 'invalid_emom_mode',
+        severity: 'error',
+        field: 'timeWindow.emomMode',
+        message: `Modalità EMOM non valida: "${String(context.timeWindow.emomMode)}".`,
+      });
+    }
     if (
       !isPositiveFiniteNumber(context.timeWindow.emomIntervalSec) ||
       !isPositiveFiniteNumber(context.timeWindow.totalDurationSec)
@@ -955,15 +1009,139 @@ export function validateMetconPrescriptionContext(
     }
   }
 
-  for (let i = 0; i < context.movements.length; i++) {
-    const mov = context.movements[i];
+  const seenVariantIds = new Set<string>();
+  for (let i = 0; i < (movementsArray?.length ?? 0); i++) {
+    const mov = movementsArray![i];
+    const trimmedVariantId = typeof mov.variantId === 'string' ? mov.variantId.trim() : '';
+    const trimmedName = typeof mov.name === 'string' ? mov.name.trim() : '';
+
+    if (trimmedVariantId.length === 0) {
+      diagnostics.push({
+        code: 'invalid_request_object',
+        severity: 'error',
+        field: `movements[${i}].variantId`,
+        message: `Movimento all'indice ${i} privo di variantId non vuoto.`,
+      });
+    } else if (seenVariantIds.has(trimmedVariantId)) {
+      diagnostics.push({
+        code: 'invalid_request_object',
+        severity: 'error',
+        field: `movements[${i}].variantId`,
+        message: `variantId duplicato nella composizione: "${trimmedVariantId}".`,
+      });
+    } else {
+      seenVariantIds.add(trimmedVariantId);
+    }
+
+    if (trimmedName.length === 0) {
+      diagnostics.push({
+        code: 'invalid_request_object',
+        severity: 'error',
+        field: `movements[${i}].name`,
+        message: `Movimento all'indice ${i} ("${trimmedVariantId || 'senza id'}") privo di nome non vuoto.`,
+      });
+    }
+
+    let validLaterality: MetconPrescriptionMovementDescriptor['laterality'];
+    if (mov.laterality !== undefined) {
+      if (!isValidMetconLaterality(mov.laterality)) {
+        diagnostics.push({
+          code: 'invalid_request_object',
+          severity: 'error',
+          field: `movements[${i}].laterality`,
+          message: `Movimento "${trimmedName || i}": laterality non valida ("${String(mov.laterality)}").`,
+        });
+      } else {
+        validLaterality = mov.laterality;
+      }
+    }
+
     if (!Array.isArray(mov.availablePrescriptions) || mov.availablePrescriptions.length === 0) {
       diagnostics.push({
         code: 'invalid_request_object',
         severity: 'error',
         field: `movements[${i}].availablePrescriptions`,
-        message: `Movimento "${mov.name}" privo di range di prescrizione validi.`,
+        message: `Movimento "${trimmedName || i}" privo di range di prescrizione validi.`,
       });
+      continue;
+    }
+
+    const seenUnits = new Set<string>();
+    for (let j = 0; j < mov.availablePrescriptions.length; j++) {
+      const rx = mov.availablePrescriptions[j];
+      const rxField = `movements[${i}].availablePrescriptions[${j}]`;
+
+      if (!isPlainObject(rx)) {
+        diagnostics.push({
+          code: 'invalid_request_object',
+          severity: 'error',
+          field: rxField,
+          message: `Movimento "${trimmedName || i}": range prescrizione [${j}] non valido.`,
+        });
+        continue;
+      }
+
+      const rawUnit = rx.unit;
+      const rawMin = rx.min;
+      const rawMax = rx.max;
+
+      const isUnitValid =
+        typeof rawUnit === 'string' &&
+        VALID_METCON_PRESCRIPTION_UNIT_SET.has(rawUnit as MetconPrescriptionUnit);
+      if (!isUnitValid) {
+        diagnostics.push({
+          code: 'invalid_request_object',
+          severity: 'error',
+          field: `${rxField}.unit`,
+          message: `Movimento "${trimmedName || i}": unità prescrizione non riconosciuta ("${String(rawUnit)}").`,
+        });
+      } else if (seenUnits.has(rawUnit as MetconPrescriptionUnit)) {
+        diagnostics.push({
+          code: 'invalid_request_object',
+          severity: 'error',
+          field: `${rxField}.unit`,
+          message: `Movimento "${trimmedName || i}": unità duplicata ("${String(rawUnit)}").`,
+        });
+      } else {
+        seenUnits.add(rawUnit as MetconPrescriptionUnit);
+      }
+
+      const isMinValid = typeof rawMin === 'number' && Number.isFinite(rawMin) && rawMin > 0;
+      if (!isMinValid) {
+        diagnostics.push({
+          code: 'invalid_request_object',
+          severity: 'error',
+          field: `${rxField}.min`,
+          message: `Movimento "${trimmedName || i}": min deve essere numerico finito > 0 (ricevuto ${String(rawMin)}).`,
+        });
+      }
+
+      const isMaxFinitePositive =
+        typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax > 0;
+      const isMaxValid = isMaxFinitePositive && (!isMinValid || rawMax >= (rawMin as number));
+      if (!isMaxValid) {
+        diagnostics.push({
+          code: 'invalid_request_object',
+          severity: 'error',
+          field: `${rxField}.max`,
+          message: `Movimento "${trimmedName || i}": max deve essere numerico finito >= min (ricevuto min=${String(rawMin)}, max=${String(rawMax)}).`,
+        });
+      }
+
+      if (
+        isUnitValid &&
+        isMinValid &&
+        isMaxValid &&
+        requiresEvenRepCount(validLaterality, rawUnit as MetconPrescriptionUnit) &&
+        getEvenIntegersInRange(rawMin as number, rawMax as number).length === 0
+      ) {
+        diagnostics.push({
+          code: 'invalid_request_object',
+          severity: 'error',
+          field: rxField,
+          message: `Movimento "${trimmedName || i}": nessun intero pari valido (>= 2) nel range [${String(rawMin)}, ${String(rawMax)}] per lateralità "${validLaterality}".`,
+        });
+      }
     }
   }
 
@@ -1059,12 +1237,93 @@ export function validateMetconPrescriptionResultInvariants(
 ): readonly string[] {
   const errors: string[] = [];
 
+  if (!VALID_PRESCRIPTION_FORMAT_SET.has(result.format)) {
+    errors.push(`Formato prescrizione non supportato: "${String(result.format)}".`);
+  }
+
+  const stationsArray = Array.isArray(result.stations) ? result.stations : null;
+  const stationsCount = stationsArray ? stationsArray.length : 0;
+
+  if (!stationsArray || stationsCount < 1 || stationsCount > METCON_MAX_TOTAL_MOVEMENTS) {
+    errors.push(
+      `stations.length (${stationsCount}) deve essere compreso tra 1 e ${METCON_MAX_TOTAL_MOVEMENTS}.`
+    );
+  }
+
+  const budgetStationsCount = result.sharedStationBudget.stationsCount;
+  if (
+    !Number.isInteger(budgetStationsCount) ||
+    budgetStationsCount < 1 ||
+    budgetStationsCount > METCON_MAX_TOTAL_MOVEMENTS
+  ) {
+    errors.push(
+      `sharedStationBudget.stationsCount (${String(budgetStationsCount)}) deve essere un intero tra 1 e ${METCON_MAX_TOTAL_MOVEMENTS}.`
+    );
+  } else if (stationsArray && stationsCount !== budgetStationsCount) {
+    errors.push(
+      `stations.length (${stationsCount}) non coerente con sharedStationBudget.stationsCount (${budgetStationsCount}).`
+    );
+  }
+
+  if (movements !== undefined && stationsArray && movements.length !== stationsCount) {
+    errors.push(
+      `stations.length (${stationsCount}) non coerente con movements.length (${movements.length}).`
+    );
+  }
+
+  if (result.roundsSemantics === 'not_applicable') {
+    if (result.structuralRounds !== null) {
+      errors.push('structuralRounds deve essere null quando roundsSemantics="not_applicable".');
+    }
+  } else if (
+    result.structuralRounds === null ||
+    !Number.isInteger(result.structuralRounds) ||
+    result.structuralRounds < 1
+  ) {
+    errors.push(
+      `structuralRounds (${String(result.structuralRounds)}) deve essere un intero >= 1 quando roundsSemantics="${result.roundsSemantics}".`
+    );
+  }
+
   if (result.format === 'amrap') {
     if (result.structuralRounds !== null) {
       errors.push('AMRAP non può prescrivere structuralRounds non-null.');
     }
     if (result.roundsSemantics !== 'not_applicable') {
       errors.push('AMRAP deve usare roundsSemantics="not_applicable".');
+    }
+  } else if (result.format === 'for_time') {
+    const allowed =
+      result.status === 'incompatible'
+        ? result.roundsSemantics === 'target_rounds' || result.roundsSemantics === 'not_applicable'
+        : result.roundsSemantics === 'target_rounds';
+    if (!allowed) {
+      errors.push(
+        `FOR TIME non coerente con roundsSemantics="${result.roundsSemantics}" (status="${result.status}").`
+      );
+    }
+  } else if (result.format === 'emom') {
+    const allowed =
+      result.status === 'incompatible'
+        ? result.roundsSemantics === 'emom_rotations' ||
+          result.roundsSemantics === 'emom_intervals' ||
+          result.roundsSemantics === 'not_applicable'
+        : result.roundsSemantics === 'emom_rotations' ||
+          result.roundsSemantics === 'emom_intervals';
+    if (!allowed) {
+      errors.push(
+        `EMOM non coerente con roundsSemantics="${result.roundsSemantics}" (status="${result.status}").`
+      );
+    }
+  } else if (result.format === 'interval') {
+    const allowed =
+      result.status === 'incompatible'
+        ? result.roundsSemantics === 'interval_rounds' || result.roundsSemantics === 'not_applicable'
+        : result.roundsSemantics === 'interval_rounds';
+    if (!allowed) {
+      errors.push(
+        `INTERVAL non coerente con roundsSemantics="${result.roundsSemantics}" (status="${result.status}").`
+      );
     }
   }
 
@@ -1104,38 +1363,116 @@ export function validateMetconPrescriptionResultInvariants(
     );
   }
 
-  const hasTimedStation = result.stations.some(st => st.chosenUnit === 'secondi');
-  const hasNonTimedStation = result.stations.some(st => st.chosenUnit !== 'secondi');
+  const hasTimedStation = (stationsArray ?? []).some(st => st.chosenUnit === 'secondi');
+  const hasNonTimedStation = (stationsArray ?? []).some(st => st.chosenUnit !== 'secondi');
 
-  if (
-    result.status !== 'incompatible' &&
-    hasNonTimedStation &&
-    result.temporalEvaluability === 'evaluable'
-  ) {
-    errors.push(
-      'Una prescrizione con stazioni non temporizzate (rep/cal/m) non può dichiarare temporalEvaluability="evaluable".'
-    );
-  }
-
-  if (
-    result.format === 'interval' &&
-    hasTimedStation &&
-    hasNonTimedStation &&
-    result.status !== 'incompatible' &&
-    result.temporalEvaluability !== 'partially_evaluable'
-  ) {
-    errors.push(
-      'INTERVAL misto (secondi + non temporizzate) deve dichiarare temporalEvaluability="partially_evaluable".'
-    );
-  }
-
-  for (let i = 0; i < result.stations.length; i++) {
-    const st = result.stations[i];
-    if (st.prescribedQuantity !== null && !isPositiveFiniteNumber(st.prescribedQuantity)) {
+  if (result.status !== 'incompatible') {
+    if (result.temporalEvaluability === 'not_applicable') {
       errors.push(
-        `Stazione ${i} (${st.variantId}): prescribedQuantity deve essere null o > 0 (mai 0).`
+        `Una prescrizione emessa (${result.status}) non può dichiarare temporalEvaluability="not_applicable".`
       );
     }
+    if (hasNonTimedStation && result.temporalEvaluability === 'evaluable') {
+      errors.push(
+        'Una prescrizione con stazioni non temporizzate (rep/cal/m) non può dichiarare temporalEvaluability="evaluable".'
+      );
+    }
+    if (!hasTimedStation && result.temporalEvaluability === 'partially_evaluable') {
+      errors.push(
+        'temporalEvaluability="partially_evaluable" richiede almeno una stazione con unità "secondi".'
+      );
+    }
+    if (
+      result.format === 'amrap' &&
+      (result.temporalEvaluability === 'evaluable' ||
+        result.temporalEvaluability === 'partially_evaluable')
+    ) {
+      errors.push(
+        `AMRAP non può dichiarare temporalEvaluability="${result.temporalEvaluability}".`
+      );
+    }
+    if (
+      result.format === 'interval' &&
+      hasTimedStation &&
+      hasNonTimedStation &&
+      result.temporalEvaluability !== 'partially_evaluable'
+    ) {
+      errors.push(
+        'INTERVAL misto (secondi + non temporizzate) deve dichiarare temporalEvaluability="partially_evaluable".'
+      );
+    }
+  } else if (
+    result.temporalEvaluability === 'evaluable' ||
+    result.temporalEvaluability === 'partially_evaluable'
+  ) {
+    errors.push(
+      `Una prescrizione incompatibile non può dichiarare temporalEvaluability="${result.temporalEvaluability}".`
+    );
+  }
+
+  if (result.sharedStationBudget.arithmeticVerificationKind === 'exact_seconds_sum') {
+    if (stationsCount === 0 || hasNonTimedStation) {
+      errors.push(
+        'arithmeticVerificationKind="exact_seconds_sum" non consentito in presenza di stazioni non temporizzate (rep/cal/m).'
+      );
+    }
+    if (result.format === 'amrap') {
+      errors.push(
+        'arithmeticVerificationKind="exact_seconds_sum" non consentito per il formato AMRAP.'
+      );
+    }
+    if (result.status !== 'incompatible' && result.temporalEvaluability !== 'evaluable') {
+      errors.push(
+        `arithmeticVerificationKind="exact_seconds_sum" richiede temporalEvaluability="evaluable" (ricevuto "${result.temporalEvaluability}").`
+      );
+    }
+  }
+
+  const seenStationIndices = new Set<number>();
+  for (let i = 0; i < stationsCount; i++) {
+    const st = stationsArray![i];
+
+    if (!Number.isInteger(st.stationIndex) || st.stationIndex < 0) {
+      errors.push(
+        `Stazione ${i} (${st.variantId}): stationIndex (${String(st.stationIndex)}) deve essere un intero >= 0.`
+      );
+    } else {
+      if (seenStationIndices.has(st.stationIndex)) {
+        errors.push(`stationIndex duplicato nelle stazioni prescritte: ${st.stationIndex}.`);
+      } else {
+        seenStationIndices.add(st.stationIndex);
+      }
+      if (st.stationIndex !== i) {
+        errors.push(
+          `Stazione ${i} (${st.variantId}): stationIndex (${st.stationIndex}) non coerente con l'ordine atteso (${i}).`
+        );
+      }
+    }
+
+    if (typeof st.variantId !== 'string' || st.variantId.trim().length === 0) {
+      errors.push(`Stazione ${i}: variantId deve essere una stringa non vuota.`);
+    }
+
+    const hasValidUnit =
+      typeof st.chosenUnit === 'string' && VALID_METCON_PRESCRIPTION_UNIT_SET.has(st.chosenUnit);
+    if (!hasValidUnit) {
+      errors.push(
+        `Stazione ${i} (${st.variantId}): chosenUnit "${String(st.chosenUnit)}" non riconosciuta.`
+      );
+    }
+
+    if (st.prescribedQuantity !== null) {
+      if (!isPositiveFiniteNumber(st.prescribedQuantity)) {
+        errors.push(
+          `Stazione ${i} (${st.variantId}): prescribedQuantity deve essere null o > 0 (mai 0).`
+        );
+      } else if (st.chosenUnit === 'ripetizioni' && !Number.isInteger(st.prescribedQuantity)) {
+        errors.push(
+          `Stazione ${i} (${st.variantId}): prescribedQuantity in "ripetizioni" deve essere un intero (ricevuto ${st.prescribedQuantity}).`
+        );
+      }
+    }
+
     if (st.allocatedWindowSec !== null) {
       if (!isPositiveFiniteNumber(st.allocatedWindowSec)) {
         errors.push(
@@ -1147,6 +1484,7 @@ export function validateMetconPrescriptionResultInvariants(
         );
       }
     }
+
     if (
       st.evenParityRequired &&
       st.prescribedQuantity !== null &&
@@ -1161,10 +1499,42 @@ export function validateMetconPrescriptionResultInvariants(
 
     if (movements && movements[i]) {
       const desc = movements[i];
+      if (st.variantId !== desc.variantId) {
+        errors.push(
+          `Stazione ${i}: variantId ("${st.variantId}") non corrisponde al movimento "${desc.variantId}".`
+        );
+      }
+
+      const matchingRx = desc.availablePrescriptions.find(rx => rx.unit === st.chosenUnit);
+      if (!matchingRx) {
+        errors.push(
+          `Stazione ${i} (${st.variantId}): unità "${st.chosenUnit}" non disponibile in availablePrescriptions di "${desc.name}".`
+        );
+      } else if (
+        st.prescribedQuantity !== null &&
+        isPositiveFiniteNumber(st.prescribedQuantity) &&
+        (st.prescribedQuantity < matchingRx.min || st.prescribedQuantity > matchingRx.max)
+      ) {
+        errors.push(
+          `Stazione ${i} (${st.variantId}): prescribedQuantity=${st.prescribedQuantity} fuori dal range [${matchingRx.min}, ${matchingRx.max}] per "${st.chosenUnit}".`
+        );
+      }
+
       const expectedParity = requiresEvenRepCount(desc.laterality, st.chosenUnit);
       if (expectedParity !== st.evenParityRequired) {
         errors.push(
           `Stazione ${i} (${st.variantId}): evenParityRequired (${st.evenParityRequired}) non coerente con laterality/unit (${expectedParity}).`
+        );
+      }
+
+      if (
+        hasValidUnit &&
+        st.prescribedQuantity !== null &&
+        isPositiveFiniteNumber(st.prescribedQuantity) &&
+        !isPrescriptionParityValid(st.chosenUnit, st.prescribedQuantity, desc.laterality)
+      ) {
+        errors.push(
+          `Stazione ${i} (${st.variantId}): prescribedQuantity=${st.prescribedQuantity} non rispetta parità/integrità per lateralità "${desc.laterality ?? 'unspecified'}".`
         );
       }
     }

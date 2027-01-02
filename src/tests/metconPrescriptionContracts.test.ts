@@ -34,6 +34,7 @@ import {
   METCON_GENERATOR_RULES_VERSION,
   generateRandomMetcon,
 } from '../utils/metconGenerator';
+import { INITIAL_EXERCISE_VARIANTS } from '../data/defaultVariants';
 
 function collectNumericLeafPaths(value: unknown, path = 'root'): string[] {
   if (typeof value === 'number') {
@@ -754,3 +755,533 @@ describe('M.PS-1 — METCON Prescription Domain Contracts & Profile × Format Sp
     }
   });
 });
+
+describe('M.PS-1-R1 — Prescription Contract Validation Hardening', () => {
+  function buildValidRequest() {
+    const res = normalizeMetconGenerationRequest({
+      mode: 'standalone',
+      userLevel: 'intermediate',
+      profileId: 'metabolic_threshold',
+      intensity: 'challenging',
+    });
+    if (!res.ok || !res.value) {
+      throw new Error('Impossibile costruire richiesta valida di test.');
+    }
+    return res.value;
+  }
+
+  function makeValidForTimeResult(
+    overrides: Partial<MetconPrescriptionResult> = {}
+  ): MetconPrescriptionResult {
+    return {
+      status: 'prescribed',
+      format: 'for_time',
+      stations: [
+        {
+          stationIndex: 0,
+          variantId: 'kettlebell_swing',
+          chosenUnit: 'ripetizioni',
+          prescribedQuantity: 15,
+          evenParityRequired: false,
+          appliedTechnicalGuardrail: false,
+          stationShareScope: 'per_round_cycle',
+          allocatedWindowSec: null,
+        },
+        {
+          stationIndex: 1,
+          variantId: 'plank_hold',
+          chosenUnit: 'secondi',
+          prescribedQuantity: 30,
+          evenParityRequired: false,
+          appliedTechnicalGuardrail: false,
+          stationShareScope: 'per_round_cycle',
+          allocatedWindowSec: 30,
+        },
+      ],
+      structuralRounds: 3,
+      roundsSemantics: 'target_rounds',
+      sharedStationBudget: {
+        model: 'cycle_per_round',
+        stationsCount: 2,
+        slotWindowSec: null,
+        perStationNominalWindowSec: null,
+        arithmeticVerificationKind: 'unverifiable_non_timed_units',
+      },
+      temporalEvaluability: 'not_evaluable',
+      prescribedDurationSec: null,
+      estimatedDurationSec: null,
+      profileFormatCompatibility: 'aligned',
+      compatibilityIssues: [],
+      decisionSummary: 'Prescrizione For Time di riferimento.',
+      rationale: ['Test base M.PS-1-R1.'],
+      ...overrides,
+    };
+  }
+
+  it('1-3. respinge range con min > max, valori non finiti (NaN/Infinity) o min <= 0', () => {
+    const request = buildValidRequest();
+
+    const invalidRanges = [
+      [{ unit: 'ripetizioni' as const, min: 20, max: 10 }],
+      [{ unit: 'ripetizioni' as const, min: Number.NaN, max: 20 }],
+      [{ unit: 'ripetizioni' as const, min: 10, max: Number.POSITIVE_INFINITY }],
+      [{ unit: 'secondi' as const, min: Number.NEGATIVE_INFINITY, max: 30 }],
+      [{ unit: 'calorie' as const, min: 0, max: 15 }],
+      [{ unit: 'metri' as const, min: -100, max: 200 }],
+    ];
+
+    for (const availablePrescriptions of invalidRanges) {
+      const res = buildMetconPrescriptionContext({
+        request,
+        format: 'amrap',
+        movements: [makeMovementDescriptor({ availablePrescriptions })],
+        timeWindow: { format: 'amrap', windowDurationSec: 480 },
+      });
+      expect(res.ok).toBe(false);
+    }
+
+    // Caso limite valido: min === max > 0 è consentito dal dominio (max >= min)
+    const equalBoundsRes = buildMetconPrescriptionContext({
+      request,
+      format: 'amrap',
+      movements: [
+        makeMovementDescriptor({
+          availablePrescriptions: [{ unit: 'ripetizioni', min: 10, max: 10 }],
+        }),
+      ],
+      timeWindow: { format: 'amrap', windowDurationSec: 480 },
+    });
+    expect(equalBoundsRes.ok).toBe(true);
+  });
+
+  it('4. respinge unità duplicate nello stesso movimento e unità non riconosciute', () => {
+    const request = buildValidRequest();
+
+    const duplicateUnits = buildMetconPrescriptionContext({
+      request,
+      format: 'amrap',
+      movements: [
+        makeMovementDescriptor({
+          availablePrescriptions: [
+            { unit: 'ripetizioni', min: 8, max: 12 },
+            { unit: 'ripetizioni', min: 14, max: 20 },
+          ],
+        }),
+      ],
+      timeWindow: { format: 'amrap', windowDurationSec: 480 },
+    });
+    expect(duplicateUnits.ok).toBe(false);
+
+    const unknownUnit = buildMetconPrescriptionContext({
+      request,
+      format: 'amrap',
+      movements: [
+        makeMovementDescriptor({
+          availablePrescriptions: [
+            { unit: 'kg' as unknown as MetconPrescriptionUnit, min: 20, max: 40 },
+          ],
+        }),
+      ],
+      timeWindow: { format: 'amrap', windowDurationSec: 480 },
+    });
+    expect(unknownUnit.ok).toBe(false);
+  });
+
+  it('5-6. respinge variantId duplicati, variantId vuoto e nome movimento vuoto', () => {
+    const request = buildValidRequest();
+
+    const duplicateIds = buildMetconPrescriptionContext({
+      request,
+      format: 'for_time',
+      movements: [
+        makeMovementDescriptor({ variantId: 'kb_swing', name: 'KB Swing A' }),
+        makeMovementDescriptor({ variantId: 'kb_swing', name: 'KB Swing B' }),
+      ],
+      timeWindow: { format: 'for_time', timeCapSec: 600 },
+    });
+    expect(duplicateIds.ok).toBe(false);
+
+    const emptyVariantId = buildMetconPrescriptionContext({
+      request,
+      format: 'for_time',
+      movements: [makeMovementDescriptor({ variantId: '   ', name: 'KB Swing' })],
+      timeWindow: { format: 'for_time', timeCapSec: 600 },
+    });
+    expect(emptyVariantId.ok).toBe(false);
+
+    const emptyName = buildMetconPrescriptionContext({
+      request,
+      format: 'for_time',
+      movements: [makeMovementDescriptor({ variantId: 'kb_swing', name: '  ' })],
+      timeWindow: { format: 'for_time', timeCapSec: 600 },
+    });
+    expect(emptyName.ok).toBe(false);
+  });
+
+  it('7. respinge range senza alcun intero pari valido quando la lateralità lo richiede', () => {
+    const request = buildValidRequest();
+
+    const noEvenUnilateral = buildMetconPrescriptionContext({
+      request,
+      format: 'amrap',
+      movements: [
+        makeMovementDescriptor({
+          variantId: 'db_snatch_alt',
+          laterality: 'alternating',
+          availablePrescriptions: [{ unit: 'ripetizioni', min: 3, max: 3 }],
+        }),
+      ],
+      timeWindow: { format: 'amrap', windowDurationSec: 480 },
+    });
+    expect(noEvenUnilateral.ok).toBe(false);
+
+    const narrowOddUnilateral = buildMetconPrescriptionContext({
+      request,
+      format: 'amrap',
+      movements: [
+        makeMovementDescriptor({
+          variantId: 'single_arm_press',
+          laterality: 'unilateral',
+          availablePrescriptions: [{ unit: 'ripetizioni', min: 1, max: 1 }],
+        }),
+      ],
+      timeWindow: { format: 'amrap', windowDurationSec: 480 },
+    });
+    expect(narrowOddUnilateral.ok).toBe(false);
+
+    // Un intervallo dispari su movimento bilaterale resta valido se contiene un numero positivo valido
+    const oddBilateral = buildMetconPrescriptionContext({
+      request,
+      format: 'amrap',
+      movements: [
+        makeMovementDescriptor({
+          variantId: 'pullup_strict',
+          laterality: 'bilateral',
+          availablePrescriptions: [{ unit: 'ripetizioni', min: 3, max: 3 }],
+        }),
+      ],
+      timeWindow: { format: 'amrap', windowDurationSec: 480 },
+    });
+    expect(oddBilateral.ok).toBe(true);
+
+    // Lateralità unilaterale con unità 'secondi' non richiede parità pari sulle reps
+    const unilateralTimed = buildMetconPrescriptionContext({
+      request,
+      format: 'emom',
+      movements: [
+        makeMovementDescriptor({
+          variantId: 'single_arm_carry',
+          laterality: 'unilateral',
+          availablePrescriptions: [{ unit: 'secondi', min: 15, max: 15 }],
+        }),
+      ],
+      timeWindow: {
+        format: 'emom',
+        emomMode: 'alternating_station',
+        emomIntervalSec: 60,
+        totalDurationSec: 480,
+      },
+    });
+    expect(unilateralTimed.ok).toBe(true);
+  });
+
+  it('8-9. respinge quantità fuori range, unità non disponibile nel movimento e variantId mismatch', () => {
+    const descriptors: MetconPrescriptionMovementDescriptor[] = [
+      makeMovementDescriptor({
+        variantId: 'kettlebell_swing',
+        name: 'Kettlebell Swing',
+        availablePrescriptions: [{ unit: 'ripetizioni', min: 10, max: 20 }],
+      }),
+      makeMovementDescriptor({
+        variantId: 'plank_hold',
+        name: 'Plank Hold',
+        isBodyweight: true,
+        availablePrescriptions: [{ unit: 'secondi', min: 20, max: 45 }],
+      }),
+    ];
+
+    expect(
+      validateMetconPrescriptionResultInvariants(makeValidForTimeResult(), descriptors)
+    ).toEqual([]);
+
+    const baseStations = makeValidForTimeResult().stations;
+
+    // 8a. Quantità sotto min
+    const belowMin = makeValidForTimeResult({
+      stations: [{ ...baseStations[0], prescribedQuantity: 8 }, baseStations[1]],
+    });
+    expect(
+      validateMetconPrescriptionResultInvariants(belowMin, descriptors).length
+    ).toBeGreaterThan(0);
+
+    // 8b. Quantità sopra max
+    const aboveMax = makeValidForTimeResult({
+      stations: [
+        baseStations[0],
+        { ...baseStations[1], prescribedQuantity: 60, allocatedWindowSec: 60 },
+      ],
+    });
+    expect(
+      validateMetconPrescriptionResultInvariants(aboveMax, descriptors).length
+    ).toBeGreaterThan(0);
+
+    // 8c. Ripetizioni frazionarie
+    const fractionalReps = makeValidForTimeResult({
+      stations: [{ ...baseStations[0], prescribedQuantity: 12.5 }, baseStations[1]],
+    });
+    expect(
+      validateMetconPrescriptionResultInvariants(fractionalReps, descriptors).length
+    ).toBeGreaterThan(0);
+
+    // 9. Unità non disponibile nel descrittore del movimento
+    const unavailableUnit = makeValidForTimeResult({
+      stations: [
+        { ...baseStations[0], chosenUnit: 'calorie', prescribedQuantity: 15 },
+        baseStations[1],
+      ],
+    });
+    expect(
+      validateMetconPrescriptionResultInvariants(unavailableUnit, descriptors).length
+    ).toBeGreaterThan(0);
+
+    // Corrispondenza variantId tra stazione e movimento
+    const wrongVariant = makeValidForTimeResult({
+      stations: [{ ...baseStations[0], variantId: 'other_exercise' }, baseStations[1]],
+    });
+    expect(
+      validateMetconPrescriptionResultInvariants(wrongVariant, descriptors).length
+    ).toBeGreaterThan(0);
+  });
+
+  it('10-11. respinge stationIndex duplicato/non valido/fuori ordine e incoerenza stazioni vs budget', () => {
+    // 10a. stationIndex duplicato
+    const duplicateIndex = makeValidForTimeResult({
+      stations: [
+        { ...makeValidForTimeResult().stations[0], stationIndex: 0 },
+        { ...makeValidForTimeResult().stations[1], stationIndex: 0 },
+      ],
+    });
+    expect(validateMetconPrescriptionResultInvariants(duplicateIndex).length).toBeGreaterThan(0);
+
+    // 10b. stationIndex negativo / non intero
+    const negativeIndex = makeValidForTimeResult({
+      stations: [
+        { ...makeValidForTimeResult().stations[0], stationIndex: -1 },
+        { ...makeValidForTimeResult().stations[1], stationIndex: 1 },
+      ],
+    });
+    expect(validateMetconPrescriptionResultInvariants(negativeIndex).length).toBeGreaterThan(0);
+
+    const floatIndex = makeValidForTimeResult({
+      stations: [
+        { ...makeValidForTimeResult().stations[0], stationIndex: 0.5 },
+        { ...makeValidForTimeResult().stations[1], stationIndex: 1 },
+      ],
+    });
+    expect(validateMetconPrescriptionResultInvariants(floatIndex).length).toBeGreaterThan(0);
+
+    // 10c. Ordine stationIndex invertito
+    const outOfOrder = makeValidForTimeResult({
+      stations: [
+        { ...makeValidForTimeResult().stations[0], stationIndex: 1 },
+        { ...makeValidForTimeResult().stations[1], stationIndex: 0 },
+      ],
+    });
+    expect(validateMetconPrescriptionResultInvariants(outOfOrder).length).toBeGreaterThan(0);
+
+    // 11. Incoerenza stations.length vs sharedStationBudget.stationsCount
+    const budgetMismatch = makeValidForTimeResult({
+      sharedStationBudget: {
+        ...makeValidForTimeResult().sharedStationBudget,
+        stationsCount: 3,
+      },
+    });
+    expect(validateMetconPrescriptionResultInvariants(budgetMismatch).length).toBeGreaterThan(0);
+  });
+
+  it('12. respinge incoerenze tra formato, structuralRounds e roundsSemantics', () => {
+    const forTimeWithEmomSemantics = makeValidForTimeResult({
+      format: 'for_time',
+      roundsSemantics: 'emom_intervals',
+    });
+    expect(
+      validateMetconPrescriptionResultInvariants(forTimeWithEmomSemantics).length
+    ).toBeGreaterThan(0);
+
+    const emomWithTargetRounds = makeValidForTimeResult({
+      format: 'emom',
+      roundsSemantics: 'target_rounds',
+    });
+    expect(
+      validateMetconPrescriptionResultInvariants(emomWithTargetRounds).length
+    ).toBeGreaterThan(0);
+
+    const intervalWithNotApplicableWhenPrescribed = makeValidForTimeResult({
+      format: 'interval',
+      structuralRounds: null,
+      roundsSemantics: 'not_applicable',
+      temporalEvaluability: 'partially_evaluable',
+    });
+    expect(
+      validateMetconPrescriptionResultInvariants(intervalWithNotApplicableWhenPrescribed).length
+    ).toBeGreaterThan(0);
+
+    const targetRoundsWithNullCount = makeValidForTimeResult({
+      format: 'for_time',
+      structuralRounds: null,
+      roundsSemantics: 'target_rounds',
+    });
+    expect(
+      validateMetconPrescriptionResultInvariants(targetRoundsWithNullCount).length
+    ).toBeGreaterThan(0);
+
+    const nonIntegerRounds = makeValidForTimeResult({
+      format: 'for_time',
+      structuralRounds: 2.5,
+      roundsSemantics: 'target_rounds',
+    });
+    expect(validateMetconPrescriptionResultInvariants(nonIntegerRounds).length).toBeGreaterThan(0);
+  });
+
+  it('13. respinge dichiarazioni temporali o arithmeticVerificationKind incompatibili con le unità e preserva i warning', () => {
+    // 13a. exact_seconds_sum dichiarato in presenza di stazione in ripetizioni
+    const falseArithmeticExact = makeValidForTimeResult({
+      sharedStationBudget: {
+        ...makeValidForTimeResult().sharedStationBudget,
+        arithmeticVerificationKind: 'exact_seconds_sum',
+      },
+    });
+    expect(
+      validateMetconPrescriptionResultInvariants(falseArithmeticExact).length
+    ).toBeGreaterThan(0);
+
+    // 13b. partially_evaluable dichiarato con zero stazioni in secondi
+    const falsePartialWithoutTimed = makeValidForTimeResult({
+      format: 'interval',
+      roundsSemantics: 'interval_rounds',
+      temporalEvaluability: 'partially_evaluable',
+      stations: [
+        {
+          stationIndex: 0,
+          variantId: 'kettlebell_swing',
+          chosenUnit: 'ripetizioni',
+          prescribedQuantity: 15,
+          evenParityRequired: false,
+          appliedTechnicalGuardrail: false,
+          stationShareScope: 'interval_station',
+          allocatedWindowSec: null,
+        },
+        {
+          stationIndex: 1,
+          variantId: 'row_cal',
+          chosenUnit: 'calorie',
+          prescribedQuantity: 12,
+          evenParityRequired: false,
+          appliedTechnicalGuardrail: false,
+          stationShareScope: 'interval_station',
+          allocatedWindowSec: null,
+        },
+      ],
+    });
+    expect(
+      validateMetconPrescriptionResultInvariants(falsePartialWithoutTimed).length
+    ).toBeGreaterThan(0);
+
+    // 13c. AMRAP con temporalEvaluability='evaluable' anche con sole stazioni in secondi
+    const amrapClaimingEvaluable = makeValidForTimeResult({
+      format: 'amrap',
+      structuralRounds: null,
+      roundsSemantics: 'not_applicable',
+      temporalEvaluability: 'evaluable',
+      prescribedDurationSec: 480,
+      stations: [
+        {
+          stationIndex: 0,
+          variantId: 'plank_hold',
+          chosenUnit: 'secondi',
+          prescribedQuantity: 30,
+          evenParityRequired: false,
+          appliedTechnicalGuardrail: false,
+          stationShareScope: 'independent_station',
+          allocatedWindowSec: 30,
+        },
+      ],
+      sharedStationBudget: {
+        model: 'independent_per_station',
+        stationsCount: 1,
+        slotWindowSec: null,
+        perStationNominalWindowSec: null,
+        arithmeticVerificationKind: 'exact_seconds_sum',
+      },
+    });
+    expect(
+      validateMetconPrescriptionResultInvariants(amrapClaimingEvaluable).length
+    ).toBeGreaterThan(0);
+
+    // 13d. status='prescribed' con temporalEvaluability='not_applicable'
+    const prescribedNotApplicable = makeValidForTimeResult({
+      temporalEvaluability: 'not_applicable',
+    });
+    expect(
+      validateMetconPrescriptionResultInvariants(prescribedNotApplicable).length
+    ).toBeGreaterThan(0);
+
+    // Warning non promossi ad errori: status='prescribed_with_warnings' valido passa con 0 errori
+    const validWarningResult = makeValidForTimeResult({
+      status: 'prescribed_with_warnings',
+      profileFormatCompatibility: 'soft_mismatch',
+      compatibilityIssues: [
+        {
+          code: 'profile_format_mismatch_soft',
+          severity: 'warning',
+          message: 'Combinazione profilo/formato segnalata come soft_mismatch ma valida.',
+        },
+      ],
+    });
+    expect(validateMetconPrescriptionResultInvariants(validWarningResult)).toEqual([]);
+  });
+
+  it('accetta tutti i range reali validi del catalogo (INITIAL_EXERCISE_VARIANTS)', () => {
+    const request = buildValidRequest();
+    const catalogDescriptors: MetconPrescriptionMovementDescriptor[] = [];
+
+    for (const variant of INITIAL_EXERCISE_VARIANTS) {
+      const meta = variant.metconMetadata;
+      if (!meta || !meta.prescriptions || meta.prescriptions.length === 0) continue;
+
+      catalogDescriptors.push({
+        variantId: variant.id,
+        name: variant.name,
+        isCardio: variant.primaryPattern === 'cyclic_cardio',
+        isBodyweight: meta.loadMode === 'none',
+        primaryPattern: variant.primaryPattern ?? 'squat',
+        secondaryPatterns: variant.secondaryPatterns ?? [],
+        technicalComplexity: meta.technicalComplexity,
+        jointImpact: meta.jointImpact,
+        lumbarLoad: meta.lumbarLoad,
+        axialLoad: meta.axialLoad,
+        loadMode: meta.loadMode ?? 'optional',
+        ...(meta.laterality !== undefined ? { laterality: meta.laterality } : {}),
+        eligibilityRestrictions: meta.eligibilityRestrictions ?? [],
+        ...(meta.allowedFormats ? { allowedFormats: meta.allowedFormats } : {}),
+        availablePrescriptions: meta.prescriptions,
+      });
+    }
+
+    expect(catalogDescriptors.length).toBe(73);
+
+    // Verifica in batch da <= METCON_MAX_TOTAL_MOVEMENTS stazioni per coprire il 100% del catalogo
+    for (let offset = 0; offset < catalogDescriptors.length; offset += METCON_MAX_TOTAL_MOVEMENTS) {
+      const batch = catalogDescriptors.slice(offset, offset + METCON_MAX_TOTAL_MOVEMENTS);
+      const res = buildMetconPrescriptionContext({
+        request,
+        format: 'amrap',
+        movements: batch,
+        timeWindow: { format: 'amrap', windowDurationSec: 600 },
+      });
+      expect(res.ok).toBe(true);
+      expect(res.diagnostics.filter(d => d.severity === 'error')).toEqual([]);
+    }
+  });
+});
+
