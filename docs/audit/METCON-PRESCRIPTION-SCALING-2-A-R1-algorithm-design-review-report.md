@@ -136,7 +136,7 @@ Le 5 fasce candidate da `M.PS-2-A` erano:
 
 **Osservazioni matematiche critiche sui valori proposti:**
 1. **Spaziatura delle ancore ragionevole ma non dimostrata:** il passo `0.13–0.17` evita collassi sui range medio-ampi (`span >= 15`), ma sui range molto stretti (`span <= 15` o con step grossi) produce collisioni dirette tra fasce adiacenti.
-2. **Sovrapposizione elevata (`0.10..0.13`) tra bande adiacenti:** nella ricerca discreta (`Fase 2`), consentire a una banda di scorrere fino a `lowRatio`/`highRatio` può far sì che `compact_low` (`high = 0.40`) invadaquasi tutta la metà inferiore di `moderate_sustainable` (`anchor = 0.42`). Ciò riduce la separazione tra `controlled` e `challenging` quando la ricerca discreta spinge verso il bordo.
+2. **Sovrapposizione elevata (`0.10..0.13`) tra bande adiacenti:** nella ricerca discreta (`Fase 2`), consentire a una banda di scorrere fino a `lowRatio`/`highRatio` può far sì che `compact_low` (`high = 0.40`) invada quasi tutta la metà inferiore di `moderate_sustainable` (`anchor = 0.42`). Ciò riduce la separazione tra `controlled` e `challenging` quando la ricerca discreta spinge verso il bordo.
 3. **Asimmetria agli estremi:** `short_explosive` arriva a `0.00` (ammettendo esattamente `min`), mentre `moderate_high_density` si ferma a `0.85` (evitando di spingere automaticamente a `range.max` = `1.00`, scelta prudente dato `athleticCapacity.status = 'missing'`). Tuttavia, `short_explosive` (`0.15` anchor) su `air_bike [20..120s]` dà `35s`, valore già moderato-lattacido più che esplosivo (`20–25s`) in un contesto `power_sprint + peak`!
 
 ### 5.2 Tabella comparativa su esempi reali del catalogo (`INITIAL_EXERCISE_VARIANTS`)
